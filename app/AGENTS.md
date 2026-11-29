@@ -246,7 +246,9 @@ Stop](../docs/backend.md#pause-and-stop).
   the resources it locks, hierarchically, always including its subject's own; its name is what it does; its params
   are its arguments; its executor is its capacity. Admission compares keys, never scopes: a task with another key on a
   conflicting scope defers a new one, never refuses it, unless the request names that key's prefix in `refused_by`
-  (a container's other requests while its Delete is pending). A reader of the queue (a fact, a precondition, a
+  (a container's other requests while its Delete is pending), and it removes a pending task or cancels a running
+  one only when it names that key's prefix in `cancels`, so a task several subjects share (Traefik's attachment)
+  outlives a request on one of them. A reader of the queue (a fact, a precondition, a
   payload) finds a subject's requests by key and a resource's holders by scope, takes the kind of work from the name,
   and never reads identity from params. Scope roots and every task's name (`TASK_NAMES`) are declared in
   `services/manager/queue.py` and lanes in `utils/executor.py`, independently; the queue refuses a task outside them,

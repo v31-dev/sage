@@ -88,7 +88,7 @@ class Outcome(Enum):
 @dataclass(frozen=True)
 class Admission:
   """What `admit` decides for a new task. Accepted: `task` is what to queue at the end, once the `superseded` (those
-  with its key, then those it clears) are removed. Existing: `task` is the pending or running one with its key, made
+  with its key, then those it cancels) are removed. Existing: `task` is the pending or running one with its key, made
   visible when `reveal`; `cancelling` are the running ones to cancel. Busy: `task` is the running one with its key.
   Blocked: `task` is the pending or running one whose key starts with `blocked_by`. Refused: recorded as cancelled when
   `cancelled`."""
@@ -112,12 +112,11 @@ class Added:
 
 
 def admit(state: QueueState, running: list[QueuedTask], queue: list[QueuedTask], new: QueuedTask,
-          on_conflict: OnConflict, refused_by: tuple[tuple[str, ...], ...] = (), clears: str | None = None,
+          on_conflict: OnConflict, refused_by: tuple[tuple[str, ...], ...] = (),
           cancels: tuple[tuple[str, ...], ...] = ()) -> Admission:
   """Whether `new` is queued, done by a task with its key, or refused. A task with another key on a conflicting scope
   never stops it: it is queued and waits, unless its key starts with one of `refused_by`. Accepted, it supersedes the
-  pending tasks holding `clears` or a scope below it too, and cancels the running coroutine tasks whose key starts with
-  one of `cancels`. A visible request makes the task that does it visible."""
+  pending tasks whose key starts with one of `cancels` too, and cancels the running coroutine ones. A visible request makes the task that does it visible."""
   if state == QueueState.RESTORING:
     return Admission(Outcome.REFUSED)
   if state == QueueState.STOPPING:
@@ -144,9 +143,8 @@ def admit(state: QueueState, running: list[QueuedTask], queue: list[QueuedTask],
     superseded = tuple(task for task in queue if task.key == new.key)
     if not all(task.quiet for task in superseded):
       new = replace(new, quiet=False)
-  if clears is not None:
-    superseded += tuple(task for task in queue if task not in superseded
-                        and any(_is_ancestor_or_equal(clears, held) for held in task.scopes))
+  superseded += tuple(task for task in queue if task not in superseded
+                      and any(task.key[:len(prefix)] == prefix for prefix in cancels))
   cancelling = tuple(task for task in running if iscoroutinefunction(task.task)
                      and any(task.key[:len(prefix)] == prefix for prefix in cancels))
   return Admission(Outcome.ACCEPTED, new, superseded, cancelling=cancelling)
@@ -218,7 +216,7 @@ class TaskQueue:
                labels: dict[str, str] | None = None, task_id: str | None = None,
                on_conflict: OnConflict = OnConflict.DEDUP, quiet: bool = False,
                on_admit: Callable[[], None] | None = None, refused_by: tuple[tuple[str, ...], ...] = (),
-               clears: str | None = None, cancels: tuple[tuple[str, ...], ...] = ()) -> Added:
+               cancels: tuple[tuple[str, ...], ...] = ()) -> Added:
     """Request a task: accepted (queued), existing (a pending or running task with the same key does it), busy (REVISE:
     a task with the same key is running), blocked (a task it is refused by is pending or running) or refused (the
     queue is stopping, recorded as cancelled; or restoring, with no record).
@@ -249,26 +247,24 @@ class TaskQueue:
       time, so their writes land in the order the queue admitted them; it must not request a task itself.
     - refused_by: key prefixes, e.g. `("delete", container_id)`: while a task whose key starts with one is pending or
       running, the request is blocked, with that task's id, and leaves no trace.
-    - clears: a scope whose pending tasks, at it or below it, an accepted request supersedes, recorded as cancelled. A
-      request that clears is admitted one at a time with those that have an `on_admit`, so it never clears a task
-      whose `on_admit` is still running.
-    - cancels: key prefixes: an accepted request cancels the running tasks whose key starts with one, recorded as
+    - cancels: key prefixes, e.g. `("lifecycle", container_id)`: an accepted request supersedes the pending tasks whose
+      key starts with one, after those with its key, recorded as cancelled, and cancels the running ones, recorded as
       cancelled once they have ended; their scopes stay held until then, so what waits on them starts after. A sync
-      task is left to finish, since its thread can't be stopped.
+      task is left to finish, since its thread can't be stopped. A task whose key starts with none is left, whatever
+      scopes it shares. A request that cancels is admitted one at a time with those that have an `on_admit`, so it
+      never supersedes a task whose `on_admit` is still running.
     """
     key = tuple(key)
     new_task = QueuedTask(name=name or (key[0] if key else ""), key=key, scopes=frozenset(scopes), task=task,
                           executor=executor, params=params or {}, inputs=inputs or {}, labels=labels or {},
                           task_id=task_id or new_task_id(), quiet=quiet, held=on_admit is not None)
     self._validate(new_task)
-    if clears is not None and clears.split(":", 1)[0] not in self._scopes:
-      raise ValueError(f"Unknown scope root in clears '{clears}'")
     refused_by = tuple(tuple(prefix) for prefix in refused_by)
     cancels = tuple(tuple(prefix) for prefix in cancels)
     handles = []
-    with self._admitting if on_admit is not None or clears is not None else nullcontext():
+    with self._admitting if on_admit is not None or cancels else nullcontext():
       with self._lock:
-        admission = admit(self._state, self._running, self._queue, new_task, on_conflict, refused_by, clears, cancels)
+        admission = admit(self._state, self._running, self._queue, new_task, on_conflict, refused_by, cancels)
         if admission.outcome == Outcome.ACCEPTED:
           for superseded in admission.superseded:
             self._queue.remove(superseded)

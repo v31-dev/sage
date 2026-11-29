@@ -21,8 +21,8 @@ RESTORE = queued("restore")
 
 
 def admission(new, *, state=QueueState.RUNNING, running=(), queue=(), on_conflict=OnConflict.DEDUP, refused_by=(),
-              clears=None, cancels=()):
-  return admit(state, list(running), list(queue), new, on_conflict, refused_by, clears, cancels)
+              cancels=()):
+  return admit(state, list(running), list(queue), new, on_conflict, refused_by, cancels)
 
 
 class TestAdmit:
@@ -48,15 +48,23 @@ class TestAdmit:
     for state in (QueueState.STOPPING, QueueState.RESTORING):
       assert admission(new, state=state, queue=[delete], refused_by=(("delete", "c1"),)).outcome == Outcome.REFUSED
 
-  def test_clears_supersedes_the_pending_tasks_at_or_below_its_scope_after_those_with_its_key(self):
+  def test_cancels_supersedes_the_pending_tasks_whose_key_starts_with_one_of_its_prefixes_after_those_with_its_key(self):
     mine = queued("delete", "worker:w1:container:c1", key=("delete", "c1"))
-    backup = queued("backup", "worker:w1:container:c1", "backup:store:s1:write:c1")
-    below = queued("units", "worker:w1:container:c1:units")
-    others = [queued("other", "worker:w1:container:c2"), queued("host", "worker:w1")]
+    backup = queued("backup", "worker:w1:container:c1", "backup:store:s1:write:c1", key=("backup", "c1", "v1"))
+    threaded = queued("units", "worker:w1:container:c1", key=("lifecycle", "c1"))
+    others = [queued("other", "worker:w1:container:c2", key=("lifecycle", "c2")), queued("host", "worker:w1")]
     new = queued("delete", "worker:w1:container:c1", key=("delete", "c1"))
-    result = admission(new, queue=[backup, mine, *others, below], on_conflict=OnConflict.REPLACE,
-                       clears="worker:w1:container:c1")
-    assert (result.outcome, result.superseded) == (Outcome.ACCEPTED, (mine, backup, below))
+    result = admission(new, queue=[backup, mine, *others, threaded], on_conflict=OnConflict.REPLACE,
+                       cancels=(("lifecycle", "c1"), ("backup", "c1")))
+    assert (result.outcome, result.superseded) == (Outcome.ACCEPTED, (mine, backup, threaded))
+
+  def test_a_pending_task_of_another_key_holding_the_same_scopes_is_left(self):
+    attachment = queued("attach", "worker:w1:stack", "worker:w1:container:c1", "worker:w1:container:c2",
+                        key=("attach_traefik_networks", "w1"))
+    deploy = queued("deploy", "worker:w1:container:c1", key=("lifecycle", "c1"))
+    result = admission(queued("stop", "worker:w1:container:c1", key=("stop", "c1")), queue=[attachment, deploy],
+                       cancels=(("lifecycle", "c1"),))
+    assert (result.outcome, result.superseded) == (Outcome.ACCEPTED, (deploy,))
 
   def test_cancels_names_the_running_coroutine_tasks_whose_key_starts_with_one_of_its_prefixes(self):
     async def body():
@@ -83,10 +91,10 @@ class TestAdmit:
                              cancels=(("lifecycle", "c1"),))):
       assert result.outcome != Outcome.ACCEPTED and result.cancelling == ()
 
-  def test_clears_leaves_the_running_tasks(self):
+  def test_a_running_task_it_cancels_is_not_superseded(self):
     running = queued("deploy", "worker:w1:container:c1", key=("lifecycle", "c1"))
     result = admission(queued("delete", "worker:w1:container:c1", key=("delete", "c1")), running=[running],
-                       clears="worker:w1:container:c1")
+                       cancels=(("lifecycle", "c1"),))
     assert (result.outcome, result.superseded) == (Outcome.ACCEPTED, ())
 
   def test_a_task_on_an_empty_queue_is_accepted(self):
@@ -585,16 +593,12 @@ class TestAddTask:
     assert ([task["task_id"] for task in lane.queue.snapshot()["queued"]], lane.recorded, lane.changes) == (
         ["t1"], [], changes)
 
-  def test_a_request_that_clears_records_the_tasks_it_cleared_as_cancelled(self, lane):
+  def test_a_request_that_cancels_records_the_pending_tasks_it_superseded_as_cancelled(self, lane):
     lane.add(done, key=("backup", "c1"), scope="worker:w1:container:c1")
     lane.add(done, key=("deploy", "c2"), scope="worker:w1:container:c2")
-    lane.add(done, key=("delete", "c1"), scope="worker:w1:container:c1", clears="worker:w1:container:c1")
+    lane.add(done, key=("delete", "c1"), scope="worker:w1:container:c1", cancels=[("backup", "c1")])
     assert lane.recorded == [("backup", "cancelled")]
     assert [task["name"] for task in lane.queue.snapshot()["queued"]] == ["deploy", "delete"]
-
-  def test_clears_is_refused_for_an_unknown_scope_root(self, lane):
-    with pytest.raises(ValueError, match="Unknown scope root in clears 'nowhere:c1'"):
-      lane.add(done, clears="nowhere:c1")
 
 
 class TestCancelRunning:
@@ -646,16 +650,19 @@ class TestCancelRunning:
     assert (lane.recorded[0], cancelled.lines.quiet) == (("read", "cancelled"), False)
 
   async def test_a_sync_task_is_left_to_finish(self, lane):
-    gate = threading.Event()
+    gate, finished = threading.Event(), threading.Event()
 
     def blocks():
       gate.wait(5)
+      finished.set()
 
     lane.add(blocks, key=("lifecycle", "c1"), scope="worker:w1:container:c1")
     lane.queue.dispatch_tick()
     lane.add(done, key=("stop", "c1"), scope="worker:w1:container:c1", cancels=[("lifecycle", "c1")])
     await asyncio.sleep(0.01)
     gate.set()
+    # The ticks below bound loop turns, not time: the thread may wake up later than they pass.
+    await asyncio.get_running_loop().run_in_executor(None, finished.wait, 5)
     await lane.run()
     await lane.run()
     assert lane.recorded == [("lifecycle", "completed"), ("stop", "completed")]
@@ -735,7 +742,7 @@ class TestHeldAdmission:
     assert written == ["first", "second"]
     assert [task["task_id"] for task in lane.queue.snapshot()["queued"]] == ["t1", "t3", "t2"]
 
-  def test_a_request_that_clears_waits_for_a_running_on_admit_and_then_clears_its_task(self, lane):
+  def test_a_request_that_cancels_waits_for_a_running_on_admit_and_then_supersedes_its_task(self, lane):
     entered, release = threading.Event(), threading.Event()
 
     def slow():
@@ -746,7 +753,7 @@ class TestHeldAdmission:
     held.start()
     entered.wait(5)
     clearing = threading.Thread(target=lambda: lane.add(done, key=("delete", "c1"), task_id="t2",
-                                                        clears="worker:w1"))
+                                                        cancels=[("lifecycle", "c1")]))
     clearing.start()
     clearing.join(0.1)
     assert clearing.is_alive()

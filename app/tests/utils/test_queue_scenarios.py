@@ -66,6 +66,7 @@ class Job:
     self.added = None
     self.cancelled = False      # its pending task was cancelled by request
     self.targeted = False       # running when an accepted request named its key in `cancels`
+    self.superseded = False     # pending when an accepted request named its key in `cancels`
     self.quiet_now = None       # the model's word on whether its task is still quiet; None when not modelled
     self.task = self.run_sync if sync else self.run
 
@@ -169,12 +170,12 @@ class Sim:
   # --- driving it
 
   def add(self, label, *scopes, key=None, name=None, on_conflict=OnConflict.DEDUP, quiet=False, restore=False,
-          refused_by=(), clears=None, cancels=(), **options):
+          refused_by=(), cancels=(), **options):
     key = key or (label,)
     if restore and "during" not in options:
       options["during"] = lambda job: self.queue.end_restore()
     job = Job(self, label, key, scopes, on_conflict=on_conflict, quiet=quiet, name=name, restore=restore, **options)
-    job.refused_by, job.clears, job.cancels = tuple(refused_by), clears, tuple(cancels)
+    job.refused_by, job.cancels = tuple(refused_by), tuple(cancels)
     before = None
     if self.verify_admission:
       snapshot = self.queue.snapshot()
@@ -188,7 +189,7 @@ class Sim:
       job.added = self.queue.add_task(
           task=job.task, key=key, name=name, scopes=set(scopes), executor=job.lane, params={"label": label},
           labels={"Job": label}, task_id=label, on_conflict=on_conflict, quiet=quiet, refused_by=refused_by,
-          clears=clears, cancels=cancels)
+          cancels=cancels)
     if before:
       self.check_admission(job, before)
     return job
@@ -270,12 +271,10 @@ class Sim:
         other = self.jobs[entry["task_id"]]
         if other.task == other.run and any(tuple(entry["key"])[:len(prefix)] == tuple(prefix) for prefix in job.cancels):
           other.targeted = True
-      if job.clears is not None:
-        cleared = [entry for entry in queue
-                   if any(held == job.clears or held.startswith(job.clears + ":") for held in entry[2])]
-        for entry in cleared:
-          self.jobs[entry[0]].cancelled = True
-        queue = [entry for entry in queue if entry not in cleared]
+      cleared = [entry for entry in queue if any(entry[1][:len(prefix)] == tuple(prefix) for prefix in job.cancels)]
+      for entry in cleared:
+        self.jobs[entry[0]].cancelled = self.jobs[entry[0]].superseded = True
+      queue = [entry for entry in queue if entry not in cleared]
       queue.append((job.label, tuple(job.key), set(job.scopes), quiet))
       job.quiet_now = quiet
 
@@ -416,17 +415,20 @@ class Sim:
         expected = [[], [ending]]
       else:
         expected = [[]]
-      if job.targeted and job.runs == 1:
+      # Without the admission model, a running coroutine whose key an accepted request named in `cancels` may have been
+      # cancelled by it.
+      if job.runs == 1 and (job.targeted or not self.verify_admission and job.task == job.run and any(
+              other.outcome == Outcome.ACCEPTED and any(tuple(job.key)[:len(prefix)] == tuple(prefix) for prefix in other.cancels)
+              for other in self.jobs.values())):
         expected.append(["cancelled"])
       assert recorded in expected, f"{label}: recorded {recorded}, expected one of {expected}"
 
   def superseded_later(self, job):
-    """A pending task is replaced by a later accepted REPLACE or REVISE with the same key, or cleared by an accepted
-    request whose `clears` covers one of its scopes, whatever admitted it."""
+    """A pending task is replaced by a later accepted REPLACE or REVISE with the same key, or superseded by an accepted
+    request with a prefix of its key in `cancels`, whatever admitted it."""
     return any(other.outcome == Outcome.ACCEPTED and other is not job and (
         (other.on_conflict in (OnConflict.REPLACE, OnConflict.REVISE) and other.key == job.key)
-        or (other.clears is not None and any(held == other.clears or held.startswith(other.clears + ":")
-                                             for held in job.scopes)))
+        or any(tuple(job.key)[:len(prefix)] == tuple(prefix) for prefix in other.cancels))
         for other in self.jobs.values())
 
   async def close(self):
@@ -515,13 +517,13 @@ class TestContainerOperations:
     sim.verify()
     assert pending.runs == 0 and ("stop#2", "cancelled") in sim.recorded
 
-  async def test_a_delete_clears_the_containers_queued_tasks_and_waits_for_the_running_one(self, sim):
+  async def test_a_delete_supersedes_the_containers_queued_tasks_it_names_and_waits_for_the_running_one(self, sim):
     running = lifecycle(sim, "deploy#1", 1, "deploy", hold=True)
     await sim.settle()
     backup = sim.add("backup", container(1), key=("backup", "c1"))
     other = lifecycle(sim, "deploy#2", 2, "deploy", hold=True)
     delete = sim.perform("delete", [container(1)], dict(key=("delete", "c1"), name="delete",
-                                                        on_conflict=OnConflict.REPLACE, clears=container(1)))
+                                                        on_conflict=OnConflict.REPLACE, cancels=[("backup", "c1")]))
     assert (backup.cancelled, other.cancelled, delete.outcome) == (True, False, Outcome.ACCEPTED)
     await sim.settle()
     assert sim.queued() == ["delete"]
@@ -980,7 +982,8 @@ def random_operation(rng, index):
     return label, [], dict(cancel=dict(key=("delete" if operation == "delete" else "lifecycle", f"c{number}"), name=operation))
   if kind == "delete":
     return label, [placement], dict(key=("delete", f"c{number}"), name="delete", on_conflict=OnConflict.REPLACE,
-                                    clears=placement, **options)
+                                    cancels=[(slot, f"c{number}") for slot in ("lifecycle", "reconcile", "backup")],
+                                    **options)
   if kind in ("reconcile", "user-reconcile"):
     return label, [placement], dict(key=("reconcile", f"c{number}"), on_conflict=OnConflict.REPLACE,
                                     quiet=kind == "reconcile", **options)
@@ -1015,9 +1018,8 @@ SCOPE_CHOICES = ["worker", "worker:w1", "worker:w1:container:c1", "worker:w1:con
 
 
 def random_precedence(rng):
-  """What refuses a request and what it clears, from the keys and scopes the storms use."""
+  """What refuses a request and what it supersedes, from the keys the storms use."""
   return dict(refused_by=rng.sample([*KEYS, ("deploy",)], rng.choice([0, 0, 0, 1, 2])),
-              clears=rng.choice(SCOPE_CHOICES) if rng.random() < 0.08 else None,
               cancels=rng.sample([*KEYS, ("deploy",)], rng.choice([0, 0, 0, 0, 1])))
 
 
@@ -1052,7 +1054,7 @@ class TestAdmission:
     await ticker
     sim.verify()
     assert any(job.outcome == Outcome.BLOCKED for job in sim.jobs.values()), "no request was ever blocked"
-    assert any(job.clears and job.outcome == Outcome.ACCEPTED for job in sim.jobs.values()), "nothing ever cleared"
+    assert any(job.superseded for job in sim.jobs.values()), "nothing pending was ever superseded"
 
   @pytest.mark.parametrize("seed", range(8))
   async def test_a_storm_of_requests_while_tasks_start_and_end(self, sim, seed):

@@ -41,10 +41,9 @@ BLOCKING = {"stop": "being stopped", "delete": "being deleted"}
 @dataclass(frozen=True)
 class Precedence:
   """How a request on a container stands to the others, as key prefixes after the slot and the container's id: the
-  pending or running ones that refuse it, whether it clears the container's queued tasks, and the running ones it
-  cancels."""
+  pending or running ones that refuse it, and those it supersedes, removed while pending and cancelled while
+  running."""
   refused_by: tuple[tuple[str, ...], ...] = ()
-  clears: bool = False
   cancels: tuple[tuple[str, ...], ...] = ()
 
 
@@ -55,9 +54,9 @@ PRECEDENCE = {
     "lifecycle": Precedence(refused_by=(("stop",), ("delete",))),
     "maintenance": Precedence(refused_by=(("stop",), ("delete",))),
     "backup_preserve": Precedence(refused_by=(("stop",), ("delete",))),
-    "stop": Precedence(refused_by=(("delete",),), clears=True, cancels=_STOPPED),
-    "delete": Precedence(refused_by=(("delete", "force"),), clears=True, cancels=(*_STOPPED, ("stop",))),
-    "forced delete": Precedence(clears=True, cancels=(*_STOPPED, ("stop",), ("delete",))),
+    "stop": Precedence(refused_by=(("delete",),), cancels=_STOPPED),
+    "delete": Precedence(refused_by=(("delete", "force"),), cancels=(*_STOPPED, ("stop",))),
+    "forced delete": Precedence(cancels=(*_STOPPED, ("stop",), ("delete",))),
 }
 
 
@@ -68,8 +67,7 @@ def precedence(slot: str, container: Container) -> dict:
   def prefixes(found):
     return tuple((prefix[0], container.id, *prefix[1:]) for prefix in found)
 
-  return {"refused_by": prefixes(rule.refused_by), "cancels": prefixes(rule.cancels),
-          "clears": placement_scope(container.worker_id, container.id) if rule.clears else None}
+  return {"refused_by": prefixes(rule.refused_by), "cancels": prefixes(rule.cancels)}
 
 
 REFUSALS = {
@@ -163,8 +161,8 @@ class LifecycleMixin:
                       intent: tuple[str, ...] = ()) -> Added:
     """Queues the request `name` on the container in its slot (`REQUESTS`), its key the slot, the container and
     `intent` (what of the container it asks, so that only a request for the same replaces a waiting one), standing to
-    the others as `PRECEDENCE` says in the queue's own admission: a Stop or a Delete clears the container's queued tasks and cancels its running
-    ones as the queue takes it, and a request is refused while one that outranks it is pending or running. Any request
+    the others as `PRECEDENCE` says in the queue's own admission: a Stop or a Delete removes the container's queued requests it outranks and
+    cancels its running ones as the queue takes it, and a request is refused while one that outranks it is pending or running. Any request
     but a Delete is refused first when the container refuses it (`request_refusal`). One of `INTENTS` is recorded as
     the container's intent once the queue takes it, before its task can start, and cleared at its outcome; a Stop's or
     a Delete's (`TAKE_OVER`) only once it succeeds, so a failed one is asked again. A request `resume`d from its intent
@@ -178,7 +176,7 @@ class LifecycleMixin:
       raise Conflict(f"{NAMES[name]} refused: {refusal}.")
     admission = precedence("forced delete" if forced else slot, container)
     if resume:
-      admission.update(clears=None, cancels=())
+      admission.update(cancels=())
     if name in INTENTS:
       body = task
 
