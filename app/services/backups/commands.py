@@ -61,20 +61,6 @@ def cancel_unfinished_backups(container_id: str) -> bool:
   return bool(rows)
 
 
-def cancel_queued_backups(keep: list[str], container_id: str | None = None) -> bool:
-  """Settles cancelled the queued backups whose task was replaced or cancelled, all but `keep`: the container's manual
-  ones, or the platform's when no container is given. Whether any was."""
-  kind = (Backup.container_id == container_id) & ~Backup.automatic if container_id else Backup.type == "platform"
-  with write():
-    rows = list(Backup.select(Backup.id, Backup.source_volume_id).where(
-        kind & (Backup.status == "queued") & Backup.id.not_in(list(keep))))
-    if rows:
-      Backup.update(status="cancelled", updated_at=utcnow()).where(Backup.id.in_([row.id for row in rows])).execute()
-  if rows:
-    backups_changed(row.source_volume_id for row in rows)
-  return bool(rows)
-
-
 def mark_deleted(backup_ids: list[str]) -> bool:
   """Marks the backups deleted, those not deleted yet; whether any was."""
   now = utcnow()

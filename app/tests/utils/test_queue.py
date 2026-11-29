@@ -757,6 +757,115 @@ class TestHeldAdmission:
     assert [task["task_id"] for task in lane.queue.snapshot()["queued"]] == ["t2"]
 
 
+class TestWithdrawal:
+  def add(self, lane, called, label, task=done, **kwargs):
+    kwargs.setdefault("key", (label,))
+    return lane.add(task, task_id=label, on_withdrawn=lambda: called.append(label), **kwargs)
+
+  @pytest.mark.parametrize("on_conflict", [OnConflict.REPLACE, OnConflict.REVISE])
+  def test_a_task_superseded_by_its_key_is_withdrawn_and_its_successor_is_not(self, lane, on_conflict):
+    called = []
+    self.add(lane, called, "first", key=("backup", "c1"), on_conflict=on_conflict)
+    self.add(lane, called, "second", key=("backup", "c1"), on_conflict=on_conflict)
+    assert called == ["first"]
+
+  def test_the_tasks_a_request_clears_are_withdrawn_and_those_outside_its_scope_are_not(self, lane):
+    called = []
+    self.add(lane, called, "backup", scope="worker:w1:container:c1")
+    self.add(lane, called, "below", scopes={"worker:w1:stack", "worker:w1:container:c1:volume:v1"})
+    self.add(lane, called, "other", scope="worker:w1:container:c2")
+    self.add(lane, called, "stop", scope="worker:w1:container:c1", clears="worker:w1:container:c1")
+    assert called == ["backup", "below"]
+
+  def test_a_cancelled_task_is_withdrawn(self, lane):
+    called = []
+    self.add(lane, called, "deploy", key=("lifecycle", "c1"))
+    self.add(lane, called, "other", key=("lifecycle", "c2"), scope="worker:w2")
+    lane.queue.cancel(("lifecycle", "c1"))
+    assert called == ["deploy"]
+
+  async def test_stopping_withdraws_the_pending_tasks_and_not_the_running_one(self, lane):
+    called = []
+    work, release = holding()
+    self.add(lane, called, "running", task=work)
+    lane.queue.dispatch_tick()
+    self.add(lane, called, "waiting")
+    lane.queue.stop()
+    assert called == ["waiting"]
+    release.set()
+    while lane.queue.snapshot()["running"]:
+      await asyncio.sleep(0)
+    assert called == ["waiting"]
+
+  def test_a_task_withdrawn_after_its_on_admit_raised_is_withdrawn(self, lane):
+    called = []
+
+    def on_admit():
+      raise RuntimeError("database is locked")
+
+    with pytest.raises(RuntimeError, match="database is locked"):
+      self.add(lane, called, "deploy", on_admit=on_admit)
+    assert called == ["deploy"]
+
+  async def test_a_task_that_started_is_never_withdrawn_whatever_its_end(self, lane):
+    called = []
+    work, release = holding()
+    self.add(lane, called, "cancelled", task=work, key=("lifecycle", "c1"), name="cancelled")
+    self.add(lane, called, "completed", scope="worker:w2")
+    self.add(lane, called, "failed", task=fails, scope="worker:w3")
+    lane.queue.dispatch_tick()
+    await asyncio.sleep(0)
+    lane.add(done, key=("stop", "c1"), cancels=[("lifecycle", "c1")])
+    await lane.run()
+    await lane.run()
+    assert sorted(lane.recorded) == [("cancelled", "cancelled"), ("completed", "completed"), ("failed", "failed"),
+                                     ("stop", "completed")]
+    assert called == []
+
+  async def test_a_request_the_queue_does_not_take_never_calls_its_own(self, lane):
+    called = []
+    work, release = holding()
+    lane.add(work, key=("lifecycle", "c1"), on_conflict=OnConflict.REVISE)
+    lane.add(done, key=("delete", "c1"), scope="worker:w2")
+    lane.queue.dispatch_tick()
+    outcomes = [self.add(lane, called, "busy", key=("lifecycle", "c1"), on_conflict=OnConflict.REVISE).outcome,
+                self.add(lane, called, "existing", key=("delete", "c1"), scope="worker:w2").outcome,
+                self.add(lane, called, "blocked", key=("stop", "c1"), refused_by=[("delete", "c1")]).outcome]
+    release.set()
+    await lane.run()
+    lane.queue.request_restore(done, "restore", "platform")
+    outcomes.append(self.add(lane, called, "restoring", scope="worker:w2").outcome)
+    lane.queue.stop()
+    outcomes.append(self.add(lane, called, "stopping", scope="worker:w2").outcome)
+    assert outcomes == [Outcome.BUSY, Outcome.EXISTING, Outcome.BLOCKED, Outcome.REFUSED, Outcome.REFUSED]
+    assert ("stopping", "cancelled") in lane.recorded
+    assert called == []
+
+  def test_it_runs_after_the_cancellation_is_recorded_and_outside_the_queues_lock(self, lane):
+    seen = []
+    lane.add(done, key=("deploy",), on_withdrawn=lambda: seen.append(
+        (list(lane.recorded), lane.queue.has_task(("deploy",)))))
+    canceller = threading.Thread(target=lambda: lane.queue.cancel(("deploy",)), daemon=True)
+    canceller.start()
+    canceller.join(5)
+    assert not canceller.is_alive()
+    assert seen == [([("deploy", "cancelled")], False)]
+
+  def test_one_that_raises_is_logged_and_the_others_still_run(self, lane, caplog):
+    called = []
+
+    def broken():
+      raise RuntimeError("database is locked")
+
+    lane.add(done, key=("first",), on_withdrawn=broken)
+    self.add(lane, called, "second")
+    with caplog.at_level(logging.ERROR):
+      lane.add(done, key=("stop",), clears="worker:w1")
+    assert called == ["second"]
+    assert "first: its withdrawal hook failed" in caplog.text
+    assert lane.recorded == [("first", "cancelled"), ("second", "cancelled")]
+
+
 class TestCancel:
   def test_it_cancels_the_pending_tasks_with_the_key_and_records_them(self, lane):
     for task_id in ("t1", "t2"):

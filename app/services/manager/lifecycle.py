@@ -1,11 +1,11 @@
 """What the operations on a container share, its own lifecycle and the backups and restores of its volumes: their
 admission, refusals and names, and the steps that begin and fail an operation and act on the runtime."""
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 import config
-from services.backups.commands import cancel_queued_backups
 from services.containers import commands
 from services.containers.decisions import RUNNING, TAKE_OVER, RuntimeReading, inherited_failure, lifecycle_refusal
 from services.containers.placement import (LABEL_CONTAINER, LABEL_DEPLOYMENT, LABEL_GENERATION, LABEL_INSTANCE, labels_authority, placement_scope,
@@ -161,14 +161,15 @@ class LifecycleMixin:
     return REFUSALS[view.reason] if view.headline == "recovering" else None
 
   def queue_lifecycle(self, container: Container, name: str, task, inputs: dict, params: dict | None = None,
-                      scopes: tuple[str, ...] = (), labels: dict[str, str] | None = None, resume: bool = False) -> Added:
+                      scopes: tuple[str, ...] = (), labels: dict[str, str] | None = None, resume: bool = False,
+                      on_withdrawn: Callable[[], None] | None = None) -> Added:
     """Queues the request `name` on the container in its slot (`REQUESTS`), standing to the others as `PRECEDENCE`
     says in the queue's own admission: a Stop or a Delete clears the container's queued tasks and cancels its running
     ones as the queue takes it, and a request is refused while one that outranks it is pending or running. Any request
     but a Delete is refused first when the container refuses it (`request_refusal`). One of `INTENTS` is recorded as
     the container's intent once the queue takes it, before its task can start, and cleared at its outcome; a Stop's or
-    a Delete's (`TAKE_OVER`) only once it succeeds, so a failed one is asked again. Once the queue takes it, a manual
-    backup it replaced or cleared is settled cancelled. A request `resume`d from its intent replaces nothing and
+    a Delete's (`TAKE_OVER`) only once it succeeds, so a failed one is asked again. `on_withdrawn` undoes what the
+    request wrote for its task if the task leaves the queue without starting. A request `resume`d from its intent replaces nothing and
     cancels nothing: one queued or running with its key does it instead. The queue's answer."""
     slot, on_conflict = REQUESTS[name]
     forced = name == "delete" and (params or {}).get("force", False)
@@ -193,15 +194,12 @@ class LifecycleMixin:
           raise
         commands.settle_intent(container.id, name)
 
-    added = self.add_task(
+    return self.add_task(
         task=task, key=(slot, container.id, *(("force",) if forced else ())), name=name, scopes={scope, *scopes},
         executor="main", params={"container_id": container.id, **(params or {})}, inputs=inputs,
         labels={**self.container_labels(container), **(labels or {})}, on_conflict=on_conflict,
-        on_admit=(lambda: commands.record_intent(container.id, name)) if name in INTENTS else None, **admission)
-    # Only another backup or restore, a Stop or a Delete can have taken the place of a manual backup still waiting.
-    if added.outcome == Outcome.ACCEPTED and (slot == "maintenance" or admission["clears"]):
-      cancel_queued_backups((params or {}).get("backup_ids", ()), container.id)
-    return added
+        on_admit=(lambda: commands.record_intent(container.id, name)) if name in INTENTS else None,
+        on_withdrawn=on_withdrawn, **admission)
 
   @staticmethod
   def container_labels(container: Container) -> dict[str, str]:

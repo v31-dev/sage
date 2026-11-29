@@ -65,6 +65,7 @@ class Job:
     self.runs = 0
     self.added = None
     self.cancelled = False      # its pending task was cancelled by request
+    self.withdrawn = 0          # calls of its `on_withdrawn`
     self.targeted = False       # running when an accepted request named its key in `cancels`
     self.quiet_now = None       # the model's word on whether its task is still quiet; None when not modelled
     self.task = self.run_sync if sync else self.run
@@ -146,6 +147,12 @@ class Sim:
       self.active.pop(job.label, None)
       self.trace.append(("end", job.label))
 
+  def withdraw(self, job):
+    with self.lock:
+      if job.runs:
+        self.violations.append(f"{job.label} was withdrawn after it started")
+      job.withdrawn += 1
+
   def block_in_thread(self, lane, seconds):
     with self.lock:
       self.in_thread[lane] += 1
@@ -187,8 +194,8 @@ class Sim:
     else:
       job.added = self.queue.add_task(
           task=job.task, key=key, name=name, scopes=set(scopes), executor=job.lane, params={"label": label},
-          labels={"Job": label}, task_id=label, on_conflict=on_conflict, quiet=quiet, refused_by=refused_by,
-          clears=clears, cancels=cancels)
+          labels={"Job": label}, task_id=label, on_conflict=on_conflict, quiet=quiet,
+          on_withdrawn=lambda: self.withdraw(job), refused_by=refused_by, clears=clears, cancels=cancels)
     if before:
       self.check_admission(job, before)
     return job
@@ -207,6 +214,7 @@ class Sim:
                   and (scope is None or any(scope == held or held.startswith(scope + ":") for held in entry["scopes"]))
                   and not self.jobs[entry["task_id"]].restore]
       assert cancelled == expected, f"cancelling {key} {name} {scope} cancelled {cancelled}, the model says {expected}"
+      assert [self.jobs[label].withdrawn for label in expected] == [1] * len(expected), "a cancel withdrew another way"
       after = self.queue.snapshot()
       assert [entry["task_id"] for entry in after["queued"]] == [
           entry["task_id"] for entry in before["queued"] if entry["task_id"] not in expected]
@@ -234,7 +242,7 @@ class Sim:
                 for entry_id, entry_key in [*((entry["task_id"], tuple(entry["key"])) for entry in running),
                                             *((entry_id, entry_key) for entry_id, entry_key, _, _ in queue)]
                 if entry_key[:len(prefix)] == tuple(prefix)]
-    outcome, task_id_ = Outcome.ACCEPTED, job.label
+    outcome, task_id_, removed = Outcome.ACCEPTED, job.label, []
     if job.restore:
       if state == QueueState.RUNNING:
         queue.append((job.label, tuple(job.key), set(), False))
@@ -265,6 +273,7 @@ class Sim:
       quiet = job.quiet
       if job.on_conflict in (OnConflict.REPLACE, OnConflict.REVISE):
         quiet = quiet and all(entry_quiet for _, key, _, entry_quiet in queue if same(key))
+        removed += [entry[0] for entry in queue if same(entry[1])]
         queue = [entry for entry in queue if not same(entry[1])]
       for entry in running:
         other = self.jobs[entry["task_id"]]
@@ -275,12 +284,15 @@ class Sim:
                    if any(held == job.clears or held.startswith(job.clears + ":") for held in entry[2])]
         for entry in cleared:
           self.jobs[entry[0]].cancelled = True
+        removed += [entry[0] for entry in cleared]
         queue = [entry for entry in queue if entry not in cleared]
       queue.append((job.label, tuple(job.key), set(job.scopes), quiet))
       job.quiet_now = quiet
 
     assert (job.outcome, job.added.task_id) == (outcome, task_id_), (
         f"{job.label}: {job.added}, the model says {outcome} {task_id_}")
+    assert [self.jobs[label].withdrawn for label in removed] == [1] * len(removed), (
+        f"{job.label} removed {removed}, withdrawn {[self.jobs[label].withdrawn for label in removed]}")
     snapshot = self.queue.snapshot()
     actual_queue = [(entry["task_id"], entry["quiet"]) for entry in snapshot["queued"]]
     assert actual_queue == [(label, quiet) for label, _, _, quiet in queue], (
@@ -387,6 +399,8 @@ class Sim:
     for label, job in self.jobs.items():
       recorded = statuses.get(label, [])
       assert job.runs <= 1, f"{label} ran {job.runs} times"
+      never_started = job.outcome == Outcome.ACCEPTED and job.runs == 0 and not job.restore
+      assert job.withdrawn == (1 if never_started else 0), f"{label} ran {job.runs} times, withdrawn {job.withdrawn}"
       if job.outcome in (Outcome.EXISTING, Outcome.BUSY, Outcome.BLOCKED):
         assert job.runs == 0 and recorded == [], f"{label} was {job.outcome.value} with {job.added.task_id} but left a trace"
         if job.outcome == Outcome.BLOCKED:

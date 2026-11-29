@@ -78,7 +78,8 @@ class BackupsMixin:
       added = self.queue_lifecycle(container, "backup_stopped", settling(self.backup_container), {},
                                    {"backup_ids": backup_ids, "storage_id": session.identity},
                                    (archive_write_scope(session.identity, container.id),),
-                                   {"Volumes": ", ".join(volume.name for volume in volumes)})
+                                   {"Volumes": ", ".join(volume.name for volume in volumes)},
+                                   on_withdrawn=lambda backup_ids=backup_ids: settle_backups(backup_ids, "cancelled"))
       if added.outcome == Outcome.ACCEPTED:
         task_ids.append(added.task_id)
       else:
@@ -137,6 +138,7 @@ class BackupsMixin:
             scopes={placement_scope(container.worker_id, container.id), archive_write_scope(session.identity, container.id)},
             executor="main", params={"container_id": container.id, "backup_ids": backup_ids, "storage_id": session.identity},
             labels={**self.container_labels(container), "Volumes": ", ".join(volume.name for volume in due)},
+            on_withdrawn=lambda backup_ids=backup_ids: settle_backups(backup_ids, "cancelled"),
             **precedence("backup_preserve", container))
         if added.outcome == Outcome.ACCEPTED:
           requeue_backups([reused for reused in due.values() if reused])

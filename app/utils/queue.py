@@ -72,6 +72,7 @@ class QueuedTask:
   task_id: str | None = None
   quiet: bool = False           # recorded and its lines kept only on failure (housekeeping)
   held: bool = False            # queued, not to start until its request's `on_admit` returns
+  on_withdrawn: Callable[[], None] | None = None  # called once if it leaves the queue without starting
   queued_at: datetime = field(default_factory=utcnow)
   started_at: datetime | None = None
   lines: TaskLines | None = None  # from its start: where its lines go, and what tells this run apart
@@ -217,8 +218,9 @@ class TaskQueue:
                name: str | None = None, params: dict | None = None, inputs: dict | None = None,
                labels: dict[str, str] | None = None, task_id: str | None = None,
                on_conflict: OnConflict = OnConflict.DEDUP, quiet: bool = False,
-               on_admit: Callable[[], None] | None = None, refused_by: tuple[tuple[str, ...], ...] = (),
-               clears: str | None = None, cancels: tuple[tuple[str, ...], ...] = ()) -> Added:
+               on_admit: Callable[[], None] | None = None, on_withdrawn: Callable[[], None] | None = None,
+               refused_by: tuple[tuple[str, ...], ...] = (), clears: str | None = None,
+               cancels: tuple[tuple[str, ...], ...] = ()) -> Added:
     """Request a task: accepted (queued), existing (a pending or running task with the same key does it), busy (REVISE:
     a task with the same key is running), blocked (a task it is refused by is pending or running) or refused (the
     queue is stopping, recorded as cancelled; or restoring, with no record).
@@ -247,6 +249,10 @@ class TaskQueue:
       can start. Until it returns the task is queued held: it keeps its place and is not started. When it raises, the
       task is withdrawn, recorded as cancelled, and the error is raised here. Requests with one are admitted one at a
       time, so their writes land in the order the queue admitted them; it must not request a task itself.
+    - on_withdrawn: called once if the task leaves the queue before it starts: superseded, cleared, cancelled,
+      withdrawn after its `on_admit` raised, or pending when the queue stops. It runs outside the queue's lock, after
+      the cancellation is recorded, on the thread that removed the task; one that raises is logged. A request the
+      queue doesn't take never calls it: its answer is the caller's to handle.
     - refused_by: key prefixes, e.g. `("delete", container_id)`: while a task whose key starts with one is pending or
       running, the request is blocked, with that task's id, and leaves no trace.
     - clears: a scope whose pending tasks, at it or below it, an accepted request supersedes, recorded as cancelled. A
@@ -259,7 +265,8 @@ class TaskQueue:
     key = tuple(key)
     new_task = QueuedTask(name=name or (key[0] if key else ""), key=key, scopes=frozenset(scopes), task=task,
                           executor=executor, params=params or {}, inputs=inputs or {}, labels=labels or {},
-                          task_id=task_id or new_task_id(), quiet=quiet, held=on_admit is not None)
+                          task_id=task_id or new_task_id(), quiet=quiet, held=on_admit is not None,
+                          on_withdrawn=on_withdrawn)
     self._validate(new_task)
     if clears is not None and clears.split(":", 1)[0] not in self._scopes:
       raise ValueError(f"Unknown scope root in clears '{clears}'")
@@ -285,7 +292,7 @@ class TaskQueue:
       # Persist cancellations outside the lock: _record does a DB write, which must
       # stay off the critical section so the event loop never blocks on it.
       cancelled = [new_task] if admission.cancelled else list(admission.superseded)
-      self._record_cancelled(cancelled)
+      self._record_cancelled(cancelled, withdrawn=not admission.cancelled)
       if admission.reveal and admission.task.lines is not None:
         admission.task.lines.release()
       if admission.outcome == Outcome.ACCEPTED or cancelled or admission.reveal:
@@ -476,15 +483,21 @@ class TaskQueue:
     except Exception:
       logger.exception("The queue's change hook failed.")
 
-  def _record_cancelled(self, tasks: list[QueuedTask]):
-    """Log and persist already-removed pending tasks as cancelled. Call this
-    OUTSIDE the lock -- `_record` writes to the DB, which must not run inside the
+  def _record_cancelled(self, tasks: list[QueuedTask], withdrawn: bool = True):
+    """Log and persist already-removed pending tasks as cancelled, then call each one's `on_withdrawn`; with
+    `withdrawn` False, a request refused before it was queued, only log and persist it. Call this
+    OUTSIDE the lock -- `_record` and the hooks write to the DB, which must not run inside the
     critical section. Callers (admission, cancel, stop()) remove
     the tasks from the queue under the lock, then hand them here."""
     for task in tasks:
       logger.info(f"{task.name}: cancelled")
       if not task.quiet:
         self._record(task, "cancelled")
+      if withdrawn and task.on_withdrawn is not None:
+        try:
+          task.on_withdrawn()
+        except Exception:
+          logger.exception(f"{task.name}: its withdrawal hook failed")
 
   async def run_task(self, task: QueuedTask):
     token = task_id.set(task.task_id)

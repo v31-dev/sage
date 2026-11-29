@@ -231,6 +231,16 @@ def steps(worker_host, lost=None):
   return log
 
 
+async def drain(manager):
+  """Starts what the queue can start until nothing runs or waits."""
+  for _ in range(500):
+    if not (manager.task_queue.snapshot()["running"] or manager.task_queue.snapshot()["queued"]):
+      return
+    manager.task_queue.dispatch_tick()
+    await asyncio.sleep(0.01)
+  raise AssertionError(f"the queue did not drain: {manager.task_queue.snapshot()}")
+
+
 pytestmark = pytest.mark.usefixtures("thread_connections", "in_task", "clock")
 
 
@@ -353,6 +363,34 @@ class TestManualRequests:
     manager.request_stop(container.id)
     assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["stop"]
     assert [status for _, status, _ in outcomes()] == ["cancelled"] * 4
+
+  async def test_a_stop_of_one_container_cancels_only_its_own_backups(self, manager, worker_host, container, others, volumes):
+    for each in (container, others):
+      await self.held(each, stopped(each))
+    manager.request_backup(container.application_id, ids(volumes))
+    manager.request_stop(container.id)
+    assert sorted((row.container_id == container.id, row.status) for row in Backup.select()) == [
+        (False, "queued")] * 2 + [(True, "cancelled")] * 2
+
+  async def test_a_backup_asked_as_another_is_admitted_cancels_only_the_replaced_ones_backups(
+          self, manager, worker_host, store, container, volumes):
+    await self.held(container, stopped(container))
+    add_task, crossed = manager.task_queue.add_task, []
+
+    def crossing(**arguments):
+      manager.task_queue.add_task = add_task
+      added = add_task(**arguments)
+      crossed.append(manager.request_backup(container.application_id, ids(volumes)))
+      return added
+
+    manager.task_queue.add_task = crossing
+    manager.request_backup(container.application_id, ids(volumes))
+    [task] = manager.task_queue.snapshot()["queued"]
+    assert [task["task_id"]] == crossed[0]
+    await drain(manager)
+    taken = [Backup.get_by_id(backup_id) for backup_id in task["params"]["backup_ids"]]
+    assert [row.status for row in taken] == ["succeeded"] * 2 and all(store.archive(row) for row in taken)
+    assert sorted(status for _, status, _ in outcomes()) == ["cancelled"] * 2 + ["succeeded"] * 2
 
   async def test_a_deploy_asked_while_a_backup_waits_queues_behind_it_and_leaves_its_backups(
           self, manager, worker_host, container, volumes):
@@ -753,6 +791,15 @@ class TestAutomaticRequests:
     Container.update(intent=intent).where(Container.id == container.id).execute()
     manager.request_automatic_backups(at)
     assert (manager.task_queue.snapshot()["queued"], Backup.select().count()) == ([], 0)
+
+  @pytest.mark.parametrize("request_name", ["request_stop", "request_delete"])
+  def test_a_stop_or_delete_that_clears_a_waiting_automatic_backup_cancels_its_backups(
+          self, manager, container, volumes, at, request_name):
+    Volume.update(backup_cron="* * * * *").execute()
+    manager.request_automatic_backups(at)
+    getattr(manager, request_name)(container.id)
+    assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == [request_name.removeprefix("request_")]
+    assert [row.status for row in Backup.select()] == ["cancelled"] * 2
 
   @pytest.mark.parametrize("request_name", ["request_stop", "request_delete"])
   def test_nothing_is_queued_or_recorded_while_the_container_is_being_stopped_or_deleted(
