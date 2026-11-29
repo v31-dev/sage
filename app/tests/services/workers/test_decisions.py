@@ -6,10 +6,10 @@ import pytest
 
 import config
 from services.worker_reports import ContainerReading, Received, Snapshot
-from services.workers.decisions import (REPAIRED, SETUPS, SSH, STATUSES, TUNNELS, WorkerFacts, WorkerReport, addressable, alias_changes, connectivity,
-                                        correction, decide_worker, discovery_member, dns_exceptions, edge_subnets, parse_aliases, parse_networks,
-                                        reboot_outcome, report_of, stray_traefik_files, traefik_network_changes, workable, worker_claim_refusal,
-                                        worker_owner)
+from services.workers.decisions import (REPAIRED, SETUPS, SSH, STATUSES, TUNNELS, WorkerFacts, WorkerReport, addressable, alias_changes,
+                                        cloudflare_drift, connectivity, correction, decide_worker, discovery_member, dns_exceptions, edge_subnets,
+                                        parse_aliases, parse_networks, reboot_outcome, report_of, stray_traefik_files, traefik_network_changes,
+                                        workable, worker_claim_refusal, worker_owner)
 from services.workers.rendering import traefik_files_command
 
 GOOD = WorkerReport("known", True)
@@ -402,3 +402,25 @@ def test_a_worker_without_traefiks_folders_lists_nothing_and_a_line_outside_them
                            check=True).stdout.splitlines()
   assert listing == []
   assert stray_traefik_files(["traefik/traefik.yml", "traefik", "..", "", "traefik/certs/managed"]) == []
+
+
+class TestCloudflareDrift:
+  NAME, ADDRESS = "*.red.int.example.test", "100.64.0.2"
+  RIGHT = {"name": NAME, "content": ADDRESS, "type": "A", "ttl": 60, "proxied": False}
+
+  @pytest.mark.parametrize("tunnel_listed, records, wanted, drifted", [
+      (True, [RIGHT], {NAME: ADDRESS}, ()),
+      (False, [RIGHT], {NAME: ADDRESS}, ("tunnel",)),
+      (True, [], {NAME: ADDRESS}, ("record",)),
+      (True, [{**RIGHT, "content": "100.64.0.9"}], {NAME: ADDRESS}, ("record",)),
+      (True, [{**RIGHT, "name": "*.blue.int.example.test"}], {NAME: ADDRESS}, ("record",)),
+      (True, [{**RIGHT, "type": "CNAME"}], {NAME: ADDRESS}, ("record",)),
+      (True, [RIGHT, {**RIGHT, "content": "100.64.0.9"}], {NAME: ADDRESS}, ("record",)),
+      (True, [RIGHT, RIGHT], {NAME: ADDRESS}, ("record",)),
+      (True, [], {}, ()),
+      (True, [RIGHT], {}, ("record",)),
+      (False, [], {NAME: ADDRESS}, ("tunnel", "record")),
+  ], ids=["right", "tunnel gone", "record gone", "another address", "another name", "another type", "a second record",
+          "a duplicate", "none wanted, none there", "one there, none wanted", "both"])
+  def test_what_differs_from_what_the_setup_writes(self, tunnel_listed, records, wanted, drifted):
+    assert cloudflare_drift(tunnel_listed, records, wanted) == drifted

@@ -75,6 +75,8 @@ class Provider:
     self.domain, self.zone, self.tunnels, self.fails, self.calls = "example.test", {}, {}, None, []
     self.manager_hostname = "manager.core.example.test"
 
+  worker_records = Cloudflare.worker_records
+
   def worker_tunnel_name(self, hostname):
     return f"sage-{self.domain}-{hostname}"
 
@@ -96,6 +98,7 @@ class Manager(DomainsMixin, QueueMixin):
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=2)
     self.routable, self.ready, self.finished, self.discovered, self.traefik_networks = {}, {}, [], 0, []
+    self.converged = []
     self.started_at = utcnow()
     self.queue_facts = self.domains_queue_facts()
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool},
@@ -107,6 +110,9 @@ class Manager(DomainsMixin, QueueMixin):
 
   def request_traefik_networks(self, hostname=None):
     self.traefik_networks.append(hostname)
+
+  def request_convergence(self, hostname, force=False, changed=False):
+    self.converged.append(hostname)
 
   def container_states(self, containers):
     return {container.id: SimpleNamespace(routable=self.routable.get(container.id), view=ContainerView(

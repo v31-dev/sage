@@ -19,7 +19,7 @@ from services.domains.updates import domain_changed
 from services.notification import Notifications
 from services.tailscale import Tailscale
 from services.updates import Fact
-from services.workers.decisions import parse_networks
+from services.workers.decisions import cloudflare_drift, parse_networks
 from services.workers.state import Workers, is_workable
 from utils.common import get_env, utcnow
 from utils.executor import run_in_executor_with_context
@@ -187,10 +187,13 @@ class DomainsMixin:
     """Lists the Domains' files and the applications' networks on every worker reachable and set up, the zone and the
     tunnels; removes the files of Domains gone or with no reason to be on that worker, and the DNS records of Domains
     gone; holds what it saw of each Domain's files and DNS and of each worker's networks; then requests the apply of
-    each Domain in error, drifted or not applied, discovery's publication and Traefik's networks on every worker.
-    Holding every Domain, it never crosses an apply; it lists before it reads the rows, so a Domain created meanwhile
-    is never taken for one gone."""
-    hostnames = [worker.hostname for worker in Worker.select(Worker.hostname) if is_workable(worker.hostname)]
+    each Domain in error, drifted or not applied, discovery's publication and Traefik's networks on every worker, and
+    the convergence of each of those workers whose own tunnel or record in Cloudflare drifted. Holding every Domain, it
+    never crosses an apply; it lists before it reads the rows, so a Domain created meanwhile is never taken for one
+    gone."""
+    subdomains = {worker.hostname: worker.subdomain for worker in Worker.select(Worker.hostname, Worker.subdomain)
+                  if is_workable(worker.hostname)}
+    hostnames = list(subdomains)
     cloudflare, failures = Cloudflare(), []
     listed_at = utcnow()
     zone, tunnels, *listings = await asyncio.gather(
@@ -246,6 +249,14 @@ class DomainsMixin:
                                 if state.view.status == "error" or state.view.reason in ("drifted", "not_applied"))
     self.request_discovery()
     self.request_traefik_networks()
+    if not isinstance(zone, Exception) and not isinstance(tunnels, Exception):
+      for hostname, subdomain in subdomains.items():
+        [(comment, wanted)] = cloudflare.worker_records(hostname, subdomain, Tailscale().address(hostname)).items()
+        if drifted := cloudflare_drift(cloudflare.worker_tunnel_name(hostname) in tunnels,
+                                       [record for record in zone if record.get("comment") == comment], wanted):
+          logger.warning(f"Worker {hostname}: Cloudflare no longer has its {' and '.join(drifted)} as its setup wrote them; "
+                         "setting it up again.")
+          self.request_convergence(hostname)
     if failures:
       Notifications().notify("The domains could not all be checked: " + "; ".join(failures), "error", "/domains")
       raise TaskFailed()

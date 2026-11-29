@@ -247,11 +247,14 @@ class Cloudflare(Base):
       for name, content in wanted.items():
         self.create_dns_record(name, content, comment=comment, existing=existing, **fields)
 
+  def worker_records(self, hostname: str, subdomain: str | None = None, ip: str | None = None) -> dict[str, dict[str, str]]:
+    """The worker's A records by comment, name to IP: `*.<subdomain>.int.<domain>` to its IP; none without a subdomain."""
+    return {f"sage-worker-{hostname}": {f"*.{subdomain}.int.{self.domain}": ip} if subdomain else {}}
+
   def sync_worker_records(self, hostname: str, subdomain: str | None = None, ip: str | None = None):
     """Point the worker's `*.<subdomain>.int.<domain>` at its IP and delete its records at any other name; without a
     subdomain, delete them all."""
-    self.sync_dns_records(
-        {f"sage-worker-{hostname}": {f"*.{subdomain}.int.{self.domain}": ip} if subdomain else {}}, type="A")
+    self.sync_dns_records(self.worker_records(hostname, subdomain, ip), type="A")
 
   def delete_dns_records(self, name, type=None):
     """Delete every record at `name` (optionally filtered by type)."""

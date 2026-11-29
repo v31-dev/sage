@@ -123,6 +123,18 @@ def workable(ssh: str, setup: str | None, removing: bool = False) -> bool:
   return ssh == "reachable" and setup == "succeeded" and not removing
 
 
+def cloudflare_drift(tunnel_listed: bool, records: list[dict], wanted: dict[str, str]) -> tuple[str, ...]:
+  """What of the worker's own artifacts in Cloudflare differs from what its setup writes: `tunnel` when its tunnel is
+  not listed, `record` when its records (those of its comment in the zone) are not exactly `wanted`, name to address,
+  as A records. Empty when both are right."""
+  drifted = () if tunnel_listed else ("tunnel",)
+  if len(records) != len(wanted) or not all(
+          record.get("type") == "A" and record["name"] in wanted and record.get("content") == wanted[record["name"]]
+          for record in records):
+    drifted += ("record",)
+  return drifted
+
+
 def addressable(ssh: str, address: str | None) -> bool:
   """Whether the worker answers at an address in the tailnet."""
   return ssh == "reachable" and address is not None

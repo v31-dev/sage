@@ -490,7 +490,9 @@ APScheduler is a pure cron/interval trigger: each scheduled coroutine only calls
 - the workers' observation, which requests their setups and stack repairs, and their paths
 - the look at every container's state, and the listing of each worker's container records
 - scheduled volume backup dispatch
-- the Domain pass, which removes what Domains left behind, applies those that drifted and publishes discovery
+- the Domain pass, which removes what Domains left behind, applies those that drifted, publishes discovery and sets up
+  again a worker whose own tunnel or record in Cloudflare drifted
+- Cloudflare's connection, which finds what startup did not and repairs the platform tunnel and the manager's record
 - the metrics flush
 - the settings checks and the release check
 - platform backup scheduling
