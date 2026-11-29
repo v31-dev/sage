@@ -111,8 +111,7 @@ A lane's pool size is not a lock: async task bodies overlap while their offloads
 
 | Writer | What it writes | What keeps it apart instead |
 | --- | --- | --- |
-| The routes' commands | Configuration, accepted intent, and the Backup rows they record queued or settle, in `data.db` | Its own `IMMEDIATE` transaction; a task re-fetches at its start and a frozen snapshot travels in `inputs` |
-| The scheduled backup requests (`request_automatic_backups`, `request_platform_backup`) | The Backup rows they record queued for a slot, and delete again when the queue does not take the task, in `data.db` | Their own `IMMEDIATE` transactions; they write only while the queue is running, so never during a platform restore's install |
+| The routes' commands | Configuration, accepted intent, and the deletion mark of a backup not completed, in `data.db` | Its own `IMMEDIATE` transaction; a task re-fetches at its start and a frozen snapshot travels in `inputs` |
 | `setup_domain`, at boot | The platform tunnel and the manager's DNS record (`cloudflare`'s), and the manager's certificate | Runs before the queue starts |
 | `restore_platform` | All of `data.db` | The queue's own entry: it starts once nothing runs or waits, and every other request is refused meanwhile |
 | `purge_history` | History rows past retention | Rows no other writer changes; DEDUP keeps one |
@@ -132,7 +131,7 @@ The platform restore holds no scope: it is the queue's own entry and starts once
 
 ## Admission
 
-| Admission | Effect on an operation with the same **key** (by default its name, subject ids and intent; a container's Deploys share `("lifecycle", <container id>)`, its manual backups and restores `("maintenance", <container id>)`), whatever its scopes |
+| Admission | Effect on an operation with the same **key** (by default its name, subject ids and intent; a container's Deploys share `("lifecycle", <container id>)`, a manual backup of its volumes `("maintenance", <container id>, "backup", <volume ids>)` and a restore into one `("maintenance", <container id>, "restore", <volume id>)`), whatever its scopes |
 | --- | --- |
 | `DEDUP` | A pending task with the key, else a running one, does the request (`existing`, with its id); otherwise enqueue. Default. |
 | `REPLACE` | Supersede the pending tasks with the key, even on other scopes; keep a running one and queue its successor. |
@@ -471,7 +470,7 @@ writes above apply in addition to the listed fields.
 | `Domain` | Domain CRUD through its commands, which derive the namespace worker and CORS policy | None: an apply's outcome and what it saw are memory (`Domains`) | Container deletion (`detach_container`) deletes its Domains by FK |
 | `DomainCaller` | A Domain's create and edit, in its command's transaction (`callers`); making a Domain public drops them | None | A Domain's or an application's deletion deletes them by FK |
 | `Volume` | Volume CRUD: name, mount path and backup cron | None | Application deletion cascades |
-| `Backup` | Deletion of a backup not completed marks it (`mark_deleted`) | The backup tasks record their rows running as they start (`add_backups`) and settle them (`settle_backups`); a Stop or Delete that runs settles the container's running ones cancelled (`cancel_unfinished_backups`); archive deletion marks rows deleted (`mark_deleted`); discovery and retention insert, settle or delete (`apply_catalog`) | Application deletion cascades its Backup rows |
+| `Backup` | Deletion of a backup not completed marks it (`mark_deleted`) | The backup tasks record their rows running as they start (`add_backups`) and settle them (`settle_backups`); a Stop or Delete settles the container's running ones cancelled as its first step, even when it is then refused (`cancel_unfinished_backups`); archive deletion marks rows deleted (`mark_deleted`); discovery and retention insert, settle or delete (`apply_catalog`) | Application deletion cascades its Backup rows |
 | `ContainerEvent` | None | Container operations append (`record_container_event`); `purge_history` deletes past retention | Container deletion clears its link; platform backup and restore empty it |
 | `WorkerEvent` | None | Worker operations and observed status changes append (`record_worker_event`); `purge_history` deletes past retention | Worker deletion clears its link; platform backup and restore empty it |
 | `Notification` | None | `Notifications.notify` inserts; `purge_history` deletes past retention | Startup calls `notify`; summary/test dispatch creates no row |

@@ -991,6 +991,22 @@ class TestStopTakeOver:
     assert {row.id: row.status for row in Backup.select()} == {
         **dict.fromkeys(manual + automatic, "cancelled"), **dict.fromkeys(done, "succeeded"), **dict.fromkeys(kept, "running")}
 
+  @pytest.mark.parametrize("operation, force", [("stop", False), ("delete", False), ("delete", True)])
+  async def test_one_refused_at_its_start_or_forced_without_a_record_still_cancels_its_running_backups(
+          self, manager, worker_host, container, application, operation, force):
+    from services.db.models import Backup
+    place(container, deployed(container))
+    running = add_backups("s1", VERIFIED, True, ["k1"], [Volume.create(application=application, name="data", path="/data")],
+                          container)
+    worker_host.reachable = False
+    if force:
+      await manager.delete_container(container.id, force=True)
+    else:
+      with pytest.raises(TaskFailed):
+        await getattr(manager, f"{operation}_container")(container.id)
+      assert events(container)[-1] == (operation, "rejected", {"refusal": "unreachable"})
+    assert [row.status for row in Backup.select().where(Backup.id.in_(running))] == ["cancelled"]
+
 
 class TestRequestsWhileRecovering:
   @pytest.fixture
