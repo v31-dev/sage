@@ -4,8 +4,8 @@ from fastapi.testclient import TestClient
 from utils.errors import Conflict
 
 MESSAGES = {
-    "paused": "Sage is paused; resume it first.",
-    "restoring": "Sage is restoring a backup; wait for it to finish.",
+    "paused": "Sage is paused.",
+    "restoring": "Sage is restoring a backup.",
     "stopping": "Sage is stopping.",
 }
 
@@ -66,7 +66,7 @@ class TestRunning:
     assert manager.called("request_release_check") == [((), {"quiet": False})]
 
   @pytest.mark.parametrize("error, status", [(ValueError("No such period."), 400), (LookupError("Worker not found."), 404),
-                                             (Conflict("This container already has an operation in progress."), 409)])
+                                             (Conflict("This container is busy with another action."), 409)])
   def test_what_a_request_refuses_is_its_status_with_its_message(self, client, manager, error, status):
     manager.answers["request_release_check"] = error
     response = client.post("/api/release/refresh")

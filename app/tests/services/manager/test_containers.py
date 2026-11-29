@@ -1006,7 +1006,7 @@ class TestRequestsWhileRecovering:
     return Container.create(application=application, worker=Worker.create(hostname="w2", subdomain="blue"))
 
   async def test_deploy_is_refused_before_queueing_and_stop_and_delete_are_admitted(self, manager, recovering):
-    with pytest.raises(Conflict, match="^Deploy refused: an earlier operation on it is still being recovered.$"):
+    with pytest.raises(Conflict, match="^Deploy refused: its last action was cut off and it is being stopped.$"):
       manager.request_deploy(recovering.id)
     assert (manager.task_queue.snapshot()["queued"], intent(recovering)) == ([], None)
     assert manager.request_stop(recovering.id)
@@ -1015,7 +1015,7 @@ class TestRequestsWhileRecovering:
   async def test_an_unreadable_record_refuses_them_with_its_reason(self, manager, worker_host, container):
     place(container, "not a record\n")
     await Containers().read(container)
-    with pytest.raises(Conflict, match="^Deploy refused: its record on the worker can't be read.$"):
+    with pytest.raises(Conflict, match="^Deploy refused: its state on its worker can't be read.$"):
       manager.request_deploy(container.id)
 
   async def test_once_the_recovery_settles_a_deploy_is_admitted(self, manager, worker_host, recovering):
@@ -1023,7 +1023,7 @@ class TestRequestsWhileRecovering:
     assert manager.request_deploy(recovering.id)
 
   async def test_deploy_all_is_refused_whole_and_stop_all_is_admitted(self, manager, recovering, other):
-    with pytest.raises(Conflict, match="^A container of this application can't take this request: an earlier operation"):
+    with pytest.raises(Conflict, match="^A container of this application can't take this request: its last action was cut off"):
       manager.request_deploy_all(recovering.application_id)
     assert manager.task_queue.snapshot()["queued"] == []
     assert len(manager.request_stop_all(recovering.application_id)) == 2
@@ -1218,7 +1218,7 @@ class TestRequests:
     manager.deploy_container = holds
     manager.request_deploy(container.id)
     manager.task_queue.dispatch_tick()
-    with pytest.raises(Conflict, match="already has an operation in progress"):
+    with pytest.raises(Conflict, match="is busy with another action"):
       manager.request_deploy(container.id)
     release.set()
     await manager.run()
@@ -1282,7 +1282,7 @@ class TestRequestsForAll:
     manager.request_deploy(containers[1].id)
     manager.task_queue.dispatch_tick()
     await asyncio.sleep(0)
-    with pytest.raises(Conflict, match="^A container of this application can't take this request: it already has an operation"):
+    with pytest.raises(Conflict, match="^A container of this application can't take this request: it is busy with another action"):
       manager.request_deploy_all(application.id)
     assert manager.task_queue.snapshot()["queued"] == []
     release.set()

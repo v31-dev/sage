@@ -198,8 +198,8 @@ onUnmounted(() => {
             </li>
             <li class="space-y-1">
               <p>
-                Pause Sage and wait until it shows it's safe to stop. While paused, queued tasks
-                wait, running tasks finish, and changes are refused.
+                Pause Sage and wait until it shows it's safe to stop. While paused, nothing new
+                starts, what is under way finishes, and changes are refused.
               </p>
               <p v-if="state === 'stopping'" class="text-muted-foreground">Sage is stopping.</p>
               <template v-else-if="state === 'paused'">
@@ -207,14 +207,15 @@ onUnmounted(() => {
                   <CircleCheck :class="['h-4 w-4', TONES.success.text]" />
                   Safe to stop.
                   <span v-if="queuedCount" class="font-normal text-muted-foreground">
-                    {{ queuedCount }} queued task(s) will be cancelled when Sage stops.
+                    {{ queuedCount }} action(s) not started yet are dropped when Sage stops;
+                    deploys, stops and deletes among them are asked again when it starts.
                   </span>
                 </p>
                 <p v-else-if="!queue" class="text-muted-foreground">Loading tasks…</p>
                 <div v-else class="space-y-1">
                   <p class="flex items-center gap-2">
                     <Spinner class="animate-spin" />
-                    Waiting for {{ running.length }} running task(s) to finish:
+                    Waiting for {{ running.length }} action(s) under way to finish:
                   </p>
                   <ul class="list-disc pl-5 text-muted-foreground">
                     <li v-for="task in running" :key="task.task_id">{{ task.name }}</li>
@@ -232,8 +233,8 @@ onUnmounted(() => {
             <li>Start it again. Sage always starts unpaused.</li>
           </ol>
           <p class="text-sm text-muted-foreground">
-            Stopping without pausing is also safe: on a stop signal Sage lets running tasks finish
-            before it exits, as long as the container's stop grace period gives it time.
+            Stopping without pausing is also safe: on a stop signal Sage lets what is under way
+            finish before it exits, as long as the container's stop grace period gives it time.
           </p>
         </CardContent>
       </Card>

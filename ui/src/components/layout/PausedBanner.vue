@@ -34,14 +34,14 @@ async function onResume() {
     <AlertTitle>{{ state === 'paused' ? 'Sage is paused' : 'Sage is stopping' }}</AlertTitle>
     <AlertDescription class="flex flex-wrap items-center gap-3">
       <template v-if="state === 'paused'">
-        Queued tasks wait and changes are refused until you resume.
+        Nothing new starts and changes are refused until you resume.
         <RouterLink to="/upgrade" class="underline">Details</RouterLink>
         <Button size="sm" :disabled="resuming" @click="onResume">
           <Spinner v-if="resuming" class="animate-spin" />
           Resume
         </Button>
       </template>
-      <template v-else>Running tasks are finishing; changes are refused.</template>
+      <template v-else>Sage is finishing what is under way; changes are refused.</template>
     </AlertDescription>
   </Alert>
 </template>

@@ -75,17 +75,17 @@ def precedence(slot: str, container: Container) -> dict:
 
 REFUSALS = {
     "unreachable": "its worker can't be reached",
-    "invalid_record": "its record on the worker can't be read",
-    "authority": "its placement on the worker belongs to another Sage",
-    "interrupted": "an earlier operation on it is still being recovered",
-    "store_changed": "the backup store is not the one it was requested for",
+    "invalid_record": "its state on its worker can't be read",
+    "authority": "another Sage manages it",
+    "interrupted": "its last action was cut off and it is being stopped",
+    "store_changed": "the backup storage has changed",
     "not_deployed": "it was never deployed",
-    "running": "it runs, and it must be stopped first",
+    "running": "it is running",
     "not_stopped": "it is not stopped",
     "failed": "its last action failed",
-    "unexpected_runtime": "its runtime is not what its last action left",
-    "no_volumes": "none of the volumes asked for is configured",
-    "no_backup": "the backup is no longer listed",
+    "unexpected_runtime": "it is not as its last action left it",
+    "no_volumes": "none of these volumes exists any more",
+    "no_backup": "the backup no longer exists",
 }
 
 
@@ -156,7 +156,7 @@ class LifecycleMixin:
     if name == "stop":
       return None
     if any(self.has_task((slot, container.id), running_only=True) for slot in ("lifecycle", "maintenance")):
-      return "it already has an operation in progress"
+      return "it is busy with another action"
     view = self.container_states([container])[container.id].view
     return REFUSALS[view.reason] if view.headline == "recovering" else None
 
@@ -221,7 +221,7 @@ class LifecycleMixin:
     """The id of the task that does the request, as `Added` has it; a Conflict when the container is busy or a request
     of a `BLOCKING` slot refuses it."""
     if added.outcome == Outcome.BUSY:
-      raise Conflict("This container already has an operation in progress.")
+      raise Conflict("This container is busy with another action.")
     if added.outcome == Outcome.BLOCKED:
       raise Conflict(f"This container is {BLOCKING[added.blocked_by[0]]}.")
     return added.task_id

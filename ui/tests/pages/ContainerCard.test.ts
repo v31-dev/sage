@@ -244,7 +244,7 @@ describe('the domains of the container', () => {
       expect(wrapper.get('[data-domain]').text()).toContain(label)
       if (status === 'error')
         expect(wrapper.get('[data-domain] [data-reason]').text()).toBe(
-          'Its DNS records could not be applied: DNS: unavailable'
+          'Its DNS could not be updated: DNS: unavailable'
         )
     }
   )

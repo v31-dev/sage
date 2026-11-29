@@ -380,7 +380,7 @@ class TestManualRequests:
     await self.held(container, stopped(container))
     await self.held(others, replace(stopped(others), operation=Operation(
         "d9", "deploy", "recovering", VERIFIED, input_hash="a" * 64, outcome="interrupted")))
-    with pytest.raises(Conflict, match="^A container of this application can't take this request: an earlier operation"):
+    with pytest.raises(Conflict, match="^A container of this application can't take this request: its last action was cut off"):
       manager.request_backup(container.application_id, ids(volumes))
     [backup_id] = add_backups(store.identity, utcnow(), False, [store.get_full_path(volume_archive_key(
         volumes[0].id, container.id, archive_name(utcnow())))], [volumes[0]], container)
@@ -1119,7 +1119,7 @@ class TestRestoreRequests:
 
   def test_a_backup_in_another_store_is_refused(self, manager, container, volumes, backup):
     Backup.update(storage_id="s0").where(Backup.id == backup.id).execute()
-    with pytest.raises(Conflict, match="not in the configured store"):
+    with pytest.raises(Conflict, match="not in the S3 storage set in Settings"):
       manager.request_restore(container.id, backup.id, volumes[0].id)
 
   def test_a_backup_not_completed_is_refused_and_a_deleted_one_not_found(self, manager, container, volumes, backup):

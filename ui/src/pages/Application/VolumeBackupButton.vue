@@ -34,7 +34,7 @@ async function onClickCreateBackup() {
       props.application.name,
       props.volume.name
     )
-    toast.success(`Backup queued for volume ${props.volume.name}`)
+    toast.success(`Backing up volume ${props.volume.name}`)
     await props.loadApplication()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Failed to back up the volume')

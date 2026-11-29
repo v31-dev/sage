@@ -60,7 +60,7 @@ describe('the state', () => {
       'interrupted',
       null,
       'recovering',
-      'An operation on it was interrupted. Sage is stopping it; other actions wait until then.',
+      'Its last action was cut off, so it is being stopped.',
     ],
     ['error', 'something_new', null, 'error', 'something_new'],
   ] as const)(
@@ -152,8 +152,8 @@ describe('the requests waiting their turn', () => {
     const rows = wrapper.findAll('[data-queued]')
 
     expect(rows.map(row => [row.text(), row.find('button').exists()])).toEqual([
-      ['Deploy queued', false],
-      ['Automatic backup queued', false],
+      ['Deploy waiting', false],
+      ['Automatic backup waiting', false],
     ])
   })
 })

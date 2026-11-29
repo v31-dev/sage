@@ -127,7 +127,7 @@ async function onConfirmDelete(backup: Backup) {
       props.volume.name,
       backup.id
     )
-    toast.success(task_id ? 'Backup deletion queued' : 'Backup deleted')
+    toast.success(task_id ? 'Deleting the backup' : 'Backup deleted')
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Failed to delete backup')
   }
@@ -146,7 +146,7 @@ async function onClickRestore(backup: Backup) {
       selectedContainer.value.id,
       selectedVolume.value
     )
-    toast.success(`Restore queued for volume ${selectedVolume.value}`)
+    toast.success(`Restoring volume ${selectedVolume.value}`)
     isOpen.value = false
     await props.loadApplication()
   } catch (err) {

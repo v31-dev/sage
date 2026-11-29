@@ -207,7 +207,7 @@ describe('a volume restore', () => {
     await flushPromises()
 
     expect(restoreVolumeBackup).toHaveBeenCalledWith('demo', 'web', 'data', 'b7', 'c1', 'data')
-    expect(toast.success).toHaveBeenCalledWith('Restore queued for volume data')
+    expect(toast.success).toHaveBeenCalledWith('Restoring volume data')
     expect(loadApplication).toHaveBeenCalledOnce()
     expect(wrapper.findComponent(dialog).props('open')).toBe(false)
   })
@@ -247,7 +247,7 @@ describe('a volume restore', () => {
 
   it('that is refused says why, and loads nothing', async () => {
     vi.mocked(restoreVolumeBackup).mockRejectedValue(
-      new Error('This container already has an operation in progress.')
+      new Error('This container is busy with another action.')
     )
     const { wrapper, loadApplication } = await mountDialog()
 
@@ -255,7 +255,7 @@ describe('a volume restore', () => {
     await button(wrapper, 'b7', 'Restore here').trigger('click')
     await flushPromises()
 
-    expect(toast.error).toHaveBeenCalledWith('This container already has an operation in progress.')
+    expect(toast.error).toHaveBeenCalledWith('This container is busy with another action.')
     expect(loadApplication).not.toHaveBeenCalled()
   })
 })

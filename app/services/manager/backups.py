@@ -158,7 +158,7 @@ class BackupsMixin:
     if backup.type != "application" or backup.application_id != container.application_id or volume is None:
       raise ValueError("Choose a backup of this application's volumes, and one of its volumes.")
     if backup.storage_id != session.identity:
-      raise Conflict("This backup is not in the configured store.")
+      raise Conflict("This backup is not in the S3 storage set in Settings.")
     refusal = self._request_refusal("restore_stopped", [container])
     if refusal is not None:
       raise Conflict(f"This container can't receive a restore: {REFUSALS[refusal]}.")

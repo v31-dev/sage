@@ -162,7 +162,7 @@ class PlatformMixin:
     session = configured_session(storage_id)
     if session is None:
       logger.error("The configured store is not the one this backup was asked for; nothing was written.")
-      raise TaskFailed("the backup store is not the one it was requested for")
+      raise TaskFailed("the backup storage has changed")
     backup = Backup.get_or_none(Backup.id.in_(backup_ids))
     if backup is None:
       logger.info("The platform backup's record is gone; nothing was written.")
@@ -193,7 +193,7 @@ class PlatformMixin:
     if backup.status != "succeeded":
       raise Conflict("Only a completed backup can be restored.")
     if backup.storage_id != session.identity:
-      raise Conflict("This backup is not in the configured store.")
+      raise Conflict("This backup is not in the S3 storage set in Settings.")
     if refusal := platform_restore_refusal(backup.s3_path, len(migrations.STEPS)):
       raise Conflict(refusal)
     added = self.add_restore(task=self.restore_platform, name="restore_platform", key=("restore_platform", backup.s3_path),

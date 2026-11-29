@@ -25,15 +25,11 @@ const CONFIGS: Partial<Record<Container['view']['config'], string>> = {
 const REASONS: Record<string, { text: string; detail?: boolean }> = {
   restored: { text: 'Its deployment is from before the platform was restored' },
   authority: { text: 'Another Sage manages it' },
-  invalid_record: {
-    text: "Its record on the worker can't be read. Sage is stopping it; other actions wait until then",
-  },
+  invalid_record: { text: "Its state on its worker can't be read, so it is being stopped" },
   backup_interrupted: {
-    text: 'An automatic backup was interrupted; it is being put back as it was',
+    text: 'An automatic backup was cut off; it is being started again as it was',
   },
-  interrupted: {
-    text: 'An operation on it was interrupted. Sage is stopping it; other actions wait until then',
-  },
+  interrupted: { text: 'Its last action was cut off, so it is being stopped' },
   failed: { text: 'The last operation failed', detail: true },
   unreachable: { text: "Its worker can't be reached" },
   unexpected_running: { text: 'It is running though it was stopped' },
@@ -99,7 +95,7 @@ const deployedAt = computed(() => props.container.target.record?.applied?.commit
       class="flex items-center justify-between gap-2 text-sm"
       data-queued
     >
-      <span class="text-muted-foreground">{{ OPERATION_LABELS[request.operation] }} queued</span>
+      <span class="text-muted-foreground">{{ OPERATION_LABELS[request.operation] }} waiting</span>
     </div>
   </div>
 </template>

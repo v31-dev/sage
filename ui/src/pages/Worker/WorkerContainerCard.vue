@@ -32,7 +32,7 @@ async function onConfirmForceDelete() {
     props.container.id,
     true
   )
-  toast.success(`Force delete queued for ${props.container.application.label}`)
+  toast.success(`Deleting ${props.container.application.label}`)
   await props.loadWorkerStatus()
 }
 </script>
@@ -52,7 +52,7 @@ async function onConfirmForceDelete() {
           triggerText="Force Delete"
           title="Delete Container"
           body="Are you sure you want to delete this container? This action cannot be undone."
-          :description="`Force delete ${props.container.application.label} from offline worker ${props.worker.hostname}. Remote cleanup on the worker will be skipped.`"
+          :description="`Delete ${props.container.application.label} from offline worker ${props.worker.hostname}. Its files on the worker are left as they are.`"
           :icon="Trash"
           icon-only
           destructive

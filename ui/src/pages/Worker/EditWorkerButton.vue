@@ -84,9 +84,8 @@ async function onConfirm() {
               to this worker.
             </FieldDescription>
             <FieldDescription>
-              Changing the subdomain renames its internal addresses and revokes its old certificate.
-              Those addresses become available once its replacement is ready. Let's Encrypt rate
-              limits apply across this domain.
+              Changing it renames the worker's internal addresses; the new ones work once they are
+              set up. Setting up names counts toward Let's Encrypt's limits for this domain.
             </FieldDescription>
           </Field>
           <Field>

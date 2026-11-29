@@ -65,7 +65,7 @@ const props = defineProps<Props>()
 const appStore = useAppStore()
 
 const GUIDANCE: Record<Domain['type'], string> = {
-  public: "Reached from the internet at its own name, through its worker's tunnel.",
+  public: 'Reached from the internet at its own name.',
   internal: "Reached on the tailnet only, under its worker's subdomain.",
   tcp: "Reached on the tailnet only, on port 8443, under its worker's subdomain. Clients connect with TLS.",
 }

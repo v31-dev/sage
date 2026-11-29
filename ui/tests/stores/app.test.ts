@@ -257,10 +257,13 @@ describe('the indicators by status', () => {
 
   it.each([
     [{ reason: null, error: null }, ''],
-    [{ reason: 'route', error: 'exit code 1' }, 'Its route could not be applied: exit code 1'],
-    [{ reason: 'dns', error: null }, 'Its DNS records could not be applied.'],
-    [{ reason: 'drifted', error: null }, 'Its route or DNS records differ from its configuration.'],
-    [{ reason: 'eligibility_unknown', error: null }, "Its container's state is not known yet."],
+    [
+      { reason: 'route', error: 'exit code 1' },
+      'It could not be set up on its worker: exit code 1',
+    ],
+    [{ reason: 'dns', error: null }, 'Its DNS could not be updated.'],
+    [{ reason: 'drifted', error: null }, 'It is being brought back in line with its settings.'],
+    [{ reason: 'eligibility_unknown', error: null }, "Waiting for its container's state."],
     [{ reason: 'something_new', error: null }, 'something_new'],
   ])('domainReason: %o reads %s', (fields, text) => {
     const view = { status: 'pending', conforms: null, ...fields } as DomainView
@@ -269,12 +272,12 @@ describe('the indicators by status', () => {
 
   it.each([
     [{ reason: null, detail: null }, ''],
-    [{ reason: 'ssh_unreachable', detail: null }, 'Its SSH server does not answer.'],
+    [{ reason: 'ssh_unreachable', detail: null }, "Sage can't reach it to manage it."],
     [
       { reason: 'stack_down', detail: 'vector, telegraf' },
-      'Part of its stack is down: vector, telegraf',
+      'Part of what runs your applications there is down: vector, telegraf',
     ],
-    [{ reason: 'traefik_down', detail: 'ignored' }, 'Traefik does not answer on it.'],
+    [{ reason: 'traefik_down', detail: 'ignored' }, "It isn't serving its names."],
     [{ reason: 'something_new', detail: null }, 'something_new'],
   ])('workerReason: %o reads %s', (fields, text) => {
     const view = { status: 'not ready', ready: false, ...fields } as WorkerView

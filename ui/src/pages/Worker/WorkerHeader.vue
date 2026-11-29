@@ -108,19 +108,19 @@ function goToMetrics() {
 
 async function onConfirmDelete() {
   await deleteWorker(props.worker.hostname)
-  toast.success(`Worker ${props.worker.hostname} deleted successfully`)
+  toast.success(`Removing worker ${props.worker.hostname}`)
   router.push('/workers')
 }
 
 async function onConfirmRestart() {
   await rebootWorker(props.worker.hostname)
-  toast.success(`Worker ${props.worker.hostname} reboot queued`)
+  toast.success(`Restarting worker ${props.worker.hostname}`)
   await props.loadWorkerStatus()
 }
 
 async function onConfirmResync() {
   await resyncWorker(props.worker.hostname)
-  toast.success(`Worker ${props.worker.hostname} resync queued`)
+  toast.success(`Resyncing worker ${props.worker.hostname}`)
   await props.loadWorkerStatus()
 }
 </script>
@@ -294,7 +294,7 @@ async function onConfirmResync() {
         <ConfirmationButton
           triggerText="Resync"
           title="Resync Worker"
-          body="Sage writes again everything it keeps on this worker, its certificates, routes and discovery included, and restarts its stack."
+          body="Sets this worker up again. Its applications may be briefly unreachable."
           :description="props.worker.hostname"
           :icon="RefreshCw"
           :disabled="status === 'removing' || status === 'adding'"

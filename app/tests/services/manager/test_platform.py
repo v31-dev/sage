@@ -229,7 +229,7 @@ class TestBackup:
     with pytest.raises(TaskFailed):
       await take(manager)
     assert [(row.status, row.reason) for row in Backup.select().order_by(Backup.created_at, Backup.reason.desc())] == [
-        ("failed", "the backup store is not the one it was requested for"), ("failed", "AccessDenied")]
+        ("failed", "the backup storage has changed"), ("failed", "AccessDenied")]
     assert manager.notices == [("The platform backup failed: AccessDenied", "error", "/backups")]
 
   async def test_its_copies_are_made_in_the_managers_temp_folder_and_gone_after(self, manager, stores, monkeypatch):

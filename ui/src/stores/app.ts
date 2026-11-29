@@ -82,27 +82,27 @@ const WORKER_REASON_LABELS: Record<string, string> = {
 
 // What each reason of a worker's state means; `detail` when the manager's detail reads as part of it.
 const WORKER_REASONS: Record<string, { text: string; detail?: boolean }> = {
-  unreachable: { text: 'It answers neither over the tailnet nor through its tunnel' },
-  ssh_unreachable: { text: 'Its SSH server does not answer' },
-  tailnet_unreachable: { text: 'It answers through its tunnel but not over the tailnet' },
+  unreachable: { text: "It can't be reached" },
+  ssh_unreachable: { text: "Sage can't reach it to manage it" },
+  tailnet_unreachable: { text: "Its public names work, but Sage can't reach it" },
   manager_offline: { text: 'The manager is not connected to the tailnet' },
-  unobserved: { text: 'It has not been looked at yet' },
+  unobserved: { text: "It hasn't been checked yet" },
   owned_elsewhere: { text: 'Another Sage manages it' },
   setup_failed: { text: 'Its setup failed' },
-  not_reporting: { text: 'It sends no reports' },
-  stack_down: { text: 'Part of its stack is down', detail: true },
-  traefik_down: { text: 'Traefik does not answer on it' },
-  traefik_unchecked: { text: 'Traefik has not been checked yet' },
+  not_reporting: { text: "It isn't sending its status" },
+  stack_down: { text: 'Part of what runs your applications there is down', detail: true },
+  traefik_down: { text: "It isn't serving its names" },
+  traefik_unchecked: { text: "It hasn't been checked yet" },
 }
 
 // What each reason of a Domain's state means; `detail` when its error reads as part of it.
 const DOMAIN_REASONS: Record<string, { text: string; detail?: boolean }> = {
-  route: { text: 'Its route could not be applied', detail: true },
-  dns: { text: 'Its DNS records could not be applied', detail: true },
-  drifted: { text: 'Its route or DNS records differ from its configuration' },
+  route: { text: 'It could not be set up on its worker', detail: true },
+  dns: { text: 'Its DNS could not be updated', detail: true },
+  drifted: { text: 'It is being brought back in line with its settings' },
   worker_not_ready: { text: 'Its worker is not ready' },
-  eligibility_unknown: { text: "Its container's state is not known yet" },
-  not_applied: { text: 'It has not been applied yet' },
+  eligibility_unknown: { text: "Waiting for its container's state" },
+  not_applied: { text: 'Not set up yet' },
 }
 
 const DOMAIN_INDICATORS: Record<DomainStatus, Indicator> = {
