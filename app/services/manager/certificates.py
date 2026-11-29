@@ -1,13 +1,13 @@
 """The certificates' renewal, which keeps each certificate issued for the names it must cover and retires what no
 longer is, and their distribution, which copies each worker's to it, with the requests that queue them; and the setup
-of the manager's domain and certificate before Sage serves."""
+of the manager's domain and certificate before Sage serves, and Cloudflare's connection after it."""
 import hashlib
 import json
 import logging
 
 import config
 from services.certs import TEMPLATE_DIGEST, Certs, certificate_files_scope, certificate_scope
-from services.cloudflare import Cloudflare
+from services.cloudflare import Cloudflare, cloudflare_scope
 from services.db.models import Worker
 from services.notification import Notifications
 from services.tailscale import Tailscale
@@ -35,12 +35,27 @@ class CertificatesMixin:
           should_retry=lambda error: is_transient(error) and not certs.manager.is_valid(),
           on_retry=lambda error, delay: logger.warning(f"Cloudflare setup failed during startup: {error}. Retrying in {delay}s."))
     except Exception as e:
-      # With a certificate that still works, serve now; Cloudflare is retried on use.
+      # With a certificate that still works, serve now; `connect_cloudflare` does the rest.
       if not certs.manager.is_valid():
         raise
       logger.error(f"Cloudflare setup failed during startup: {e}. Continuing on the current certificate.")
       return
     certs.ensure_manager_at_startup()
+
+  def request_cloudflare_connection(self):
+    """Queues Cloudflare's connection: what `setup_domain` did not find, and the repair of what drifted."""
+    self.add_task(task=self.connect_cloudflare, key=("connect_cloudflare",), scopes={cloudflare_scope()}, executor="main",
+                  quiet=True)
+
+  async def connect_cloudflare(self):
+    """Connects to Cloudflare, filling in what is missing and correcting what drifted. When an id other work reads
+    changed, requests that work: the certificates' renewal, the Domain pass and every worker's convergence."""
+    if not await run_in_executor_with_context(Cloudflare().connect):
+      return
+    self.request_certificate_renewal()
+    self.request_domain_reconciliation()
+    for worker in Worker.select(Worker.hostname).where(~Worker.removing):
+      self.request_convergence(worker.hostname, changed=True)
 
   def request_certificate_renewal(self):
     """Queues the renewal of every certificate. A request while one runs gets one of its own after it."""

@@ -75,15 +75,18 @@ def setting_payload(key: str) -> dict:
 
 
 def section_status(configured: bool, applying_task_id: str | None, check: SettingCheck | None,
-                   certificates: list[dict] | None = None) -> dict:
-  """What a settings section shows: not_configured, applying (with the task), or the state of its current check, which
-  `certificates` (Cloudflare's) turn into an error when one needs attention."""
+                   certificates: list[dict] | None = None, unconnected: dict | None = None) -> dict:
+  """What a settings section shows: not_configured, applying (with the task), why it is not connected (`unconnected`,
+  Cloudflare's state and message), or the state of its current check, which `certificates` (Cloudflare's) turn into an
+  error when one needs attention."""
   entry = {"state": check and check.state, "message": check and check.message, "task_id": None,
            "checked_at": check and check.checked_at, "details": None, "channels": check and check.channels}
   if not configured:
     entry.update(state="not_configured", message=None, channels=None)
   elif applying_task_id:
     entry.update(state="applying", task_id=applying_task_id)
+  elif unconnected is not None:
+    entry.update(unconnected)
   elif check is None:
     entry.update(state="applying", message="Checking…")
   elif certificates is not None and check.state == "ok":

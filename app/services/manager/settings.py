@@ -134,8 +134,7 @@ class SettingsMixin:
     """Env vars, so checked as configured: token, zone and account, and that the platform tunnel is in the account;
     its health is the one the tunnel listing knows (`list_tunnels`)."""
     cloudflare = Cloudflare()
-    cloudflare.check_config(cloudflare.config)
-    if cloudflare.find_tunnel(cloudflare.tunnel_name, timeout=config.SETTINGS_TEST_TIMEOUT_SECONDS,
+    if cloudflare.find_tunnel(cloudflare.tunnel_name, cloudflare.check_config(cloudflare.config), timeout=config.SETTINGS_TEST_TIMEOUT_SECONDS,
                               delays=config.SETTINGS_TEST_RETRY_DELAYS) is None:
       raise ValueError(f"The tunnel {cloudflare.tunnel_name} is not in the account.")
     return (f"API token, zone {cloudflare.domain} and account verified; tunnel "
@@ -208,10 +207,11 @@ class SettingsMixin:
     for key, testing in zip(SETTING_SECTIONS, self.testing_sections()):
       applying = applying_tasks[key]
       status[key] = {**section_status(self.section_configured(key), applying and applying["task_id"], Settings().check(key),
-                                      certificates if key == "cloudflare" else None), "testing": testing}
+                                      certificates if key == "cloudflare" else None,
+                                      cloudflare.connection() if key == "cloudflare" else None), "testing": testing}
     status["cloudflare"]["details"] = {
-        "account_id": cloudflare.account_id,
-        "tunnel_id": cloudflare.tunnel_id,
+        "account_id": cloudflare.get_account_id(required=False),
+        "tunnel_id": cloudflare.get_tunnel_id(required=False),
         "tunnel_name": cloudflare.tunnel_name,
         "tunnel_status": cloudflare.tunnel_status,
         "certificates": certificates,

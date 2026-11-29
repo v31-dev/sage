@@ -1,6 +1,8 @@
 import json
+import threading
 import time
 from datetime import timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -8,6 +10,7 @@ import pytest
 import config
 from services.cloudflare import Cloudflare, CloudflareError, blocking_records
 from services.tailscale import Tailscale
+from services.updates import Updates, UpdateSource
 from utils.errors import Conflict
 
 ACCOUNT = "test-account"
@@ -16,11 +19,15 @@ TUNNEL = "tunnel1"
 TUNNEL_NAME = "sage-example.test"
 RECORDS = f"/zones/{ZONE}/dns_records"
 TUNNELS = f"/accounts/{ACCOUNT}/cfd_tunnel"
+CONFIGURATIONS = f"{TUNNELS}/{TUNNEL}/configurations"
+INGRESS = [{"hostname": "*.example.test", "service": "http://traefik:80"}, {"service": "http_status:404"}]
+MANAGER_RECORD = {"id": "m", "name": "manager.core.example.test", "content": "100.64.0.1", "type": "A", "ttl": 60,
+                  "comment": "sage-manager"}
 
 
 class Api:
   """The Cloudflare API as the tests need it: answers queued per method and path (the last one
-  repeats), every request recorded."""
+  repeats; a function answers from the request), every request recorded."""
 
   def __init__(self):
     self.routes = {}
@@ -37,7 +44,7 @@ class Api:
     answer = answers.pop(0) if len(answers) > 1 else answers[0]
     if isinstance(answer, Exception):
       raise answer
-    return answer
+    return answer(request) if callable(answer) else answer
 
   def sent(self, method, path=None):
     return [request for request in self.requests if request.method == method and (path is None or request.url.path == path)]
@@ -88,9 +95,9 @@ def cloudflare(api, sleeps):
 
 @pytest.fixture
 def connected(cloudflare):
-  cloudflare.zone_id = ZONE
-  cloudflare.account_id = ACCOUNT
-  cloudflare.tunnel_id = TUNNEL
+  cloudflare._zone_id = ZONE
+  cloudflare._account_id = ACCOUNT
+  cloudflare._tunnel_id = TUNNEL
   return cloudflare
 
 
@@ -102,9 +109,22 @@ def healthy(api, register):
   api.on("GET", "/zones", ok([zone(ZONE, ACCOUNT)]))
   api.on("GET", TUNNELS, ok([]))
   api.on("POST", TUNNELS, ok({"id": TUNNEL, "name": TUNNEL_NAME}))
-  api.on("PUT", f"{TUNNELS}/{TUNNEL}/configurations", ok({}))
+  api.on("PUT", CONFIGURATIONS, ok({}))
   api.on("GET", RECORDS, ok([]))
   api.on("POST", RECORDS, ok({}))
+  return api
+
+
+@pytest.fixture
+def right(connected, api, register):
+  """Connected, with the platform's tunnel, its ingress (each rule with a field beside the ones Sage sets) and the manager's
+  record as they should be."""
+  register(Tailscale, FakeTailscale())
+  api.on("GET", TUNNELS, ok([{"id": TUNNEL, "name": TUNNEL_NAME}]))
+  api.on("GET", CONFIGURATIONS, ok({"config": {"ingress": [{**rule, "originRequest": {}} for rule in INGRESS]}}))
+  api.on("PUT", CONFIGURATIONS, ok({}))
+  api.on("GET", RECORDS, ok([MANAGER_RECORD]))
+  api.on("PUT", f"{RECORDS}/m", ok({}))
   return api
 
 
@@ -146,7 +166,7 @@ class TestConstruction:
 
   def test_it_starts_unconnected(self):
     cloudflare = Cloudflare()
-    assert (cloudflare.zone_id, cloudflare.account_id, cloudflare.tunnel_id, cloudflare.tunnel_status) == (
+    assert (cloudflare._zone_id, cloudflare._account_id, cloudflare._tunnel_id, cloudflare.tunnel_status) == (
         None, None, None, None)
 
   def test_the_api_url_comes_from_the_config(self, monkeypatch):
@@ -335,12 +355,12 @@ class TestConnect:
   def test_it_finds_the_zone_and_the_tunnel(self, cloudflare, healthy):
     cloudflare.connect()
 
-    assert cloudflare.zone_id == ZONE
-    assert cloudflare.tunnel_id == TUNNEL
+    assert cloudflare._zone_id == ZONE
+    assert cloudflare._tunnel_id == TUNNEL
 
   def test_the_account_is_the_one_holding_the_zone(self, cloudflare, healthy):
     cloudflare.connect()
-    assert cloudflare.account_id == ACCOUNT
+    assert cloudflare._account_id == ACCOUNT
     assert healthy.sent("POST", TUNNELS)
 
   def test_the_zone_is_looked_up_by_the_domain_and_must_be_active(self, cloudflare, healthy):
@@ -365,9 +385,48 @@ class TestConnect:
 
     assert [body(request)["name"] for request in healthy.sent("POST", RECORDS)] == ["manager.core.example.test"]
 
-  def test_when_already_connected_it_does_nothing(self, connected, api):
-    connected.connect()
-    assert api.requests == []
+  def test_the_first_connect_is_a_change(self, cloudflare, healthy):
+    assert cloudflare.connect() is True
+
+  def test_a_run_on_what_is_right_writes_nothing_and_is_no_change(self, connected, right):
+    assert connected.connect() is False
+    assert (right.sent("POST"), right.sent("PUT"), right.sent("GET", "/zones")) == ([], [], [])
+
+  def test_a_tunnel_recreated_with_a_new_id_is_a_change(self, connected, right):
+    right.on("GET", TUNNELS, ok([]))
+    right.on("POST", TUNNELS, ok({"id": "recreated", "name": TUNNEL_NAME}))
+    right.on("PUT", f"{TUNNELS}/recreated/configurations", ok({}))
+
+    assert connected.connect() is True
+    assert connected._tunnel_id == "recreated"
+
+  def test_a_corrected_ingress_or_record_is_no_change(self, connected, right):
+    right.on("GET", CONFIGURATIONS, ok({"config": {"ingress": [{"service": "http_status:404"}]}}))
+    right.on("GET", RECORDS, ok([{**MANAGER_RECORD, "content": "100.64.0.9"}]))
+
+    assert connected.connect() is False
+    assert [request.url.path for request in right.sent("PUT")] == [CONFIGURATIONS, f"{RECORDS}/m"]
+
+  def test_the_tunnels_health_is_read_while_a_connect_waits_on_cloudflare(self, cloudflare, healthy):
+    asked, answered = threading.Event(), threading.Event()
+
+    def slow(request):
+      asked.set()
+      answered.wait(5)
+      return ok({"status": "active"})
+
+    healthy.on("GET", "/user/tokens/verify", slow)
+    connecting = threading.Thread(target=cloudflare.connect)
+    connecting.start()
+    try:
+      assert asked.wait(5)
+      reader = threading.Thread(target=cloudflare.tunnel_statuses)
+      reader.start()
+      reader.join(1)
+      assert not reader.is_alive()
+    finally:
+      answered.set()
+      connecting.join(5)
 
   def test_an_inactive_token_is_refused(self, cloudflare, healthy):
     healthy.on("GET", "/user/tokens/verify", ok({"status": "disabled"}))
@@ -375,7 +434,7 @@ class TestConnect:
     with pytest.raises(ValueError, match="token is not active"):
       cloudflare.connect()
 
-    assert cloudflare.zone_id is None
+    assert cloudflare._zone_id is None
     assert healthy.sent("GET", "/zones") == []
 
   def test_a_zone_the_token_cannot_see_is_refused(self, cloudflare, healthy):
@@ -384,7 +443,7 @@ class TestConnect:
     with pytest.raises(ValueError, match="No active zone for example.test"):
       cloudflare.connect()
 
-    assert cloudflare.zone_id is None
+    assert cloudflare._zone_id is None
 
   def test_two_active_zones_are_refused_rather_than_guessed(self, cloudflare, healthy):
     healthy.on("GET", "/zones", ok([zone("z1", "a1"), zone("z2", "a2")]))
@@ -392,7 +451,7 @@ class TestConnect:
     with pytest.raises(ValueError, match="sees 2 active zones for example.test"):
       cloudflare.connect()
 
-    assert (cloudflare.zone_id, cloudflare.account_id) == (None, None)
+    assert (cloudflare._zone_id, cloudflare._account_id) == (None, None)
     assert healthy.sent("POST", TUNNELS) == []
 
   @pytest.mark.parametrize("answer", [{"id": ZONE}, {"id": ZONE, "account": None}, {"id": ZONE, "account": {"name": "n"}}])
@@ -402,18 +461,91 @@ class TestConnect:
     with pytest.raises(ValueError, match="did not say which account holds the zone for example.test"):
       cloudflare.connect()
 
-    assert cloudflare.zone_id is None
+    assert cloudflare._zone_id is None
 
-  def test_a_failure_after_the_zone_leaves_it_unconnected_so_the_next_use_retries(self, cloudflare, healthy):
+  def test_a_failed_step_keeps_what_was_found_before_it_and_the_next_run_does_the_rest(self, cloudflare, healthy):
     healthy.on("POST", TUNNELS, fail(400, "not allowed"))
 
     with pytest.raises(CloudflareError):
       cloudflare.connect()
-    assert (cloudflare.zone_id, cloudflare.account_id) == (None, None)
+    assert (cloudflare._zone_id, cloudflare._account_id, cloudflare._tunnel_id) == (ZONE, ACCOUNT, None)
 
     healthy.on("POST", TUNNELS, ok({"id": TUNNEL, "name": TUNNEL_NAME}))
+    assert cloudflare.connect() is True
+    assert cloudflare._tunnel_id == TUNNEL
+    assert len(healthy.sent("GET", "/zones")) == 1
+
+
+class TestConnection:
+  @pytest.fixture
+  def sources(self, register):
+    fired = []
+    register(Updates, SimpleNamespace(changed=fired.append))
+    return fired
+
+  def test_before_a_connect_it_is_not_connected(self, cloudflare):
+    assert cloudflare.connection() == {"state": "retrying", "message": "Not connected to Cloudflare: not tried yet"}
+
+  @pytest.mark.parametrize("answer, state", [(fail(503, "busy"), "retrying"), (fail(401, "Invalid API Token"), "error")])
+  def test_a_failed_connect_says_why_and_whether_it_clears_by_itself(self, cloudflare, healthy, sources, answer, state):
+    healthy.on("GET", "/user/tokens/verify", answer)
+    with pytest.raises(CloudflareError) as failure:
+      cloudflare.connect()
+    assert cloudflare.connection() == {"state": state, "message": f"Not connected to Cloudflare: {failure.value}"}
+    assert sources == [UpdateSource.CLOUDFLARE]
+
+  def test_without_the_platforms_tunnel_it_is_still_not_connected(self, cloudflare, healthy, sources):
+    healthy.on("POST", TUNNELS, fail(400, "not allowed"))
+    with pytest.raises(CloudflareError):
+      cloudflare.connect()
+    assert cloudflare.connection()["state"] == "error"
+
+  def test_a_connect_that_succeeds_clears_it_and_a_repeat_fires_nothing(self, cloudflare, healthy, sources):
+    healthy.on("GET", "/user/tokens/verify", *[fail(503, "busy")] * 3, ok({"status": "active"}))
+    with pytest.raises(CloudflareError):
+      cloudflare.connect()
     cloudflare.connect()
-    assert (cloudflare.zone_id, cloudflare.account_id) == (ZONE, ACCOUNT)
+    assert cloudflare.connection() is None
+    healthy.on("GET", TUNNELS, ok([{"id": TUNNEL, "name": TUNNEL_NAME}]))
+    healthy.on("GET", CONFIGURATIONS, ok({"config": {"ingress": INGRESS}}))
+    cloudflare.connect()
+    assert sources == [UpdateSource.CLOUDFLARE, UpdateSource.CLOUDFLARE]
+
+  def test_a_failed_repair_once_connected_keeps_it_connected(self, connected, right, sources):
+    right.on("GET", RECORDS, fail(503, "busy"))
+    with pytest.raises(CloudflareError):
+      connected.connect()
+    assert connected.connection() is None
+
+
+class TestNotConnected:
+  @pytest.mark.parametrize("call", [
+      lambda cloudflare: cloudflare.get_dns_records(),
+      lambda cloudflare: cloudflare.get_dns_records("a.example.test"),
+      lambda cloudflare: cloudflare.sync_worker_records("w1"),
+      lambda cloudflare: cloudflare.create_dns_record("a.example.test", "1.1.1.1", existing=[]),
+      lambda cloudflare: cloudflare.tunnels(),
+      lambda cloudflare: cloudflare.find_tunnel(TUNNEL_NAME),
+      lambda cloudflare: cloudflare.create_tunnel(TUNNEL_NAME),
+      lambda cloudflare: cloudflare.delete_tunnel(TUNNEL_NAME),
+      lambda cloudflare: cloudflare.get_tunnel_token("other"),
+  ])
+  def test_a_call_that_needs_the_zone_or_the_account_fails_at_once(self, cloudflare, api, call):
+    with pytest.raises(RuntimeError, match="Cloudflare is not connected yet."):
+      call(cloudflare)
+    assert api.requests == []
+
+  def test_without_the_platforms_tunnel_only_its_token_fails(self, connected, api):
+    connected._tunnel_id = None
+    api.on("GET", f"{TUNNELS}/other/token", ok("other-token"))
+
+    with pytest.raises(RuntimeError, match="Cloudflare is not connected yet."):
+      connected.get_tunnel_token()
+    assert connected.get_tunnel_token("other").token == "other-token"
+
+  def test_a_tunnel_in_a_given_account_is_found_without_a_connection(self, cloudflare, api):
+    api.on("GET", "/accounts/other/cfd_tunnel", ok([{"id": "t", "name": TUNNEL_NAME}]))
+    assert cloudflare.find_tunnel(TUNNEL_NAME, "other") == {"id": "t", "name": TUNNEL_NAME}
 
 
 class TestCheckConfig:
@@ -437,7 +569,7 @@ class TestCheckConfig:
       cloudflare.check_config(values)
 
   def test_it_checks_the_token_the_zone_and_the_tunnel_access_with_the_given_values(self, cloudflare, candidate):
-    cloudflare.check_config(self.VALUES)
+    assert cloudflare.check_config(self.VALUES) == "other-account"
 
     assert [(request.method, request.url.path) for request in candidate.requests] == [
         ("GET", "/user/tokens/verify"), ("GET", "/zones"), ("GET", "/accounts/other-account/cfd_tunnel")]
@@ -530,10 +662,6 @@ class TestDnsRecords:
 
     assert connected.get_dns_records("a.example.test") == [wanted]
     assert api.requests[0].url.params["name"] == "a.example.test"
-
-  def test_it_connects_first(self, cloudflare, healthy):
-    cloudflare.get_dns_records("a.example.test")
-    assert cloudflare.zone_id == ZONE
 
   def test_a_sync_keeps_the_right_records_corrects_and_adds_the_rest_and_deletes_the_others_from_one_list(
           self, connected, api):
@@ -709,6 +837,7 @@ class TestCreateTunnel:
 
   def test_an_existing_tunnel_is_reused(self, connected, healthy):
     healthy.on("GET", TUNNELS, ok([{"id": "existing", "name": TUNNEL_NAME}]))
+    healthy.on("GET", f"{TUNNELS}/existing/configurations", ok({"config": None}))
     healthy.on("PUT", f"{TUNNELS}/existing/configurations", ok({}))
 
     assert connected.create_tunnel(TUNNEL_NAME) == "existing"
@@ -740,6 +869,23 @@ class TestCreateTunnel:
   def test_it_returns_the_tunnel_id(self, connected, healthy):
     assert connected.create_tunnel(TUNNEL_NAME) == TUNNEL
 
+  def test_an_ingress_with_the_rules_set_is_not_put_again(self, connected, right):
+    assert connected.create_tunnel(TUNNEL_NAME) == TUNNEL
+    assert right.sent("PUT") == []
+
+  @pytest.mark.parametrize("ingress", [
+      None,
+      [{"service": "http_status:404"}],
+      [{"hostname": "*.example.test", "service": "http://other:80"}, {"service": "http_status:404"}],
+      [*INGRESS, {"service": "http_status:404"}],
+  ])
+  def test_an_ingress_that_differs_is_put(self, connected, right, ingress):
+    right.on("GET", CONFIGURATIONS, ok({"config": {"ingress": ingress}}))
+
+    connected.create_tunnel(TUNNEL_NAME)
+
+    assert [body(request) for request in right.sent("PUT", CONFIGURATIONS)] == [{"config": {"ingress": INGRESS}}]
+
 
 class TestGetTunnelToken:
   def test_it_uses_the_connected_tunnel_by_default(self, connected, api):
@@ -755,10 +901,3 @@ class TestGetTunnelToken:
     token = connected.get_tunnel_token("other")
 
     assert (token.id, token.token) == ("other", "other-token")
-
-  def test_it_connects_first(self, cloudflare, healthy):
-    healthy.on("GET", f"{TUNNELS}/{TUNNEL}/token", ok("the-token"))
-
-    assert cloudflare.get_tunnel_token().token == "the-token"
-
-    assert cloudflare.zone_id == ZONE

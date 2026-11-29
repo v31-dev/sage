@@ -66,11 +66,11 @@ class Zone:
   tunnel's status as known now (`tunnels`, by hostname)."""
 
   def __init__(self):
-    self.domain, self.tunnel_id, self.records, self.listings, self.fails = "example.test", "tunnel-platform", [], 0, None
+    self.domain, self._tunnel_id, self.records, self.listings, self.fails = "example.test", "tunnel-platform", [], 0, None
     self.manager_hostname, self.tunnels = "manager.core.example.test", {}
 
-  def connect(self):
-    pass
+  get_tunnel_id = Cloudflare.get_tunnel_id
+  _found = Cloudflare._found
 
   def worker_tunnel_name(self, hostname):
     return hostname

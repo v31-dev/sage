@@ -134,7 +134,6 @@ class DomainsMixin:
         Domains().record_route(domain, hostname, RouteObservation("present", written))
       phase = "dns"
       cloudflare = Cloudflare()
-      await run_in_executor_with_context(cloudflare.connect)
       tunnel = None
       if snapshot.type == "public":
         tunnel = await run_in_executor_with_context(cloudflare.find_tunnel, cloudflare.worker_tunnel_name(worker))

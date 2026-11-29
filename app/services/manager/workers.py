@@ -230,7 +230,6 @@ class WorkersMixin:
         Workers().record_setup(hostname, "refused", address)
         self.setup_failures[hostname] = monotonic()
         return
-      await run_in_executor_with_context(cloudflare.connect)
       if revisions.get("owner") != f"{instance_id} {cloudflare.domain}":
         await Workers().write_revision(hostname, "owner", f"{instance_id} {cloudflare.domain}")
       Workers().record_certificates(hostname, Certs.read_proofs(revisions.get("certs")))
@@ -239,7 +238,7 @@ class WorkersMixin:
       tunnel = await run_in_executor_with_context(cloudflare.create_tunnel, cloudflare.worker_tunnel_name(hostname))
       await run_in_executor_with_context(cloudflare.sync_worker_records, hostname, worker.subdomain, address)
       _, networks = await Tailscale().exec_command(hostname, edge_network_command(), timeout=30)
-      inputs = InfraInputs(hostname, address, Tailscale().ip(), cloudflare.domain, cloudflare.tunnel_id, tunnel, config.VERSION,
+      inputs = InfraInputs(hostname, address, Tailscale().ip(), cloudflare.domain, cloudflare.get_tunnel_id(), tunnel, config.VERSION,
                            config.REPORT_INTERVAL_SECONDS, edge_subnets(networks))
       fingerprint = infra_fingerprint(inputs)
       if force or revisions.get("infra") != fingerprint:
@@ -503,7 +502,6 @@ class WorkersMixin:
       left.append("it does not answer: anything on the VM, including the VM itself, has to be removed by hand")
     cloudflare = Cloudflare()
     try:
-      await run_in_executor_with_context(cloudflare.connect)
       await run_in_executor_with_context(cloudflare.sync_worker_records, hostname)
       await run_in_executor_with_context(cloudflare.delete_tunnel, cloudflare.worker_tunnel_name(hostname))
     except Exception as error:

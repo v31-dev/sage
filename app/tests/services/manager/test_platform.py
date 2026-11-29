@@ -579,7 +579,13 @@ class TestInfo:
     register(Tailscale, SimpleNamespace(ip=lambda: "100.64.0.1"))
     register(Releases, SimpleNamespace(latest_version="9.9.9"))
     register(Certs, SimpleNamespace(status=lambda: []))
-    register(Cloudflare, SimpleNamespace(account_id="a1", tunnel_id="t1", tunnel_name="sage-example.test", tunnel_status="healthy"))
+    register(
+        Cloudflare,
+        SimpleNamespace(
+            get_account_id=lambda required=True: "a1",
+            get_tunnel_id=lambda required=True: "t1", connection=lambda: None,
+            tunnel_name="sage-example.test",
+            tunnel_status="healthy"))
     Settings()
     return self.Shown()
 

@@ -21,7 +21,7 @@ from services.settings import SettingCheck, Settings
 from services.tailscale import Tailscale
 from services.updates import UpdateFeed, Updates
 from tests.services.test_certs import write_certificate
-from tests.services.test_cloudflare import ACCOUNT, TUNNELS, ZONE, Api, ok, zone
+from tests.services.test_cloudflare import ACCOUNT, INGRESS, MANAGER_RECORD, TUNNELS, ZONE, Api, fail, ok, zone
 from utils.errors import Conflict
 from utils.executor import active_executor
 from utils.logging import TaskFailed
@@ -148,7 +148,7 @@ def account(register):
   cloudflare = Cloudflare()
   cloudflare.http.close()
   cloudflare.http = httpx.Client(base_url="https://cloudflare.test", transport=httpx.MockTransport(api.handle))
-  cloudflare.zone_id, cloudflare.account_id, cloudflare.tunnel_id = ZONE, ACCOUNT, "tunnel1"
+  cloudflare._zone_id, cloudflare._account_id, cloudflare._tunnel_id = ZONE, ACCOUNT, "tunnel1"
   register(Cloudflare, cloudflare)
   yield api
   cloudflare.http.close()
@@ -165,6 +165,10 @@ class TestCloudflareCheck:
     assert Cloudflare().tunnel_statuses() == {}
     Cloudflare().tunnels()
     assert self.check(account, statuses) == "API token, zone example.test and account verified; tunnel degraded."
+
+  def test_it_checks_the_tunnel_in_the_zones_account_while_not_connected(self, account):
+    Cloudflare()._zone_id = Cloudflare()._account_id = Cloudflare()._tunnel_id = None
+    assert self.check(account, {"sage-example.test": "healthy"}).startswith("API token, zone example.test and account verified")
 
   def test_without_the_platform_tunnel_the_check_fails(self, account):
     with pytest.raises(ValueError, match="The tunnel sage-example.test is not in the account."):
@@ -371,8 +375,15 @@ def catalog(db, clock, register):
 
 
 class TestSettingsStatus:
-  def status(self, register, applying=None, testing=()):
-    register(Cloudflare, SimpleNamespace(account_id="a", tunnel_id="t", tunnel_name="platform", tunnel_status="healthy"))
+  def status(self, register, applying=None, testing=(), fake=True):
+    if fake:
+      register(
+          Cloudflare,
+          SimpleNamespace(
+              get_account_id=lambda required=True: "a",
+              get_tunnel_id=lambda required=True: "t", connection=lambda: None,
+              tunnel_name="platform",
+              tunnel_status="healthy"))
     manager = SimpleNamespace(applying_tasks=lambda: {**dict.fromkeys(SETTING_SECTIONS), **(applying or {})},
                               testing_sections=lambda: tuple(key in testing for key in SETTING_SECTIONS),
                               section_configured=lambda key: key != "notifications")
@@ -391,6 +402,26 @@ class TestSettingsStatus:
     assert "order rejected" in status["message"]
     assert status["details"]["certificates"][1]["valid"]
     assert status["details"]["tunnel_status"] == "healthy"
+
+  def test_cloudflare_shows_why_it_is_not_connected_ahead_of_its_check_until_it_connects(self, catalog, account, register,
+                                                                                         monkeypatch):
+    for certificate in catalog.inventory().values():
+      write_certificate(certificate.fullchain_path.parent, certificate.names)
+      catalog.reload(certificate)
+    monkeypatch.setattr(config, "CLOUDFLARE_RETRY_DELAYS", ())
+    register(Tailscale, SimpleNamespace(ip=lambda: "100.64.0.1"))
+    cloudflare = Cloudflare()
+    cloudflare._zone_id = cloudflare._account_id = cloudflare._tunnel_id = None
+    account.on("GET", "/user/tokens/verify", fail(503, "busy"), ok({"status": "active"}))
+    account.on("GET", TUNNELS, ok([{"id": "tunnel1", "name": "sage-example.test"}]))
+    account.on("GET", f"{TUNNELS}/tunnel1/configurations", ok({"config": {"ingress": INGRESS}}))
+    account.on("GET", f"/zones/{ZONE}/dns_records", ok([MANAGER_RECORD]))
+    with pytest.raises(CloudflareError):
+      cloudflare.connect()
+    status = self.status(register, fake=False)["cloudflare"]
+    assert (status["state"], status["message"]) == ("retrying", "Not connected to Cloudflare: Cloudflare answered HTTP 503: busy")
+    cloudflare.connect()
+    assert self.status(register, fake=False)["cloudflare"]["state"] == "ok"
 
   def test_a_section_shows_whether_its_test_runs_apart_from_its_state(self, catalog, register):
     status = self.status(register, testing=("s3",))

@@ -137,11 +137,11 @@ class Provider:
   """Cloudflare as convergence uses it: the tunnels made and the worker records synced."""
 
   def __init__(self):
-    self.domain, self.tunnel_id, self.records, self.tunnels = "example.test", "tunnel-platform", {}, []
+    self.domain, self._tunnel_id, self.records, self.tunnels = "example.test", "tunnel-platform", {}, []
     self.manager_hostname = "manager.core.example.test"
 
-  def connect(self):
-    pass
+  get_tunnel_id = Cloudflare.get_tunnel_id
+  _found = Cloudflare._found
 
   def tunnel(self, name):
     return None
@@ -159,7 +159,7 @@ class Provider:
     self.records[hostname] = (subdomain, ip)
 
   def get_tunnel_token(self, tunnel_id=None):
-    return SimpleNamespace(token=f"token-{tunnel_id or self.tunnel_id}")
+    return SimpleNamespace(token=f"token-{tunnel_id or self._tunnel_id}")
 
   def delete_tunnel(self, name):
     if getattr(self, "keeps_tunnels", False):

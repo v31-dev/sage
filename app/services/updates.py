@@ -29,6 +29,7 @@ class UpdateSource(StrEnum):
   CHECKS = "checks"                  # the result of checking a settings section
   CERTIFICATES = "certificates"
   TUNNELS = "tunnels"                # each tunnel's health as known now
+  CLOUDFLARE = "cloudflare"          # whether Cloudflare is connected, and why not
   LATEST_VERSION = "latest_version"  # the newest version released
   RELEASE = "release"                # a release was fetched
   APPLICATION = "application"        # keyed by `<project>/<name>`: the application, or a container, domain or volume of it, was written

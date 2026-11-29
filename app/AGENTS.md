@@ -42,6 +42,8 @@ here and are not repeated. How the backend works (the queue's modes, each workfl
 
 - Services are singletons on the base in `services/base.py`, with thread-safe mutations. Do not introduce another
   service lifecycle pattern without a clear reason.
+- A service's lock guards its memory: it is never held across a provider call, a subprocess or other blocking I/O, so
+  a reader of that memory on the loop never waits on the network. Work that must not overlap itself runs as one task.
 - In-memory state derived from the DB or settings (setting values, the S3 client, notification config, the worker
   list) is refreshed wherever that data is replaced: a settings save, a restore.
 - A topic is computed again when one of its sources fires, and an owner fires a source only when what it holds

@@ -75,9 +75,6 @@ class Provider:
     self.domain, self.zone, self.tunnels, self.fails, self.calls = "example.test", {}, {}, None, []
     self.manager_hostname = "manager.core.example.test"
 
-  def connect(self):
-    pass
-
   def worker_tunnel_name(self, hostname):
     return f"sage-{self.domain}-{hostname}"
 

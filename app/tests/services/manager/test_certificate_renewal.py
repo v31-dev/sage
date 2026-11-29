@@ -94,6 +94,56 @@ class TestSetupDomain:
     assert f"Cloudflare setup failed during startup: {error}. Continuing on the current certificate." in caplog.text
 
 
+class TestConnectCloudflare:
+  """The connection after Sage serves: what `setup_domain` did not find, and the repair of what drifted."""
+
+  @pytest.fixture
+  def connecting(self, db, register):
+    """The task on a Manager that records what it requests, with Cloudflare's `connect` answering `changed`, or raising
+    `fails`."""
+    state = SimpleNamespace(changed=False, fails=None, requested=[])
+
+    def connect():
+      if state.fails:
+        raise state.fails
+      return state.changed
+
+    class Connecting(CertificatesMixin):
+      def request_certificate_renewal(self):
+        state.requested.append("renewal")
+
+      def request_domain_reconciliation(self):
+        state.requested.append("domains")
+
+      def request_convergence(self, hostname, force=False, changed=False):
+        state.requested.append(("convergence", hostname, force, changed))
+
+    register(Cloudflare, SimpleNamespace(connect=connect))
+    for hostname, removing in (("w1", False), ("w2", False), ("w3", True)):
+      Worker.create(hostname=hostname, subdomain=hostname, removing=removing)
+    pool = ThreadPoolExecutor(max_workers=1)
+    token = active_executor.set(pool)
+    state.run = lambda: asyncio.run(Connecting().connect_cloudflare())
+    yield state
+    active_executor.reset(token)
+    pool.shutdown(wait=False)
+
+  def test_a_changed_id_asks_for_the_work_that_reads_it_after_any_running_convergence(self, connecting):
+    connecting.changed = True
+    connecting.run()
+    assert connecting.requested == ["renewal", "domains", ("convergence", "w1", False, True), ("convergence", "w2", False, True)]
+
+  def test_nothing_changed_asks_for_nothing(self, connecting):
+    connecting.run()
+    assert connecting.requested == []
+
+  def test_a_failed_connection_fails_the_task_and_asks_for_nothing(self, connecting):
+    connecting.fails = CloudflareError(503, "busy")
+    with pytest.raises(CloudflareError):
+      connecting.run()
+    assert connecting.requested == []
+
+
 class Manager(CertificatesMixin, QueueMixin):
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=1)
@@ -177,6 +227,12 @@ class TestRequest:
     manager.request_certificate_renewal()
     assert [(task["key"], task["scopes"], task["quiet"]) for task in manager.task_queue.snapshot()["queued"]] == [
         (["renew_certificates"], ["certificate"], False)]
+
+  def test_the_connection_holds_the_platforms_cloudflare_artifacts_and_keeps_out_of_the_history(self, manager):
+    manager.request_cloudflare_connection()
+    manager.request_cloudflare_connection()
+    assert [(task["key"], task["scopes"], task["quiet"]) for task in manager.task_queue.snapshot()["queued"]] == [
+        (["connect_cloudflare"], ["cloudflare"], True)]
 
   async def test_a_request_while_one_runs_gets_one_after_it(self, manager, certs, ca, workers):
     ca.hold = threading.Event()

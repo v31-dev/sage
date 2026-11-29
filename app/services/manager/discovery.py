@@ -77,7 +77,6 @@ class DiscoveryMixin:
                                                  since_start, worker.removing)
                for worker in Worker.select(Worker.hostname, Worker.removing)}
     try:
-      await run_in_executor_with_context(cloudflare.connect)
       zone = await run_in_executor_with_context(cloudflare.get_dns_records)
       internal = {comment: {} for record in zone if (comment := record.get("comment") or "").startswith("sage-discovery-")
                   and members.get(comment.removeprefix("sage-discovery-"), False) is False}
@@ -85,7 +84,7 @@ class DiscoveryMixin:
                        for hostname, member in members.items() if member})
       await run_in_executor_with_context(cloudflare.sync_dns_records, internal, zone=zone, type="A", proxied=False)
       await run_in_executor_with_context(
-          cloudflare.sync_dns_records, {"sage-tunnel": {f"discovery.{cloudflare.domain}": f"{cloudflare.tunnel_id}.cfargotunnel.com"}},
+          cloudflare.sync_dns_records, {"sage-tunnel": {f"discovery.{cloudflare.domain}": f"{cloudflare.get_tunnel_id()}.cfargotunnel.com"}},
           zone=zone, type="CNAME", proxied=True)
     except Exception as error:
       Notifications().notify(f"The discovery DNS records could not be published: {error}", "error", "/domains")

@@ -162,7 +162,7 @@ class TestTunnelListing:
     cloudflare = register(Cloudflare, Cloudflare())
     cloudflare.http.close()
     cloudflare.http = httpx.Client(base_url="https://cloudflare.test", transport=httpx.MockTransport(api.handle))
-    cloudflare.zone_id, cloudflare.account_id = "zone1", ACCOUNT
+    cloudflare._zone_id, cloudflare._account_id = "zone1", ACCOUNT
     token = active_executor.set(manager.pool)
     manager.tunnel_state.check()
     manager.worker_state.check()
