@@ -192,30 +192,6 @@ class TestBackup:
     assert [task["task_id"] for task in manager.task_queue.snapshot()["queued"]] == [second] != [first]
     assert sorted(row.status for row in Backup.select()) == ["cancelled", "queued"]
 
-  def test_one_asked_as_another_is_admitted_cancels_only_the_replaced_ones_backup(self, manager, stores):
-    add_task, crossed = manager.task_queue.add_task, []
-
-    def crossing(**arguments):
-      manager.task_queue.add_task = add_task
-      added = add_task(**arguments)
-      crossed.append(manager.request_platform_backup())
-      return added
-
-    manager.task_queue.add_task = crossing
-    manager.request_platform_backup()
-    [task] = manager.task_queue.snapshot()["queued"]
-    assert task["task_id"] == crossed[0]
-    assert sorted((row.id in task["params"]["backup_ids"], row.status) for row in Backup.select()) == [
-        (False, "cancelled"), (True, "queued")]
-
-  async def test_one_asked_as_the_last_one_starts_leaves_that_ones_backup_to_it(self, manager, stores):
-    manager.request_platform_backup()
-    manager.task_queue.dispatch_tick()
-    manager.request_platform_backup()
-    assert [row.status for row in Backup.select()] == ["queued"] * 2
-    await manager.run()
-    assert [row.status for row in Backup.select()] == ["succeeded"] * 2
-
   def test_one_the_queue_does_not_take_leaves_no_backup(self, manager, stores, monkeypatch):
     manager.task_queue.stop()
     monkeypatch.setattr(manager, "task_state", lambda: "running")

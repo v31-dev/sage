@@ -10,7 +10,7 @@ from croniter import croniter
 
 import config
 from services.backups.catalog import CatalogPlan
-from services.backups.commands import add_backups, apply_catalog, requeue_backups, settle_backups
+from services.backups.commands import add_backups, apply_catalog, cancel_queued_backups, requeue_backups, settle_backups
 from services.backups.decisions import SlotRow, platform_restore_refusal, slot_due
 from services.backups.keys import (BACKUP_TIMESTAMP_FORMAT, PLATFORM_BACKUP_SUFFIX, PLATFORM_PREFIX, archive_name, archive_write_scope,
                                    platform_backup_key, taken_at, timestamp_from_key)
@@ -121,8 +121,8 @@ class PlatformMixin:
     """Queues a platform backup into the configured store, with its backup recorded queued; None without a store or
     while the queue is not running. The schedule's names its `slot` and is queued only while that slot is due (`slot_due`), taking the slot's own
     interrupted or cancelled row again. A new row is dropped when the queue does not take it. It holds only its part
-    of the store, so it runs alongside other work; a request while one runs gets one of its own after it, and one
-    that leaves the queue without starting, replaced or cancelled, settles its row cancelled. The task's id."""
+    of the store, so it runs alongside other work; a request while one runs gets one of its own after it, and one that
+    replaces a queued one settles that one cancelled. The task's id."""
     if self.task_state() != "running":
       return None
     session = configured_session()
@@ -141,9 +141,9 @@ class PlatformMixin:
         session.get_full_path(platform_backup_key(archive_name(now), config.VERSION, len(migrations.STEPS)))])
     added = self.add_task(task=settling(self.backup_platform), key=("backup_platform",),
                           scopes={archive_write_scope(session.identity, "platform")}, executor="main",
-                          params={"backup_ids": backup_ids, "storage_id": session.identity}, on_conflict=OnConflict.REPLACE,
-                          on_withdrawn=lambda: settle_backups(backup_ids, "cancelled"))
+                          params={"backup_ids": backup_ids, "storage_id": session.identity}, on_conflict=OnConflict.REPLACE)
     if added.outcome == Outcome.ACCEPTED:
+      cancel_queued_backups(backup_ids)
       if reused:
         requeue_backups([reused])
     elif not reused:
