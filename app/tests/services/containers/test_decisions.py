@@ -5,7 +5,7 @@ from datetime import datetime
 import pytest
 
 from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING, ContainerFacts, Correction, Runtime, RuntimeReading, correction,
-                                           decide_container, lifecycle_refusal, maintenance_refusal, routable)
+                                           decide_container, inherited_failure, lifecycle_refusal, maintenance_refusal, routable)
 from services.containers.record import CONTRACTS, PHASES, READS, Applied, Authority, Operation, Settled, TargetRead, TargetRecord
 
 AT = datetime(2026, 1, 1, 12)
@@ -16,7 +16,7 @@ APPLIED = Applied("d1", "h1", AT)
 RUNNING_OK = Settled("d1", "running", "succeeded", AT)
 STOPPED_OK = Settled("s1", "stopped", "succeeded", AT)
 FAILED = Settled("d2", "stopped", "failed", AT, "pull: timeout")
-PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "stopping", "backup_stopped": "backup",
+PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "deleting", "backup_stopped": "backup",
             "backup_preserve": "backup", "restore_stopped": "restoring"}
 REASONS = {None, "authority", "restored", "invalid_record", "interrupted", "backup_interrupted", "failed", "unreachable", "unexpected_running",
            "unexpected_exit", "unexpected_deployment"}
@@ -34,8 +34,8 @@ def known(state="running", deployment="d1", authority=OURS, **fields):
   return Runtime("known", RuntimeReading(state, deployment, authority=authority, **fields))
 
 
-def decide(target, runtime, live=None, desired="h1"):
-  return decide_container(ContainerFacts(OURS, target, runtime, live, desired))
+def decide(target, runtime, live=None, desired="h1", intent=None):
+  return decide_container(ContainerFacts(OURS, target, runtime, live, desired, intent))
 
 
 DEPLOYED = present(applied=APPLIED, settled=RUNNING_OK)
@@ -95,7 +95,7 @@ SCENARIOS = {
                                                         "unexpected_deployment"),
     "a reset after a failure": (present(applied=APPLIED, settled=FAILED, operation=Operation("r1", "reset", "executing", AT)),
                                 known("exited"), "reset", "h1", "error", "current", "failed"),
-    "a live delete": (DEPLOYED, known(), "delete", "h1", "stopping", "current", None),
+    "a live delete": (DEPLOYED, known(), "delete", "h1", "deleting", "current", None),
     "the record kept while its worker cannot be read": (TargetRead("unreachable", DEPLOYED.record), known(), None, "h1", "active",
                                                         "current", None),
     "no record yet and the worker cannot be read": (TargetRead("unreachable"), known(), None, "h1", "checking", "unknown", None),
@@ -158,8 +158,9 @@ def expected_config(target, desired):
 
 def test_every_combination_of_facts_keeps_the_invariants():
   seen_headlines, seen_reasons = set(), set()
-  for target, runtime, live in itertools.product(every_target(), every_runtime(), (None, *CONTRACTS)):
-    view = decide(target, runtime, live)
+  for target, runtime, live, intent in itertools.product(every_target(), every_runtime(), (None, *CONTRACTS),
+                                                         (None, "deploy", "stop", "delete")):
+    view = decide(target, runtime, live, intent=intent)
     seen_headlines.add(view.headline)
     seen_reasons.add(view.reason)
     record = target.record
@@ -167,26 +168,29 @@ def test_every_combination_of_facts_keeps_the_invariants():
                                           runtime.reading.authority if runtime.knowledge == "known" else None)} - {None, OURS}
     orphaned = record is not None and record.operation is not None and record.operation.phase != "settled" and live is None
     settled = record.settled if record else None
-    facts = (target, runtime, live)
+    facts = (target, runtime, live, intent)
+    pending = intent in ("stop", "delete")
 
     assert view.headline in HEADLINES and view.config in CONFIG and view.reason in REASONS, facts
     unoccupied = decide(target, runtime)
-    assert routable(ContainerFacts(OURS, target, runtime, live, "h1")) is (
+    assert routable(ContainerFacts(OURS, target, runtime, live, "h1", intent)) is (
         None if unoccupied.headline == "checking" or unoccupied.reason == "unreachable" else unoccupied.headline == "active"), facts
     assert (view.reason is not None) == (view.headline in ("error", "recovering")) or view.reason == "backup_interrupted", facts
-    recovers = not others and live not in PROGRESS and (
+    recovers = not others and live not in PROGRESS and not pending and (
         target.kind == "invalid" or (orphaned and record.operation.contract != "backup_preserve"))
     assert (view.headline == "recovering") == recovers, facts
     if others:
       assert (view.headline, view.reason) == ("error", "authority" if FOREIGN in others else "restored"), facts
     elif live in PROGRESS:
       assert (view.headline, view.reason) == (PROGRESS[live], None), facts
+    elif pending:
+      assert (view.headline, view.reason) == ({"stop": "stopping", "delete": "deleting"}[intent], None), facts
     elif target.kind != "invalid" and not orphaned and settled is not None and settled.result == "failed":
       assert (view.headline, view.reason) == ("error", "failed"), facts
     elif target.kind != "invalid" and not orphaned and runtime.knowledge == "unreachable":
       assert (view.headline, view.reason) == ("error", "unreachable"), facts
     if view.headline == "active":
-      assert not others and live not in PROGRESS and not orphaned and settled == RUNNING_OK, facts
+      assert not others and live not in PROGRESS and not pending and not orphaned and settled == RUNNING_OK, facts
       assert runtime.knowledge == "known" and runtime.reading.state == "running", facts
       assert runtime.reading.deployment_id == record.applied.deployment_id, facts
     if view.headline == "inactive":
@@ -196,9 +200,9 @@ def test_every_combination_of_facts_keeps_the_invariants():
       assert runtime.knowledge in ("unobserved", "stale") or (record is None and target.kind != "absent"), facts
 
     assert view.config == expected_config(target, "h1"), facts
-    redone = [decide(target, runtime, live, "h2"), decide(target, runtime, live, None)]
+    redone = [decide(target, runtime, live, "h2", intent), decide(target, runtime, live, None, intent)]
     if runtime.reading is not None:
-      redone.append(decide(target, replace(runtime, reading=replace(runtime.reading, health="unhealthy")), live))
+      redone.append(decide(target, replace(runtime, reading=replace(runtime.reading, health="unhealthy")), live, intent=intent))
     assert all((other.headline, other.reason) == (view.headline, view.reason) for other in redone), facts
 
   assert seen_headlines == set(HEADLINES)
@@ -219,8 +223,9 @@ def test_every_combination_of_facts_keeps_the_invariants():
     (TargetRead("unobserved"), Runtime("unobserved"), None, None),
 ], ids=["active", "a deploy before it records that it began", "a deploy that began", "stopped", "failed", "exited",
         "its worker unreachable", "its report stale", "never read"])
-def test_a_container_is_routable_by_its_record_and_runtime(target, runtime, live, expected):
-  assert routable(ContainerFacts(OURS, target, runtime, live, "h1")) is expected
+@pytest.mark.parametrize("intent", [None, "stop", "delete"])
+def test_a_container_is_routable_by_its_record_and_runtime_whatever_is_asked_of_it(target, runtime, live, expected, intent):
+  assert routable(ContainerFacts(OURS, target, runtime, live, "h1", intent)) is expected
 
 
 class TestLifecycleRefusal:
@@ -249,9 +254,10 @@ class TestLifecycleRefusal:
         if kind == "present" and kept is None:
           continue
         deploy = lifecycle_refusal(target, OURS, "deploy")
-        assert deploy == self.deploy_expected(target) == lifecycle_refusal(target, OURS, "stop"), target
-        # A Delete never waits for old work: it is refused only when Deploy is refused for the worker or the owner.
-        assert lifecycle_refusal(target, OURS, "delete") == (deploy if deploy in ("unreachable", "authority") else None)
+        assert deploy == self.deploy_expected(target), target
+        # A Stop and a Delete never wait for old work: refused only when Deploy is refused for the worker or the owner.
+        for contract in ("stop", "delete"):
+          assert lifecycle_refusal(target, OURS, contract) == (deploy if deploy in ("unreachable", "authority") else None)
         seen.add(deploy)
     assert seen == {None, "unreachable", "invalid_record", "authority", "interrupted"}
 
@@ -387,3 +393,12 @@ def test_every_combination_gets_the_backup_refusal_its_rules_give():
       kept = (running and applied is not None and reading.deployment_id == applied.deployment_id if settled.runtime_goal == "running"
               else reading is not None and not running)
       assert result == (None if kept else "unexpected_runtime"), facts
+
+
+class TestInheritedFailure:
+  @pytest.mark.parametrize("contract, interrupted, expected", [
+      ("stop", "restore_stopped", "its restore was interrupted"), ("stop", "deploy", None), ("stop", "backup_stopped", None),
+      ("stop", "backup_preserve", None), ("stop", None, None), ("delete", "restore_stopped", None)])
+  def test_only_a_stop_over_an_interrupted_restore_inherits_a_failure(self, contract, interrupted, expected):
+    operation = Operation("o1", interrupted, "executing", AT) if interrupted else None
+    assert inherited_failure(contract, operation) == expected

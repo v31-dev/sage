@@ -13,9 +13,9 @@ from services.applications.deploy_input import DeployConfig, capture_deploy_conf
 from services.applications.lookup import find_application
 from services.applications.payload import application_payload, application_summary, project_payload
 from services.applications.updates import container_changed
-from services.backups.commands import cancel_queued_backups
+from services.backups.commands import cancel_unfinished_backups
 from services.containers.commands import settle_intent
-from services.containers.decisions import PROGRESS, Runtime, correction
+from services.containers.decisions import PROGRESS, TAKE_OVER, Runtime, correction
 from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placement_unit,
                                            placements_command, records_command, runtime_name, runtime_owner, volume_dir)
 from services.containers.record import Applied, Authority, Operation, Recovery, Settled, TargetRead, TargetRecord, parse_record_listing
@@ -172,9 +172,10 @@ class ContainersMixin:
 
   async def observe_containers(self):
     """Tells the pages of the containers whose state changed, then asks for what reconciliation does about each. A
-    container that needs nothing of it, on a worker that reports, with an intent and no lifecycle request queued or
-    running, has that request asked again: one a restart cut off. A Deploy whose inputs can no longer be deployed is
-    not, and its intent is cleared with a notice."""
+    container on a worker that reports, with an intent and no request of its own queued or running, has that request
+    asked again: one a restart cut off, once it needs nothing of reconciliation, or a Stop or Delete that hasn't
+    succeeded yet, before any correction, since it takes the record over. A Deploy whose inputs can no longer be
+    deployed is not, and its intent is cleared with a notice."""
     self.container_state.check()
     instance = Instance.get()
     containers = {container.id: container for container in
@@ -188,13 +189,14 @@ class ContainersMixin:
         reporting[container.worker_id] = WorkerReports().current(container.worker_id) is not None
       found = correction(state.target, state.runtime, state.live,
                          Authority(instance.id, instance.state_generation, container.id), reporting[container.worker_id])
-      if found is None:
+      # A Stop or Delete not done yet takes over whatever correction is due, so it is asked again first.
+      if found is None or container.intent in TAKE_OVER:
         if container.intent is not None and reporting[container.worker_id] and not any(
-                self.has_task((slot, container.id)) for slot in ("lifecycle", "delete")):
+                self.has_task((slot, container.id)) for slot, _ in REQUESTS.values()):
           resume = {"deploy": self.request_deploy, "stop": self.request_stop, "delete": self.request_delete}[container.intent]
           try:
             resume(container.id, resume=True)
-            logger.info(f"Asked again for the {NAMES[container.intent]} of container {container.id}, cut off by a restart.")
+            logger.info(f"Asked again for the {NAMES[container.intent]} of container {container.id}, not done yet.")
           except ValueError as refusal:
             settle_intent(container.id, container.intent)
             name, page = self.container_notice(container)
@@ -422,16 +424,14 @@ class ContainersMixin:
 
   def _container_tasks(self) -> tuple[dict[str, str], dict[str, tuple[QueuedRequest, ...]]]:
     """By container id, from one look at the queue: the operation running on each container that shows its progress,
-    and the requests of that kind queued on it in their turn, each cancellable when it is the user's request that
-    `request_cancel` takes."""
+    and the requests of that kind queued on it in their turn."""
     snapshot = self.task_snapshot()
     live = {task["key"][1]: task["name"] for task in snapshot["running"] if task["name"] in PROGRESS}
     queued = {}
     for task in snapshot["queued"]:
       if task["name"] in PROGRESS:
         container_id = task["key"][1]
-        cancellable = task["name"] in REQUESTS and task["key"] == [REQUESTS[task["name"]][0], container_id]
-        queued[container_id] = (*queued.get(container_id, ()), QueuedRequest(task["name"], task["task_id"], cancellable))
+        queued[container_id] = (*queued.get(container_id, ()), QueuedRequest(task["name"], task["task_id"]))
     return live, queued
 
   def request_deploy(self, container_id: str, resume: bool = False) -> str:
@@ -451,7 +451,7 @@ class ContainersMixin:
   def request_deploy_all(self, application_id: int) -> list[str]:
     """Queues a Deploy of each of the application's containers, all with its inputs as they are now; the ids of the
     tasks queued."""
-    containers = self.application_containers(application_id)
+    containers = self.application_containers(application_id, "deploy")
     deploy = capture_deploy_config(application_id)
     deploy.check_deployable()
     added = [self.queue_lifecycle(container, "deploy", self.deploy_container, {"deploy": deploy})
@@ -461,7 +461,7 @@ class ContainersMixin:
   def request_stop_all(self, application_id: int) -> list[str]:
     """Queues a Stop of each of the application's containers; the ids of the tasks queued."""
     added = [self.queue_lifecycle(container, "stop", self.stop_container, {})
-             for container in self.application_containers(application_id)]
+             for container in self.application_containers(application_id, "stop")]
     return [result.task_id for result in added if result.outcome == Outcome.ACCEPTED]
 
   def request_delete(self, container_id: str, force: bool = False, resume: bool = False) -> str:
@@ -469,23 +469,6 @@ class ContainersMixin:
     nothing); with `force`, a worker that can't be reached is left as it is. The task's id."""
     return self.admitted_task_id(self.queue_lifecycle(
         self.lifecycle_container(container_id), "delete", self.delete_container, {}, {"force": force}, resume=resume))
-
-  def request_cancel(self, container_id: str, operation: str) -> str:
-    """Cancels the container's queued `operation` (one of `REQUESTS`: deploy, stop, a manual backup, a volume restore or
-    delete); the cancelled task's id."""
-    if operation not in REQUESTS:
-      raise ValueError(f"Unknown operation {operation!r}.")
-    key = (REQUESTS[operation][0], container_id)
-    cancelled = self.cancel_tasks(key, operation)
-    if cancelled:
-      if operation in INTENTS:
-        settle_intent(container_id, operation)
-      if operation == "backup_stopped":
-        cancel_queued_backups([], container_id)
-      return cancelled[0]
-    if self.has_task(key, running_only=True):
-      raise Conflict(f"The {operation} of this container has already started.")
-    raise LookupError(f"This container has no queued {operation}.")
 
   async def deploy_container(self, container_id: str, deploy: DeployConfig):
     """Stops the container, writes the deployment's files, starts it and verifies it runs this deployment."""
@@ -539,35 +522,46 @@ class ContainersMixin:
     Notifications().notify(f"{name} deployed.", "success", page)
 
   async def stop_container(self, container_id: str):
-    """Stops the container and verifies nothing of it runs."""
+    """Stops what earlier work on the container left running and the container, verifies nothing of it runs, and
+    settles it stopped: failed with the reason it inherited from the operation it interrupted, if any, else
+    succeeded. Its backups still queued or running were cut off by it and are cancelled."""
     begun = await self.begin_lifecycle(container_id, "stop")
     if begun is None:
       return
     container, record = begun
     operation = record.operation
+    cancel_unfinished_backups(container.id)
+    result = "failed" if operation.reason else "succeeded"
     try:
       await Containers().write(container, record)
+      await self.stop_leftovers(container.worker_id, container.id)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
       now = utcnow()
       await Containers().write(container, replace(
-          record, settled=Settled(operation.id, "stopped", "succeeded", now),
-          operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
+          record, settled=Settled(operation.id, "stopped", result, now, operation.reason),
+          operation=replace(operation, phase="settled", outcome=result, finished_at=now,
                             verified_on_worker_at=verified_at)))
     except Exception as error:
       await self.fail_lifecycle(container, record, error)
-    record_container_event(container, "stop", "succeeded", operation.id, dedupe_key=f"{operation.id}:succeeded")
-    await mark(container, "Stopped")
+    record_container_event(container, "stop", result, operation.id, reason=operation.reason and {"error": operation.reason},
+                           dedupe_key=f"{operation.id}:{result}")
+    await mark(container, f"Stopped; {operation.reason}" if operation.reason else "Stopped")
     self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
     name, page = self.container_notice(container)
-    Notifications().notify(f"{name} stopped.", "success", page)
+    if operation.reason:
+      Notifications().notify(f"{name} stopped: {operation.reason}.", "error", page)
+    else:
+      Notifications().notify(f"{name} stopped.", "success", page)
 
   async def delete_container(self, container_id: str, force: bool = False):
     """Stops what earlier work on the container left running and the container, and removes its placement from the
-    worker, then its row. With `force`, a worker that can't be reached is left as it is and only the row goes."""
+    worker, then its row. With `force`, a worker that can't be reached is left as it is and only the row goes. Its
+    backups still queued or running were cut off by it and are cancelled."""
     begun = await self.begin_lifecycle(container_id, "delete", force=force)
     if begun is None:
       return
     container, record = begun
+    cancel_unfinished_backups(container.id)
     name, page = self.container_notice(container)
     if record is None:
       record_container_event(container, "delete", "succeeded", reason={"worker": "not cleaned up"})

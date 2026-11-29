@@ -304,7 +304,9 @@ class Tailscale(Base):
 
     With `unit`, a name prefix, the command runs as a transient systemd unit of that prefix, which stops it whole: once
     its connection is lost or its worker answers nothing, the unit is stopped over a fresh connection before this
-    raises, and a stop that can't be confirmed makes the error `running`.
+    raises, and a stop that can't be confirmed makes the error `running`. Cancelled, it stops the unit over the same
+    connection before the cancellation goes on; a stop that fails is logged, and the unit is left to its placement's
+    next cleanup of leftover units.
     """
     if timeout <= 0:
       raise ValueError(f"timeout must be positive, got {timeout}")  # `timeout 0` would mean no deadline
@@ -341,6 +343,14 @@ class Tailscale(Base):
           raise CommandError(f"{lost} It may still be running: it could not be stopped ({stop_error}).",
                              running=True) from e
       raise lost from e
+    except asyncio.CancelledError:
+      if name is not None:
+        try:
+          await self.exec_command(hostname, f"systemctl stop {name}.service; ! systemctl is-active -q {name}.service",
+                                  timeout=30)
+        except Exception as stop_error:
+          logger.warning(f"The cancelled command on {hostname} may still be running in {name}: {stop_error}")
+      raise
     finally:
       process.close()
 

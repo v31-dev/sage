@@ -10,7 +10,7 @@ import {
   type Container,
   deployApplication,
   deployContainer,
-  refusesRequests,
+  refuses,
 } from '@/services/api'
 
 // Deploy all, or with `container` that container's Deploy; the page is loaded again once it is queued.
@@ -27,7 +27,9 @@ const containers = computed(() =>
 )
 const disabled = computed(
   () =>
-    isRequesting.value || containers.value.length === 0 || containers.value.some(refusesRequests)
+    isRequesting.value ||
+    containers.value.length === 0 ||
+    containers.value.some(container => refuses(container, 'deploy'))
 )
 
 async function onClickDeploy() {

@@ -49,6 +49,18 @@ def requeue_backups(backup_ids: list[str]) -> bool:
   return bool(requeued)
 
 
+def cancel_unfinished_backups(container_id: str) -> bool:
+  """Settles cancelled the container's backups still queued or running, manual and automatic; whether any was."""
+  with write():
+    rows = list(Backup.select(Backup.id, Backup.source_volume_id).where(
+        (Backup.container_id == container_id) & Backup.status.in_(UNFINISHED)))
+    if rows:
+      Backup.update(status="cancelled", updated_at=utcnow()).where(Backup.id.in_([row.id for row in rows])).execute()
+  if rows:
+    backups_changed(row.source_volume_id for row in rows)
+  return bool(rows)
+
+
 def cancel_queued_backups(keep: list[str], container_id: str | None = None) -> bool:
   """Settles cancelled the queued backups whose task was replaced or cancelled, all but `keep`: the container's manual
   ones, or the platform's when no container is given. Whether any was."""

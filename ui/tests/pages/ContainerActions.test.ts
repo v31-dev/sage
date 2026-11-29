@@ -120,6 +120,23 @@ describe('Deploy', () => {
     expect(wrapper.get('button').attributes('disabled') !== undefined).toBe(disabled)
   })
 
+  it.each([
+    ['a Stop waits', stopped('c1', { queued: [{ operation: 'stop', task_id: 't1' }] })],
+    [
+      'a failed Stop waits to be asked again',
+      stopped('c1', {
+        view: { headline: 'stopping', config: 'current', reason: null, detail: null },
+      }),
+    ],
+  ])('is disabled while %s', (_name, stopping) => {
+    const { wrapper } = mountButton(DeployApplicationButton, {
+      application: application([stopping]),
+      container: stopping,
+    })
+
+    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+  })
+
   it('that is refused says why and loads nothing', async () => {
     vi.mocked(deployContainer).mockRejectedValueOnce(new Error('This container is being deleted.'))
     const one = stopped('c1')
@@ -159,32 +176,116 @@ describe('Stop', () => {
   })
 
   it.each([
-    ['its own operation runs', container({ live: 'stop' })],
+    ['a Delete runs', container({ live: 'delete' })],
+    ['a Delete waits', container({ queued: [{ operation: 'delete', task_id: 't1' }] })],
+    [
+      'a failed Delete waits to be asked again',
+      container({ view: { headline: 'deleting', config: 'current', reason: null, detail: null } }),
+    ],
+  ])('is disabled while %s', (_name, deleting) => {
+    const { wrapper } = mountButton(StopApplicationButton, {
+      application: application([deleting]),
+      container: deleting,
+    })
+
+    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+  })
+
+  it.each([
+    ['a Deploy runs', container({ live: 'deploy' })],
     [
       'Sage recovers it',
       container({
         view: { headline: 'recovering', config: 'current', reason: 'interrupted', detail: null },
       }),
     ],
-  ])('is disabled while %s', (_name, busy) => {
+  ])('is enabled while %s, since a Stop takes it over', (_name, busy) => {
     const { wrapper } = mountButton(StopApplicationButton, {
       application: application([busy]),
       container: busy,
     })
 
-    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
   })
 
-  it('of all is disabled while any container refuses it', () => {
+  it.each([
+    ['active with nothing on it', container(), 'Stop', false],
+    [
+      'failed with nothing on it',
+      container({ view: { headline: 'error', config: 'current', reason: 'failed', detail: null } }),
+      'Stop',
+      false,
+    ],
+    [
+      'a Deploy runs',
+      container({
+        live: 'deploy',
+        view: { headline: 'deploying', config: 'current', reason: null, detail: null },
+      }),
+      'Cancel',
+      false,
+    ],
+    [
+      'a Deploy waits',
+      container({ queued: [{ operation: 'deploy', task_id: 't1' }] }),
+      'Cancel',
+      false,
+    ],
+    ['an automatic backup runs', container({ live: 'backup_preserve' }), 'Cancel', false],
+    ['stopped with nothing on it', stopped('c1'), 'Stop', true],
+    [
+      'stopped with a backup waiting',
+      stopped('c1', { queued: [{ operation: 'backup_stopped', task_id: 't1' }] }),
+      'Cancel',
+      false,
+    ],
+    ['its Stop runs', container({ live: 'stop' }), 'Cancel', true],
+    [
+      'its Stop waits behind the Deploy it cancels',
+      container({ live: 'deploy', queued: [{ operation: 'stop', task_id: 't1' }] }),
+      'Cancel',
+      true,
+    ],
+    [
+      'a failed Stop waits to be asked again',
+      container({ view: { headline: 'stopping', config: 'current', reason: null, detail: null } }),
+      'Stop',
+      false,
+    ],
+  ])('reads and is disabled, when %s: %s, %s', (_name, one, label, disabled) => {
+    const { wrapper } = mountButton(StopApplicationButton, {
+      application: application([one]),
+      container: one,
+    })
+    const button = wrapper.get('button')
+
+    expect([button.text(), button.attributes('disabled') !== undefined]).toEqual([label, disabled])
+  })
+
+  it('of all reads Stop all and is enabled with every container stopped', () => {
+    const { wrapper } = mountButton(StopApplicationButton, {
+      application: application([stopped('c1'), stopped('c2')]),
+    })
+    const button = wrapper.get('button')
+
+    expect([button.text(), button.attributes('disabled')]).toEqual(['Stop all', undefined])
+  })
+
+  it('of all is disabled while any container is being deleted, and not while one recovers', () => {
     const recovering = container({
       id: 'c1',
       view: { headline: 'recovering', config: 'current', reason: 'interrupted', detail: null },
     })
-    const { wrapper } = mountButton(StopApplicationButton, {
-      application: application([recovering, container({ id: 'c2' })]),
-    })
+    const deleting = container({ id: 'c2', live: 'delete' })
+    const of = (containers: Container[]) =>
+      mountButton(StopApplicationButton, { application: application(containers) })
+        .wrapper.get('button')
+        .attributes('disabled')
 
-    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+    expect([of([recovering, container({ id: 'c3' })]), of([recovering, deleting])]).toEqual([
+      undefined,
+      '',
+    ])
   })
 })
 
@@ -225,7 +326,7 @@ describe('Delete', () => {
 
   it.each([
     ['running', { live: 'delete' as const }],
-    ['waiting', { queued: [{ operation: 'delete' as const, task_id: 't1', cancellable: true }] }],
+    ['waiting', { queued: [{ operation: 'delete' as const, task_id: 't1' }] }],
   ])('is disabled while a Delete is %s', (_name, overrides) => {
     const one = container(overrides)
     const { wrapper } = mountButton(DeleteContainerButton, {
@@ -234,6 +335,18 @@ describe('Delete', () => {
     })
 
     expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+  })
+
+  it('is enabled for a failed Delete waiting to be asked again, to ask it now', () => {
+    const one = container({
+      view: { headline: 'deleting', config: 'current', reason: null, detail: null },
+    })
+    const { wrapper } = mountButton(DeleteContainerButton, {
+      application: application([one]),
+      container: one,
+    })
+
+    expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
   })
 })
 
@@ -333,7 +446,7 @@ describe('a volume delete', () => {
     ],
     [
       'a stopped container with a Deploy waiting',
-      [stopped('c1', { queued: [{ operation: 'deploy', task_id: 't1', cancellable: true }] })],
+      [stopped('c1', { queued: [{ operation: 'deploy', task_id: 't1' }] })],
     ],
   ])('is disabled with %s, and says why', (_name, containers) => {
     const { wrapper, button } = mountCard(containers)

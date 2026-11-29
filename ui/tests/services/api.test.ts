@@ -35,21 +35,39 @@ describe('the requests a container refuses', () => {
   ) =>
     ({
       live,
-      queued: queued.map(operation => ({ operation, task_id: 't1', cancellable: true })),
+      queued: queued.map(operation => ({ operation, task_id: 't1' })),
       view: { headline, config: 'current', reason: null, detail: null },
     }) as api.Container
 
+  // Whether it refuses a Stop, and whether it refuses a Deploy, a backup and a restore.
   it.each([
-    ['nothing runs or waits', container(null), false],
-    ['a request waits its turn', container(null, ['deploy']), false],
-    ['an automatic backup runs', container('backup_preserve'), false],
-    ['one of its own operations runs', container('deploy'), true],
-    ['a restore runs', container('restore_stopped'), true],
-    ['a Delete runs', container('delete'), true],
-    ['a Delete waits', container(null, ['delete']), true],
-    ['Sage recovers it', container(null, [], 'recovering'), true],
-  ])('when %s: %s', (_name, value, refused) => {
-    expect(api.refusesRequests(value)).toBe(refused)
+    ['nothing runs or waits', container(null), false, false],
+    ['a request waits its turn', container(null, ['deploy']), false, false],
+    ['an automatic backup runs', container('backup_preserve'), false, false],
+    ['one of its own operations runs', container('deploy', [], 'deploying'), false, true],
+    ['a restore runs', container('restore_stopped', [], 'restoring'), false, true],
+    ['Sage recovers it', container(null, [], 'recovering'), false, true],
+    ['a Stop runs', container('stop', [], 'stopping'), false, true],
+    [
+      'a Stop waits behind the running Deploy it cancels',
+      container('deploy', ['stop'], 'deploying'),
+      false,
+      true,
+    ],
+    ['a failed Stop waits to be asked again', container(null, [], 'stopping'), false, true],
+    ['a Delete runs', container('delete', [], 'deleting'), true, true],
+    [
+      'a Delete waits behind the running Deploy it cancels',
+      container('deploy', ['delete'], 'deploying'),
+      true,
+      true,
+    ],
+    ['a failed Delete waits to be asked again', container(null, [], 'deleting'), true, true],
+  ])('when %s: a Stop %s, the others %s', (_name, value, stop, others) => {
+    expect(api.refuses(value, 'stop')).toBe(stop)
+    for (const request of ['deploy', 'backup_stopped', 'restore_stopped'] as const) {
+      expect(api.refuses(value, request)).toBe(others)
+    }
   })
 })
 
@@ -165,14 +183,6 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
     () => api.stopContainer('demo', 'web', 'c1'),
     'POST',
     `${APP}/containers/c1/stop`,
-    {},
-    undefined,
-  ],
-  [
-    'cancelContainerRequest',
-    () => api.cancelContainerRequest('demo', 'web', 'c1', 'delete'),
-    'POST',
-    `${APP}/containers/c1/cancel/delete`,
     {},
     undefined,
   ],
@@ -443,9 +453,9 @@ describe('every call', () => {
     const calls = Object.entries(api)
       .filter(([, value]) => typeof value === 'function')
       .map(([name]) => name)
-      // The downloads are tested below; `refusesRequests` above and a `matches` function (tests/services/api/) call
+      // The downloads are tested below; `refuses` above and a `matches` function (tests/services/api/) call
       // nothing.
-      .filter(name => !['downloadBackup', 'downloadVolumeBackup', 'refusesRequests'].includes(name))
+      .filter(name => !['downloadBackup', 'downloadVolumeBackup', 'refuses'].includes(name))
       .filter(name => !name.startsWith('matches'))
     expect(calls.filter(name => !named.has(name))).toEqual([])
   })

@@ -218,10 +218,10 @@ class TestPublication:
     await manager.run()
     assert signals == pages(containers[0]) * 3
 
-  def test_a_cancelled_request_shows_its_container_again(self, manager, containers, signals):
-    manager.request_stop(containers[0].id)
+  def test_a_request_a_stop_clears_shows_its_container_again(self, manager, containers, signals):
+    manager.request_deploy(containers[0].id)
     signals.clear()
-    manager.request_cancel(containers[0].id, "stop")
+    manager.request_stop(containers[0].id)
     assert signals == pages(containers[0])
 
   async def test_the_minutely_look_shows_again_only_the_containers_whose_state_changed(self, manager, containers, signals,
@@ -465,7 +465,8 @@ def intend(container, intent):
 
 
 def lifecycle_requests(manager):
-  return [(task["name"], task["key"][1]) for task in manager.task_queue.snapshot()["queued"] if task["key"][0] in ("lifecycle", "delete")]
+  return [(task["name"], task["key"][1]) for task in manager.task_queue.snapshot()["queued"]
+          if task["key"][0] in ("lifecycle", "maintenance", "stop", "delete")]
 
 
 class TestResume:
@@ -475,7 +476,7 @@ class TestResume:
       intend(container, "stop")
     report(containers[0])
     await manager.observe_containers()
-    assert queued(manager) == [(("lifecycle", containers[0].id), False, [placement_scope("w1", containers[0].id)])]
+    assert queued(manager) == [(("stop", containers[0].id), False, [placement_scope("w1", containers[0].id)])]
     assert lifecycle_requests(manager) == [("stop", containers[0].id)]
     await manager.observe_containers()
     assert lifecycle_requests(manager) == [("stop", containers[0].id)]
@@ -497,6 +498,26 @@ class TestResume:
     assert lifecycle_requests(manager) == [("stop", containers[1].id)]
     assert Container.get_by_id(containers[0].id).intent == "stop"
 
+  @pytest.mark.parametrize("operation", ["stop", "delete"])
+  async def test_a_stop_or_delete_not_done_yet_is_asked_again_before_any_correction_and_shown(
+          self, manager, containers, operation):
+    container = containers[0]
+    place(container, TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing", datetime(2026, 1, 1),
+                                                                            input_hash="a" * 64)))
+    await Containers().read(container)
+    report(container)
+    intend(container, operation)
+    assert view(manager, Container.get_by_id(container.id)).headline == {"stop": "stopping", "delete": "deleting"}[operation]
+    await manager.observe_containers()
+    assert lifecycle_requests(manager) == [(operation, container.id)]
+    assert ("recover", container.id) not in [key for key, _, _ in queued(manager)]
+
+  async def test_a_stop_not_done_yet_waits_for_its_worker_to_report(self, manager, containers):
+    await deployed(containers[0])
+    intend(containers[0], "stop")
+    await manager.observe_containers()
+    assert lifecycle_requests(manager) == []
+
   async def test_it_waits_for_the_recovery_of_an_operation_the_restart_cut_off(self, manager, containers):
     container = containers[0]
     place(container, TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing", datetime(2026, 1, 1),
@@ -514,7 +535,8 @@ class TestResume:
     intend(container, "deploy")
     manager.request_stop(container.id)
     await manager.observe_containers()
-    manager.request_deploy(container.id, resume=True)
+    with pytest.raises(Conflict, match="^This container is being stopped.$"):
+      manager.request_deploy(container.id, resume=True)
     assert lifecycle_requests(manager) == [("stop", container.id)]
     assert Container.get_by_id(container.id).intent == "stop"
 
@@ -573,10 +595,10 @@ class TestQueuedRequests:
     before = view(manager, containers[0])
     task_id = getattr(manager, f"request_{operation}")(containers[0].id)
     [payload, other] = manager.container_payloads(containers)
-    assert payload["queued"] == [{"operation": operation, "task_id": task_id, "cancellable": True}]
+    assert payload["queued"] == [{"operation": operation, "task_id": task_id}]
     assert (view(manager, containers[0]), payload["live"], other["queued"]) == (before, None, [])
 
-  def test_requests_are_in_their_turn_and_cancellable_exactly_when_cancel_takes_them(self, manager, containers):
+  def test_the_requests_that_show_progress_are_in_their_turn(self, manager, containers):
     async def automatic(container_id):
       pass
 
@@ -587,11 +609,7 @@ class TestQueuedRequests:
     manager.add_task(task=automatic, key=("record_read", container.id), scopes=set(), executor="main",
                      params={"container_id": container.id})
     queued = manager.container_states([container])[container.id].queued
-    assert [(request.operation, request.cancellable) for request in queued] == [("deploy", True), ("backup_preserve", False)]
-    with pytest.raises(ValueError):
-      manager.request_cancel(container.id, "backup_preserve")
-    assert manager.request_cancel(container.id, "deploy") == queued[0].task_id
-    assert [request.operation for request in manager.container_states([container])[container.id].queued] == ["backup_preserve"]
+    assert [request.operation for request in queued] == ["deploy", "backup_preserve"]
 
   def test_a_request_counts_for_the_container_its_key_names_whatever_its_params_say(self, manager, containers):
     async def automatic(container_id):

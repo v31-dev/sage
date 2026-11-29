@@ -4,7 +4,7 @@ Rules for the Vue frontend. Read the root [../AGENTS.md](../AGENTS.md) first for
 
 - The manager's CSP allows its own origin only (`SECURITY_HEADERS` in `app/values/headers.py`, the applications' default too): icons come from `lucide-vue-next`, bundled, and nothing loads from another origin at run time (no icon APIs, CDNs, web fonts or remote images).
 - Build from the existing component library (shadcn-vue under `ui/src/components/ui`, add more of its components as needed) rather than hand-rolled HTML and CSS. Don't add a new UI framework or library for one small component.
-- UI text is written for people: a short summary of what will happen or what a state means, not commands, file names or protocol details (those belong in the docs).
+- UI text is written for people: a short summary of what will happen or what a state means, not commands, file names or protocol details (those belong in the docs). It follows what the user wants done, never the queue's mechanics: a Stop that cancels queued or running work still says it stops the container.
 - A refusal says what isn't allowed, plainly: no consequences and no remedies.
 - Forms: a placeholder is only ever an example, written "e.g. …"; a field with a default is prefilled with it; optional fields say "(optional)" in the label.
 - Domain CORS origins use blank as an active default: leave the field blank and describe the current own origin. An explicit origin is a manually maintained value, so never substitute the computed default into the stored field or rewrite another Domain's references on a rename.

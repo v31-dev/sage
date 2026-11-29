@@ -1,29 +1,17 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { toast } from 'vue-sonner'
-import { X } from 'lucide-vue-next'
+import { computed } from 'vue'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Spinner } from '@/components/ui/spinner'
 
 import StateIndicator from '@/components/StateIndicator.vue'
-import {
-  type Container,
-  type IndicatorState,
-  type QueuedRequest,
-  cancelContainerRequest,
-  OPERATION_LABELS,
-} from '@/services/api'
+import { type Container, type IndicatorState, OPERATION_LABELS } from '@/services/api'
 import { formatDateStringAgo } from '@/lib/utils'
 import { useAppStore } from '@/stores/app'
 
 // A container's state as the manager decides it, as badges: its headline, labelled by its reason with the reason in full
 // in its tooltip, how its configuration compares with its deployment, Docker's state when the headline doesn't already
-// say it, and its health; then when it was deployed, and the requests waiting their turn on it, each with its own Cancel.
+// say it, and its health; then when it was deployed, and the requests waiting their turn on it.
 const props = defineProps<{
   container: Container
-  // Loads the page again once a Cancel is done.
-  reload: () => Promise<void>
 }>()
 
 const appStore = useAppStore()
@@ -90,25 +78,6 @@ const health = computed(() => {
 })
 
 const deployedAt = computed(() => props.container.target.record?.applied?.committed_at ?? null)
-
-const cancelling = ref('')
-
-async function onClickCancel(request: QueuedRequest) {
-  cancelling.value = request.task_id
-  try {
-    await cancelContainerRequest(
-      props.container.application.project.name,
-      props.container.application.name,
-      props.container.id,
-      request.operation
-    )
-    await props.reload()
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : 'Failed to cancel')
-  } finally {
-    cancelling.value = ''
-  }
-}
 </script>
 
 <template>
@@ -131,16 +100,6 @@ async function onClickCancel(request: QueuedRequest) {
       data-queued
     >
       <span class="text-muted-foreground">{{ OPERATION_LABELS[request.operation] }} queued</span>
-      <Button
-        v-if="request.cancellable"
-        size="sm"
-        variant="outline"
-        :disabled="cancelling !== ''"
-        @click="onClickCancel(request)"
-      >
-        <Spinner v-if="cancelling === request.task_id" class="animate-spin" />
-        <X v-else />Cancel
-      </Button>
     </div>
   </div>
 </template>

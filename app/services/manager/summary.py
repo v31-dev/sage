@@ -13,7 +13,7 @@ from utils.common import utcnow
 from utils.executor import NOTIFICATIONS_EXECUTOR, submit_with_context
 
 # A container's headlines while an operation on it is under way, which the daily message counts together.
-IN_PROGRESS = ("deploying", "stopping", "backup", "restoring", "recovering")
+IN_PROGRESS = ("deploying", "stopping", "deleting", "backup", "restoring", "recovering")
 
 
 def counts(values, vocabulary: tuple) -> dict:

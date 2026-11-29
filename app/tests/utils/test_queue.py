@@ -2,6 +2,7 @@ import asyncio
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
@@ -20,8 +21,8 @@ RESTORE = queued("restore")
 
 
 def admission(new, *, state=QueueState.RUNNING, running=(), queue=(), on_conflict=OnConflict.DEDUP, refused_by=(),
-              clears=None):
-  return admit(state, list(running), list(queue), new, on_conflict, refused_by, clears)
+              clears=None, cancels=()):
+  return admit(state, list(running), list(queue), new, on_conflict, refused_by, clears, cancels)
 
 
 class TestAdmit:
@@ -56,6 +57,31 @@ class TestAdmit:
     result = admission(new, queue=[backup, mine, *others, below], on_conflict=OnConflict.REPLACE,
                        clears="worker:w1:container:c1")
     assert (result.outcome, result.superseded) == (Outcome.ACCEPTED, (mine, backup, below))
+
+  def test_cancels_names_the_running_coroutine_tasks_whose_key_starts_with_one_of_its_prefixes(self):
+    async def body():
+      pass
+
+    deploy = replace(queued("deploy", "worker:w1:container:c1", key=("lifecycle", "c1")), task=body)
+    backup = replace(queued("backup", "worker:w1:container:c1", key=("backup", "c1", "v1")), task=body)
+    sync = queued("sync", "worker:w1:container:c1", key=("lifecycle", "c2"))
+    other = replace(queued("other", "worker:w1:container:c2", key=("lifecycle", "c2")), task=body)
+    threaded = queued("threaded", "worker:w1:container:c1", key=("backup", "c1", "v2"))
+    result = admission(queued("stop", "worker:w1:container:c1", key=("stop", "c1")),
+                       running=[deploy, backup, sync, other, threaded], cancels=(("lifecycle", "c1"), ("backup", "c1")))
+    assert (result.outcome, result.cancelling) == (Outcome.ACCEPTED, (deploy, backup))
+
+  def test_a_request_that_is_not_accepted_cancels_nothing(self):
+    async def body():
+      pass
+
+    deploy = replace(queued("deploy", "worker:w1:container:c1", key=("lifecycle", "c1")), task=body)
+    delete = queued("delete", "worker:w1:container:c1", key=("delete", "c1"))
+    stop = queued("stop", "worker:w1:container:c1", key=("lifecycle", "c1"))
+    for result in (admission(stop, running=[deploy], on_conflict=OnConflict.REVISE, cancels=(("lifecycle", "c1"),)),
+                   admission(stop, running=[deploy], queue=[delete], refused_by=(("delete", "c1"),),
+                             cancels=(("lifecycle", "c1"),))):
+      assert result.outcome != Outcome.ACCEPTED and result.cancelling == ()
 
   def test_clears_leaves_the_running_tasks(self):
     running = queued("deploy", "worker:w1:container:c1", key=("lifecycle", "c1"))
@@ -349,7 +375,7 @@ class TestRunTask:
     lane.add(hangs)
     lane.queue.dispatch_tick()
     await started.wait()
-    handles = list(lane.queue._tasks)
+    handles = list(lane.queue._handles.values())
     for handle in handles:
       handle.cancel()
     await asyncio.gather(*handles, return_exceptions=True)
@@ -569,6 +595,85 @@ class TestAddTask:
   def test_clears_is_refused_for_an_unknown_scope_root(self, lane):
     with pytest.raises(ValueError, match="Unknown scope root in clears 'nowhere:c1'"):
       lane.add(done, clears="nowhere:c1")
+
+
+class TestCancelRunning:
+  async def test_a_running_task_a_request_cancels_ends_its_own_way_is_recorded_cancelled_and_frees_its_scope_after(
+          self, lane):
+    trace, release = [], asyncio.Event()
+
+    async def deploy():
+      try:
+        await release.wait()
+      except asyncio.CancelledError:
+        trace.append("cleaning up")
+        await asyncio.sleep(0)
+        trace.append("cleaned up")
+        raise
+
+    async def stop():
+      trace.append("stop")
+
+    lane.add(deploy, key=("lifecycle", "c1"), scope="worker:w1:container:c1")
+    lane.queue.dispatch_tick()
+    await asyncio.sleep(0)
+    assert lane.add(stop, key=("stop", "c1"), scope="worker:w1:container:c1",
+                    cancels=[("lifecycle", "c1")]).outcome == Outcome.ACCEPTED
+    lane.queue.dispatch_tick()
+    assert lane.queue.snapshot()["running"][0]["name"] == "lifecycle"
+    await lane.run()
+    await lane.run()
+    assert trace == ["cleaning up", "cleaned up", "stop"]
+    assert lane.recorded == [("lifecycle", "cancelled"), ("stop", "completed")]
+
+  async def test_a_task_cancelled_before_its_first_step_still_ends_as_cancelled_and_frees_its_scope(self, lane):
+    work, release = holding()
+    lane.add(work, key=("lifecycle", "c1"), scope="worker:w1:container:c1")
+    lane.queue.dispatch_tick()
+    lane.add(done, key=("stop", "c1"), scope="worker:w1:container:c1", cancels=[("lifecycle", "c1")])
+    await lane.run()
+    await lane.run()
+    assert lane.recorded == [("lifecycle", "cancelled"), ("stop", "completed")]
+
+  async def test_a_quiet_task_cancelled_is_recorded_and_its_lines_kept(self, lane):
+    work, release = holding()
+    lane.add(work, key=("read", "c1"), quiet=True)
+    lane.queue.dispatch_tick()
+    await asyncio.sleep(0)
+    lane.add(done, key=("stop", "c1"), cancels=[("read", "c1")])
+    await lane.run()
+    [cancelled, _] = lane.recorded_tasks
+    assert (lane.recorded[0], cancelled.lines.quiet) == (("read", "cancelled"), False)
+
+  async def test_a_sync_task_is_left_to_finish(self, lane):
+    gate = threading.Event()
+
+    def blocks():
+      gate.wait(5)
+
+    lane.add(blocks, key=("lifecycle", "c1"), scope="worker:w1:container:c1")
+    lane.queue.dispatch_tick()
+    lane.add(done, key=("stop", "c1"), scope="worker:w1:container:c1", cancels=[("lifecycle", "c1")])
+    await asyncio.sleep(0.01)
+    gate.set()
+    await lane.run()
+    await lane.run()
+    assert lane.recorded == [("lifecycle", "completed"), ("stop", "completed")]
+
+  async def test_a_request_blocked_or_busy_cancels_nothing(self, lane):
+    work, release = holding()
+    lane.add(work, key=("lifecycle", "c1"), name="deploy", on_conflict=OnConflict.REVISE)
+    lane.add(done, key=("delete", "c1"))
+    lane.queue.dispatch_tick()
+    await asyncio.sleep(0)
+    assert lane.add(done, key=("lifecycle", "c1"), on_conflict=OnConflict.REVISE,
+                    cancels=[("lifecycle", "c1")]).outcome == Outcome.BUSY
+    assert lane.add(done, key=("stop", "c1"), refused_by=[("delete", "c1")],
+                    cancels=[("lifecycle", "c1")]).outcome == Outcome.BLOCKED
+    release.set()
+    await lane.run()
+    await lane.run()
+    assert lane.recorded == [("deploy", "completed"), ("delete", "completed")]
 
 
 class TestHeldAdmission:

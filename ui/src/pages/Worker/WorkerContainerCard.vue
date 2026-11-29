@@ -62,7 +62,7 @@ async function onConfirmForceDelete() {
     </CardHeader>
 
     <CardContent>
-      <ContainerStatus :container="props.container" :reload="props.loadWorkerStatus" />
+      <ContainerStatus :container="props.container" />
     </CardContent>
 
     <CardFooter class="border-t flex-col space-y-4">

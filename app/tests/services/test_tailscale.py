@@ -282,6 +282,39 @@ async def test_a_tracked_command_whose_worker_answers_nothing_is_stopped_too(tai
   assert getattr(raised.value, "running", False) is running
 
 
+async def cancelled_while_running(tailscale, conn, unit):
+  gate = asyncio.Event()
+  conn.outcomes.insert(0, FakeProcess(["started\n"], gate=gate))
+  use(tailscale, conn, conn)
+  running = asyncio.create_task(tailscale.exec_command(HOST, "docker compose up", unit=unit))
+  while not conn.calls:
+    await asyncio.sleep(0)
+  await asyncio.sleep(0)
+  running.cancel()
+  with pytest.raises(asyncio.CancelledError):
+    await running
+
+
+async def test_a_cancelled_tracked_command_stops_its_unit_on_the_same_connection_and_stays_cancelled(tailscale):
+  conn = FakeConn(FakeProcess())
+  await cancelled_while_running(tailscale, conn, "sage-run-c1")
+  (started, _), (stop, _) = conn.calls
+  assert f"systemctl stop {unit_of(started)}.service;" in stop and tailscale.evicted == []
+
+
+async def test_a_cancelled_tracked_command_whose_stop_fails_stays_cancelled_and_says_so(tailscale, caplog):
+  conn = FakeConn(FakeProcess(status=1))
+  with caplog.at_level(logging.WARNING, logger="services.tailscale"):
+    await cancelled_while_running(tailscale, conn, "sage-run-c1")
+  assert any("may still be running in sage-run-c1-" in record.getMessage() for record in caplog.records)
+
+
+async def test_a_cancelled_command_without_a_unit_runs_nothing_more(tailscale):
+  conn = FakeConn()
+  await cancelled_while_running(tailscale, conn, None)
+  assert len(conn.calls) == 1
+
+
 async def test_a_lost_pooled_connection_is_replaced_and_the_open_retried_once(tailscale):
   stale = FakeConn(asyncssh.ConnectionLost("gone"))
   fresh = FakeConn(FakeProcess(["ok\n"]))

@@ -28,7 +28,7 @@ from utils.logging import TaskFailed
 from utils.queue import Outcome
 from utils.retry import is_transient, retry_async
 
-from .lifecycle import REFUSALS, Refused, mark
+from .lifecycle import BLOCKING, REFUSALS, Refused, mark, precedence
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +66,7 @@ class BackupsMixin:
                    .order_by(Volume.name))
     if not volume_ids or len(volumes) != len(set(volume_ids)):
       raise ValueError("Choose volumes of this application to back up.")
-    containers = self.application_containers(application_id)
+    containers = self.application_containers(application_id, "backup_stopped")
     refusal = self._request_refusal("backup_stopped", containers)
     if refusal is not None:
       raise Conflict(f"A container of this application can't be backed up: {REFUSALS[refusal]}.")
@@ -113,6 +113,8 @@ class BackupsMixin:
     for (application_id, slot), volumes in schedules.items():
       for container in (Container.select(Container, Application, Project).join(Application).join(Project)
                         .where(Container.application == application_id)):
+        if container.intent in BLOCKING:
+          continue
         due = {}
         for volume in volumes:
           is_due, reused = slot_due([SlotRow(row.id, row.status, row.deleted_at is not None, row.slot_at, row.updated_at, row.automatic)
@@ -134,7 +136,8 @@ class BackupsMixin:
             key=("backup_preserve", container.id, *sorted(volume.id for volume in due)),
             scopes={placement_scope(container.worker_id, container.id), archive_write_scope(session.identity, container.id)},
             executor="main", params={"container_id": container.id, "backup_ids": backup_ids, "storage_id": session.identity},
-            labels={**self.container_labels(container), "Volumes": ", ".join(volume.name for volume in due)})
+            labels={**self.container_labels(container), "Volumes": ", ".join(volume.name for volume in due)},
+            **precedence("backup_preserve", container))
         if added.outcome == Outcome.ACCEPTED:
           requeue_backups([reused for reused in due.values() if reused])
         else:

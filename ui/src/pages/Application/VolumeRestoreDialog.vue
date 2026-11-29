@@ -40,7 +40,7 @@ import {
   deleteVolumeBackup,
   downloadVolumeBackup,
   fetchVolumeBackups,
-  refusesRequests,
+  refuses,
   restoreVolumeBackup,
   type Volume,
 } from '@/services/api'
@@ -76,7 +76,7 @@ const containerStopped = computed(
   () =>
     !!selectedContainer.value &&
     selectedContainer.value.view.headline === 'inactive' &&
-    !refusesRequests(selectedContainer.value)
+    !refuses(selectedContainer.value, 'restore_stopped')
 )
 const restoreDisabled = computed(
   () => !containerStopped.value || !selectedVolume.value || isRestoring.value

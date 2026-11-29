@@ -65,6 +65,7 @@ class Job:
     self.runs = 0
     self.added = None
     self.cancelled = False      # its pending task was cancelled by request
+    self.targeted = False       # running when an accepted request named its key in `cancels`
     self.quiet_now = None       # the model's word on whether its task is still quiet; None when not modelled
     self.task = self.run_sync if sync else self.run
 
@@ -168,12 +169,12 @@ class Sim:
   # --- driving it
 
   def add(self, label, *scopes, key=None, name=None, on_conflict=OnConflict.DEDUP, quiet=False, restore=False,
-          refused_by=(), clears=None, **options):
+          refused_by=(), clears=None, cancels=(), **options):
     key = key or (label,)
     if restore and "during" not in options:
       options["during"] = lambda job: self.queue.end_restore()
     job = Job(self, label, key, scopes, on_conflict=on_conflict, quiet=quiet, name=name, restore=restore, **options)
-    job.refused_by, job.clears = tuple(refused_by), clears
+    job.refused_by, job.clears, job.cancels = tuple(refused_by), clears, tuple(cancels)
     before = None
     if self.verify_admission:
       snapshot = self.queue.snapshot()
@@ -187,7 +188,7 @@ class Sim:
       job.added = self.queue.add_task(
           task=job.task, key=key, name=name, scopes=set(scopes), executor=job.lane, params={"label": label},
           labels={"Job": label}, task_id=label, on_conflict=on_conflict, quiet=quiet, refused_by=refused_by,
-          clears=clears)
+          clears=clears, cancels=cancels)
     if before:
       self.check_admission(job, before)
     return job
@@ -265,6 +266,10 @@ class Sim:
       if job.on_conflict in (OnConflict.REPLACE, OnConflict.REVISE):
         quiet = quiet and all(entry_quiet for _, key, _, entry_quiet in queue if same(key))
         queue = [entry for entry in queue if not same(entry[1])]
+      for entry in running:
+        other = self.jobs[entry["task_id"]]
+        if other.task == other.run and any(tuple(entry["key"])[:len(prefix)] == tuple(prefix) for prefix in job.cancels):
+          other.targeted = True
       if job.clears is not None:
         cleared = [entry for entry in queue
                    if any(held == job.clears or held.startswith(job.clears + ":") for held in entry[2])]
@@ -411,6 +416,8 @@ class Sim:
         expected = [[], [ending]]
       else:
         expected = [[]]
+      if job.targeted and job.runs == 1:
+        expected.append(["cancelled"])
       assert recorded in expected, f"{label}: recorded {recorded}, expected one of {expected}"
 
   def superseded_later(self, job):
@@ -894,7 +901,7 @@ class TestShutdownOfTheLoop:
     sim.add("queued-behind", container(0), on_conflict=OnConflict.QUEUE)
     await sim.settle()
     assert len(sim.running()) == 5
-    handles = list(sim.queue._tasks)
+    handles = list(sim.queue._handles.values())
     for handle in handles:
       handle.cancel()
     await asyncio.gather(*handles, return_exceptions=True)
@@ -1010,7 +1017,8 @@ SCOPE_CHOICES = ["worker", "worker:w1", "worker:w1:container:c1", "worker:w1:con
 def random_precedence(rng):
   """What refuses a request and what it clears, from the keys and scopes the storms use."""
   return dict(refused_by=rng.sample([*KEYS, ("deploy",)], rng.choice([0, 0, 0, 1, 2])),
-              clears=rng.choice(SCOPE_CHOICES) if rng.random() < 0.08 else None)
+              clears=rng.choice(SCOPE_CHOICES) if rng.random() < 0.08 else None,
+              cancels=rng.sample([*KEYS, ("deploy",)], rng.choice([0, 0, 0, 0, 1])))
 
 
 def random_scopes(rng):
@@ -1064,6 +1072,8 @@ class TestAdmission:
     await ticker
     sim.verify()
     assert any(job.outcome == Outcome.BLOCKED for job in sim.jobs.values()), "no request was ever blocked"
+    assert any((label, "cancelled") in sim.recorded and job.runs == 1 for label, job in sim.jobs.items()), (
+        "no running task was ever cancelled")
 
   async def test_the_requests_after_a_stop_are_all_refused(self, sim):
     sim.queue.stop()

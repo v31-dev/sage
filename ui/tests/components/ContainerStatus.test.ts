@@ -1,21 +1,12 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { toast } from 'vue-sonner'
+import { beforeEach, describe, expect, it } from 'vitest'
 import ContainerStatus from '@/components/ContainerStatus.vue'
-import { cancelContainerRequest, type Container, type RuntimeReading } from '@/services/api'
+import { type Container, type RuntimeReading } from '@/services/api'
 import { container } from '../helpers/containers'
 
-vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
-vi.mock('@/services/api', async importOriginal => ({
-  ...(await importOriginal<typeof import('@/services/api')>()),
-  cancelContainerRequest: vi.fn(),
-}))
-
-const cancel = vi.mocked(cancelContainerRequest)
-
-function mountStatus(overrides: Partial<Container> = {}, reload = vi.fn(async () => {})) {
-  return mount(ContainerStatus, { props: { container: container(overrides), reload } })
+function mountStatus(overrides: Partial<Container> = {}) {
+  return mount(ContainerStatus, { props: { container: container(overrides) } })
 }
 
 const reading = (overrides: Partial<RuntimeReading> = {}): RuntimeReading => ({
@@ -29,7 +20,6 @@ const reading = (overrides: Partial<RuntimeReading> = {}): RuntimeReading => ({
 
 beforeEach(() => {
   setActivePinia(createPinia())
-  vi.clearAllMocks()
 })
 
 describe('the state', () => {
@@ -79,7 +69,6 @@ describe('the state', () => {
       const wrapper = mount(ContainerStatus, {
         props: {
           container: container({ view: { headline, config: 'current', reason, detail } }),
-          reload: vi.fn(async () => {}),
         },
         attachTo: document.body,
       })
@@ -153,49 +142,18 @@ describe('the runtime', () => {
 })
 
 describe('the requests waiting their turn', () => {
-  it('lists each, with a Cancel only for those Cancel takes', () => {
+  it('lists each in its turn, with nothing to act on', () => {
     const wrapper = mountStatus({
       queued: [
-        { operation: 'deploy', task_id: 't1', cancellable: true },
-        { operation: 'backup_preserve', task_id: 't2', cancellable: false },
+        { operation: 'deploy', task_id: 't1' },
+        { operation: 'backup_preserve', task_id: 't2' },
       ],
     })
     const rows = wrapper.findAll('[data-queued]')
 
-    expect(rows.map(row => [row.get('span').text(), row.find('button').exists()])).toEqual([
-      ['Deploy queued', true],
+    expect(rows.map(row => [row.text(), row.find('button').exists()])).toEqual([
+      ['Deploy queued', false],
       ['Automatic backup queued', false],
     ])
-  })
-
-  it('cancels the request and loads the page again', async () => {
-    cancel.mockResolvedValue({ task_id: 't1' })
-    const reload = vi.fn(async () => {})
-    const wrapper = mountStatus(
-      { queued: [{ operation: 'stop', task_id: 't1', cancellable: true }] },
-      reload
-    )
-
-    await wrapper.get('[data-queued] button').trigger('click')
-    await flushPromises()
-
-    expect(cancel).toHaveBeenCalledWith('demo', 'web', 'c1', 'stop')
-    expect(reload).toHaveBeenCalledOnce()
-  })
-
-  it('says why a Cancel was refused, and loads nothing', async () => {
-    cancel.mockRejectedValue(new Error('The stop of this container has already started.'))
-    const reload = vi.fn(async () => {})
-    const wrapper = mountStatus(
-      { queued: [{ operation: 'stop', task_id: 't1', cancellable: true }] },
-      reload
-    )
-
-    await wrapper.get('[data-queued] button').trigger('click')
-    await flushPromises()
-
-    expect(toast.error).toHaveBeenCalledWith('The stop of this container has already started.')
-    expect(reload).not.toHaveBeenCalled()
-    expect(wrapper.get('[data-queued] button').attributes('disabled')).toBeUndefined()
   })
 })

@@ -1,13 +1,13 @@
 """What the operations on a container share, its own lifecycle and the backups and restores of its volumes: their
 admission, refusals and names, and the steps that begin and fail an operation and act on the runtime."""
 import logging
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 import config
 from services.backups.commands import cancel_queued_backups
 from services.containers import commands
-from services.containers.decisions import RUNNING, RuntimeReading, lifecycle_refusal
+from services.containers.decisions import RUNNING, TAKE_OVER, RuntimeReading, inherited_failure, lifecycle_refusal
 from services.containers.placement import (LABEL_CONTAINER, LABEL_DEPLOYMENT, LABEL_GENERATION, LABEL_INSTANCE, labels_authority, placement_scope,
                                            placement_unit, runtime_name, stop_units_command)
 from services.containers.record import Authority, Baseline, Operation, Settled, TargetRecord
@@ -27,16 +27,51 @@ from values.names import qualified_name
 
 logger = logging.getLogger(__name__)
 
-# Each request's key and admission. Deploy, Stop, a manual backup and a volume restore share the container's lifecycle
-# slot: the latest waiting request wins and none is taken while one runs. A Delete outranks them: it cancels the
-# container's queued tasks and waits for the one running.
-REQUESTS = {"deploy": ("lifecycle", OnConflict.REVISE), "stop": ("lifecycle", OnConflict.REVISE),
-            "backup_stopped": ("lifecycle", OnConflict.REVISE), "restore_stopped": ("lifecycle", OnConflict.REVISE),
-            "delete": ("delete", OnConflict.REPLACE)}
+# Each request's slot, the start of its key, and its admission: a Deploy, and a manual backup or volume restore, each in
+# a slot of its own, where the latest waiting request wins and none is taken while one runs; a Stop and a Delete,
+# which one asked meanwhile joins. A forced Delete's key adds "force".
+REQUESTS = {"deploy": ("lifecycle", OnConflict.REVISE), "backup_stopped": ("maintenance", OnConflict.REVISE),
+            "restore_stopped": ("maintenance", OnConflict.REVISE), "stop": ("stop", OnConflict.DEDUP),
+            "delete": ("delete", OnConflict.DEDUP)}
 # The requests the container keeps as its intent until they reach their outcome, so a restart resumes them.
 INTENTS = ("deploy", "stop", "delete")
 # The slots whose request, while pending or running, refuses the container's other requests, and what that is.
-BLOCKING = {"delete": "being deleted"}
+BLOCKING = {"stop": "being stopped", "delete": "being deleted"}
+
+
+@dataclass(frozen=True)
+class Precedence:
+  """How a request on a container stands to the others, as key prefixes after the slot and the container's id: the
+  pending or running ones that refuse it, whether it clears the container's queued tasks, and the running ones it
+  cancels."""
+  refused_by: tuple[tuple[str, ...], ...] = ()
+  clears: bool = False
+  cancels: tuple[tuple[str, ...], ...] = ()
+
+
+_STOPPED = (("lifecycle",), ("maintenance",), ("backup_preserve",), ("recover",), ("reset",), ("read_record",))
+# By slot, and "forced delete" for a forced Delete: a Stop or a Delete outranks every other request on the container,
+# a Delete outranks a Stop, and a forced Delete a Delete.
+PRECEDENCE = {
+    "lifecycle": Precedence(refused_by=(("stop",), ("delete",))),
+    "maintenance": Precedence(refused_by=(("stop",), ("delete",))),
+    "backup_preserve": Precedence(refused_by=(("stop",), ("delete",))),
+    "stop": Precedence(refused_by=(("delete",),), clears=True, cancels=_STOPPED),
+    "delete": Precedence(refused_by=(("delete", "force"),), clears=True, cancels=(*_STOPPED, ("stop",))),
+    "forced delete": Precedence(clears=True, cancels=(*_STOPPED, ("stop",), ("delete",))),
+}
+
+
+def precedence(slot: str, container: Container) -> dict:
+  """The admission arguments of a request in `slot` on the container, from `PRECEDENCE`."""
+  rule = PRECEDENCE[slot]
+
+  def prefixes(found):
+    return tuple((prefix[0], container.id, *prefix[1:]) for prefix in found)
+
+  return {"refused_by": prefixes(rule.refused_by), "cancels": prefixes(rule.cancels),
+          "clears": placement_scope(container.worker_id, container.id) if rule.clears else None}
+
 
 REFUSALS = {
     "unreachable": "its worker can't be reached",
@@ -97,47 +132,54 @@ class LifecycleMixin:
       raise LookupError("Container not found.")
     return container
 
-  def application_containers(self, application_id: int) -> list[Container]:
-    """The application's containers, for a request on all of them: refused when it has none, or while any of them
-    refuses its own request (`request_refusal`)."""
+  def application_containers(self, application_id: int, name: str) -> list[Container]:
+    """The application's containers, for the request `name` on all of them: refused when it has none, or while any of
+    them refuses its own request (`request_refusal`)."""
     containers = list(Container.select(Container, Application, Project).join(Application).join(Project)
                       .where(Container.application == application_id).order_by(Container.worker))
     if not containers:
       raise ValueError("This application has no containers.")
     for container in containers:
-      refusal = self.request_refusal(container)
+      refusal = self.request_refusal(container, name)
       if refusal is not None:
         raise Conflict(f"A container of this application can't take this request: {refusal}.")
     return containers
 
-  def request_refusal(self, container: Container) -> str | None:
-    """Why the container refuses a request other than a Delete now, in words: a Delete of it is queued or running,
-    one of its own operations runs (behind an automatic backup a request waits its turn), or Sage recovers it; None
-    when it takes one, replacing a request of its own still waiting."""
+  def request_refusal(self, container: Container, name: str) -> str | None:
+    """Why the container refuses the request `name`, other than a Delete, now, in words: a request that outranks it
+    is queued or running (`PRECEDENCE`), or is its intent, a Stop or Delete not done yet; and for all but a Stop, which takes old work over, one of its own operations
+    runs (behind an automatic backup a request waits its turn) or Sage recovers it. None when it takes one, replacing
+    a request of its own still waiting."""
     for slot, doing in BLOCKING.items():
-      if self.has_task((slot, container.id)):
+      if (slot,) in PRECEDENCE[REQUESTS[name][0]].refused_by and (container.intent == slot or self.has_task((slot, container.id))):
         return f"it is {doing}"
-    if self.has_task(("lifecycle", container.id), running_only=True):
+    if name == "stop":
+      return None
+    if any(self.has_task((slot, container.id), running_only=True) for slot in ("lifecycle", "maintenance")):
       return "it already has an operation in progress"
     view = self.container_states([container])[container.id].view
     return REFUSALS[view.reason] if view.headline == "recovering" else None
 
   def queue_lifecycle(self, container: Container, name: str, task, inputs: dict, params: dict | None = None,
                       scopes: tuple[str, ...] = (), labels: dict[str, str] | None = None, resume: bool = False) -> Added:
-    """Queues the request `name` on the container in its slot (`REQUESTS`); a Delete clears the container's queued
-    tasks as the queue takes it, and any other request is refused when the container refuses it (`request_refusal`)
-    or, in the queue's own admission, while a request of a `BLOCKING` slot is pending or running, and replaces one of
-    its own still waiting. One of `INTENTS` is recorded as the container's intent once the queue takes it,
-    before its task can start, and cleared at its outcome. Once
-    the queue takes it, a manual backup it replaced or cancelled is settled cancelled. A
-    request `resume`d from its intent replaces nothing and cancels nothing: one queued or running with its key does it
-    instead. The queue's answer."""
+    """Queues the request `name` on the container in its slot (`REQUESTS`), standing to the others as `PRECEDENCE`
+    says in the queue's own admission: a Stop or a Delete clears the container's queued tasks and cancels its running
+    ones as the queue takes it, and a request is refused while one that outranks it is pending or running. Any request
+    but a Delete is refused first when the container refuses it (`request_refusal`). One of `INTENTS` is recorded as
+    the container's intent once the queue takes it, before its task can start, and cleared at its outcome; a Stop's or
+    a Delete's (`TAKE_OVER`) only once it succeeds, so a failed one is asked again. Once the queue takes it, a manual
+    backup it replaced or cleared is settled cancelled. A request `resume`d from its intent replaces nothing and
+    cancels nothing: one queued or running with its key does it instead. The queue's answer."""
     slot, on_conflict = REQUESTS[name]
+    forced = name == "delete" and (params or {}).get("force", False)
     if resume:
       on_conflict = OnConflict.DEDUP
     scope = placement_scope(container.worker_id, container.id)
-    if name != "delete" and not resume and (refusal := self.request_refusal(container)) is not None:
+    if name != "delete" and not resume and (refusal := self.request_refusal(container, name)) is not None:
       raise Conflict(f"{NAMES[name]} refused: {refusal}.")
+    admission = precedence("forced delete" if forced else slot, container)
+    if resume:
+      admission.update(clears=None, cancels=())
     if name in INTENTS:
       body = task
 
@@ -146,18 +188,18 @@ class LifecycleMixin:
         try:
           await body(**arguments)
         except Exception:
-          commands.settle_intent(container.id, name)
+          if name not in TAKE_OVER:
+            commands.settle_intent(container.id, name)
           raise
         commands.settle_intent(container.id, name)
 
     added = self.add_task(
-        task=task, key=(slot, container.id), name=name, scopes={scope, *scopes}, executor="main",
-        params={"container_id": container.id, **(params or {})}, inputs=inputs,
+        task=task, key=(slot, container.id, *(("force",) if forced else ())), name=name, scopes={scope, *scopes},
+        executor="main", params={"container_id": container.id, **(params or {})}, inputs=inputs,
         labels={**self.container_labels(container), **(labels or {})}, on_conflict=on_conflict,
-        on_admit=(lambda: commands.record_intent(container.id, name)) if name in INTENTS else None,
-        refused_by=() if slot in BLOCKING else tuple((blocking, container.id) for blocking in BLOCKING),
-        clears=scope if slot in BLOCKING and not resume else None)
-    if added.outcome == Outcome.ACCEPTED:
+        on_admit=(lambda: commands.record_intent(container.id, name)) if name in INTENTS else None, **admission)
+    # Only another backup or restore, a Stop or a Delete can have taken the place of a manual backup still waiting.
+    if added.outcome == Outcome.ACCEPTED and (slot == "maintenance" or admission["clears"]):
       cancel_queued_backups((params or {}).get("backup_ids", ()), container.id)
     return added
 
@@ -190,7 +232,9 @@ class LifecycleMixin:
     None when the container is gone. `prepare`, awaited with the container and its record under this Sage's current
     authority (None without one), checks what the operation itself needs, raising `Refused`, and gives the baseline
     it records. A refusal is recorded and fails the task (`Rejected`), with the record untouched. A forced operation on a worker
-    that can't be asked begins with no record."""
+    that can't be asked begins with no record. One that takes old work over (`TAKE_OVER`) records the operation it
+    interrupts as interrupted, and begins with the failure it inherits from it (`inherited_failure`) as its reason; a
+    refusal of it sends a notice too, since it is asked again until it succeeds."""
     container = Container.get_or_none(Container.id == container_id)
     if container is None:
       logger.info(f"Container {container_id} was deleted before its {contract}; nothing to do.")
@@ -212,9 +256,16 @@ class LifecycleMixin:
     if refusal is not None:
       record_container_event(container, contract, "rejected", reason={"refusal": refusal})
       logger.error(f"{NAMES[contract]} refused: {REFUSALS[refusal]}.")
+      if contract in TAKE_OVER:
+        name, page = self.container_notice(container)
+        Notifications().notify(f"{NAMES[contract]} of {name} was refused: {REFUSALS[refusal]}.", "error", page)
       raise Rejected(refusal)
+    interrupted = kept.operation if kept is not None and kept.operation is not None and kept.operation.phase != "settled" else None
+    if contract in TAKE_OVER and interrupted is not None:
+      record_container_event(container, interrupted.contract, "interrupted", interrupted.id,
+                             dedupe_key=f"{interrupted.id}:interrupted")
     operation = Operation(new_id(), contract, "executing", utcnow(), input_hash=input_hash, baseline=baseline,
-                          task_ref=task_id.get() or None)
+                          reason=inherited_failure(contract, interrupted), task_ref=task_id.get() or None)
     record_container_event(container, contract, "admitted", operation.id, dedupe_key=f"{operation.id}:admitted")
     return container, TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation)
 

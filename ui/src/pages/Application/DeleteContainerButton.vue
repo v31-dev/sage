@@ -13,7 +13,7 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {})
 
-// A Delete already running or waiting takes the container away; another would only replace it.
+// A Delete already running or waiting takes the container away; another would only join it.
 const deleting = computed(
   () =>
     props.container.live === 'delete' ||

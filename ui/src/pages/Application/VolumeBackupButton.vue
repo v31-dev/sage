@@ -5,7 +5,7 @@ import { CloudBackup } from 'lucide-vue-next'
 
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-import { type Application, createVolumeBackup, refusesRequests, type Volume } from '@/services/api'
+import { type Application, createVolumeBackup, refuses, type Volume } from '@/services/api'
 
 // A backup of the volume from each of the application's containers, which must all be stopped; the page is loaded
 // again once they are queued.
@@ -22,7 +22,7 @@ const disabled = computed(
     isRequesting.value ||
     props.application.containers.length === 0 ||
     props.application.containers.some(
-      container => container.view.headline !== 'inactive' || refusesRequests(container)
+      container => container.view.headline !== 'inactive' || refuses(container, 'backup_stopped')
     )
 )
 

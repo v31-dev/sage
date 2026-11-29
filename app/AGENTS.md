@@ -111,10 +111,12 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
 - Headline status and runtime knowledge are separate. When the worker is unreachable and no usable current
   observation remains, the headline is error, the runtime unknown or unreachable, and the last observation is kept,
   never taken as proof that the process stopped or still runs.
-- A Deploy whose worker is unavailable is refused without a stop, a restart or invalidating target proof. A Stop that
-  cannot reach its worker fails and needs an explicit retry; no deferred Stop intent is kept. A Deploy's, Stop's or
-  Delete's intent on the Container row (`Container.intent`) lasts until the request's outcome, success, failure or
-  refusal, and only a request a restart cut off is resumed; it is what was asked, never the container's status.
+- A Deploy whose worker is unavailable is refused without a stop, a restart or invalidating target proof. The intent
+  on the Container row (`Container.intent`) is what was asked: a Deploy's lasts until its outcome, success, failure
+  or refusal, and is resumed only when a restart cut it off; a Stop's or Delete's lasts until it succeeds, and the
+  minutely look asks it again once its worker reports, before any correction, with a notice on every failure.
+  While a Stop or Delete is pending the container is `stopping` or `deleting` and refuses every request it outranks
+  (a Delete outranks a Stop, a forced Delete a Delete); routing still follows the record and runtime alone.
 - Once a manual lifecycle action has started, its failure calls for a best-effort stop and headline error, which a
   running observation does not erase. An unexpected exit or absence after a committed deployment is error, with no
   automatic restart.
@@ -128,12 +130,12 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
   when the runtime came back. Its intent and the prior runtime are persisted in the target record, so a restart
   restores them too; an incomplete automatic backup is not handled as an interrupted deploy.
 - A placement's runtime commands (Compose's `up`, `down`, `stop` and `start`, the backup and restore scripts) run as
-  transient systemd units named from `placement_unit`, and only those: one whose connection is lost is stopped by its
-  unit before its task fails, and one whose stop can't be confirmed may still run, so its failure leaves the record
-  recovering with nothing run beside it. Recovery, orphan cleanup and a Delete first stop the placement's leftover
-  units, then go on at once, with no wait for old work; a leftover stop not confirmed leaves the record recovering.
-  Recovery may repeat containment stops; a new remote mutation on the target waits until old work has settled and the
-  runtime is verified. A live task never releases its scope while its children still run.
+  transient systemd units named from `placement_unit`, and only those: one whose connection is lost, or whose task is
+  cancelled, is stopped by its unit before its task ends, and one whose stop can't be confirmed may still run, so its
+  failure leaves the record recovering with nothing run beside it. Recovery, orphan cleanup, a Stop and a Delete first
+  stop the placement's leftover units, then go on at once, with no wait for old work; a leftover stop not confirmed
+  leaves the record recovering. Recovery may repeat containment stops; a new remote mutation on the target waits until
+  old work has settled and the runtime is verified. A live task never releases its scope while its children still run.
 
 ### Workers
 

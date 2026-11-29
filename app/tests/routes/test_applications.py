@@ -113,7 +113,7 @@ class TestContainers:
     assert Container.select().count() == 1
 
   @pytest.mark.parametrize("path, request_name, arguments", [
-      ("deploy", "request_deploy", ()), ("stop", "request_stop", ()), ("cancel/delete", "request_cancel", ("delete",))])
+      ("deploy", "request_deploy", ()), ("stop", "request_stop", ())])
   def test_a_request_on_one_container_answers_its_task(self, client, application, worker, manager, path, request_name,
                                                        arguments):
     container = Container.create(application=application, worker=worker)
