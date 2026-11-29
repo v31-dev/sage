@@ -524,7 +524,7 @@ class ContainersMixin:
   async def stop_container(self, container_id: str):
     """Stops what earlier work on the container left running and the container, verifies nothing of it runs, and
     settles it stopped: failed with the reason it inherited from the operation it interrupted, if any, else
-    succeeded. Its backups still queued or running were cut off by it and are cancelled."""
+    succeeded. Its backups still running were cut off by it and are cancelled."""
     begun = await self.begin_lifecycle(container_id, "stop")
     if begun is None:
       return
@@ -556,7 +556,7 @@ class ContainersMixin:
   async def delete_container(self, container_id: str, force: bool = False):
     """Stops what earlier work on the container left running and the container, and removes its placement from the
     worker, then its row. With `force`, a worker that can't be reached is left as it is and only the row goes. Its
-    backups still queued or running were cut off by it and are cancelled."""
+    backups still running were cut off by it and are cancelled."""
     begun = await self.begin_lifecycle(container_id, "delete", force=force)
     if begun is None:
       return

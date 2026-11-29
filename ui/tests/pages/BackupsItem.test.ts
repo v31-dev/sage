@@ -90,15 +90,10 @@ describe('a platform backup', () => {
     expect(loadBackups).toHaveBeenCalledOnce()
   })
 
-  it('that is queued or being taken shows so, with no action', () => {
-    for (const [status, label] of [
-      ['queued', 'Queued'],
-      ['running', 'In progress'],
-    ] as const) {
-      const { wrapper } = mountItem({ status })
-      expect(wrapper.text()).toContain(label)
-      expect(buttons(wrapper)).toEqual([])
-    }
+  it('that is being taken shows so, with no action', () => {
+    const { wrapper } = mountItem({ status: 'running' })
+    expect(wrapper.text()).toContain('In progress')
+    expect(buttons(wrapper)).toEqual([])
   })
 
   it('says whether the schedule or a request took it', () => {

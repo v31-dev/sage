@@ -425,7 +425,7 @@ class TestBackups:
     [backup_id] = add_backups("s1", datetime.datetime(2026, 1, 2, 3, 4), False, ["base/k2"], [logs])
     event, message = one.next()
     assert (event, message["topic"]) == ("state", f"volume-backups:{logs.id}")
-    assert [(backup["id"], backup["status"]) for backup in message["data"]] == [(backup_id, "queued")]
+    assert [(backup["id"], backup["status"]) for backup in message["data"]] == [(backup_id, "running")]
     store_changed()
     event, message = one.next()
     assert message["topic"] == f"volume-backups:{logs.id}"

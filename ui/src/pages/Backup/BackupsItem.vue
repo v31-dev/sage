@@ -28,7 +28,7 @@ const props = withDefaults(defineProps<Props>(), {})
 
 const appStore = useAppStore()
 const taken = computed(() => props.backup.status === 'succeeded')
-const finished = computed(() => !['queued', 'running'].includes(props.backup.status))
+const finished = computed(() => props.backup.status !== 'running')
 
 async function onClickDownload() {
   try {

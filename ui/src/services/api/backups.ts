@@ -1,14 +1,8 @@
 import { request } from '@/lib/api'
 import { applicationPath, download } from './_common'
 
-// Where a backup is: waiting or being taken, taken (`succeeded`), or not taken for the row's `reason`.
-export type BackupState =
-  | 'queued'
-  | 'running'
-  | 'succeeded'
-  | 'failed'
-  | 'cancelled'
-  | 'interrupted'
+// Where a backup is: being taken, taken (`succeeded`), or not taken for the row's `reason`.
+export type BackupState = 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted'
 
 // A backup in the configured store (`storage_id`): the platform's, or a volume's (`application`), with the volume's id
 // and the name it had when it was taken, and the container and worker it was taken from. One per slot: the

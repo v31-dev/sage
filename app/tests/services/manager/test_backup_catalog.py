@@ -163,11 +163,10 @@ class TestDeletion:
     assert queued(manager) == [] and signals.count((UpdateSource.BACKUPS, None)) == 3
 
   def test_a_backup_being_taken_cannot_be_deleted(self, manager, stores, volume):
-    for status in ("queued", "running"):
-      backup = row(stores.a, archive_key(volume), volume, status=status)
-      with pytest.raises(Conflict, match="still being taken"):
-        manager.request_backup_deletion(backup.id)
-      assert Backup.get_by_id(backup.id).deleted_at is None
+    backup = row(stores.a, archive_key(volume), volume, status="running")
+    with pytest.raises(Conflict, match="still being taken"):
+      manager.request_backup_deletion(backup.id)
+    assert Backup.get_by_id(backup.id).deleted_at is None
     assert queued(manager) == []
 
   async def test_exactly_its_archive_is_deleted(self, manager, stores, volume):
@@ -290,7 +289,7 @@ class TestDiscovery:
     earlier = NOW - timedelta(minutes=1)
     uploaded = row(stores.a, archive_key(volume), volume, status="running")
     stores.a.put(uploaded.s3_path, full=True)
-    lost = row(stores.a, archive_key(volume, 1), volume, status="queued")
+    lost = row(stores.a, archive_key(volume, 1), volume, status="running")
     Backup.update(updated_at=earlier).where(Backup.id.in_([uploaded.id, lost.id])).execute()
     taking = row(stores.a, archive_key(volume, 2), volume, status="running")
     await manager.discover_backups("sa")

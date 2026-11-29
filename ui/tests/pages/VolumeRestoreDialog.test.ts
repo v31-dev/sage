@@ -189,10 +189,10 @@ describe('each backup', () => {
     expect(toast.success).toHaveBeenCalledWith('Backup deleted')
   })
 
-  it('that is queued or being taken shows so, with no action', async () => {
-    const { wrapper } = await mountDialog([stopped], [backup('b5', { status: 'queued' })])
+  it('that is being taken shows so, with no action', async () => {
+    const { wrapper } = await mountDialog([stopped], [backup('b5', { status: 'running' })])
 
-    expect(row(wrapper, 'b5').text()).toContain('Queued')
+    expect(row(wrapper, 'b5').text()).toContain('In progress')
     expect(buttons(wrapper, 'b5')).toEqual([])
   })
 })

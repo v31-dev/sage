@@ -187,7 +187,7 @@ class TestVolume:
     with pytest.raises(Conflict, match="A volume named 'data' already exists in this application."):
       patch_volume(other.id, {"name": "data"})
 
-  @pytest.mark.parametrize("status, refused", [("queued", True), ("running", True), ("succeeded", False), ("failed", False)])
+  @pytest.mark.parametrize("status, refused", [("running", True), ("succeeded", False), ("failed", False)])
   def test_one_with_a_backup_being_taken_cannot_be_deleted(self, application, status, refused):
     volume = create_volume(application.id, "data", "/data")
     Backup.create(s3_path="k", storage_id="s1", type="application", source_volume_id=volume.id, source_volume_name="data",

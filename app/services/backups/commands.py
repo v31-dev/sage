@@ -1,5 +1,5 @@
-"""The Backup table's writes: the backups of a slot queued and settled, backups deleted by the user and a catalog plan
-applied."""
+"""The Backup table's writes: the backups of a slot recorded and settled, backups deleted by the user and a catalog
+plan applied."""
 from datetime import datetime
 
 from services.backups.catalog import UNFINISHED, CatalogPlan
@@ -11,7 +11,7 @@ from utils.common import new_id, utcnow
 
 def add_backups(storage_id: str, slot_at: datetime, automatic: bool, keys: list[str],
                 volumes: list[Volume] | None = None, container: Container | None = None) -> list[str]:
-  """Records the backups of one slot as queued, in the store `storage_id`, each at its key: one of each of `volumes`
+  """Records the backups of one slot as running, in the store `storage_id`, each at its key: one of each of `volumes`
   from the container, with its worker, or the platform's when no volumes are given. Their ids, in that order."""
   ids = [new_id() for _ in keys]
   with write():
@@ -21,13 +21,13 @@ def add_backups(storage_id: str, slot_at: datetime, automatic: bool, keys: list[
                     source_volume_id=volume and volume.id, source_volume_name=volume and volume.name,
                     application=volume and volume.application_id, container_id=container and container.id,
                     worker_hostname=container and container.worker_id, slot_at=slot_at, automatic=automatic,
-                    status="queued")
+                    status="running")
   backups_changed(volume.id for volume in volumes or ())
   return ids
 
 
 def settle_backups(backup_ids: list[str], status: str, reason: str | None = None) -> bool:
-  """Sets the status of those of the backups still queued or running, with its reason; whether any was."""
+  """Sets the status of those of the backups still running, with its reason; whether any was."""
   now = utcnow()
   with write():
     volume_ids = list(Backup.select(Backup.source_volume_id).where(Backup.id.in_(backup_ids)).scalars())
@@ -38,36 +38,11 @@ def settle_backups(backup_ids: list[str], status: str, reason: str | None = None
   return bool(settled)
 
 
-def requeue_backups(backup_ids: list[str]) -> bool:
-  """Sets the backups queued again, for another attempt at their slot at the same keys; whether any was."""
-  now = utcnow()
-  with write():
-    volume_ids = list(Backup.select(Backup.source_volume_id).where(Backup.id.in_(backup_ids)).scalars())
-    requeued = Backup.update(status="queued", reason=None, updated_at=now).where(Backup.id.in_(backup_ids)).execute()
-  if requeued:
-    backups_changed(volume_ids)
-  return bool(requeued)
-
-
 def cancel_unfinished_backups(container_id: str) -> bool:
-  """Settles cancelled the container's backups still queued or running, manual and automatic; whether any was."""
+  """Settles cancelled the container's backups still running, manual and automatic; whether any was."""
   with write():
     rows = list(Backup.select(Backup.id, Backup.source_volume_id).where(
         (Backup.container_id == container_id) & Backup.status.in_(UNFINISHED)))
-    if rows:
-      Backup.update(status="cancelled", updated_at=utcnow()).where(Backup.id.in_([row.id for row in rows])).execute()
-  if rows:
-    backups_changed(row.source_volume_id for row in rows)
-  return bool(rows)
-
-
-def cancel_queued_backups(keep: list[str], container_id: str | None = None) -> bool:
-  """Settles cancelled the queued backups whose task was replaced or cancelled, all but `keep`: the container's manual
-  ones, or the platform's when no container is given. Whether any was."""
-  kind = (Backup.container_id == container_id) & ~Backup.automatic if container_id else Backup.type == "platform"
-  with write():
-    rows = list(Backup.select(Backup.id, Backup.source_volume_id).where(
-        kind & (Backup.status == "queued") & Backup.id.not_in(list(keep))))
     if rows:
       Backup.update(status="cancelled", updated_at=utcnow()).where(Backup.id.in_([row.id for row in rows])).execute()
   if rows:

@@ -121,7 +121,7 @@ def patch_volume(volume_id: str, fields: dict) -> Volume:
 
 
 def delete_volume(volume_id: str):
-  """Deletes the volume; refused while one of its backups is queued or running."""
+  """Deletes the volume; refused while one of its backups is running."""
   with write():
     volume = get(Volume, Volume.id == volume_id)
     if Backup.select().where((Backup.source_volume_id == volume_id) & Backup.status.in_(UNFINISHED)).exists():

@@ -977,20 +977,19 @@ class TestStopTakeOver:
     assert (record.settled.runtime_goal, record.settled.result, worker_host.runtime(container)) == ("stopped", "succeeded", None)
 
   @pytest.mark.parametrize("operation", ["stop", "delete"])
-  async def test_it_cancels_the_containers_backups_still_queued_or_running_and_no_others(
+  async def test_it_cancels_the_containers_backups_still_running_and_no_others(
           self, manager, worker_host, container, application, operation):
     from services.db.models import Backup, Worker
     other = Container.create(application=application, worker=Worker.create(hostname="w2", subdomain="blue"))
     volume = Volume.create(application=application, name="data", path="/data")
     manual = add_backups("s1", VERIFIED, False, ["k1"], [volume], container)
     automatic = add_backups("s1", VERIFIED, True, ["k2"], [volume], container)
-    settle_backups(automatic, "running")
     done = add_backups("s1", VERIFIED, False, ["k3"], [volume], container)
     settle_backups(done, "succeeded")
     kept = add_backups("s1", VERIFIED, False, ["k4"], [volume], other)
     await getattr(manager, f"{operation}_container")(container.id)
     assert {row.id: row.status for row in Backup.select()} == {
-        **dict.fromkeys(manual + automatic, "cancelled"), **dict.fromkeys(done, "succeeded"), **dict.fromkeys(kept, "queued")}
+        **dict.fromkeys(manual + automatic, "cancelled"), **dict.fromkeys(done, "succeeded"), **dict.fromkeys(kept, "running")}
 
 
 class TestRequestsWhileRecovering:

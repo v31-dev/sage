@@ -12,7 +12,7 @@ import pytest
 
 import config
 from services.backups.commands import add_backups, settle_backups
-from services.backups.keys import archive_name, taken_at
+from services.backups.keys import taken_at
 from services.certs import Certs
 from services.cloudflare import Cloudflare
 from services.containers.record import TargetRead
@@ -25,7 +25,6 @@ from services.domains.decisions import ApplyOutcome
 from services.domains.state import Domains
 from services.logs import Logs
 from services.manager.backup_catalog import BackupCatalogMixin
-from services.manager.backups import settling
 from services.manager.platform import PlatformMixin
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.manager.settings import SettingsMixin
@@ -140,63 +139,105 @@ def tables(path):
             for (table,) in copy.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
 
 
-async def take(manager, storage_id="sa"):
-  """A platform backup recorded queued and then taken, as its request and the queue do; its row."""
-  [backup_id] = add_backups(storage_id, utcnow(), False, [f"base/backups/platform/{archive_name(utcnow())}_0.2.0_1.db.enc"])
-  await settling(manager.backup_platform)(backup_ids=[backup_id], storage_id=storage_id)
-  return Backup.get_by_id(backup_id)
+async def take(manager, storage_id="sa", slot=None):
+  """A platform backup taken as the queue runs its task: a user's asked now, or the schedule's for `slot`."""
+  timing = {"slot": slot.isoformat()} if slot else {"requested_at": utcnow().isoformat()}
+  await manager.backup_platform(storage_id=storage_id, **timing)
 
 
 class TestBackup:
-  def test_it_holds_its_part_of_the_store_with_its_backup_queued_and_is_not_queued_without_one(self, manager, stores, clock):
+  def test_a_users_holds_its_part_of_the_store_with_nothing_recorded_and_is_not_queued_without_one(self, manager, stores, clock):
     manager.request_platform_backup()
     [task] = manager.task_queue.snapshot()["queued"]
-    [row] = Backup.select()
     assert (tuple(task["key"]), task["scopes"], task["params"], task["quiet"]) == (
-        ("backup_platform",), ["backup:store:sa:write:platform"], {"backup_ids": [row.id], "storage_id": "sa"}, False)
-    assert (row.type, row.storage_id, row.status, row.slot_at, row.automatic, row.s3_path.startswith("base/backups/platform/")) == (
-        "platform", "sa", "queued", clock.current, False, True)
+        ("backup_platform",), ["backup:store:sa:write:platform"], {"storage_id": "sa", "requested_at": clock.current.isoformat()}, False)
+    assert Backup.select().count() == 0
     stores.configured = None
-    assert manager.request_platform_backup() is None and Backup.select().count() == 1
+    assert manager.request_platform_backup() is None and len(manager.task_queue.snapshot()["queued"]) == 1
 
-  def test_its_key_names_this_release_and_the_databases_version(self, manager, stores, monkeypatch):
-    monkeypatch.setattr(config, "VERSION", "1.2.3")
-    manager.request_platform_backup()
-    assert Backup.get().s3_path.endswith(f"_1.2.3_{len(migrations.STEPS)}.db.enc")
+  def test_the_schedules_names_its_slot_and_never_replaces_a_users(self, manager, stores, clock):
+    slot = clock.current.replace(second=0, microsecond=0).isoformat()
+    user = manager.request_platform_backup()
+    for _ in range(2):
+      manager.request_platform_backup(clock.current)
+    assert [(tuple(task["key"]), task["params"]) for task in manager.task_queue.snapshot()["queued"]] == [
+        (("backup_platform",), {"storage_id": "sa", "requested_at": clock.current.isoformat()}),
+        (("backup_platform", slot), {"storage_id": "sa", "slot": slot})]
+    assert manager.task_queue.snapshot()["queued"][0]["task_id"] == user
 
-  def test_the_schedules_backup_is_automatic(self, manager, stores):
-    manager.request_platform_backup(utcnow())
-    assert Backup.get().automatic
-
-  def test_the_schedules_is_skipped_while_its_slot_is_held_and_takes_its_left_backup_again(self, manager, stores, clock):
-    slot = clock.current.replace(second=0, microsecond=0)
-    settle_backups(add_backups("sa", slot - timedelta(minutes=3), False, ["base/backups/platform/m.db.enc"]), "succeeded")
-    assert manager.request_platform_backup(clock.current) is None
-    Backup.delete().execute()
-    [left] = add_backups("sa", slot, True, ["base/backups/platform/l.db.enc"])
-    settle_backups([left], "interrupted")
-    manager.request_platform_backup(clock.current)
-    [task] = manager.task_queue.snapshot()["queued"]
-    assert task["params"]["backup_ids"] == [left] and Backup.get_by_id(left).status == "queued"
+  def test_a_users_replaces_the_one_waiting(self, manager, stores):
+    first = manager.request_platform_backup()
+    second = manager.request_platform_backup()
+    assert [task["task_id"] for task in manager.task_queue.snapshot()["queued"]] == [second] != [first]
 
   def test_the_catch_up_asks_for_each_schedules_most_recent_slot_before_the_start(self, manager, stores):
     manager.started_at, asked = datetime(2026, 1, 2, 9, 30), []
     manager.request_automatic_backups = lambda now, since_start=False: asked.append(since_start)
     manager.request_backup_catch_up("0 */12 * * *")
+    [task] = manager.task_queue.snapshot()["queued"]
+    assert asked == [True] and task["params"]["slot"] == "2026-01-02T00:00:00"
+
+  async def test_its_backup_is_recorded_by_its_task_naming_this_release_and_the_databases_version(
+          self, manager, stores, monkeypatch, clock):
+    monkeypatch.setattr(config, "VERSION", "1.2.3")
+    await take(manager)
     [row] = Backup.select()
-    assert asked == [True] and (row.slot_at, row.automatic, row.status) == (datetime(2026, 1, 2, 0, 0), True, "queued")
+    assert (row.type, row.storage_id, row.status, row.slot_at, row.automatic) == ("platform", "sa", "succeeded", clock.current, False)
+    assert row.s3_path.startswith("base/backups/platform/") and row.s3_path.endswith(f"_1.2.3_{len(migrations.STEPS)}.db.enc")
 
-  def test_one_replacing_a_queued_one_settles_that_one_cancelled(self, manager, stores):
-    first = manager.request_platform_backup()
-    second = manager.request_platform_backup()
-    assert [task["task_id"] for task in manager.task_queue.snapshot()["queued"]] == [second] != [first]
-    assert sorted(row.status for row in Backup.select()) == ["cancelled", "queued"]
+  @pytest.mark.parametrize("automatic, status, deleted", [
+      (False, "succeeded", False), (False, "failed", False), (True, "interrupted", False), (True, "cancelled", False),
+      (True, "succeeded", True)])
+  async def test_the_schedules_skips_a_slot_any_backup_within_five_minutes_holds(
+          self, manager, stores, clock, automatic, status, deleted):
+    slot = clock.current.replace(second=0, microsecond=0)
+    [held] = add_backups("sa", slot - timedelta(minutes=4), automatic, ["base/backups/platform/m.db.enc"])
+    Backup.update(status=status, deleted_at=utcnow() if deleted else None).where(Backup.id == held).execute()
+    await take(manager, slot=slot)
+    assert [row.id for row in Backup.select()] == [held] and stores.a.keys() == set() and manager.notices == []
 
-  def test_one_the_queue_does_not_take_leaves_no_backup(self, manager, stores, monkeypatch):
+  async def test_the_schedules_takes_its_slot_when_only_backups_further_away_or_in_another_store_are_there(
+          self, manager, stores, clock):
+    slot = clock.current.replace(second=0, microsecond=0)
+    settle_backups(add_backups("sa", slot - timedelta(minutes=6), True, ["base/backups/platform/m.db.enc"]), "succeeded")
+    settle_backups(add_backups("sb", slot, True, ["base/backups/platform/n.db.enc"]), "succeeded")
+    await take(manager, slot=slot)
+    assert [(row.slot_at, row.automatic, row.status) for row in Backup.select().where(
+        (Backup.storage_id == "sa") & (Backup.slot_at == slot))] == [(slot, True, "succeeded")]
+
+  async def test_the_schedules_queued_behind_a_users_finds_its_slot_taken_by_it(self, manager, stores, clock):
+    manager.request_platform_backup()
+    manager.request_platform_backup(clock.current)
+    await manager.run()
+    assert [(row.automatic, row.status) for row in Backup.select()] == [(False, "succeeded")]
+
+  async def test_one_asked_as_another_is_admitted_leaves_one_completed_backup_and_nothing_cancelled(self, manager, stores):
+    add_task, crossed = manager.task_queue.add_task, []
+
+    def crossing(**arguments):
+      manager.task_queue.add_task = add_task
+      added = add_task(**arguments)
+      crossed.append(manager.request_platform_backup())
+      return added
+
+    manager.task_queue.add_task = crossing
+    manager.request_platform_backup()
+    [task] = manager.task_queue.snapshot()["queued"]
+    assert task["task_id"] == crossed[0]
+    await manager.run()
+    assert [row.status for row in Backup.select()] == ["succeeded"]
+
+  async def test_one_asked_as_the_last_one_starts_is_taken_after_it(self, manager, stores):
+    manager.request_platform_backup()
+    manager.task_queue.dispatch_tick()
+    manager.request_platform_backup()
+    await manager.run()
+    assert [row.status for row in Backup.select()] == ["succeeded"] * 2
+
+  def test_one_the_queue_does_not_take_queues_nothing(self, manager, stores, monkeypatch):
     manager.task_queue.stop()
     monkeypatch.setattr(manager, "task_state", lambda: "running")
-    manager.request_platform_backup()
-    assert Backup.select().count() == 0
+    assert manager.request_platform_backup() is not None and manager.task_queue.snapshot()["queued"] == []
 
   @pytest.mark.parametrize("hold", [
       lambda queue: queue.pause(), lambda queue: queue.stop(),
@@ -221,15 +262,15 @@ class TestBackup:
     assert (held["worker"], held["notification"], held["backup"]) == (1, 0, 0)
     assert manager.notices == [("Platform backup created.", "success", "/backups")]
 
-  async def test_it_is_refused_once_the_store_changed_and_a_failed_upload_fails_it(self, manager, stores):
+  async def test_it_is_refused_with_nothing_recorded_once_the_store_changed_and_a_failed_upload_fails_it(self, manager, stores):
     stores.configured = stores.b
-    with pytest.raises(TaskFailed):
+    with pytest.raises(TaskFailed, match="the backup storage has changed"):
       await take(manager)
+    assert Backup.select().count() == 0
     stores.configured, stores.a.fails = stores.a, "AccessDenied"
     with pytest.raises(TaskFailed):
       await take(manager)
-    assert [(row.status, row.reason) for row in Backup.select().order_by(Backup.created_at, Backup.reason.desc())] == [
-        ("failed", "the backup storage has changed"), ("failed", "AccessDenied")]
+    assert [(row.status, row.reason) for row in Backup.select()] == [("failed", "AccessDenied")]
     assert manager.notices == [("The platform backup failed: AccessDenied", "error", "/backups")]
 
   async def test_its_copies_are_made_in_the_managers_temp_folder_and_gone_after(self, manager, stores, monkeypatch):

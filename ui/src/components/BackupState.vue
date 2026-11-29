@@ -8,7 +8,6 @@ import type { Backup, BackupState, IndicatorState } from '@/services/api'
 const props = defineProps<{ backup: Backup }>()
 
 const STATES: Record<BackupState, { state: IndicatorState; label: string }> = {
-  queued: { state: 'idle', label: 'Queued' },
   running: { state: 'busy', label: 'In progress' },
   succeeded: { state: 'ok', label: 'Completed' },
   failed: { state: 'error', label: 'Failed' },

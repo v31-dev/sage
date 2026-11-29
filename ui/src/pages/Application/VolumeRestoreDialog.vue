@@ -82,7 +82,7 @@ const restoreDisabled = computed(
   () => !containerStopped.value || !selectedVolume.value || isRestoring.value
 )
 
-const finished = (backup: Backup) => backup.status !== 'queued' && backup.status !== 'running'
+const finished = (backup: Backup) => backup.status !== 'running'
 
 const details = (backup: Backup) =>
   [
