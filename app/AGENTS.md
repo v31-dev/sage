@@ -70,7 +70,9 @@ here and are not repeated. How the backend works (the queue's modes, each workfl
   refuses to run inside another; it re-fetches by id, merges the patch's explicit keys and writes the affected fields;
   it publishes only after its commit. It raises `ValueError` for an invalid value, `LookupError` for a missing row and
   `utils.errors.Conflict` for a duplicate or a refused delete, which `app/api.py` answers 400, 404 and 409 (a
-  `KeyError` or `IndexError` stays a 500).
+  `KeyError` or `IndexError` stays a 500). Their message, and every refusal a request returns (`REFUSALS` in
+  `services/manager/lifecycle.py`, the 503 while not running), is shown in the UI as it is, so it follows the UI text
+  and refusal rules in [ui/AGENTS.md](../ui/AGENTS.md).
 - A page's payload is built by its resource's `*_payload` function from the state a Manager reader decides; REST and
   the topics share those readers, and a missing resource is a `LookupError`.
 - Storage fields belong to `services/db/fields.py`, encryption to `services/db/encryption.py`, name and origin rules to
