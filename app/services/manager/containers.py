@@ -1,7 +1,6 @@
-"""Container lifecycle requests and the operations they queue: Deploy and Stop of one container, which share its
-lifecycle slot, its Delete, Deploy all and Stop all of an application's containers, and Cancel of a queued request;
-the recovery of an operation that never settled; and each container's state, with what tells its pages that it
-changed."""
+"""Container lifecycle requests and the operations they queue: Deploy, Stop and Delete of one container, Deploy all
+and Stop all of an application's containers; the recovery of an operation that never settled; and each container's
+state, with what tells its pages that it changed."""
 import logging
 import re
 from collections import Counter
