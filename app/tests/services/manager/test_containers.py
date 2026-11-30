@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import os
 import stat
 import subprocess
@@ -312,6 +313,20 @@ class TestDeploy:
     secret = placement_file(container, "secrets/TOKEN")
     assert (secret.read_text(), stat.S_IMODE(secret.stat().st_mode)) == ("abc", 0o600)
     assert not placement_file(container, "secrets/OLD").exists()
+
+  async def test_a_deploy_that_fails_again_is_noticed_again_only_after_one_succeeded_between(
+          self, manager, worker_host, container, notices):
+    place(container, deployed(container))
+    for fails in (True, True, False, True):
+      if fails:
+        worker_host.flag("up-fails")
+      else:
+        (worker_host.state / "up-fails").unlink()
+      with pytest.raises(TaskFailed) if fails else contextlib.nullcontext():
+        await deploy(manager, container)
+    assert [(level, content.split(":")[0]) for level, content, _ in notices()] == [
+        ("error", "Deploy of Demo / Web on w1 failed"), ("success", "Demo / Web on w1 deployed."),
+        ("error", "Deploy of Demo / Web on w1 failed")]
 
   async def test_a_deploy_whose_start_fails_leaves_it_stopped_with_the_failure(self, manager, worker_host, container, notices):
     place(container, deployed(container))
@@ -883,7 +898,7 @@ class TestRecovery:
     worker_host.leave_unit(container.id)
     worker_host.leave_unit(ORPHAN)
     await manager.recover_container(container.id, "d9")
-    assert notices() == [("warning", "Demo / Web on w1 was stopped after an interrupted deploy.", PAGE)]
+    assert notices() == [("warning", "Demo / Web on w1 was stopped: its deploy did not finish.", PAGE)]
     assert "Found an unsettled deploy (d9); recovering." in caplog.messages
     assert worker_host.units() == [f"{placement_unit(ORPHAN)}-1"] and worker_host.runtime(container) is None
     record = worker_record(container)
@@ -1081,13 +1096,13 @@ class TestReset:
     await manager.reset_container(container.id, "restored")
     record = worker_record(container)
     assert (record.authority, record.applied, record.settled.reason) == (
-        authority(container), None, "its record is from before a platform restore")
+        authority(container), None, "Sage's settings were restored from a backup")
     assert worker_host.runtime(container) is None
 
   async def test_a_runtime_without_a_record_is_stopped(self, manager, worker_host, container):
     worker_host.run(container, "running d5")
     await manager.reset_container(container.id, "no_record")
-    assert worker_host.runtime(container) is None and worker_record(container).settled.reason == "it ran without a record"
+    assert worker_host.runtime(container) is None and worker_record(container).settled.reason == "it was running without Sage having started it"
 
   async def test_a_runtime_checked_again_that_agrees_with_its_record_is_left_running(self, manager, worker_host, container):
     place(container, deployed(container))
@@ -1131,7 +1146,7 @@ class TestOrphanCleanup:
                                                            settled=Settled("d1", "running", "succeeded", VERIFIED)))
     await manager.cleanup_orphan("w1", ORPHAN)
     assert not directory.exists() and worker_host.runtime(SimpleNamespace(id=ORPHAN)) is None
-    assert notices() == [("warning", "Removed a container Sage no longer has from worker w1.", f"{MANAGER}/workers/w1")]
+    assert notices() == [("warning", "Removed a leftover container from worker w1.", f"{MANAGER}/workers/w1")]
 
   async def test_a_cleanup_asks_for_traefiks_networks_so_its_network_goes(self, manager, worker_host, container):
     orphan_placement(worker_host, running=False)
@@ -1142,7 +1157,7 @@ class TestOrphanCleanup:
     directory = orphan_placement(worker_host, running=False)
     await manager.cleanup_orphan("w1", ORPHAN)
     assert not directory.exists()
-    assert notices() == [("warning", "Removed a container Sage no longer has from worker w1.", f"{MANAGER}/workers/w1")]
+    assert notices() == [("warning", "Removed a leftover container from worker w1.", f"{MANAGER}/workers/w1")]
 
   async def test_a_cleanup_with_nothing_left_stops_nothing_and_sends_no_notice(self, manager, worker_host, container, notices):
     worker_host.flag("down-fails")

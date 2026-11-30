@@ -30,6 +30,27 @@ const lastSeenId = ref(Number(localStorage.getItem(LAST_SEEN_KEY)) || 0)
 
 const unreadNotifications = computed(() => (notifications.value[0]?.id ?? 0) > lastSeenId.value)
 
+// Each run of consecutive notices with the same type, text and key, as one entry: its newest row and how many it has.
+const entries = computed(() =>
+  notifications.value.reduce<{ notification: Notification; count: number }[]>(
+    (runs, notification) => {
+      const last = runs[runs.length - 1]?.notification
+      if (
+        last &&
+        last.type === notification.type &&
+        last.content === notification.content &&
+        last.key === notification.key
+      ) {
+        runs[runs.length - 1]!.count += 1
+      } else {
+        runs.push({ notification, count: 1 })
+      }
+      return runs
+    },
+    []
+  )
+)
+
 const typeConfig = {
   info: { icon: Info, color: TONES.info.soft },
   success: { icon: CircleCheck, color: TONES.success.soft },
@@ -126,7 +147,7 @@ onUnmounted(() => stop?.())
 
         <template v-else>
           <Item
-            v-for="notification in notifications"
+            v-for="{ notification, count } in entries"
             :key="notification.id"
             variant="outline"
             :class="[notification.link && 'cursor-pointer hover:bg-muted/50']"
@@ -146,7 +167,12 @@ onUnmounted(() => stop?.())
               </div>
             </ItemMedia>
             <ItemContent>
-              <ItemTitle>{{ notification.content }}</ItemTitle>
+              <ItemTitle
+                >{{ notification.content }}
+                <span v-if="count > 1" class="font-normal text-muted-foreground"
+                  >({{ count }})</span
+                ></ItemTitle
+              >
               <ItemDescription>{{ formatDateStringAgo(notification.created_at) }}</ItemDescription>
             </ItemContent>
             <ItemActions v-if="notification.link">

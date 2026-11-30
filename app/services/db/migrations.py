@@ -274,7 +274,9 @@ CREATE UNIQUE INDEX "domain_name_namespace_worker" ON "domain" ("name", coalesce
 
 def from_0_2_1(db: SqliteDatabase) -> list[dict]:
   """0.2.1's database: a backup's row is recorded as its task starts, so none is queued any more. A row 0.2.1 left
-  queued never started and has no archive, so it is interrupted."""
+  queued never started and has no archive, so it is interrupted. A notice gets the key of the operation it tells of;
+  those 0.2.1 recorded have none."""
+  db.execute_sql('ALTER TABLE "notification" ADD COLUMN "key" VARCHAR(255)')
   backups = rows(db, "backup")
   queued = [row for row in backups if row["status"] == "queued"]
   for row in queued:

@@ -257,11 +257,11 @@ class TestRenewal:
   async def test_missing_certificates_are_issued_one_at_a_time_for_the_names_the_rows_give(
           self, manager, certs, ca, workers, notices):
     await manager.renew_certificates()
-    assert notices()[0] == ("success", f"Issued the certificate for manager.core.example.test; it expires on "
+    assert notices()[0] == ("success", f"Certificate for manager.core.example.test issued; it expires on "
                             f"{certs.manager.expiry():%Y-%m-%d}.", f"{MANAGER}/cloudflare")
     assert [content.split(";")[0] for _, content, _ in notices()] == [
-        f"Issued the certificate for {name}" for name in ("manager.core.example.test", "discovery.int.example.test",
-                                                          "*.red.int.example.test", "*.blue.int.example.test")]
+        f"Certificate for {name} issued" for name in ("manager.core.example.test", "discovery.int.example.test",
+                                                      "*.red.int.example.test", "*.blue.int.example.test")]
     assert ca.events == [("issued", ("manager.core.example.test",)), ("issued", ("discovery.int.example.test",)),
                          ("issued", ("*.red.int.example.test",)), ("issued", ("*.blue.int.example.test",))]
     assert ca.most == 1

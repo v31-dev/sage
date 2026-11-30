@@ -177,7 +177,8 @@ class BackupsMixin:
     record_container_event(container, "backup_stopped", "succeeded", operation.id, dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Backed up")
     name, page = self.container_notice(container)
-    Notifications().notify(f"Backup of {', '.join(volume.name for volume in volumes)} from {name} created.", "success", page)
+    Notifications().notify(f"Backup of {', '.join(volume.name for volume in volumes)} from {name} created.", "success", page,
+                           ("backup_stopped", container.id))
 
   async def backup_container_preserving(self, container_id: str, volume_ids: list[str], slot: str, storage_id: str):
     """Archives the container's volumes whose `slot` is not taken yet in the store it was requested for (`slot_due`),
@@ -237,7 +238,7 @@ class BackupsMixin:
                                dedupe_key=f"{operation.id}:failed")
         await mark(container, f"Automatic backup failed: {failure}")
         name, page = self.container_notice(container)
-        Notifications().notify(f"Automatic backup of {name} failed: {failure}", "error", page)
+        Notifications().notify(f"Automatic backup of {name} failed: {failure}", "error", page, ("backup_preserve", container.id))
         raise TaskFailed(failure)
     record_container_event(container, "backup_preserve", "succeeded", operation.id, dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Backed up")
@@ -294,7 +295,7 @@ class BackupsMixin:
     await mark(container, f"Volume {volume.name} restored from a backup of {backup.source_volume_name}")
     name, page = self.container_notice(container)
     Notifications().notify(f"Volume {volume.name} of {name} restored from the backup of {backup.source_volume_name} taken at "
-                           f"{taken_at(backup.s3_path)}.", "success", page)
+                           f"{taken_at(backup.s3_path)}.", "success", page, ("restore_stopped", container.id))
 
   def _request_refusal(self, contract: str, containers: list[Container]) -> str | None:
     """The first refusal one of the containers gives: `not_stopped` unless it is inactive (its record this Sage's, its

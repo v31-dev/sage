@@ -131,9 +131,10 @@ class WorkersMixin:
           record_worker_event(hostname, "connectivity" if "offline" in (seen, after.view.status) else "readiness",
                               "observed", reason={"status": after.view.status, "reason": after.view.reason})
           if after.view.status == "offline":
-            Notifications().notify(f"Worker {hostname} is offline.", "error", f"/workers/{hostname}")
+            Notifications().notify(f"Worker {hostname} is offline.", "error", f"/workers/{hostname}", ("connectivity", hostname))
         if seen == "offline" and after.ssh == "reachable" and prior is not None and prior.ssh != "reachable":
-          Notifications().notify(f"Worker {hostname} is reachable again.", "success", f"/workers/{hostname}")
+          Notifications().notify(f"Worker {hostname} is back online.", "success", f"/workers/{hostname}",
+                                 ("connectivity", hostname))
         if after.view.status in OBSERVED:
           observed[hostname] = after.view.status
       readiness = {hostname for hostname in affected if hostname in previous and hostname in current
@@ -315,7 +316,8 @@ class WorkersMixin:
       Workers().record_setup(hostname, "failed", address)
       self.setup_failures[hostname] = monotonic()
       record_worker_event(hostname, "infrastructure", "failed", reason={"error": str(error)})
-      Notifications().notify(f"Worker {hostname} could not be set up: {error}", "error", f"/workers/{hostname}")
+      Notifications().notify(f"Worker {hostname} could not be set up: {error}", "error", f"/workers/{hostname}",
+                             ("converge_worker", hostname))
       raise TaskFailed()
     finally:
       self.worker_state.check()
@@ -334,8 +336,8 @@ class WorkersMixin:
     _, networks = await Tailscale().exec_command(hostname, edge_network_command(), timeout=30)
     if await self._start_stack(hostname):
       record_worker_event(hostname, "repair", "succeeded", reason={"started": "stack"})
-      Notifications().notify(f"Worker {hostname}: started the parts of its stack that were stopped.", "warning",
-                             f"/workers/{hostname}")
+      Notifications().notify(f"Worker {hostname}: restarted Sage's services that had stopped.", "warning",
+                             f"/workers/{hostname}", ("repair_worker_stack", hostname))
     else:
       logger.warning(f"Worker {hostname}'s stack was not ready, but starting it changed nothing.")
     self.request_traefik_networks(hostname)
@@ -478,11 +480,11 @@ class WorkersMixin:
     if Workers().setup(hostname) != "succeeded":
       record_worker_event(hostname, "add", "failed", reason={"setup": Workers().setup(hostname) or "not reached"})
       Notifications().notify(f"Worker {hostname} is added but not set up: "
-                             f"{'it is managed by another Sage' if Workers().setup(hostname) == 'refused' else 'its SSH server does not answer'}.",
-                             "error", f"/workers/{hostname}")
+                             f"{'it belongs to another Sage' if Workers().setup(hostname) == 'refused' else 'it does not answer'}.",
+                             "error", f"/workers/{hostname}", ("add_worker", hostname))
       raise TaskFailed()
     record_worker_event(hostname, "add", "succeeded")
-    Notifications().notify(f"Worker {hostname} added.", "success", f"/workers/{hostname}")
+    Notifications().notify(f"Worker {hostname} added.", "success", f"/workers/{hostname}", ("add_worker", hostname))
 
   def request_remove_worker(self, hostname: str) -> str:
     """Marks the worker for removal and queues it; refused while it has containers or internal domains. The task's
@@ -523,7 +525,7 @@ class WorkersMixin:
         else:
           logger.info("Its files aren't this Sage's: left alone.")
       except Exception as error:
-        left.append(f"its stack could not be stopped ({error}): stop it and remove its files by hand")
+        left.append(f"Sage's services on it could not be stopped ({error}): stop them and remove Sage's files by hand")
     else:
       left.append("it does not answer: anything on the VM, including the VM itself, has to be removed by hand")
     cloudflare = Cloudflare()
@@ -532,11 +534,12 @@ class WorkersMixin:
       await run_in_executor_with_context(cloudflare.delete_tunnel, cloudflare.worker_tunnel_name(hostname))
     except Exception as error:
       if hostname in self.removal_failures:
-        logger.error(f"Worker {hostname} is still not removed: its DNS record or tunnel could not be deleted ({error}).")
+        logger.error(f"Worker {hostname} is still not removed: its Cloudflare settings could not be deleted ({error}).")
       else:
         record_worker_event(hostname, "remove", "failed", reason={"error": str(error)})
-        Notifications().notify(f"Worker {hostname} is not removed yet: its DNS record or tunnel could not be deleted "
-                               f"({error}). Sage tries again in a few minutes.", "error", f"/workers/{hostname}")
+        Notifications().notify(f"Worker {hostname} is not removed yet: its Cloudflare settings could not be deleted "
+                               f"({error}). Sage tries again in a few minutes.", "error", f"/workers/{hostname}",
+                               ("remove_worker", hostname))
       self.removal_failures[hostname] = monotonic()
       raise TaskFailed()
     commands.remove_worker(hostname)
@@ -549,9 +552,10 @@ class WorkersMixin:
     record_worker_event(hostname, "remove", "succeeded", reason={"cleaned": cleaned})
     self.request_certificate_renewal()
     if left:
-      Notifications().notify(f"Worker {hostname} is removed from Sage, but " + "; ".join(left) + ".", "warning", "/workers")
+      Notifications().notify(f"Worker {hostname} is removed from Sage, but " + "; ".join(left) + ".", "warning", "/workers",
+                             ("remove_worker", hostname))
     else:
-      Notifications().notify(f"Worker {hostname} removed.", "success", "/workers")
+      Notifications().notify(f"Worker {hostname} removed.", "success", "/workers", ("remove_worker", hostname))
     self.worker_state.check()
 
   def request_reboot(self, hostname: str) -> str:
@@ -573,8 +577,8 @@ class WorkersMixin:
       return
     if not is_workable(hostname):
       record_worker_event(hostname, "reboot", "rejected", reason={"ssh": Tailscale().ssh(hostname), "setup": Workers().setup(hostname)})
-      Notifications().notify(f"Worker {hostname} was not rebooted: it is not reachable and set up.", "error",
-                             f"/workers/{hostname}")
+      Notifications().notify(f"Worker {hostname} can't be restarted: it isn't online.", "error",
+                             f"/workers/{hostname}", ("reboot_worker", hostname))
       raise TaskFailed()
     baseline = await self._boot_id(hostname)
     record_worker_event(hostname, "reboot", "admitted", reason={"boot_id": baseline})
@@ -608,11 +612,11 @@ class WorkersMixin:
         break
     if outcome != "verified":
       record_worker_event(hostname, "reboot", "failed", reason={"outcome": outcome})
-      Notifications().notify(f"Worker {hostname}'s reboot could not be confirmed in time: {REBOOT_FAILURES[outcome]}.", "error",
-                             f"/workers/{hostname}")
+      Notifications().notify(f"Worker {hostname}'s restart could not be confirmed in time: {REBOOT_FAILURES[outcome]}.", "error",
+                             f"/workers/{hostname}", ("reboot_worker", hostname))
       raise TaskFailed()
     record_worker_event(hostname, "reboot", "verified")
-    Notifications().notify(f"Worker {hostname} rebooted.", "success", f"/workers/{hostname}")
+    Notifications().notify(f"Worker {hostname} restarted.", "success", f"/workers/{hostname}", ("reboot_worker", hostname))
 
   def worker_subdomain_changed(self, hostname: str):
     """After the worker's subdomain changed (its command): its `*.<subdomain>.int` record moves with its convergence,

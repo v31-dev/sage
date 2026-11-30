@@ -339,7 +339,7 @@ class TestEvents:
         ("w1", "connectivity", {"status": "not ready", "reason": "setup_failed"})]
     assert {transition for _, _, transition, _ in events()} == {"observed"}
     assert notices() == [("error", "Worker w1 is offline.", "https://manager.core.example.test/workers/w1"),
-                         ("success", "Worker w1 is reachable again.", "https://manager.core.example.test/workers/w1")]
+                         ("success", "Worker w1 is back online.", "https://manager.core.example.test/workers/w1")]
 
   @pytest.mark.parametrize("found", ["unreachable", "unknown"], ids=["not over the tailnet", "manager cut off"])
   async def test_a_worker_whose_tunnel_still_answers_is_not_offline_until_its_tunnel_is_down_too(
@@ -411,7 +411,7 @@ class TestEvents:
     ready("w1")
     manager.worker_reported("w1")
     assert manager.worker_state.last["w1"].view.status == "online"
-    assert [content for _, content, _ in notices()] == ["Worker w1 is offline.", "Worker w1 is reachable again."]
+    assert [content for _, content, _ in notices()] == ["Worker w1 is offline.", "Worker w1 is back online."]
 
   async def test_a_worker_offline_when_first_observed_or_unknown_to_the_manager_sends_nothing(self, manager, tailnet, workers, notices):
     tailnet.answers = {"w1": "unreachable"}
@@ -461,7 +461,7 @@ class TestEvents:
     await manager.observe_workers()
     assert sorted((subject, reason["status"]) for subject, _, _, reason in events()) == [("w1", "offline"), ("w2", "offline")]
     assert sorted(content for _, content, _ in notices()) == [
-        "Worker w1 is offline.", "Worker w1 is reachable again.", "Worker w2 is offline.", "Worker w2 is reachable again."]
+        "Worker w1 is back online.", "Worker w1 is offline.", "Worker w2 is back online.", "Worker w2 is offline."]
 
 
 @pytest.fixture

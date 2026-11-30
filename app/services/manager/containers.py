@@ -39,10 +39,10 @@ logger = logging.getLogger(__name__)
 
 # Why a reset stopped a container, as its log marker says it.
 RESETS = {
-    "restored": "its record is from before a platform restore",
+    "restored": "Sage's settings were restored from a backup",
     "unexpected_running": "it ran after it was stopped",
     "unexpected_deployment": "it ran a deployment it was not deployed with",
-    "no_record": "it ran without a record",
+    "no_record": "it was running without Sage having started it",
 }
 
 
@@ -198,8 +198,8 @@ class ContainersMixin:
           except ValueError as refusal:
             settle_intent(container.id, container.intent)
             name, page = self.container_notice(container)
-            Notifications().notify(f"The {NAMES[container.intent]} of {name}, cut off by a restart, was not done again: "
-                                   f"{refusal}", "error", page)
+            Notifications().notify(f"{name}: the {NAMES[container.intent].lower()} interrupted when Sage restarted was not resumed: "
+                                   f"{refusal}", "error", page, (container.intent, container.id))
           except Conflict as refusal:
             logger.info(f"The {NAMES[container.intent]} of container {container.id} was not asked again: {refusal}")
         continue
@@ -302,7 +302,8 @@ class ContainersMixin:
     record_container_event(container, operation.contract, "recovered", operation.id, dedupe_key=f"{operation.id}:recovered")
     await mark(container, "Stopped and settled after an interrupted operation")
     name, page = self.container_notice(container)
-    Notifications().notify(f"{name} was stopped after an interrupted {NAMES[operation.contract].lower()}.", "warning", page)
+    Notifications().notify(f"{name} was stopped: its {NAMES[operation.contract].lower()} did not finish.", "warning", page,
+                           ("recover", container.id))
 
   async def reset_container(self, container_id: str, cause: str):
     """Stops a container whose runtime contradicts its record, once its record and its runtime, read again now, still
@@ -339,7 +340,7 @@ class ContainersMixin:
                            dedupe_key=f"{operation.id}:succeeded")
     await mark(container, f"Stopped: {RESETS[found.cause]}")
     name, page = self.container_notice(container)
-    Notifications().notify(f"{name} was stopped: {RESETS[found.cause]}.", "warning", page)
+    Notifications().notify(f"{name} was stopped: {RESETS[found.cause]}.", "warning", page, ("reset", container.id))
 
   def request_record_read(self, container: Container):
     """Queues a read of the container's record from its worker, under its scope so it never crosses a write."""
@@ -428,7 +429,8 @@ class ContainersMixin:
     if not left and not removed:
       logger.info(f"Nothing of container {container_id} is left on {hostname}; nothing to clean up.")
       return
-    Notifications().notify(f"Removed a container Sage no longer has from worker {hostname}.", "warning", f"/workers/{hostname}")
+    Notifications().notify(f"Removed a leftover container from worker {hostname}.", "warning", f"/workers/{hostname}",
+                           ("cleanup_orphan", hostname, container_id))
 
   def _container_tasks(self) -> tuple[dict[str, str], dict[str, tuple[QueuedRequest, ...]]]:
     """By container id, from one look at the queue: the operation running on each container that shows its progress,
@@ -531,7 +533,7 @@ class ContainersMixin:
     self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
     self.request_traefik_networks(container.worker_id)
     name, page = self.container_notice(container)
-    Notifications().notify(f"{name} deployed.", "success", page)
+    Notifications().notify(f"{name} deployed.", "success", page, ("deploy", container.id))
 
   async def stop_container(self, container_id: str):
     """Stops what earlier work on the container left running and the container, verifies nothing of it runs, and
@@ -561,9 +563,9 @@ class ContainersMixin:
     self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
     name, page = self.container_notice(container)
     if operation.reason:
-      Notifications().notify(f"{name} stopped: {operation.reason}.", "error", page)
+      Notifications().notify(f"{name} stopped: {operation.reason}.", "error", page, ("stop", container.id))
     else:
-      Notifications().notify(f"{name} stopped.", "success", page)
+      Notifications().notify(f"{name} stopped.", "success", page, ("stop", container.id))
 
   async def delete_container(self, container_id: str, force: bool = False):
     """Stops what earlier work on the container left running and the container, and removes its placement from the
@@ -602,7 +604,7 @@ class ContainersMixin:
       self.request_domain_reconciliation()
     if record is None:
       Notifications().notify(f"{name} deleted from Sage; the worker could not be reached, so its files stay there.",
-                             "warning", page)
+                             "warning", page, ("delete", container.id))
     else:
-      Notifications().notify(f"{name} deleted.", "success", page)
+      Notifications().notify(f"{name} deleted.", "success", page, ("delete", container.id))
     logger.info(f"Container {container.id} deleted with its {len(domains)} domains.")

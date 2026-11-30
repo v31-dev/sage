@@ -577,7 +577,7 @@ class TestResume:
     await manager.observe_containers()
     assert lifecycle_requests(manager) == [] and Container.get_by_id(container.id).intent is None
     [(kind, content, _)] = notices()
-    assert (kind, content.startswith("The Deploy of Demo / Web on w1, cut off by a restart, was not done again")) == ("error", True)
+    assert (kind, content.startswith("Demo / Web on w1: the deploy interrupted when Sage restarted was not resumed")) == ("error", True)
 
 
 class TestOrphans:

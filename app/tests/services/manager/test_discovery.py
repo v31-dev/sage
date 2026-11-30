@@ -284,7 +284,7 @@ class TestPublication:
       await manager.publish_discovery("w1")
     assert hosts.discovery("w1") == {}
     [(level, content, link)] = notices()
-    assert (level, content.startswith("Discovery could not be published on worker w1: Error writing"), link) == (
+    assert (level, content.startswith("Service discovery could not be updated on worker w1: Error writing"), link) == (
         "error", True, f"{MANAGER}/workers/w1")
 
 
@@ -452,4 +452,4 @@ class TestDns:
     zone.fails = "rate limited"
     with pytest.raises(TaskFailed):
       await manager.publish_discovery_dns()
-    assert notices() == [("error", "The discovery DNS records could not be published: rate limited", f"{MANAGER}/domains")]
+    assert notices() == [("error", "Service discovery's DNS records could not be updated: rate limited", f"{MANAGER}/domains")]

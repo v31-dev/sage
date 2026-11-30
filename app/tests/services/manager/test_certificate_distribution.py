@@ -278,7 +278,7 @@ class TestDistribution:
     with pytest.raises(TaskFailed):
       await manager.distribute_certificates("w1")
     [(level, content, link)] = notices()
-    assert (level, content.startswith("The certificates could not be copied to worker w1: Error writing"), link) == (
+    assert (level, content.startswith("Worker w1's certificates could not be updated: Error writing"), link) == (
         "error", True, f"{MANAGER}/workers/w1")
     assert not (hosts.home("w1") / "revisions/certs").exists()
     assert Workers().certificates("w1") is None and manager.checks == 1

@@ -29,7 +29,7 @@ from utils.queue import OnConflict
 logger = logging.getLogger(__name__)
 
 # What a notice calls each part of a Domain's apply.
-APPLY_PARTS = {"route": "its route", "dns": "its DNS records"}
+APPLY_PARTS = {"route": "its routing", "dns": "its DNS records"}
 
 
 def capture(domain: Domain) -> DomainConfig:
@@ -160,8 +160,8 @@ class DomainsMixin:
       self.request_domain_applies([domain_id])
     self.request_discovery()
     if failure is not None:
-      Notifications().notify(f"Domain {snapshot.host or domain.name}: {APPLY_PARTS[phase]} could not be applied: {failure}", "error",
-                             "/domains")
+      Notifications().notify(f"Domain {snapshot.host or domain.name}: {APPLY_PARTS[phase]} could not be updated: {failure}", "error",
+                             "/domains", ("apply_domain", domain_id))
       raise TaskFailed()
     if not routed:
       logger.info(f"Domain {snapshot.host or domain.name}: DNS applied; its files wait for "
@@ -271,7 +271,8 @@ class DomainsMixin:
                          "setting it up again.")
           self.request_convergence(hostname)
     if failures:
-      Notifications().notify("The domains could not all be checked: " + "; ".join(failures), "error", "/domains")
+      Notifications().notify("The domains could not all be checked: " + "; ".join(failures), "error", "/domains",
+                             ("reconcile_domains",))
       raise TaskFailed()
     logger.info(f"Domains reconciled on {len(routes)} worker(s).")
 

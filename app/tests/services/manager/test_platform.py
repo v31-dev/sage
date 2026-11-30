@@ -121,7 +121,18 @@ def stores(tmp_path, register):
 @pytest.fixture
 def manager(db, stores, register):
   notices = []
-  register(Notifications, SimpleNamespace(install=lambda values, revision: None, notify=lambda *notice: notices.append(notice)))
+  register(
+      Notifications,
+      SimpleNamespace(
+          install=lambda values,
+          revision: None,
+          notify=lambda message,
+          type="info",
+          link=None,
+          key=None: notices.append(
+              (message,
+               type,
+               link))))
   manager = Manager()
   manager.notices = notices
   manager.fetched = []

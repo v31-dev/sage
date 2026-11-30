@@ -269,7 +269,8 @@ class LifecycleMixin:
       logger.error(f"{NAMES[contract]} refused: {REFUSALS[refusal]}.")
       if contract in TAKE_OVER:
         name, page = self.container_notice(container)
-        Notifications().notify(f"{NAMES[contract]} of {name} was refused: {REFUSALS[refusal]}.", "error", page)
+        Notifications().notify(f"{NAMES[contract]} of {name} was refused: {REFUSALS[refusal]}.", "error", page,
+                               (contract, container.id))
       raise Rejected(refusal)
     interrupted = kept.operation if kept is not None and kept.operation is not None and kept.operation.phase != "settled" else None
     if contract in TAKE_OVER and interrupted is not None:
@@ -288,7 +289,8 @@ class LifecycleMixin:
     fails the task."""
     operation, reason = record.operation, str(error) or type(error).__name__
     name, page = self.container_notice(container)
-    Notifications().notify(f"{NAMES[operation.contract]} of {name} failed: {reason}", "error", page)
+    Notifications().notify(f"{NAMES[operation.contract]} of {name} failed: {reason}", "error", page,
+                           (operation.contract, container.id))
     failed = replace(record, operation=replace(operation, phase="recovering", outcome="failed", reason=reason))
     if not still_running(error):
       try:

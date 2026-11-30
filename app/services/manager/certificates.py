@@ -86,8 +86,8 @@ class CertificatesMixin:
         issued += 1
         if identity == "manager":
           certs.reload_local_tls()
-        Notifications().notify(f"Issued the certificate for {', '.join(certificate.names)}; it expires on "
-                               f"{certificate.expiry():%Y-%m-%d}.", "success", "/cloudflare")
+        Notifications().notify(f"Certificate for {', '.join(certificate.names)} issued; it expires on "
+                               f"{certificate.expiry():%Y-%m-%d}.", "success", "/cloudflare", ("renew_certificates",))
       else:
         kept += 1
         logger.info(f"{', '.join(certificate.names)}: valid until {certificate.expiry():%Y-%m-%d}.")
@@ -97,7 +97,8 @@ class CertificatesMixin:
         self.request_certificate_distribution(worker.hostname)
     self.worker_state.check()
     if failures:
-      Notifications().notify("Certificates could not all be renewed: " + "; ".join(failures), "error", "/cloudflare")
+      Notifications().notify("Certificates could not all be renewed: " + "; ".join(failures), "error", "/cloudflare",
+                             ("renew_certificates",))
       raise TaskFailed()
 
   def request_certificate_distribution(self, hostname: str, force: bool = False):
@@ -148,7 +149,8 @@ class CertificatesMixin:
       await Workers().write_revision(hostname, "certs", json.dumps(proofs, sort_keys=True))
       Workers().record_certificates(hostname, proofs)
     except Exception as error:
-      Notifications().notify(f"The certificates could not be copied to worker {hostname}: {error}", "error", f"/workers/{hostname}")
+      Notifications().notify(f"Worker {hostname}'s certificates could not be updated: {error}", "error", f"/workers/{hostname}",
+                             ("distribute_certificates", hostname))
       raise TaskFailed()
     finally:
       self.worker_state.check()

@@ -61,7 +61,8 @@ class DiscoveryMixin:
       if stale := sorted(present.keys() - files.keys()):
         await Tailscale().exec_command(hostname, "rm -f " + " ".join(f"{dynamic}/{name}" for name in stale), timeout=30)
     except Exception as error:
-      Notifications().notify(f"Discovery could not be published on worker {hostname}: {error}", "error", f"/workers/{hostname}")
+      Notifications().notify(f"Service discovery could not be updated on worker {hostname}: {error}", "error", f"/workers/{hostname}",
+                             ("publish_discovery", hostname))
       raise TaskFailed()
     logger.info(f"Discovery on {hostname}: {len(written)} file(s) written, {len(stale)} removed.")
 
@@ -87,7 +88,8 @@ class DiscoveryMixin:
           cloudflare.sync_dns_records, {"sage-tunnel": {f"discovery.{cloudflare.domain}": f"{cloudflare.get_tunnel_id()}.cfargotunnel.com"}},
           zone=zone, type="CNAME", proxied=True)
     except Exception as error:
-      Notifications().notify(f"The discovery DNS records could not be published: {error}", "error", "/domains")
+      Notifications().notify(f"Service discovery's DNS records could not be updated: {error}", "error", "/domains",
+                             ("publish_discovery_dns",))
       raise TaskFailed()
     logger.info(f"discovery.int points at {sum(1 for member in members.values() if member)} worker(s); "
                 "discovery at the platform tunnel.")

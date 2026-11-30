@@ -542,7 +542,7 @@ class TestStackRepair:
     hosts.running -= stopped
     await manager.repair_worker_stack("w1")
     assert events() == recorded
-    assert notices() == [("warning", "Worker w1: started the parts of its stack that were stopped.", WORKER_PAGE)] * bool(stopped)
+    assert notices() == [("warning", "Worker w1: restarted Sage's services that had stopped.", WORKER_PAGE)] * bool(stopped)
 
   async def test_a_repair_recreates_only_the_services_that_are_not_running(self, manager, hosts, worker, caplog):
     caplog.set_level("INFO")
@@ -792,7 +792,7 @@ class TestLeftovers:
     assert hosts.commands[-1] == LEFTOVERS and not any("down --remove-orphans" in command for command in hosts.commands)
     assert Worker.get_or_none(Worker.hostname == "w1") is None
     ((level, text, _),) = notices()
-    assert level == "warning" and "its stack could not be stopped" in text and text.endswith("remove its files by hand.")
+    assert level == "warning" and "Sage's services on it could not be stopped" in text and text.endswith("remove Sage's files by hand.")
 
   @pytest.mark.parametrize("task", ["converge_worker", "remove_worker"])
   async def test_another_sages_worker_keeps_its_units(self, manager, hosts, provider, worker, task):
@@ -962,7 +962,7 @@ class TestAdd:
 
   @pytest.mark.parametrize("trouble, notice", [
       ("setup fails", "Worker w1 could not be set up: Error executing command on w1: exit code 1"),
-      ("does not answer", "Worker w1 is added but not set up: its SSH server does not answer.")])
+      ("does not answer", "Worker w1 is added but not set up: it does not answer.")])
   async def test_a_worker_whose_first_setup_did_not_happen_is_kept_and_says_why_once(
           self, manager, hosts, worker, trouble, notice, notices):
     if trouble == "setup fails":
@@ -1184,7 +1184,7 @@ class TestReboot:
     assert "(sleep 2 && reboot) </dev/null >/dev/null 2>&1 &" in hosts.commands
     assert Workers().setup("w1") == "succeeded"
     assert [event for event in events() if event[0] == "reboot"] == [("reboot", "admitted"), ("reboot", "verified")]
-    assert notices()[-1] == ("success", "Worker w1 rebooted.", WORKER_PAGE)
+    assert notices()[-1] == ("success", "Worker w1 restarted.", WORKER_PAGE)
     stages = ["Rebooting (boot id b1).", "Booted again (boot id b2).", "Ready again on a report after the boot."]
     assert [message for message in caplog.messages if message in stages] == stages
 
@@ -1202,7 +1202,7 @@ class TestReboot:
       await manager.reboot_worker("w1")
     reboot = WorkerEvent.select().where(WorkerEvent.action == "reboot").order_by(WorkerEvent.id.desc()).first()
     assert (reboot.transition, reboot.reason) == ("failed", {"outcome": outcome})
-    assert notices()[-1] == ("error", f"Worker w1's reboot could not be confirmed in time: {why}.", WORKER_PAGE)
+    assert notices()[-1] == ("error", f"Worker w1's restart could not be confirmed in time: {why}.", WORKER_PAGE)
     assert caplog.messages.count("Booted again (boot id b2).") == (outcome == "not_ready")
 
   def test_the_request_queues_a_visible_reboot_of_its_worker_and_an_unknown_one_is_refused(self, manager, worker):
@@ -1218,7 +1218,7 @@ class TestReboot:
       await manager.reboot_worker("w1")
     assert "(sleep 2 && reboot) </dev/null >/dev/null 2>&1 &" not in hosts.commands
     assert events() == [("reboot", "rejected")]
-    assert notices() == [("error", "Worker w1 was not rebooted: it is not reachable and set up.", WORKER_PAGE)]
+    assert notices() == [("error", "Worker w1 can't be restarted: it isn't online.", WORKER_PAGE)]
 
 
 class TestSubdomain:

@@ -50,8 +50,11 @@ direct writes to log shards.
 
 Task completion, failure and pending-task cancellation can create a `Task` row. **Quiet tasks record only
 failure** and retain task-log lines only on failure. `Notifications.notify` writes a `Notification` immediately in
-its caller, then hands webhook delivery to a separate pool. Those shared effects are additional to the
-operation-specific writes below; ordinary log statements do not create notifications.
+its caller, then hands webhook delivery to a separate pool. An error or warning the same as one written within
+`NOTIFICATION_REPEAT_WINDOW_SECONDS` (15 minutes; the same type, text and key, the key naming the operation and its
+subject's ids) is only logged: no row, no push, no webhook, unless a success of its key was written after that one.
+Those shared effects are additional to the operation-specific writes below; ordinary log statements do not create
+notifications.
 
 Sources: [scheduler](../app/scheduler.py), [queue engine](../app/utils/queue.py),
 [history writer](../app/services/history.py), [notification writer](../app/services/notification.py),
@@ -446,7 +449,7 @@ Sources: [entrypoint](../app/entrypoint.sh), [process startup](../app/main.py),
 | Manager metric sampler | Service-owned daemon, every 5 s (`METRICS_SAMPLE_INTERVAL`) | None | In-memory minute peaks only; `flush_metrics` writes them |
 | Task-log capture | Service-owned drain thread, on captured task log lines | None | `logs/tasks.db`; quiet-task lines released on failure; post-write size trimming |
 | `mark` / `Logs.write_marker` | Deploy, stop, delete, a failed action, a reset, a recovery, a backup, a volume restore, a reboot | Caller retains scopes while awaiting `LOGS_EXECUTOR` | Application log shard; best-effort marker |
-| `Notifications.notify` | Explicit call from an operation or startup | Caller scopes; none at boot | Notification row immediately, its page's path recorded as the manager's full address, notification feed, then webhook dispatch on `NOTIFICATIONS_EXECUTOR` |
+| `Notifications.notify` | Explicit call from an operation or startup | Caller scopes; none at boot | Notification row immediately with its key, its page's path recorded as the manager's full address, notification feed, then webhook dispatch on `NOTIFICATIONS_EXECUTOR`; an error or warning repeated within the window is only logged |
 | Queue terminal hook | Completion, failure, supersession, cancellation or shutdown drain | No new scope; hook can run during enqueue/cancellation as well as task execution | Task history row/feed; quiet completion/cancellation omitted. Running/queued states are memory only |
 | Lazy shard open | First metric/log access, including reads | Caller scopes or none | Create shard file, tables and indexes when absent; no main-DB rows |
 

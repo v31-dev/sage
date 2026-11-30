@@ -90,7 +90,8 @@ class BackupCatalogMixin:
     try:
       await session.delete_key(s3_path, filter=lambda key: key == s3_path, raw_path=True)
     except Exception as error:
-      Notifications().notify(f"The backup taken at {taken_at(s3_path)} could not be deleted from S3: {error}", "error", "/backups")
+      Notifications().notify(f"The backup taken at {taken_at(s3_path)} could not be deleted from S3: {error}", "error", "/backups",
+                             ("delete_archive", storage_id, s3_path))
       raise TaskFailed()
     mark_deleted(list(Backup.select(Backup.id).where((Backup.storage_id == storage_id) & (Backup.s3_path == s3_path)).scalars()))
     logger.info(f"Deleted the archive {s3_path}.")
@@ -139,7 +140,8 @@ class BackupCatalogMixin:
     try:
       deleted = await session.delete_key(f"{APPLICATIONS_PREFIX}/{volume_id}")
     except Exception as error:
-      Notifications().notify(f"The backups of a deleted volume could not be removed from S3: {error}", "error", "/backups")
+      Notifications().notify(f"The backups of a deleted volume could not be removed from S3: {error}", "error", "/backups",
+                             ("delete_volume_archives", volume_id))
       raise TaskFailed()
     mark_deleted(list(Backup.select(Backup.id).where(
         (Backup.source_volume_id == volume_id) & (Backup.storage_id == storage_id)).scalars()))
@@ -207,6 +209,6 @@ class BackupCatalogMixin:
         Backup.s3_path.in_(deleted) | ((Backup.created_at < cutoff)
                                        & ((Backup.status != "succeeded") | Backup.deleted_at.is_null(False))))).scalars())))
     if failure is not None:
-      Notifications().notify(f"Old backups could not all be removed from S3: {failure}", "error", "/backups")
+      Notifications().notify(f"Old backups could not all be removed from S3: {failure}", "error", "/backups", ("prune_backups",))
       raise TaskFailed()
     logger.info(f"Removed {len(deleted)} backup(s) older than {config.RETENTION_DAYS} days from the store.")

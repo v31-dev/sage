@@ -289,7 +289,7 @@ class TestApply:
     hosts.fails = f"domain-{public.id}.yml"
     view = (await applied(manager, public)).view
     [(level, content, link)] = notices()
-    assert (level, content.startswith("Domain shop.example.test: its route could not be applied: Error writing"), link) == (
+    assert (level, content.startswith("Domain shop.example.test: its routing could not be updated: Error writing"), link) == (
         "error", True, f"{MANAGER}/domains")
     assert provider.calls == []
     assert (view.status, view.reason) == ("error", "route")
@@ -305,7 +305,7 @@ class TestApply:
   async def test_a_dns_failure_after_the_route_keeps_what_the_route_did(self, manager, public, hosts, provider, notices):
     provider.fails = "rate limited"
     view = (await applied(manager, public)).view
-    assert notices() == [("error", "Domain shop.example.test: its DNS records could not be applied: rate limited", f"{MANAGER}/domains")]
+    assert notices() == [("error", "Domain shop.example.test: its DNS records could not be updated: rate limited", f"{MANAGER}/domains")]
     assert hosts.route("w1", public) == fingerprint(public)
     assert Domains().route(public.id, "w1") == RouteObservation("present", fingerprint(public))
     assert (view.status, view.reason, view.error) == ("error", "dns", "rate limited")

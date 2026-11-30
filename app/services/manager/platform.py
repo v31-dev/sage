@@ -165,11 +165,11 @@ class PlatformMixin:
           await run_in_executor_with_context(encrypt_file, plain, encrypted)
           uploaded = await session.upload_to_key(encrypted, PLATFORM_PREFIX)
       except Exception as error:
-        Notifications().notify(f"The platform backup failed: {error}", "error", "/backups")
+        Notifications().notify(f"The platform backup failed: {error}", "error", "/backups", ("backup_platform",))
         raise TaskFailed(str(error) or type(error).__name__)
     settle_backups(backup_ids, "succeeded")
     logger.info(f"Platform backup written to {uploaded}.")
-    Notifications().notify("Platform backup created.", "success", "/backups")
+    Notifications().notify("Platform backup created.", "success", "/backups", ("backup_platform",))
 
   def request_platform_restore(self, backup_id: str) -> str:
     """Requests the restore of a completed platform backup in the configured store, not being deleted: from now on every other request is refused,
@@ -226,13 +226,14 @@ class PlatformMixin:
       logger.info(f"Installed it (migration run {run}); settings and memory reloaded.")
     except Exception as error:
       Notifications().notify(f"The platform restore from the backup taken at {taken_at(s3_path)} failed"
-                             f"{'' if restored else '; nothing changed'}: {error}", "error", "/backups")
+                             f"{'' if restored else '; nothing changed'}: {error}", "error", "/backups", ("restore_platform",))
       raise TaskFailed()
     finally:
       self.end_restore()
       if restored:
         self.request_startup()
-    Notifications().notify(f"Platform restored from the backup taken at {taken_at(s3_path)}.", "success", "/backups")
+    Notifications().notify(f"Platform restored from the backup taken at {taken_at(s3_path)}.", "success", "/backups",
+                           ("restore_platform",))
     self.notify_migration(run)
 
   def notify_migration(self, run: str):

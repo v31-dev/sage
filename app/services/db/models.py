@@ -168,6 +168,7 @@ class Notification(BaseModel):
   type = ChoiceField(("info", "success", "warning", "error"), default="info")
   content = CharField()
   link = CharField(null=True)
+  key = CharField(null=True)  # the operation and its subject's ids, joined by ":"
 
   class Meta:
     indexes = ((("created_at",), False),)
