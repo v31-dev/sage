@@ -4,6 +4,8 @@ import pytest
 from fastapi.encoders import jsonable_encoder
 
 from services.applications.payload import volume_payload
+from services.backups.download import download_link
+from services.backups.payload import volume_backups
 from services.db.models import Application, Backup, Container, Volume, Worker
 from services.s3 import S3
 from tests.services.backups.test_download import Session
@@ -57,14 +59,16 @@ class TestVolumes:
 
 
 class TestBackups:
-  def test_the_list_is_this_volumes_backups(self, client, volume, other, register):
+  def test_the_list_is_this_volumes_backups(self, client, volume, other, register, manager):
     register(S3, SimpleNamespace(session=Session))
+    manager.answers["volume_backup_list"] = lambda volume_id: volume_backups(volume_id, frozenset())
     own = archive(volume)
     archive(other)
     assert [backup["id"] for backup in client.get(f"{URL}/data/backups/").json()] == [own.id]
 
-  def test_the_list_leaves_out_deleted_backups_and_says_each_ones_status(self, client, volume, register):
+  def test_the_list_leaves_out_deleted_backups_and_says_each_ones_status(self, client, volume, register, manager):
     register(S3, SimpleNamespace(session=Session))
+    manager.answers["volume_backup_list"] = lambda volume_id: volume_backups(volume_id, frozenset())
     failed = archive(volume)
     Backup.update(status="failed", reason="the worker can't be reached").where(Backup.id == failed.id).execute()
     deleted = archive(volume)
@@ -82,13 +86,15 @@ class TestBackups:
     assert client.post(f"{URL}/data/backups/").json() == {"task_ids": ["t1"]}
     assert manager.called("request_backup") == [((application.id, [volume.id]), {})]
 
-  def test_a_download_is_a_link_to_this_volumes_backup(self, client, volume, register):
+  def test_a_download_is_a_link_to_this_volumes_backup(self, client, volume, register, manager):
     backup = archive(volume)
     store = Session(keys={backup.s3_path})
     register(S3, SimpleNamespace(session=lambda: store))
+    manager.answers["backup_download_link"] = lambda backup_id: download_link(Backup.get_by_id(backup_id))
     response = client.get(f"{URL}/data/backups/{backup.id}/download")
     assert response.json()["url"] == "https://store.example.test/link"
     assert [link["s3_path"] for link in store.links] == [backup.s3_path]
+    assert manager.called("backup_download_link") == [((backup.id,), {})]
 
   def test_a_backup_of_another_volume_or_the_platform_or_a_deleted_one_is_not_found_here(
           self, client, volume, other, register, manager):

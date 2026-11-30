@@ -1,5 +1,6 @@
 """The backups as their pages show them: the platform's, and each volume's, found by the volume's id; only those in the
-configured store, and none the user deleted."""
+configured store, and none the user deleted; each with whether its archive is being deleted, given as the store identity
+and key of each such archive."""
 from services.backups.decisions import platform_restore_refusal
 from services.backups.keys import platform_versions
 from services.db import migrations
@@ -8,7 +9,7 @@ from services.s3 import S3
 from utils.errors import Conflict
 
 
-def backup_payload(backup: Backup) -> dict:
+def backup_payload(backup: Backup, deleting: bool) -> dict:
   release, schema_version = platform_versions(backup.s3_path) or (None, None)
   return {
       "id": backup.id,
@@ -23,6 +24,7 @@ def backup_payload(backup: Backup) -> dict:
       "slot_at": backup.slot_at,
       "automatic": backup.automatic,
       "status": backup.status,
+      "deleting": deleting,
       "reason": backup.reason,
       "created_at": backup.created_at,
       "updated_at": backup.updated_at,
@@ -39,17 +41,17 @@ def _configured_store() -> str | None:
     return None
 
 
-def platform_backups() -> list[dict]:
+def platform_backups(deleting: frozenset[tuple[str, str]]) -> list[dict]:
   """The platform backups in the configured store, newest first."""
-  return [backup_payload(backup) for backup in
+  return [backup_payload(backup, (backup.storage_id, backup.s3_path) in deleting) for backup in
           Backup.select().where((Backup.type == "platform") & (Backup.storage_id == _configured_store())
                                 & Backup.deleted_at.is_null())
           .order_by(Backup.created_at.desc(), Backup.id.desc())]
 
 
-def volume_backups(volume_id: str) -> list[dict]:
+def volume_backups(volume_id: str, deleting: frozenset[tuple[str, str]]) -> list[dict]:
   """The backups of the volume in the configured store, newest first, whatever its name was when each was taken."""
-  return [backup_payload(backup) for backup in
+  return [backup_payload(backup, (backup.storage_id, backup.s3_path) in deleting) for backup in
           Backup.select().where((Backup.type == "application") & (Backup.source_volume_id == volume_id)
                                 & (Backup.storage_id == _configured_store()) & Backup.deleted_at.is_null())
           .order_by(Backup.created_at.desc(), Backup.id.desc())]

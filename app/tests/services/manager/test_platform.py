@@ -12,7 +12,7 @@ import pytest
 
 import config
 from services.backups.commands import add_backups, settle_backups
-from services.backups.keys import taken_at
+from services.backups.keys import archive_scope, taken_at
 from services.certs import Certs
 from services.cloudflare import Cloudflare
 from services.containers.record import TargetRead
@@ -77,7 +77,9 @@ class Store:
 
 
 class Manager(PlatformMixin, QueueMixin):
-  """The platform's part of the Manager; what it requests of the other parts is recorded."""
+  """The platform's part of the Manager, with the catalog's archives being deleted; what it requests of the other
+  parts is recorded."""
+  deleting_archives = BackupCatalogMixin.deleting_archives
 
   def __init__(self):
     self.pool, self.started_at = ThreadPoolExecutor(max_workers=1), datetime(2000, 1, 1)
@@ -351,6 +353,16 @@ class TestRestoreRequest:
     deleted = Backup.create(s3_path="base/backups/platform/z.db.enc", storage_id="sa", type="platform", deleted_at=utcnow())
     with pytest.raises(LookupError):
       manager.request_platform_restore(deleted.id)
+
+  def test_a_backup_being_deleted_is_refused_before_anything_is_queued(self, manager, stores):
+    backup = Backup.create(s3_path="base/backups/platform/20260101_030000_4444444444444444_0.2.0_1.db.enc", storage_id="sa",
+                           type="platform")
+    manager.add_task(task=asyncio.sleep, key=("delete_archive", "sa", backup.s3_path),
+                     scopes={archive_scope("sa", backup.s3_path)}, executor="main", params={"delay": 0})
+    with pytest.raises(Conflict, match="^A backup that is being deleted can't be restored.$"):
+      manager.request_platform_restore(backup.id)
+    assert manager.task_state() == "running"
+    assert [task["name"] for task in manager.task_snapshot()["queued"]] == ["delete_archive"]
 
   def test_a_backup_a_later_sage_took_is_refused_before_anything_is_queued(self, manager, stores):
     later = Backup.create(s3_path=f"base/backups/platform/20260101_030000_4444444444444444_9.0.0_{len(migrations.STEPS) + 1}.db.enc",

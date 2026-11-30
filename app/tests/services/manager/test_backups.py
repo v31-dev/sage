@@ -419,6 +419,16 @@ class TestManualRequests:
     assert manager.task_queue.snapshot()["queued"] == []
     assert manager.request_restore(container.id, backup_id, volumes[0].id)
 
+  async def test_a_restore_is_refused_while_its_backup_is_being_deleted(self, manager, worker_host, store, container, volumes):
+    await self.held(container, stopped(container))
+    [backup_id] = add_backups(store.identity, utcnow(), False, [store.get_full_path(volume_archive_key(
+        volumes[0].id, container.id, archive_name(utcnow())))], [volumes[0]], container)
+    Backup.update(status="succeeded").where(Backup.id == backup_id).execute()
+    manager.request_backup_deletion(backup_id)
+    with pytest.raises(Conflict, match="^A backup that is being deleted can't be restored.$"):
+      manager.request_restore(container.id, backup_id, volumes[0].id)
+    assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["delete_archive"]
+
   @pytest.mark.parametrize("setup", ["failed", "unreachable"])
   async def test_backup_and_restore_are_refused_while_a_stopped_container_is_in_error(
           self, manager, worker_host, store, container, volumes, setup):

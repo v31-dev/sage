@@ -24,6 +24,7 @@ const backup = (fields: Partial<Backup> = {}) =>
     s3_path: 'base/backups/platform/20260101_120000_4444444444444444_0.2.0_1.db.enc',
     automatic: true,
     status: 'succeeded',
+    deleting: false,
     reason: null,
     created_at: '2026-01-01T12:00:00',
     release: '0.2.0',
@@ -93,6 +94,12 @@ describe('a platform backup', () => {
   it('that is being taken shows so, with no action', () => {
     const { wrapper } = mountItem({ status: 'running' })
     expect(wrapper.text()).toContain('In progress')
+    expect(buttons(wrapper)).toEqual([])
+  })
+
+  it('that is being deleted shows so, with no action', () => {
+    const { wrapper } = mountItem({ deleting: true })
+    expect(wrapper.text()).toContain('Deleting')
     expect(buttons(wrapper)).toEqual([])
   })
 

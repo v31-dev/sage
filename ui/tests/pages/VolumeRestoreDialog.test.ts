@@ -80,6 +80,7 @@ const backup = (id: string, fields: Partial<Backup> = {}) =>
     worker_hostname: 'w1',
     automatic: true,
     status: 'succeeded',
+    deleting: false,
     reason: null,
     created_at: '2026-01-01T12:00:00',
     ...fields,
@@ -194,6 +195,31 @@ describe('each backup', () => {
 
     expect(row(wrapper, 'b5').text()).toContain('In progress')
     expect(buttons(wrapper, 'b5')).toEqual([])
+  })
+})
+
+describe('a backup being deleted', () => {
+  it('shows so, with no action', async () => {
+    const { wrapper } = await mountDialog([stopped], [backup('b4', { deleting: true })])
+
+    expect(row(wrapper, 'b4').text()).toContain('Deleting')
+    expect(buttons(wrapper, 'b4')).toEqual([])
+  })
+
+  it('shows so once its deletion is pushed, its open restore closed', async () => {
+    vi.mocked(deleteVolumeBackup).mockResolvedValue({ task_id: 't1' })
+    const { wrapper, followed } = await mountDialog()
+    await openRestore(wrapper, 'b7')
+
+    await button(wrapper, 'b7', 'Delete').trigger('click')
+    await flushPromises()
+    expect(toast.success).toHaveBeenCalledWith('Deleting the backup')
+    followed.push([backup('b7', { deleting: true })])
+    await flushPromises()
+
+    expect(row(wrapper, 'b7').text()).toContain('Deleting')
+    expect(row(wrapper, 'b7').find('[data-restore]').exists()).toBe(false)
+    expect(buttons(wrapper, 'b7')).toEqual([])
   })
 })
 

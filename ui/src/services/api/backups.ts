@@ -6,8 +6,8 @@ export type BackupState = 'running' | 'succeeded' | 'failed' | 'cancelled' | 'in
 
 // A backup in the configured store (`storage_id`): the platform's, or a volume's (`application`), with the volume's id
 // and the name it had when it was taken, and the container and worker it was taken from. One per slot: the
-// schedule's (`automatic`) or a request's. A platform backup names the release and database version that took it,
-// and why it can't be restored, if it can't.
+// schedule's (`automatic`) or a request's, and whether it is being deleted. A platform backup names the release and
+// database version that took it, and why it can't be restored, if it can't.
 export interface Backup {
   id: string
   type: 'platform' | 'application'
@@ -21,6 +21,7 @@ export interface Backup {
   slot_at: string | null
   automatic: boolean
   status: BackupState
+  deleting: boolean
   reason: string | null
   created_at: string
   updated_at: string

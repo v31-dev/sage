@@ -174,7 +174,7 @@ class PlatformMixin:
     Notifications().notify("Platform backup created.", "success", "/backups")
 
   def request_platform_restore(self, backup_id: str) -> str:
-    """Requests the restore of a completed platform backup in the configured store: from now on every other request is refused,
+    """Requests the restore of a completed platform backup in the configured store, not being deleted: from now on every other request is refused,
     and the restore starts once the tasks queued before it have finished. The task's id."""
     session = S3().session()
     backup = Backup.get_or_none((Backup.id == backup_id) & Backup.deleted_at.is_null())
@@ -186,6 +186,8 @@ class PlatformMixin:
       raise Conflict("Only a completed backup can be restored.")
     if backup.storage_id != session.identity:
       raise Conflict("This backup is not in the S3 storage set in Settings.")
+    if (backup.storage_id, backup.s3_path) in self.deleting_archives():
+      raise Conflict("A backup that is being deleted can't be restored.")
     if refusal := platform_restore_refusal(backup.s3_path, len(migrations.STEPS)):
       raise Conflict(refusal)
     added = self.add_restore(task=self.restore_platform, name="restore_platform", key=("restore_platform", backup.s3_path),

@@ -115,7 +115,7 @@ class BackupsMixin:
   def request_restore(self, container_id: str, backup_id: str, volume_id: str) -> str:
     """Queues the restore of a backup of one of the application's volumes into the container's copy of `volume_id`,
     any volume of that application, in the container's lifecycle slot; refused unless the container is stopped or never
-    deployed, and the backup is completed and in the configured store. The task's id."""
+    deployed, and the backup is completed, in the configured store and not being deleted. The task's id."""
     session = S3().session()
     container = self.lifecycle_container(container_id)
     backup = Backup.get_or_none((Backup.id == backup_id) & Backup.deleted_at.is_null())
@@ -128,6 +128,8 @@ class BackupsMixin:
       raise ValueError("Choose a backup of this application's volumes, and one of its volumes.")
     if backup.storage_id != session.identity:
       raise Conflict("This backup is not in the S3 storage set in Settings.")
+    if (backup.storage_id, backup.s3_path) in self.deleting_archives():
+      raise Conflict("A backup that is being deleted can't be restored.")
     refusal = self._request_refusal("restore_stopped", [container])
     if refusal is not None:
       raise Conflict(f"This container can't receive a restore: {REFUSALS[refusal]}.")

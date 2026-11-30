@@ -65,7 +65,7 @@ class Manager(
       # What each owner works out from the queue at every change of it.
       self.queue_facts = [*self.tasks_queue_facts(), *self.containers_queue_facts(), *self.domains_queue_facts(),
                           *self.workers_queue_facts(), *self.platform_queue_facts(),
-                          *self.settings_queue_facts()]
+                          *self.backup_catalog_queue_facts(), *self.settings_queue_facts()]
       self.container_state = self.containers_state_fact()
       self.worker_state = self.workers_state_fact()
       self.tunnel_state = self.tunnels_fact()

@@ -25,7 +25,7 @@ import services.updates as updates_module
 from api import build_asgi_app
 from routes.updates import TOPICS, sio
 from services.backups.commands import add_backups
-from services.backups.payload import platform_backups
+from services.backups.payload import platform_backups, volume_backups
 from services.backups.updates import store_changed
 from services.cloudflare import Cloudflare
 from services.db.models import Notification, Volume
@@ -206,6 +206,7 @@ class TestTopics:
   @pytest.mark.parametrize("topic, argument, reader, arguments", [
       ("info", None, "info", ()), ("tasks", None, "task_snapshot", ()), ("backup-status", None, "backup_status", ()),
       ("workers", None, "worker_list", ()), ("domains", None, "domains_page", ()),
+      ("backups", None, "platform_backup_list", ()), ("volume-backups", "v1", "volume_backup_list", ("v1",)),
       ("worker", "w1", "worker_page", ("w1",)), ("application", "demo/web", "application_page", ("demo", "web")),
       ("application", "demo", "application_page", ("demo", ""))])
   def test_a_topic_is_loaded_by_the_managers_reader_of_its_page(self, manager, topic, argument, reader, arguments):
@@ -214,10 +215,9 @@ class TestTopics:
     assert loaded == {"page": topic}
     assert [(name, args) for name, args, _ in manager.calls] == [(reader, arguments)]
 
-  def test_the_release_and_the_backups_are_loaded_from_their_owners(self, register):
+  def test_the_release_is_loaded_from_its_owner(self, register):
     register(Releases, SimpleNamespace(latest=lambda: {"tag_name": "v2.0.0"}))
     assert TOPICS["release"].load() == {"tag_name": "v2.0.0"}
-    assert TOPICS["backups"].load is platform_backups
 
   def test_the_log_feeds_of_a_task_and_of_an_application_take_an_argument_and_the_others_none(self):
     assert all(TOPICS[name].parameterised for name in ("task-logs", "application-logs", "setting-tests"))
@@ -405,18 +405,23 @@ class TestOneWorkerAndOneApplication:
 
 
 class TestBackups:
-  def test_a_platform_backup_written_is_pushed_in_the_list_of_platform_backups(self, browser, db, register):
+  @pytest.fixture
+  def lists(self, manager):
+    manager.answers["platform_backup_list"] = lambda: platform_backups(frozenset())
+    manager.answers["volume_backup_list"] = lambda volume_id: volume_backups(volume_id, frozenset())
+
+  def test_a_platform_backup_written_is_pushed_in_the_list_of_platform_backups(self, browser, db, register, lists):
     register(S3, SimpleNamespace(session=lambda: SimpleNamespace(identity="s1")))
     one = browser()
     one.subscribe("backups")
     add_backups("s1", datetime.datetime(2026, 1, 2, 3, 4, 5), False, ["base/backups/platform/20260102_030405_4444444444444444_0.2.0_1.db.enc"])
     event, message = one.next()
     assert (event, message["topic"]) == ("state", "backups")
-    assert message["data"] == jsonable_encoder(platform_backups())
+    assert message["data"] == jsonable_encoder(platform_backups(frozenset()))
     assert [backup["s3_path"] for backup in message["data"]] == ["base/backups/platform/20260102_030405_4444444444444444_0.2.0_1.db.enc"]
 
   def test_a_volumes_backup_written_is_pushed_to_that_volumes_list_only_and_a_store_change_to_every_one(
-          self, browser, application, register):
+          self, browser, application, register, lists):
     register(S3, SimpleNamespace(session=lambda: SimpleNamespace(identity="s1")))
     data, logs = (Volume.create(application=application, name=name, path=f"/{name}") for name in ("data", "logs"))
     one = browser()

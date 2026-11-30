@@ -2,6 +2,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from services.backups.download import download_link
+from services.backups.payload import platform_backups
 from services.db.models import Backup, Volume
 from services.s3 import S3
 from tests.services.backups.test_download import Session
@@ -38,7 +40,8 @@ def no_store(register):
 
 
 class TestReads:
-  def test_the_list_is_the_platforms_backups_only(self, client, platform, archive, store):
+  def test_the_list_is_the_platforms_backups_only(self, client, platform, archive, store, manager):
+    manager.answers["platform_backup_list"] = lambda: platform_backups(frozenset())
     assert [backup["id"] for backup in client.get(f"{URL}/").json()] == [platform.id]
 
   def test_the_status_is_the_managers(self, client, manager):
@@ -70,9 +73,11 @@ class TestOneBackup:
     assert client.request(method, f"{URL}/{platform.id}{suffix}").status_code == 404
     assert manager.calls == []
 
-  def test_a_download_is_a_link_to_the_platform_backup(self, client, platform, store):
+  def test_a_download_is_a_link_to_the_platform_backup(self, client, platform, store, manager):
+    manager.answers["backup_download_link"] = lambda backup_id: download_link(Backup.get_by_id(backup_id))
     assert client.get(f"{URL}/{platform.id}/download").json()["url"] == "https://store.example.test/link"
     assert [link["s3_path"] for link in store.links] == [PLATFORM_KEY]
+    assert manager.called("backup_download_link") == [((platform.id,), {})]
 
   def test_a_delete_asks_for_the_backups_deletion(self, client, platform, manager):
     assert client.delete(f"{URL}/{platform.id}").json() == {"task_id": "task-1"}

@@ -28,7 +28,7 @@ const props = withDefaults(defineProps<Props>(), {})
 
 const appStore = useAppStore()
 const taken = computed(() => props.backup.status === 'succeeded')
-const finished = computed(() => props.backup.status !== 'running')
+const actionable = computed(() => props.backup.status !== 'running' && !props.backup.deleting)
 
 async function onClickDownload() {
   try {
@@ -79,7 +79,7 @@ async function onConfirmRestoreBackup(backupId: string) {
         {{ backup.restore_refusal }}
       </p>
     </ItemContent>
-    <ItemActions v-if="finished" class="gap-2">
+    <ItemActions v-if="actionable" class="gap-2">
       <Button v-if="taken" variant="outline" @click="onClickDownload"><Download />Download</Button>
       <ConfirmationButton
         v-if="taken"

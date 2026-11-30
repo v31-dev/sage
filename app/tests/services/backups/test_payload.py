@@ -30,7 +30,7 @@ def backup(created_at, storage_id="store-a", **fields):
 def test_the_platforms_backups_are_listed_newest_first_without_the_volumes(application):
   old, new = backup(datetime(2026, 1, 1), type="platform"), backup(datetime(2026, 1, 3), type="platform")
   backup(datetime(2026, 1, 2), type="application", source_volume_id="v1", application=application)
-  assert [item["id"] for item in platform_backups()] == [new.id, old.id]
+  assert [item["id"] for item in platform_backups(frozenset())] == [new.id, old.id]
 
 
 @pytest.mark.parametrize("kind", ["platform", "application"])
@@ -40,7 +40,7 @@ def test_backup_order_uses_timestamps_with_a_stable_tie_breaker(application, kin
   backup(datetime(2026, 1, 2), id="1111111111111111", **fields)
   backup(datetime(2026, 1, 2), id="2222222222222222", **fields)
 
-  items = platform_backups() if kind == "platform" else volume_backups("v1")
+  items = platform_backups(frozenset()) if kind == "platform" else volume_backups("v1", frozenset())
 
   assert [item["id"] for item in items] == ["2222222222222222", "1111111111111111", "ffffffffffffffff"]
 
@@ -52,7 +52,7 @@ def test_a_volumes_backups_are_found_by_its_id_whatever_it_was_named(application
   after = backup(datetime(2026, 1, 2), type="application", source_volume_id=volume.id, source_volume_name="data",
                  application=application)
   backup(datetime(2026, 1, 3), type="application", source_volume_id="another", source_volume_name="data", application=application)
-  items = volume_backups(volume.id)
+  items = volume_backups(volume.id, frozenset())
   assert [(item["id"], item["source_volume_name"]) for item in items] == [(after.id, "data"), (before_rename.id, "old")]
   assert items[0]["storage_id"] == "store-a" and items[0]["application"] == application.id
 
@@ -63,9 +63,9 @@ def test_only_the_configured_stores_backups_are_listed_and_none_without_a_store(
           backup(datetime(2026, 1, 2), type="application", source_volume_id=volume.id, application=application)]
   backup(datetime(2026, 1, 3), "store-b", type="platform")
   backup(datetime(2026, 1, 4), "store-b", type="application", source_volume_id=volume.id, application=application)
-  assert [item["id"] for item in (*platform_backups(), *volume_backups(volume.id))] == [backup.id for backup in here]
+  assert [item["id"] for item in (*platform_backups(frozenset()), *volume_backups(volume.id, frozenset()))] == [backup.id for backup in here]
   store.identity = None
-  assert platform_backups() == [] and volume_backups(volume.id) == []
+  assert platform_backups(frozenset()) == [] and volume_backups(volume.id, frozenset()) == []
 
 
 def test_a_platform_backup_shows_the_release_that_took_it_and_whether_it_restores(application):
@@ -73,6 +73,6 @@ def test_a_platform_backup_shows_the_release_that_took_it_and_whether_it_restore
   path = "base/backups/platform/20260102_030405_4444444444444444_{}_{}.db.enc"
   ours = Backup.create(type="platform", storage_id="store-a", s3_path=path.format("0.2.0", len(migrations.STEPS)))
   later = Backup.create(type="platform", storage_id="store-a", s3_path=path.format("9.0.0", len(migrations.STEPS) + 1))
-  shown = {backup["id"]: (backup["release"], backup["schema_version"], backup["restore_refusal"]) for backup in platform_backups()}
+  shown = {backup["id"]: (backup["release"], backup["schema_version"], backup["restore_refusal"]) for backup in platform_backups(frozenset())}
   assert shown == {ours.id: ("0.2.0", len(migrations.STEPS), None),
                    later.id: ("9.0.0", len(migrations.STEPS) + 1, "A backup from a later version of Sage can't be restored.")}

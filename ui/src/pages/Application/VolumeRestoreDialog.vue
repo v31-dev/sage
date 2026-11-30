@@ -49,8 +49,8 @@ import { formatDate } from '@/lib/utils'
 
 // The volume's backups, newest first, as the manager pushes them while the dialog is open: each taken one can be
 // downloaded, deleted or restored into a stopped container of the application, into this volume or another of the
-// application's, and another finished one deleted. One row's restore is open at a time; the page is loaded again
-// once a restore is queued.
+// application's, and another finished one deleted; one being deleted has no action. One row's restore is open at a
+// time; the page is loaded again once a restore is queued.
 const props = defineProps<{
   application: Application
   volume: Volume
@@ -82,7 +82,7 @@ const restoreDisabled = computed(
   () => !containerStopped.value || !selectedVolume.value || isRestoring.value
 )
 
-const finished = (backup: Backup) => backup.status !== 'running'
+const actionable = (backup: Backup) => backup.status !== 'running' && !backup.deleting
 
 const details = (backup: Backup) =>
   [
@@ -95,7 +95,11 @@ const details = (backup: Backup) =>
 
 function showBackups(next: Backup[]) {
   backups.value = next
-  if (!next.some(backup => backup.id === restoringId.value && backup.status === 'succeeded')) {
+  if (
+    !next.some(
+      backup => backup.id === restoringId.value && backup.status === 'succeeded' && !backup.deleting
+    )
+  ) {
     restoringId.value = ''
   }
 }
@@ -218,7 +222,7 @@ onUnmounted(() => stop?.())
               <ItemDescription>{{ details(backup) }}</ItemDescription>
               <BackupState :backup="backup" />
             </ItemContent>
-            <ItemActions v-if="finished(backup)" class="gap-2">
+            <ItemActions v-if="actionable(backup)" class="gap-2">
               <template v-if="backup.status === 'succeeded'">
                 <Button size="sm" variant="outline" @click="onClickDownload(backup)">
                   <Download />Download
