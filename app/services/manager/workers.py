@@ -25,9 +25,9 @@ from services.workers import commands
 from services.workers.decisions import (TASKS, addressable, alias_changes, correction, dns_exceptions, edge_subnets, parse_aliases, parse_networks,
                                         reboot_outcome, stray_traefik_files, traefik_network_changes, worker_claim_refusal, worker_owner)
 from services.workers.rendering import (DEFAULT_DNS_CONTAINER, EDGE_NETWORK_CREATED, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH,
-                                        TRAEFIK_CONTAINER, InfraInputs, applications_memory_mb, edge_network_command, firewall_fingerprint,
-                                        infra_fingerprint, remove_edge_network_command, render_firewall, render_infrastructure, stack_scope,
-                                        traefik_files_command, worker_scope)
+                                        TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, edge_network_command,
+                                        firewall_fingerprint, infra_fingerprint, remove_edge_network_command, render_firewall, render_infrastructure,
+                                        stack_scope, traefik_files_command, worker_scope)
 from services.workers.state import Workers, WorkerState, is_addressable, is_workable, worker_payload, worker_state
 from utils.common import get_env, utcnow
 from utils.errors import Conflict
@@ -230,6 +230,7 @@ class WorkersMixin:
         Workers().record_setup(hostname, "refused", address)
         self.setup_failures[hostname] = monotonic()
         return
+      await self.stop_leftovers(hostname)
       if revisions.get("owner") != f"{instance_id} {cloudflare.domain}":
         await Workers().write_revision(hostname, "owner", f"{instance_id} {cloudflare.domain}")
       Workers().record_certificates(hostname, Certs.read_proofs(revisions.get("certs")))
@@ -257,10 +258,10 @@ class WorkersMixin:
         compose = f"docker compose -f {home}/docker-compose.yml"
         await Tailscale().exec_command(
             hostname, f"{compose} up -d --wait --remove-orphans --quiet-pull --quiet-build {' '.join(config.WORKER_STACK_SERVICES)}",
-            timeout=300)
+            timeout=300, unit=WORKER_UNIT)
         # Each reads its configuration only when it starts.
         for service in ("traefik", "vector", "telegraf"):
-          await Tailscale().exec_command(hostname, f"{compose} restart {service}", timeout=60)
+          await Tailscale().exec_command(hostname, f"{compose} restart {service}", timeout=60, unit=WORKER_UNIT)
         await Workers().write_revision(hostname, "infra", fingerprint)
         record_worker_event(hostname, "infrastructure", "succeeded")
       else:
@@ -319,6 +320,7 @@ class WorkersMixin:
     if not is_workable(hostname):
       logger.info(f"Worker {hostname} is not there to repair; nothing to do.")
       return
+    await self.stop_leftovers(hostname)
     _, networks = await Tailscale().exec_command(hostname, edge_network_command(), timeout=30)
     if await self._start_stack(hostname):
       record_worker_event(hostname, "repair", "succeeded", reason={"started": "stack"})
@@ -349,6 +351,7 @@ class WorkersMixin:
     if not is_workable(hostname):
       logger.info(f"Worker {hostname} is not there to attach Traefik on; nothing to do.")
       return
+    await self.stop_leftovers(hostname)
     if due := await self._attach_traefik(hostname, held=set()):
       self.add_task(task=self.attach_traefik_networks, key=("attach_traefik_networks", hostname),
                     scopes={stack_scope(hostname), *(placement_scope(hostname, container_id) for container_id in due)},
@@ -362,6 +365,7 @@ class WorkersMixin:
     if not is_workable(hostname):
       logger.info(f"Worker {hostname} is not there to attach Traefik on; nothing to do.")
       return
+    await self.stop_leftovers(hostname)
     if await self._attach_traefik(hostname, held=set(container_ids)):
       self.request_traefik_networks(hostname)
 
@@ -411,9 +415,10 @@ class WorkersMixin:
     return due
 
   def request_worker_tmp_cleanup(self):
-    """Queues, for each worker reachable and set up, the removal of its temp folder (`WORKER_TMP_DIR`) once nothing the
-    placements' runtime commands left runs. It holds the whole worker, so no work of this Sage writes there
-    meanwhile."""
+    """Queues, for each worker reachable and set up, the removal of what its temp folder (`WORKER_TMP_DIR`) held when
+    the cleanup started, once nothing the placements' runtime commands left runs. It holds the whole worker, so no work
+    of this Sage writes there meanwhile, and a cleanup that outlives its task never removes what later work stages
+    there."""
     for worker in Worker.select(Worker.hostname):
       if is_workable(worker.hostname):
         self.add_task(task=self.cleanup_worker_tmp, key=("cleanup_worker_tmp", worker.hostname),
@@ -424,8 +429,10 @@ class WorkersMixin:
     if not is_workable(hostname):
       logger.info(f"Worker {hostname} is not there to clean up; nothing to do.")
       return
-    await Tailscale().exec_command(hostname, f"{stop_units_command(UNIT_PREFIX)} && rm -rf {config.WORKER_TMP_DIR}",
-                                   timeout=120)
+    # The marker is not newer than itself, so it goes too.
+    await Tailscale().exec_command(
+        hostname, f"{stop_units_command(UNIT_PREFIX)} && mkdir -p {config.WORKER_TMP_DIR} && mark=$(mktemp -p {config.WORKER_TMP_DIR}) "
+        f"&& find {config.WORKER_TMP_DIR} -mindepth 1 -maxdepth 1 ! -newer \"$mark\" -exec rm -rf {{}} +", timeout=120)
 
   def request_add_worker(self, host: str | None, subdomain: str | None) -> tuple[str, str]:
     """Adds the machine of the tailnet with that hostname (any case) or Tailscale IP as a worker, named by its hostname
@@ -490,11 +497,13 @@ class WorkersMixin:
       try:
         owner = worker_owner(await Workers().read_revisions(hostname))
         if owner is not None and owner[0] == Instance.get().id:
+          await self.stop_leftovers(hostname)
           await Tailscale().exec_command(
               hostname, f"docker compose -f {home}/docker-compose.yml down --remove-orphans && {remove_edge_network_command()} "
               f"&& (! test -e {FIREWALL_UNIT_PATH} || systemctl disable --now --quiet {FIREWALL_UNIT}) "
               f"&& rm -f {FIREWALL_UNIT_PATH} && systemctl daemon-reload && rm -rf {home} "
-              f"&& systemctl revert {config.APPLICATIONS_SLICE} && tailscale set --snat-subnet-routes=true", timeout=120)
+              f"&& systemctl revert {config.APPLICATIONS_SLICE} && tailscale set --snat-subnet-routes=true", timeout=120,
+              unit=WORKER_UNIT)
           cleaned = True
       except Exception as error:
         left.append(f"its stack could not be stopped ({error}): stop it and remove its files by hand")
@@ -605,7 +614,8 @@ class WorkersMixin:
     # A container whose task containerd failed to clean up can't be started again, only replaced.
     stopped = [service for service in config.WORKER_STACK_SERVICES if service not in {line.strip() for line in lines}]
     if stopped:
-      await Tailscale().exec_command(hostname, f"{compose} up -d --force-recreate --quiet-pull {' '.join(stopped)}", timeout=120)
+      await Tailscale().exec_command(hostname, f"{compose} up -d --force-recreate --quiet-pull {' '.join(stopped)}", timeout=120,
+                                     unit=WORKER_UNIT)
     return bool(stopped)
 
   def request_worker_paths(self):

@@ -14,8 +14,9 @@ here and are not repeated. How the backend works (the queue's modes, each workfl
   Internet calls (Cloudflare, S3, ACME, GitHub) go direct.
 - `sync_file` creates every file with its mode under a temporary name in `config.WORKER_TMP_DIR` and renames it into
   place, so a reader never finds a partial file. Anything else temporary on a worker goes in that folder too: the
-  daily cleanup removes it whole. A file with a secret in it goes with `mode=0o600` (a script `0o700`; the default
-  is `0o644`): Tailscale SSH ignores the mode of a new directory, so the file's own mode is what keeps it private.
+  daily cleanup removes what it held when the cleanup started, so a late one never removes what was staged after. A
+  file with a secret in it goes with `mode=0o600` (a script `0o700`; the default is `0o644`): Tailscale SSH ignores
+  the mode of a new directory, so the file's own mode is what keeps it private.
 - Everything the manager serves is behind `RefuseOtherSites` (`utils/api.py`), the one owner of which origins may
   call: a new server or ASGI app goes behind it, and nothing behind it (Socket.IO included) checks origins again.
 - The manager's own temporary files go in `config.TMP_DIR`, never the system temp folder: the Manager empties it at
@@ -134,12 +135,13 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
   when the runtime came back. Its intent and the prior runtime are persisted in the target record, so a restart
   restores them too; an incomplete automatic backup is not handled as an interrupted deploy.
 - A placement's runtime commands (Compose's `up`, `down`, `stop` and `start`, the backup and restore scripts) run as
-  transient systemd units named from `placement_unit`, and only those: one whose connection is lost, or whose task is
-  cancelled, is stopped by its unit before its task ends, and one whose stop can't be confirmed may still run, so its
-  failure leaves the record recovering with nothing run beside it. Recovery, orphan cleanup, a Stop and a Delete first
-  stop the placement's leftover units, then go on at once, with no wait for old work; a leftover stop not confirmed
-  leaves the record recovering. Recovery may repeat containment stops; a new remote mutation on the target waits until
-  old work has settled and the runtime is verified. A live task never releases its scope while its children still run.
+  transient systemd units named from `placement_unit` (the stack's: Workers): one whose connection is lost, or whose
+  task is cancelled, is stopped by its unit before its task ends, and one whose stop can't be confirmed may still run,
+  so its failure leaves the record recovering with nothing run beside it. Recovery, orphan cleanup, a Stop and a
+  Delete first stop the placement's leftover units, then go on at once, with no wait for old work; a leftover stop not
+  confirmed leaves the record recovering. Recovery may repeat containment stops; a new remote mutation on the target
+  waits until old work has settled and the runtime is verified. A live task never releases its scope while its
+  children still run.
 
 ### Workers
 
@@ -150,6 +152,11 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
 - Readiness needs a fresh coherent report and positive Traefik evidence; the startup grace never grants it alone.
 - A reboot succeeds only on a changed host boot id and a ready worker. A missed deadline stays a failed task; later
   proof of that reboot and readiness returns the worker online, with the failure kept and no automatic second reboot.
+- The stack's starts (its Compose `up` and restarts, at setup and in a repair) and a removal's cleanup run as transient
+  systemd units of `WORKER_UNIT`, stopped like a placement's when their connection is lost. Every task that writes the
+  stack (setup, its repair, Traefik's attachment, removal) first stops the worker's leftover ones, once the worker is
+  known to be this Sage's, and runs nothing else when that stop isn't confirmed. Only commands that would run beside
+  the next writer are units; the others are short and safe to repeat.
 - Disruptive infrastructure changes on a worker exclude that worker's hosted container work only; observations and
   other workers' work go on.
 - The one manual repair is a worker's resync: its forced setup, which then requests the forced copies of what else

@@ -1,5 +1,7 @@
 import asyncio
+import os
 import shlex
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -9,16 +11,17 @@ import pytest
 import config
 from services.certs import Certs
 from services.cloudflare import Cloudflare
-from services.containers.placement import placement_scope
+from services.containers.placement import placement_scope, stop_units_command
 from services.db.models import Application, Container, Domain, DomainCaller, Instance, Worker, WorkerEvent
 from services.manager.domains import DomainsMixin
+from services.manager.lifecycle import LifecycleMixin
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.manager.workers import WorkersMixin
 from services.tailscale import CommandError, Tailscale
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from services.workers import commands
-from services.workers.rendering import (InfraInputs, firewall_fingerprint, infra_fingerprint, remove_edge_network_command, render_firewall,
-                                        stack_scope, worker_scope)
+from services.workers.rendering import (WORKER_UNIT, InfraInputs, firewall_fingerprint, infra_fingerprint, remove_edge_network_command,
+                                        render_firewall, stack_scope, worker_scope)
 from services.workers.state import Workers, is_workable
 from tests.services.manager.test_containers import Worker as ShellWorker
 from utils.executor import active_executor
@@ -71,7 +74,7 @@ class Hosts:
   def ip(self):
     return "100.64.0.1"
 
-  async def exec_command(self, hostname, command, timeout=300):
+  async def exec_command(self, hostname, command, timeout=300, unit=None):
     self.commands.append(command)
     if self.fails and self.fails in command:
       raise Exception(f"Error executing command on {hostname}: exit code 1")
@@ -181,7 +184,7 @@ class Catalog:
             for role, covered in self.covered.items()}
 
 
-class Manager(WorkersMixin, DomainsMixin, QueueMixin):
+class Manager(WorkersMixin, DomainsMixin, LifecycleMixin, QueueMixin):
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=2)
     self.queue_facts = self.workers_queue_facts()
@@ -739,6 +742,50 @@ class TestTraefikNetworks:
     assert not _scope_conflict(stack_scope("w1"), placement_scope("w1", self.GONE))
 
 
+LEFTOVERS = stop_units_command(WORKER_UNIT)
+
+
+class TestLeftovers:
+  async def test_a_setup_whose_leftovers_cannot_be_stopped_fails_having_only_read_its_stamps(
+          self, manager, hosts, provider, worker, notices):
+    hosts.fails = LEFTOVERS
+    with pytest.raises(TaskFailed):
+      await manager.converge_worker("w1")
+    assert hosts.commands[1:] == [LEFTOVERS] and hosts.commands[0].startswith("grep -H . ")
+    assert (hosts.stamp("w1", "owner"), hosts.stack("w1"), provider.tunnels, Workers().setup("w1")) == (None, {}, [], "failed")
+
+  @pytest.mark.parametrize("task", ["repair_worker_stack", "sync_traefik_networks", "attach_traefik_networks"])
+  async def test_a_stack_task_whose_leftovers_cannot_be_stopped_runs_nothing_else(self, manager, hosts, worker, task):
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    hosts.running -= {"traefik"}
+    hosts.fails = LEFTOVERS
+    with pytest.raises(CommandError) as error:
+      await getattr(manager, task)("w1", *([[]] if task == "attach_traefik_networks" else []))
+    assert error.value.running and hosts.commands == [LEFTOVERS]
+
+  async def test_a_removal_whose_leftovers_cannot_be_stopped_cleans_nothing_and_leaves_it_to_do_by_hand(
+          self, manager, hosts, provider, worker, notices):
+    await manager.converge_worker("w1")
+    hosts.answering.add("w1")
+    hosts.commands.clear()
+    hosts.fails = LEFTOVERS
+    commands.mark_removal("w1")
+    await manager.remove_worker("w1")
+    assert hosts.commands[-1] == LEFTOVERS and not any("down --remove-orphans" in command for command in hosts.commands)
+    assert Worker.get_or_none(Worker.hostname == "w1") is None
+    ((level, text, _),) = notices()
+    assert level == "warning" and "its stack could not be stopped" in text and text.endswith("remove its files by hand.")
+
+  @pytest.mark.parametrize("task", ["converge_worker", "remove_worker"])
+  async def test_another_sages_worker_keeps_its_units(self, manager, hosts, provider, worker, task):
+    hosts.answering.add("w1")
+    hosts.files[f"w1:{HOME}/revisions/owner"] = ("ffffffffffffffff other.test", 0o644)
+    if task == "remove_worker":
+      commands.mark_removal("w1")
+    await getattr(manager, task)("w1")
+    assert LEFTOVERS not in hosts.commands
+
+
 class TestTmpCleanup:
   def test_each_worker_reachable_and_set_up_gets_a_quiet_cleanup_holding_the_whole_worker(self, manager, hosts, worker):
     Worker.create(hostname="w2", subdomain="blue")
@@ -762,14 +809,19 @@ class TestTmpCleanup:
     await manager.cleanup_worker_tmp("w1")
     assert hosts.commands == []
 
-  @pytest.mark.parametrize("stays", [False, True], ids=["stopped", "still running"])
-  async def test_the_folder_goes_only_once_nothing_a_placements_command_left_runs(
-          self, manager, hosts, worker, tmp_path, monkeypatch, stays):
+  @pytest.fixture
+  def shell(self, hosts, worker, tmp_path, monkeypatch):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     shell = ShellWorker(tmp_path)
     monkeypatch.setattr(hosts, "exec_command", shell.exec_command)
-    monkeypatch.setattr(config, "WORKER_TMP_DIR", str(tmp_path / "tmp"))
-    (tmp_path / "tmp" / "run").mkdir(parents=True)
+    monkeypatch.setattr(config, "WORKER_TMP_DIR", str(tmp_path / "home" / "tmp"))
+    return shell
+
+  @pytest.mark.parametrize("stays", [False, True], ids=["stopped", "still running"])
+  async def test_the_folders_entries_go_only_once_nothing_a_placements_command_left_runs(
+          self, manager, shell, tmp_path, stays):
+    (tmp_path / "home" / "tmp" / "run").mkdir(parents=True)
+    (tmp_path / "home" / "tmp" / "file.tmp").touch()
     shell.leave_unit("0f0f0f0f0f0f0f0f")
     if stays:
       shell.flag("units-stay")
@@ -777,7 +829,21 @@ class TestTmpCleanup:
         await manager.cleanup_worker_tmp("w1")
     else:
       await manager.cleanup_worker_tmp("w1")
-    assert ((tmp_path / "tmp").exists(), bool(shell.units())) == (stays, stays)
+    assert (sorted(path.name for path in (tmp_path / "home" / "tmp").iterdir()), bool(shell.units())) == (
+        ["file.tmp", "run"] * stays, stays)
+
+  async def test_what_was_staged_after_it_started_stays(self, manager, shell, tmp_path):
+    (tmp_path / "home" / "tmp" / "old").mkdir(parents=True)
+    staged = tmp_path / "home" / "tmp" / "deploy.yml.0a1b2c3d.tmp"
+    staged.touch()
+    later = time.time() + 60
+    os.utime(staged, (later, later))
+    await manager.cleanup_worker_tmp("w1")
+    assert [path.name for path in (tmp_path / "home" / "tmp").iterdir()] == [staged.name]
+
+  async def test_a_folder_not_there_yet_is_no_failure(self, manager, shell, tmp_path):
+    await manager.cleanup_worker_tmp("w1")
+    assert list((tmp_path / "home" / "tmp").iterdir()) == []
 
 
 class TestRequests:
@@ -1132,11 +1198,11 @@ class TestSubdomain:
     inside, release = asyncio.Event(), asyncio.Event()
     original = hosts.exec_command
 
-    async def exec_command(hostname, command, timeout=300):
+    async def exec_command(hostname, command, timeout=300, unit=None):
       if command.startswith("stat -c %g") and not release.is_set():
         inside.set()
         await release.wait()
-      return await original(hostname, command, timeout)
+      return await original(hostname, command, timeout, unit)
 
     hosts.exec_command = exec_command
     manager.request_convergence("w1")

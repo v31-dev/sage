@@ -17,6 +17,7 @@ from services.history import record_container_event
 from services.logs import Logs
 from services.notification import Notifications
 from services.tailscale import CommandError, Tailscale, still_running
+from services.workers.rendering import WORKER_UNIT
 from utils.common import new_id, utcnow
 from utils.errors import Conflict
 from utils.executor import LOGS_EXECUTOR, run_in_executor_with_context
@@ -292,11 +293,12 @@ class LifecycleMixin:
     self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
     raise TaskFailed(reason)
 
-  async def stop_leftovers(self, hostname: str, container_id: str):
-    """Stops what the placement's earlier runtime commands left running on the worker; a `running` CommandError when
-    that is not confirmed."""
+  async def stop_leftovers(self, hostname: str, container_id: str | None = None):
+    """Stops what the placement's earlier runtime commands left running on the worker, or without a container what the
+    stack's earlier starts and a removal's cleanup left; a `running` CommandError when that is not confirmed."""
     try:
-      await Tailscale().exec_command(hostname, stop_units_command(placement_unit(container_id)), timeout=30)
+      await Tailscale().exec_command(
+          hostname, stop_units_command(WORKER_UNIT if container_id is None else placement_unit(container_id)), timeout=30)
     except Exception as error:
       raise CommandError(f"What earlier work on it left running could not be stopped: {error}", running=True) from error
 
