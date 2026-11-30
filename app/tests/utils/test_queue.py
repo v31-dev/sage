@@ -684,6 +684,67 @@ class TestCancelRunning:
     assert lane.recorded == [("deploy", "completed"), ("delete", "completed")]
 
 
+class TestAddTasks:
+  def request(self, task, key, scope="worker:w1", **options):
+    return {"task": task, "key": key, "scopes": {scope}, "executor": "app", **options}
+
+  def test_requests_all_admitted_are_queued_in_order_with_their_answers(self, lane):
+    lane.add(done, key=("stop", "c2"), scope="worker:w2", task_id="t0")
+    changes = lane.changes
+    answers = lane.queue.add_tasks(self.request(done, ("stop", "c1"), task_id="t1"),
+                                   self.request(done, ("stop", "c2"), "worker:w2", task_id="t2"))
+    assert answers == [Added(Outcome.ACCEPTED, "t1"), Added(Outcome.EXISTING, "t0")]
+    assert [task["task_id"] for task in lane.queue.snapshot()["queued"]] == ["t0", "t1"]
+    assert lane.changes == changes + 1
+
+  @pytest.mark.parametrize("refusing", ["blocked", "busy"])
+  async def test_one_refused_leaves_the_queue_as_it_was_and_withholds_the_others(self, lane, refusing):
+    work, release = holding()
+    lane.add(work, key=("lifecycle", "c1"), name="deploy", scope="worker:w1:container:c1", task_id="r1",
+             on_conflict=OnConflict.REVISE)
+    lane.queue.dispatch_tick()
+    await asyncio.sleep(0)
+    lane.add(done, key=("backup", "c1"), scope="worker:w1:container:c1", task_id="q1")
+    if refusing == "blocked":
+      lane.add(done, key=("delete", "c2"), scope="worker:w1:container:c2", task_id="q2")
+      second = self.request(done, ("stop", "c2"), "worker:w1:container:c2", refused_by=[("delete", ("delete", "c2"))])
+    else:
+      lane.add(work, key=("lifecycle", "c2"), name="deploy", scope="worker:w1:container:c2", task_id="q2",
+               on_conflict=OnConflict.REVISE)
+      lane.queue.dispatch_tick()
+      second = self.request(done, ("lifecycle", "c2"), "worker:w1:container:c2", name="deploy",
+                            on_conflict=OnConflict.REVISE)
+    before, changes = lane.queue.snapshot(), lane.changes
+    first = self.request(done, ("stop", "c1"), "worker:w1:container:c1", task_id="t1",
+                         cancels=[("deploy", ("lifecycle", "c1")), ("backup", ("backup", "c1"))])
+    answers = lane.queue.add_tasks(first, second)
+    assert answers[0] == Added(Outcome.WITHHELD)
+    assert answers[1].outcome == (Outcome.BLOCKED if refusing == "blocked" else Outcome.BUSY)
+    assert answers[1].task_id == "q2"
+    assert (lane.queue.snapshot(), lane.recorded, lane.changes) == (before, [], changes)
+    release.set()
+    await lane.run()
+    assert ("deploy", "cancelled") not in lane.recorded
+
+  def test_each_is_admitted_against_the_queue_as_the_ones_before_it_leave_it(self, lane):
+    answers = lane.queue.add_tasks(self.request(done, ("delete", "c1"), task_id="t1"),
+                                   self.request(done, ("stop", "c1"), refused_by=[("delete", ("delete", "c1"))]))
+    assert answers == [Added(Outcome.WITHHELD), Added(Outcome.BLOCKED, "t1", ("delete", ("delete", "c1")))]
+    assert lane.queue.snapshot()["queued"] == []
+    answers = lane.queue.add_tasks(self.request(done, ("sync",), task_id="t2", on_conflict=OnConflict.REPLACE),
+                                   self.request(done, ("sync",), task_id="t3", on_conflict=OnConflict.REPLACE))
+    assert answers == [Added(Outcome.ACCEPTED, "t2"), Added(Outcome.ACCEPTED, "t3")]
+    assert [task["task_id"] for task in lane.queue.snapshot()["queued"]] == ["t3"]
+    assert lane.recorded == [("sync", "cancelled")]
+
+  def test_requests_while_stopping_are_all_refused_and_recorded_cancelled(self, lane):
+    lane.queue.stop()
+    answers = lane.queue.add_tasks(self.request(done, ("stop", "c1"), task_id="t1"),
+                                   self.request(done, ("stop", "c2"), "worker:w2", task_id="t2"))
+    assert answers == [Added(Outcome.REFUSED, "t1"), Added(Outcome.REFUSED, "t2")]
+    assert lane.recorded == [("stop", "cancelled"), ("stop", "cancelled")]
+
+
 class TestCancel:
   def test_it_cancels_the_pending_tasks_with_the_key_and_records_them(self, lane):
     for task_id in ("t1", "t2"):

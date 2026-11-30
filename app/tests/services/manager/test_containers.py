@@ -1307,6 +1307,53 @@ class TestRequestsForAll:
     release.set()
     await manager.run()
 
+  @pytest.mark.parametrize("bulk, blocker, refusal", [("request_deploy_all", "request_stop", "it is being stopped"),
+                                                      ("request_stop_all", "request_delete", "it is being deleted")])
+  @pytest.mark.parametrize("gap", ["after_the_check", "before_the_queue"])
+  def test_a_request_for_all_crossed_by_one_that_outranks_it_is_refused_whole_and_queues_nothing(
+          self, manager, application, containers, bulk, blocker, refusal, gap):
+    waiting = manager.request_deploy(containers[0].id)
+    crossed, check, add_tasks = [], manager.application_containers, manager.add_tasks
+
+    def checked(*arguments):
+      found = check(*arguments)
+      crossed.append(getattr(manager, blocker)(containers[1].id))
+      return found
+
+    def queued(*requests):
+      crossed.append(getattr(manager, blocker)(containers[1].id))
+      return add_tasks(*requests)
+
+    if gap == "after_the_check":
+      manager.application_containers = checked
+    else:
+      manager.add_tasks = queued
+    with pytest.raises(Conflict, match=f"^A container of this application can't take this request: {refusal}.$"):
+      getattr(manager, bulk)(application.id)
+    assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [waiting, *crossed]
+
+  async def test_a_request_for_all_is_refused_whole_when_a_containers_waiting_request_starts_before_it_is_queued(
+          self, manager, application, containers):
+    release = asyncio.Event()
+
+    async def holds(container_id, deploy):
+      await release.wait()
+
+    manager.deploy_container = holds
+    manager.request_deploy(containers[1].id)
+    add_tasks = manager.add_tasks
+
+    def starting(*requests):
+      manager.task_queue.dispatch_tick()
+      return add_tasks(*requests)
+
+    manager.add_tasks = starting
+    with pytest.raises(Conflict, match="^A container of this application can't take this request: it is busy with another action.$"):
+      manager.request_deploy_all(application.id)
+    assert manager.task_queue.snapshot()["queued"] == []
+    release.set()
+    await manager.run()
+
   def test_stop_all_stops_each_container(self, manager, application, containers):
     assert len(manager.request_stop_all(application.id)) == 2
     assert {tuple(entry["key"]) for entry in manager.task_queue.snapshot()["queued"]} == {
@@ -1408,6 +1455,6 @@ class TestStopPrecedence:
 
     stop = manager.request_stop(container.id)
     with pytest.raises(Conflict, match=f"^{NAMES[name]} refused: it is being stopped.$"):
-      manager.queue_lifecycle(container, name, body, {})
+      manager.lifecycle_request(container, name, body, {})
     assert manager.request_stop(container.id) == stop
     assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [stop]

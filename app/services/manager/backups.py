@@ -25,7 +25,6 @@ from services.tailscale import CommandError, Tailscale, still_running
 from utils.common import get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed
-from utils.queue import Outcome
 
 from .lifecycle import BLOCKING, REFUSALS, Refused, mark, precedence
 
@@ -56,8 +55,8 @@ class BackupsMixin:
   def request_backup(self, application_id: int, volume_ids: list[str]) -> list[str]:
     """Queues a backup of the volumes from each of the application's containers into the configured store, each in
     its container's maintenance slot under its volumes, so that only a request for the same volumes replaces a waiting
-    one; refused unless every one of them is stopped. Its task records its backups as it starts. The ids of the tasks
-    queued."""
+    one, all or none; refused unless every one of them is stopped. Its task records its backups as it starts. The ids
+    of the tasks queued."""
     session = S3().session()
     volumes = list(Volume.select().where((Volume.application == application_id) & Volume.id.in_(volume_ids))
                    .order_by(Volume.name))
@@ -69,11 +68,12 @@ class BackupsMixin:
       raise Conflict(f"A container of this application can't be backed up: {REFUSALS[refusal]}.")
     asked = [volume.id for volume in volumes]
     params = {"volume_ids": asked, "storage_id": session.identity, "requested_at": utcnow().isoformat()}
-    added = [self.queue_lifecycle(container, "backup_stopped", self.backup_container, {}, params,
-                                  (archive_write_scope(session.identity, container.id),),
-                                  {"Volumes": ", ".join(volume.name for volume in volumes)}, intent=("backup", *sorted(asked)))
-             for container in containers]
-    return [result.task_id for result in added if result.outcome == Outcome.ACCEPTED]
+    return self.admitted_task_ids(self.add_tasks(*(
+        self.lifecycle_request(container, "backup_stopped", self.backup_container, {}, params,
+                               (archive_write_scope(session.identity, container.id),),
+                               {"Volumes": ", ".join(volume.name for volume in volumes)}, intent=("backup", *sorted(asked)),
+                               checked=True)
+        for container in containers)))
 
   def request_automatic_backups(self, now: datetime, since_start: bool = False):
     """Queues, for each container of an application, an automatic backup of its volumes whose schedule has a slot at
@@ -131,11 +131,11 @@ class BackupsMixin:
     refusal = self._request_refusal("restore_stopped", [container])
     if refusal is not None:
       raise Conflict(f"This container can't receive a restore: {REFUSALS[refusal]}.")
-    return self.admitted_task_id(self.queue_lifecycle(
+    return self.admitted_task_id(self.add_task(**self.lifecycle_request(
         container, "restore_stopped", self.restore_container, {},
         {"backup_id": backup.id, "volume_id": volume.id, "storage_id": session.identity},
         (archive_scope(session.identity, backup.s3_path),), {"Volume": volume.name, "Backup of": backup.source_volume_name},
-        intent=("restore", volume.id)))
+        intent=("restore", volume.id))))
 
   async def backup_container(self, container_id: str, volume_ids: list[str], storage_id: str, requested_at: str):
     """Records the backups of a stopped container's volumes still configured, takes them into the store it was

@@ -30,6 +30,9 @@ class QueueMixin:
   def add_task(self, **params) -> Added:
     return self.task_queue.add_task(**params)
 
+  def add_tasks(self, *requests: dict) -> list[Added]:
+    return self.task_queue.add_tasks(*requests)
+
   def task_history_filters(self) -> dict:
     """The choices of the history's filters: every task name and executor lane, with those stored, and the statuses."""
     return task_history_filters(TASK_NAMES, LANES)

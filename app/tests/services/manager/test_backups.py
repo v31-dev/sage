@@ -369,15 +369,15 @@ class TestManualRequests:
   async def test_a_backup_asked_as_another_is_admitted_leaves_one_completed_backup_and_nothing_cancelled(
           self, manager, worker_host, store, container, volumes):
     await self.held(container, stopped(container))
-    add_task, crossed = manager.task_queue.add_task, []
+    add_tasks, crossed = manager.task_queue.add_tasks, []
 
-    def crossing(**arguments):
-      manager.task_queue.add_task = add_task
-      added = add_task(**arguments)
+    def crossing(*requests):
+      manager.task_queue.add_tasks = add_tasks
+      added = add_tasks(*requests)
       crossed.append(manager.request_backup(container.application_id, ids(volumes)))
       return added
 
-    manager.task_queue.add_task = crossing
+    manager.task_queue.add_tasks = crossing
     manager.request_backup(container.application_id, ids(volumes))
     [task] = manager.task_queue.snapshot()["queued"]
     assert [task["task_id"]] == crossed[0]

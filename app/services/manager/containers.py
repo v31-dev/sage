@@ -32,7 +32,6 @@ from services.worker_reports import WorkerReports
 from utils.common import OPAQUE_ID, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
-from utils.queue import Outcome
 
 from .lifecycle import INTENTS, NAMES, REQUESTS, mark
 
@@ -439,36 +438,36 @@ class ContainersMixin:
     container = self.lifecycle_container(container_id)
     deploy = capture_deploy_config(container.application_id)
     deploy.check_deployable()
-    return self.admitted_task_id(self.queue_lifecycle(container, "deploy", self.deploy_container, {"deploy": deploy},
-                                                      resume=resume))
+    return self.admitted_task_id(self.add_task(**self.lifecycle_request(
+        container, "deploy", self.deploy_container, {"deploy": deploy}, resume=resume)))
 
   def request_stop(self, container_id: str, resume: bool = False) -> str:
     """Queues a Stop of the container (`resume`: from its intent); the task's id."""
-    return self.admitted_task_id(self.queue_lifecycle(self.lifecycle_container(container_id), "stop", self.stop_container, {},
-                                                      resume=resume))
+    return self.admitted_task_id(self.add_task(**self.lifecycle_request(
+        self.lifecycle_container(container_id), "stop", self.stop_container, {}, resume=resume)))
 
   def request_deploy_all(self, application_id: int) -> list[str]:
-    """Queues a Deploy of each of the application's containers, all with its inputs as they are now; the ids of the
-    tasks queued."""
+    """Queues a Deploy of each of the application's containers, all with its inputs as they are now, together: all or
+    none; the ids of the tasks queued."""
     containers = self.application_containers(application_id, "deploy")
     deploy = capture_deploy_config(application_id)
     deploy.check_deployable()
-    added = [self.queue_lifecycle(container, "deploy", self.deploy_container, {"deploy": deploy})
-             for container in containers]
-    return [result.task_id for result in added if result.outcome == Outcome.ACCEPTED]
+    return self.admitted_task_ids(self.add_tasks(*(
+        self.lifecycle_request(container, "deploy", self.deploy_container, {"deploy": deploy}, checked=True)
+        for container in containers)))
 
   def request_stop_all(self, application_id: int) -> list[str]:
-    """Queues a Stop of each of the application's containers; the ids of the tasks queued."""
-    added = [self.queue_lifecycle(container, "stop", self.stop_container, {})
-             for container in self.application_containers(application_id, "stop")]
-    return [result.task_id for result in added if result.outcome == Outcome.ACCEPTED]
+    """Queues a Stop of each of the application's containers, together: all or none; the ids of the tasks queued."""
+    return self.admitted_task_ids(self.add_tasks(*(
+        self.lifecycle_request(container, "stop", self.stop_container, {}, checked=True)
+        for container in self.application_containers(application_id, "stop"))))
 
   def request_delete(self, container_id: str, force: bool = False, resume: bool = False) -> str:
     """Queues a Delete of the container, after cancelling its queued tasks (`resume`: from its intent, cancelling
     nothing); with `force`, a worker that can't be reached is left as it is. The task's id."""
-    return self.admitted_task_id(self.queue_lifecycle(
+    return self.admitted_task_id(self.add_task(**self.lifecycle_request(
         self.lifecycle_container(container_id), "force_delete" if force else "delete", self.delete_container, {},
-        {"force": force}, resume=resume))
+        {"force": force}, resume=resume)))
 
   async def deploy_container(self, container_id: str, deploy: DeployConfig):
     """Stops the container, writes the deployment's files, starts it and verifies it runs this deployment."""

@@ -161,23 +161,23 @@ class LifecycleMixin:
     view = self.container_states([container])[container.id].view
     return REFUSALS[view.reason] if view.headline == "recovering" else None
 
-  def queue_lifecycle(self, container: Container, name: str, task, inputs: dict, params: dict | None = None,
-                      scopes: tuple[str, ...] = (), labels: dict[str, str] | None = None, resume: bool = False,
-                      intent: tuple[str, ...] = ()) -> Added:
-    """Queues the request `name` on the container in its slot (`REQUESTS`), its key the slot, the container and
+  def lifecycle_request(self, container: Container, name: str, task, inputs: dict, params: dict | None = None,
+                        scopes: tuple[str, ...] = (), labels: dict[str, str] | None = None, resume: bool = False,
+                        intent: tuple[str, ...] = (), checked: bool = False) -> dict:
+    """The arguments of `add_task` for the request `name` on the container, in its slot (`REQUESTS`), its key the slot, the container and
     `intent` (what of the container it asks, so that only a request for the same replaces a waiting one), standing to
     the others as `PRECEDENCE` says in the queue's own admission: a Stop or a Delete removes the container's queued requests it outranks and
     cancels its running ones as the queue takes it, and a request is refused while one that outranks it is pending or running. Any request
-    but a Delete is refused first when the container refuses it (`request_refusal`). One of `INTENTS` is recorded as
+    but a Delete is refused first when the container refuses it (`request_refusal`), unless the caller `checked` that. One of `INTENTS` is recorded as
     the container's intent as its task starts, and cleared at its outcome; a Stop's or a Delete's (`TAKE_OVER`) only
     once it succeeds, so a failed one is asked again. A request `resume`d from its intent
-    replaces nothing and cancels nothing: one queued or running with its key does it instead. The queue's answer."""
+    replaces nothing and cancels nothing: one queued or running with its key does it instead."""
     slot, on_conflict = REQUESTS[name]
     forced, intended = name == "force_delete", INTENTS.get(name)
     if resume:
       on_conflict = OnConflict.DEDUP
     scope = placement_scope(container.worker_id, container.id)
-    if intended != "delete" and not resume and (refusal := self.request_refusal(container, name)) is not None:
+    if intended != "delete" and not resume and not checked and (refusal := self.request_refusal(container, name)) is not None:
       raise Conflict(f"{NAMES[name]} refused: {refusal}.")
     admission = precedence(name, container)
     if resume:
@@ -197,7 +197,7 @@ class LifecycleMixin:
           raise
         commands.settle_intent(container.id, intended)
 
-    return self.add_task(
+    return dict(
         task=task, key=(slot, container.id, *intent, *(("force",) if forced else ())), name=name, scopes={scope, *scopes},
         executor="main", params={"container_id": container.id, **(params or {})}, inputs=inputs,
         labels={**self.container_labels(container), **(labels or {})}, on_conflict=on_conflict, **admission)
@@ -224,6 +224,18 @@ class LifecycleMixin:
     if added.outcome == Outcome.BLOCKED:
       raise Conflict(f"This container is {BLOCKING[INTENTS[added.blocked_by[0]]]}.")
     return added.task_id
+
+  @staticmethod
+  def admitted_task_ids(answers: list[Added]) -> list[str]:
+    """The ids of the tasks queued for a request on all of an application's containers, from the queue's answers to
+    their requests added together; a Conflict when one of them is busy or a request that outranks it refuses it, and
+    then none was queued."""
+    for added in answers:
+      refusal = ("it is busy with another action" if added.outcome == Outcome.BUSY else
+                 f"it is {BLOCKING[INTENTS[added.blocked_by[0]]]}" if added.outcome == Outcome.BLOCKED else None)
+      if refusal is not None:
+        raise Conflict(f"A container of this application can't take this request: {refusal}.")
+    return [added.task_id for added in answers if added.outcome == Outcome.ACCEPTED]
 
   async def begin_lifecycle(self, container_id: str, contract: str, input_hash: str | None = None, force: bool = False,
                             prepare=None) -> tuple[Container, TargetRecord | None] | None:
