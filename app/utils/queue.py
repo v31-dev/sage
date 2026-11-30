@@ -22,6 +22,15 @@ def _is_ancestor_or_equal(a: str, b: str) -> bool:
   return b == a or b.startswith(a + ":")
 
 
+# A task named in a request's `refused_by` or `cancels`: its name and the start of its key, e.g.
+# `("deploy", ("lifecycle", container_id))`.
+Named = tuple[str, tuple[str, ...]]
+
+
+def _is_named(task: "QueuedTask", named: Named) -> bool:
+  return task.name == named[0] and task.key[:len(named[1])] == named[1]
+
+
 def _scope_conflict(a: str, b: str) -> bool:
   # Two scopes conflict when one covers the other: "worker:w1" conflicts with
   # "worker:w1:stack" and with itself; "worker:w1:stack" and
@@ -90,12 +99,11 @@ class Admission:
   """What `admit` decides for a new task. Accepted: `task` is what to queue at the end, once the `superseded` (those
   with its key, then those it cancels) are removed. Existing: `task` is the pending or running one with its key, made
   visible when `reveal`; `cancelling` are the running ones to cancel. Busy: `task` is the running one with its key.
-  Blocked: `task` is the pending or running one whose key starts with `blocked_by`. Refused: recorded as cancelled when
-  `cancelled`."""
+  Blocked: `task` is the pending or running one `blocked_by` names. Refused: recorded as cancelled when `cancelled`."""
   outcome: Outcome
   task: QueuedTask | None = None
   superseded: tuple[QueuedTask, ...] = ()
-  blocked_by: tuple[str, ...] | None = None
+  blocked_by: Named | None = None
   cancelling: tuple[QueuedTask, ...] = ()
   reveal: bool = False
   cancelled: bool = False
@@ -104,28 +112,28 @@ class Admission:
 @dataclass(frozen=True)
 class Added:
   """What add_task did with a request: the id of its task, of the task already doing it, of the running task that
-  makes it busy, or of the task that blocks it with the key prefix it was refused by (`blocked_by`); none when it was
-  refused without a record."""
+  makes it busy, or of the task that blocks it with the entry of `refused_by` that names it (`blocked_by`); none when
+  it was refused without a record."""
   outcome: Outcome
   task_id: str | None = None
-  blocked_by: tuple[str, ...] | None = None
+  blocked_by: Named | None = None
 
 
 def admit(state: QueueState, running: list[QueuedTask], queue: list[QueuedTask], new: QueuedTask,
-          on_conflict: OnConflict, refused_by: tuple[tuple[str, ...], ...] = (),
-          cancels: tuple[tuple[str, ...], ...] = ()) -> Admission:
+          on_conflict: OnConflict, refused_by: tuple[Named, ...] = (), cancels: tuple[Named, ...] = ()) -> Admission:
   """Whether `new` is queued, done by a task with its key, or refused. A task with another key on a conflicting scope
-  never stops it: it is queued and waits, unless its key starts with one of `refused_by`. Accepted, it supersedes the
-  pending tasks whose key starts with one of `cancels` too, and cancels the running coroutine ones. A visible request makes the task that does it visible."""
+  never stops it: it is queued and waits, unless `refused_by` names it. Accepted, it supersedes the pending tasks
+  `cancels` names too, and cancels the running coroutine ones. A visible request makes the task that does it
+  visible."""
   if state == QueueState.RESTORING:
     return Admission(Outcome.REFUSED)
   if state == QueueState.STOPPING:
     return Admission(Outcome.REFUSED, cancelled=True)
 
-  for prefix in refused_by:
-    blocking = next((task for task in (*running, *queue) if task.key[:len(prefix)] == prefix), None)
+  for named in refused_by:
+    blocking = next((task for task in (*running, *queue) if _is_named(task, named)), None)
     if blocking is not None:
-      return Admission(Outcome.BLOCKED, blocking, blocked_by=prefix)
+      return Admission(Outcome.BLOCKED, blocking, blocked_by=named)
 
   if on_conflict == OnConflict.DEDUP:
     # A pending task starts later than a running one, so it is the one that does what was asked.
@@ -143,10 +151,9 @@ def admit(state: QueueState, running: list[QueuedTask], queue: list[QueuedTask],
     superseded = tuple(task for task in queue if task.key == new.key)
     if not all(task.quiet for task in superseded):
       new = replace(new, quiet=False)
-  superseded += tuple(task for task in queue if task not in superseded
-                      and any(task.key[:len(prefix)] == prefix for prefix in cancels))
+  superseded += tuple(task for task in queue if task not in superseded and any(_is_named(task, named) for named in cancels))
   cancelling = tuple(task for task in running if iscoroutinefunction(task.task)
-                     and any(task.key[:len(prefix)] == prefix for prefix in cancels))
+                     and any(_is_named(task, named) for named in cancels))
   return Admission(Outcome.ACCEPTED, new, superseded, cancelling=cancelling)
 
 
@@ -215,8 +222,8 @@ class TaskQueue:
                name: str | None = None, params: dict | None = None, inputs: dict | None = None,
                labels: dict[str, str] | None = None, task_id: str | None = None,
                on_conflict: OnConflict = OnConflict.DEDUP, quiet: bool = False,
-               on_admit: Callable[[], None] | None = None, refused_by: tuple[tuple[str, ...], ...] = (),
-               cancels: tuple[tuple[str, ...], ...] = ()) -> Added:
+               on_admit: Callable[[], None] | None = None, refused_by: tuple[Named, ...] = (),
+               cancels: tuple[Named, ...] = ()) -> Added:
     """Request a task: accepted (queued), existing (a pending or running task with the same key does it), busy (REVISE:
     a task with the same key is running), blocked (a task it is refused by is pending or running) or refused (the
     queue is stopping, recorded as cancelled; or restoring, with no record).
@@ -245,13 +252,13 @@ class TaskQueue:
       can start. Until it returns the task is queued held: it keeps its place and is not started. When it raises, the
       task is withdrawn, recorded as cancelled, and the error is raised here. Requests with one are admitted one at a
       time, so their writes land in the order the queue admitted them; it must not request a task itself.
-    - refused_by: key prefixes, e.g. `("delete", container_id)`: while a task whose key starts with one is pending or
-      running, the request is blocked, with that task's id, and leaves no trace.
-    - cancels: key prefixes, e.g. `("lifecycle", container_id)`: an accepted request supersedes the pending tasks whose
-      key starts with one, after those with its key, recorded as cancelled, and cancels the running ones, recorded as
-      cancelled once they have ended; their scopes stay held until then, so what waits on them starts after. A sync
-      task is left to finish, since its thread can't be stopped. A task whose key starts with none is left, whatever
-      scopes it shares. A request that cancels is admitted one at a time with those that have an `on_admit`, so it
+    - refused_by: tasks by name and the start of their key, e.g. `("delete", ("delete", container_id))`: while a task
+      one names is pending or running, the request is blocked, with that task's id, and leaves no trace.
+    - cancels: tasks by name and the start of their key, e.g. `("deploy", ("lifecycle", container_id))`: an accepted
+      request supersedes the pending tasks one names, after those with its key, recorded as cancelled, and cancels the
+      running ones, recorded as cancelled once they have ended; their scopes stay held until then, so what waits on
+      them starts after. A sync task is left to finish, since its thread can't be stopped. A task none names is left,
+      whatever its key or scopes. A request that cancels is admitted one at a time with those that have an `on_admit`, so it
       never supersedes a task whose `on_admit` is still running.
     """
     key = tuple(key)
@@ -259,8 +266,8 @@ class TaskQueue:
                           executor=executor, params=params or {}, inputs=inputs or {}, labels=labels or {},
                           task_id=task_id or new_task_id(), quiet=quiet, held=on_admit is not None)
     self._validate(new_task)
-    refused_by = tuple(tuple(prefix) for prefix in refused_by)
-    cancels = tuple(tuple(prefix) for prefix in cancels)
+    refused_by = tuple((named, tuple(prefix)) for named, prefix in refused_by)
+    cancels = tuple((named, tuple(prefix)) for named, prefix in cancels)
     handles = []
     with self._admitting if on_admit is not None or cancels else nullcontext():
       with self._lock:

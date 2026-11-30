@@ -327,6 +327,8 @@ describe('Delete', () => {
   it.each([
     ['running', { live: 'delete' as const }],
     ['waiting', { queued: [{ operation: 'delete' as const, task_id: 't1' }] }],
+    ['running, forced', { live: 'force_delete' as const }],
+    ['waiting, forced', { queued: [{ operation: 'force_delete' as const, task_id: 't1' }] }],
   ])('is disabled while a Delete is %s', (_name, overrides) => {
     const one = container(overrides)
     const { wrapper } = mountButton(DeleteContainerButton, {

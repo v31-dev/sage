@@ -74,6 +74,7 @@ export type ContainerOperation =
   | 'deploy'
   | 'stop'
   | 'delete'
+  | 'force_delete'
   | 'backup_stopped'
   | 'backup_preserve'
   | 'restore_stopped'
@@ -83,6 +84,7 @@ export const OPERATION_LABELS: Record<ContainerOperation | 'reset', string> = {
   deploy: 'Deploy',
   stop: 'Stop',
   delete: 'Delete',
+  force_delete: 'Delete',
   backup_stopped: 'Backup',
   backup_preserve: 'Automatic backup',
   restore_stopped: 'Restore',
@@ -140,12 +142,19 @@ export interface Container extends ContainerReference {
   updated_at: string
 }
 
+// The operations of a Stop and of a Delete, a forced one included.
+export const PENDING_OPERATIONS: Record<'stop' | 'delete', readonly ContainerOperation[]> = {
+  stop: ['stop'],
+  delete: ['delete', 'force_delete'],
+}
+
 // Whether a Stop or a Delete of the container is asked and not done yet: running, waiting its turn, or failed and to be
 // asked again (its headline, from the intent).
 function pending(container: Container, operation: 'stop' | 'delete'): boolean {
+  const operations = PENDING_OPERATIONS[operation]
   return (
-    container.live === operation ||
-    container.queued.some(request => request.operation === operation) ||
+    (container.live !== null && operations.includes(container.live)) ||
+    container.queued.some(request => operations.includes(request.operation)) ||
     container.view.headline === (operation === 'stop' ? 'stopping' : 'deleting')
   )
 }

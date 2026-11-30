@@ -56,6 +56,8 @@ describe('the requests a container refuses', () => {
     ],
     ['a failed Stop waits to be asked again', container(null, [], 'stopping'), false, true],
     ['a Delete runs', container('delete', [], 'deleting'), true, true],
+    ['a forced Delete runs', container('force_delete', [], 'deleting'), true, true],
+    ['a forced Delete waits', container('deploy', ['force_delete'], 'deploying'), true, true],
     [
       'a Delete waits behind the running Deploy it cancels',
       container('deploy', ['delete'], 'deploying'),

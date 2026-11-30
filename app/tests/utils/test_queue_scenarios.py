@@ -35,6 +35,11 @@ def container(index, workers=3):
   return f"worker:w{index % workers}:container:c{index}"
 
 
+def is_named(name, key, named):
+  """Whether `named`, an entry of a request's `refused_by` or `cancels`, names a task of `name` and `key`."""
+  return name == named[0] and tuple(key)[:len(named[1])] == tuple(named[1])
+
+
 def lifecycle(sim, label, index, name, **options):
   """A user's Deploy or Stop: one lifecycle slot per container."""
   return sim.add(label, container(index), key=("lifecycle", f"c{index}"), name=name, on_conflict=OnConflict.REVISE,
@@ -65,8 +70,8 @@ class Job:
     self.runs = 0
     self.added = None
     self.cancelled = False      # its pending task was cancelled by request
-    self.targeted = False       # running when an accepted request named its key in `cancels`
-    self.superseded = False     # pending when an accepted request named its key in `cancels`
+    self.targeted = False       # running when an accepted request named it in `cancels`
+    self.superseded = False     # pending when an accepted request named it in `cancels`
     self.quiet_now = None       # the model's word on whether its task is still quiet; None when not modelled
     self.task = self.run_sync if sync else self.run
 
@@ -175,7 +180,8 @@ class Sim:
     if restore and "during" not in options:
       options["during"] = lambda job: self.queue.end_restore()
     job = Job(self, label, key, scopes, on_conflict=on_conflict, quiet=quiet, name=name, restore=restore, **options)
-    job.refused_by, job.cancels = tuple(refused_by), tuple(cancels)
+    job.refused_by, job.cancels = (tuple((named, tuple(prefix)) for named, prefix in entries)
+                                   for entries in (refused_by, cancels))
     before = None
     if self.verify_admission:
       snapshot = self.queue.snapshot()
@@ -231,10 +237,11 @@ class Sim:
     def same(entry_key):
       return entry_key == tuple(job.key)
 
-    blocking = [(prefix, entry_id) for prefix in job.refused_by
-                for entry_id, entry_key in [*((entry["task_id"], tuple(entry["key"])) for entry in running),
-                                            *((entry_id, entry_key) for entry_id, entry_key, _, _ in queue)]
-                if entry_key[:len(prefix)] == tuple(prefix)]
+    blocking = [(named, entry_id) for named in job.refused_by
+                for entry_id, entry_name, entry_key in [
+                    *((entry["task_id"], entry["name"], entry["key"]) for entry in running),
+                    *((entry_id, self.jobs[entry_id].name, entry_key) for entry_id, entry_key, _, _ in queue)]
+                if is_named(entry_name, entry_key, named)]
     outcome, task_id_ = Outcome.ACCEPTED, job.label
     if job.restore:
       if state == QueueState.RUNNING:
@@ -269,9 +276,9 @@ class Sim:
         queue = [entry for entry in queue if not same(entry[1])]
       for entry in running:
         other = self.jobs[entry["task_id"]]
-        if other.task == other.run and any(tuple(entry["key"])[:len(prefix)] == tuple(prefix) for prefix in job.cancels):
+        if other.task == other.run and any(is_named(entry["name"], entry["key"], named) for named in job.cancels):
           other.targeted = True
-      cleared = [entry for entry in queue if any(entry[1][:len(prefix)] == tuple(prefix) for prefix in job.cancels)]
+      cleared = [entry for entry in queue if any(is_named(self.jobs[entry[0]].name, entry[1], named) for named in job.cancels)]
       for entry in cleared:
         self.jobs[entry[0]].cancelled = self.jobs[entry[0]].superseded = True
       queue = [entry for entry in queue if entry not in cleared]
@@ -389,8 +396,8 @@ class Sim:
       if job.outcome in (Outcome.EXISTING, Outcome.BUSY, Outcome.BLOCKED):
         assert job.runs == 0 and recorded == [], f"{label} was {job.outcome.value} with {job.added.task_id} but left a trace"
         if job.outcome == Outcome.BLOCKED:
-          prefix = job.added.blocked_by
-          assert prefix in job.refused_by and self.jobs[job.added.task_id].key[:len(prefix)] == prefix, (
+          named, blocking = job.added.blocked_by, self.jobs[job.added.task_id]
+          assert named in job.refused_by and is_named(blocking.name, blocking.key, named), (
               f"{label} was blocked by {job.added.task_id}, whose key it is not refused by")
         else:
           assert self.jobs[job.added.task_id].key == job.key, f"{label} was given a task with another key"
@@ -418,17 +425,17 @@ class Sim:
       # Without the admission model, a running coroutine whose key an accepted request named in `cancels` may have been
       # cancelled by it.
       if job.runs == 1 and (job.targeted or not self.verify_admission and job.task == job.run and any(
-              other.outcome == Outcome.ACCEPTED and any(tuple(job.key)[:len(prefix)] == tuple(prefix) for prefix in other.cancels)
+              other.outcome == Outcome.ACCEPTED and any(is_named(job.name, job.key, named) for named in other.cancels)
               for other in self.jobs.values())):
         expected.append(["cancelled"])
       assert recorded in expected, f"{label}: recorded {recorded}, expected one of {expected}"
 
   def superseded_later(self, job):
     """A pending task is replaced by a later accepted REPLACE or REVISE with the same key, or superseded by an accepted
-    request with a prefix of its key in `cancels`, whatever admitted it."""
+    request that names it in `cancels`, whatever admitted it."""
     return any(other.outcome == Outcome.ACCEPTED and other is not job and (
         (other.on_conflict in (OnConflict.REPLACE, OnConflict.REVISE) and other.key == job.key)
-        or any(tuple(job.key)[:len(prefix)] == tuple(prefix) for prefix in other.cancels))
+        or any(is_named(job.name, job.key, named) for named in other.cancels))
         for other in self.jobs.values())
 
   async def close(self):
@@ -523,7 +530,7 @@ class TestContainerOperations:
     backup = sim.add("backup", container(1), key=("backup", "c1"))
     other = lifecycle(sim, "deploy#2", 2, "deploy", hold=True)
     delete = sim.perform("delete", [container(1)], dict(key=("delete", "c1"), name="delete",
-                                                        on_conflict=OnConflict.REPLACE, cancels=[("backup", "c1")]))
+                                                        on_conflict=OnConflict.REPLACE, cancels=[("backup", ("backup", "c1"))]))
     assert (backup.cancelled, other.cancelled, delete.outcome) == (True, False, Outcome.ACCEPTED)
     await sim.settle()
     assert sim.queued() == ["delete"]
@@ -976,13 +983,15 @@ def random_operation(rng, index):
   label = f"{kind}#{index}"
   if kind in ("deploy", "stop"):
     return label, [placement], dict(key=("lifecycle", f"c{number}"), name=kind, on_conflict=OnConflict.REVISE,
-                                    refused_by=[("delete", f"c{number}")], **options)
+                                    refused_by=[("delete", ("delete", f"c{number}"))], **options)
   if kind == "cancel":
     operation = rng.choice(["deploy", "stop", "delete"])
     return label, [], dict(cancel=dict(key=("delete" if operation == "delete" else "lifecycle", f"c{number}"), name=operation))
   if kind == "delete":
     return label, [placement], dict(key=("delete", f"c{number}"), name="delete", on_conflict=OnConflict.REPLACE,
-                                    cancels=[(slot, f"c{number}") for slot in ("lifecycle", "reconcile", "backup")],
+                                    cancels=[(name, (slot, f"c{number}")) for name, slot in (
+                                        ("deploy", "lifecycle"), ("stop", "lifecycle"), ("reconcile", "reconcile"),
+                                        ("backup", "backup"))],
                                     **options)
   if kind in ("reconcile", "user-reconcile"):
     return label, [placement], dict(key=("reconcile", f"c{number}"), on_conflict=OnConflict.REPLACE,
@@ -1013,14 +1022,16 @@ def random_operation(rng, index):
 SEEDS = range(12)
 
 KEYS = [("deploy", "c1"), ("deploy", "c2"), ("reconcile", "c1"), ("sync_domain", "d1"), ("check", "s3"), ("renew",)]
+# Each key's task by its name, a prefix shared by two keys, and an entry whose name no task with that key has.
+NAMED = [*((key[0], key) for key in KEYS), ("deploy", ("deploy",)), ("check", ("deploy", "c1"))]
 SCOPE_CHOICES = ["worker", "worker:w1", "worker:w1:container:c1", "worker:w1:container:c2", "worker:w2:container:c3",
                  "domain:id:d1", "certificate", "settings:s3", "metrics", "backup:store:s1"]
 
 
 def random_precedence(rng):
   """What refuses a request and what it supersedes, from the keys the storms use."""
-  return dict(refused_by=rng.sample([*KEYS, ("deploy",)], rng.choice([0, 0, 0, 1, 2])),
-              cancels=rng.sample([*KEYS, ("deploy",)], rng.choice([0, 0, 0, 0, 1])))
+  return dict(refused_by=rng.sample(NAMED, rng.choice([0, 0, 0, 1, 2])),
+              cancels=rng.sample(NAMED, rng.choice([0, 0, 0, 0, 1])))
 
 
 def random_scopes(rng):

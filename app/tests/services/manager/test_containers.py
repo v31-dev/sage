@@ -731,6 +731,13 @@ class TestDeleteRequests:
       manager.request_delete(container.id)
     assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [forced]
 
+  @pytest.mark.parametrize("force", [False, True])
+  def test_a_stop_asked_again_while_a_delete_waits_is_refused_by_it_in_the_queue(self, manager, container, force):
+    delete = manager.request_delete(container.id, force=force)
+    with pytest.raises(Conflict, match="^This container is being deleted.$"):
+      manager.request_stop(container.id, resume=True)
+    assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [delete]
+
   def test_a_forced_delete_replaces_a_waiting_one(self, manager, container):
     manager.request_delete(container.id)
     manager.request_delete(container.id, force=True)
@@ -749,6 +756,19 @@ class TestIntent:
     assert intent(container) == "stop"
     manager.request_delete(container.id)
     assert intent(container) == "delete"
+
+  async def test_a_forced_delete_is_its_own_task_and_leaves_the_intent_of_a_delete_until_it_succeeds(
+          self, manager, container):
+    async def deletes(container_id, force):
+      assert intent(container) == "delete"
+
+    manager.delete_container = deletes
+    forced = manager.request_delete(container.id, force=True)
+    [entry] = manager.task_queue.snapshot()["queued"]
+    assert (entry["task_id"], entry["name"], entry["key"], entry["params"], intent(container)) == (
+        forced, "force_delete", ["delete", container.id, "force"], {"container_id": container.id, "force": True}, "delete")
+    await manager.run()
+    assert intent(container) is None
 
   async def test_a_request_the_queue_does_not_take_writes_none_and_the_running_one_clears_its_own(
           self, manager, container, monkeypatch):
@@ -1384,12 +1404,13 @@ class TestStopPrecedence:
     shared = manager.add_task(
         task=holds, key=("attach_traefik_networks", container.worker_id), scopes={
             stack_scope(container.worker_id), scope, placement_scope(container.worker_id, "other")}, executor="main")
-    outranked = [("lifecycle", container.id), ("maintenance", container.id, "backup", "v1"),
-                 ("backup_preserve", container.id, "v1", "slot"), ("reset", container.id), ("read_record", container.id),
-                 *([("stop", container.id)] if name == "delete" else []), *([("delete", container.id)] if force else [])]
-    for key in outranked:
-      manager.add_task(task=holds, key=key, name={"lifecycle": "deploy", "maintenance": "backup_stopped"}.get(key[0], key[0]),
-                       scopes={scope}, executor="main")
+    outranked = [("deploy", ("lifecycle", container.id)), ("backup_stopped", ("maintenance", container.id, "backup", "v1")),
+                 ("restore_stopped", ("maintenance", container.id, "restore", "v1")),
+                 ("backup_preserve", ("backup_preserve", container.id, "v1", "slot")), ("reset", ("reset", container.id)),
+                 ("read_record", ("read_record", container.id)), *([("stop", ("stop", container.id))] if name == "delete" else []),
+                 *([("delete", ("delete", container.id))] if force else [])]
+    for task_name, key in outranked:
+      manager.add_task(task=holds, key=key, name=task_name, scopes={scope}, executor="main")
     added = manager.request_stop(container.id) if name == "stop" else manager.request_delete(container.id, force=force)
     assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [shared.task_id, added]
     release.set()

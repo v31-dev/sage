@@ -16,7 +16,7 @@ APPLIED = Applied("d1", "h1", AT)
 RUNNING_OK = Settled("d1", "running", "succeeded", AT)
 STOPPED_OK = Settled("s1", "stopped", "succeeded", AT)
 FAILED = Settled("d2", "stopped", "failed", AT, "pull: timeout")
-PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "deleting", "backup_stopped": "backup",
+PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "deleting", "force_delete": "deleting", "backup_stopped": "backup",
             "backup_preserve": "backup", "restore_stopped": "restoring"}
 REASONS = {None, "authority", "restored", "invalid_record", "interrupted", "backup_interrupted", "failed", "unreachable", "unexpected_running",
            "unexpected_exit", "unexpected_deployment"}
@@ -96,6 +96,7 @@ SCENARIOS = {
     "a reset after a failure": (present(applied=APPLIED, settled=FAILED, operation=Operation("r1", "reset", "executing", AT)),
                                 known("exited"), "reset", "h1", "error", "current", "failed"),
     "a live delete": (DEPLOYED, known(), "delete", "h1", "deleting", "current", None),
+    "a live forced delete": (DEPLOYED, known(), "force_delete", "h1", "deleting", "current", None),
     "the record kept while its worker cannot be read": (TargetRead("unreachable", DEPLOYED.record), known(), None, "h1", "active",
                                                         "current", None),
     "no record yet and the worker cannot be read": (TargetRead("unreachable"), known(), None, "h1", "checking", "unknown", None),

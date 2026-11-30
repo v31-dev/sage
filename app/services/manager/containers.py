@@ -467,7 +467,8 @@ class ContainersMixin:
     """Queues a Delete of the container, after cancelling its queued tasks (`resume`: from its intent, cancelling
     nothing); with `force`, a worker that can't be reached is left as it is. The task's id."""
     return self.admitted_task_id(self.queue_lifecycle(
-        self.lifecycle_container(container_id), "delete", self.delete_container, {}, {"force": force}, resume=resume))
+        self.lifecycle_container(container_id), "force_delete" if force else "delete", self.delete_container, {},
+        {"force": force}, resume=resume))
 
   async def deploy_container(self, container_id: str, deploy: DeployConfig):
     """Stops the container, writes the deployment's files, starts it and verifies it runs this deployment."""
