@@ -234,7 +234,9 @@ class Certs(Base):
           current.error = certificate.error
     self.changed.check()
 
-  def retire(self, certificate: Certificate):
+  def retire(self, certificate: Certificate) -> int | None:
+    """Stashes the certificate when it no longer covers its names and revokes its retired leaves still valid. How many
+    it revoked, or None when there was nothing to retire."""
     try:
       with self.lock:
         obsolete = certificate.obsolete()
@@ -242,8 +244,8 @@ class Certs(Base):
           certificate.stash()
       pending = sorted(certificate.retired_directory.glob("*.pem"))
       if not obsolete and not pending:
-        return
-      failures = []
+        return None
+      failures, revoked = [], 0
       acme_client = None
       for path in pending:
         try:
@@ -256,6 +258,7 @@ class Certs(Base):
             except messages.Error as error:
               if error.code != "alreadyRevoked":
                 raise
+            revoked += 1
           path.unlink()
         except Exception as error:
           failures.append(f"{path.name}: {error}")
@@ -274,6 +277,7 @@ class Certs(Base):
           if certificate is self.shared:
             self.shared = None
       self.changed.check()
+      return revoked
     except Exception as error:
       certificate.error = str(error)
       self.reload(certificate)

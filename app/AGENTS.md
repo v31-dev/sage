@@ -291,6 +291,9 @@ Stop](../docs/backend.md#pause-and-stop).
   second mutable registry; a refused pre-check is recorded as rejected, never as a failed lifecycle transition.
 - Task shape: one async task that `asyncio.gather`s its offloaded leaves, one `add_task` per entity, or sequential
   `await`s; a fan-out parent is async ([Choosing A Task Shape](../docs/backend.md#choosing-a-task-shape)).
+- A task's log is how a user follows what Sage does and sees which step went wrong: it says what the task found, what
+  it changed and what it skipped and why, step by step, without each command's low-level detail. The worker and
+  container events are their own history and are not repeated in it; an application's own lines are in its logs.
 - The queue's facts only publish: activity is shown and admitted on, never a trigger for work. Work is requested by a
   task body's end, a state Fact's callback (an observed change) or a scheduled pass.
 - Scheduler cadence lives in `app/scheduler.py`: cron jobs fire on wall-clock instants, and the `_AT_STARTUP` list

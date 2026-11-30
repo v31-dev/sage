@@ -10,7 +10,7 @@ from peewee import CharField, Model, SqliteDatabase, TextField
 
 from services.db.migrator import migrate, models_schema
 from services.updates import UpdateFeed, Updates
-from utils.logging import task_id, task_lines
+from utils.logging import task_lines
 
 from . import migrations
 from .store import Store, stored_time
@@ -84,7 +84,7 @@ class _CaptureHandler(logging.Handler):
       lines = task_lines.get()
       if lines is not None:
         lines.write(partial(self._captured.put, {
-            "task_id": task_id.get(),
+            "task_id": lines.task_id,
             "ts": stored_time(datetime.fromtimestamp(record.created, timezone.utc)),
             "level": record.levelname,
             "logger": record.name,

@@ -47,7 +47,7 @@ class WorkerHosts:
     """`text` with the worker's home replaced by that worker's own directory here."""
     return text.replace(config.WORKER_HOME_DIR, str(self.root / hostname))
 
-  async def exec_command(self, hostname, command, timeout=300):
+  async def exec_command(self, hostname, command, timeout=300, listing=False):
     self.commands.append((hostname, command))
     if hostname in self.unreachable:
       raise Exception(f"Error connecting to {hostname}: no route")
@@ -377,6 +377,29 @@ class TestReads:
     await manager.read_record(containers[0].id)
     assert Containers().target(containers[0].id) == TargetRead("present", record)
 
+  @pytest.mark.parametrize("placed, line", [
+      (None, "Record read: absent."),
+      ("settled", "Record read: present."),
+      ("executing", "Record read: present, its deploy executing."),
+  ])
+  async def test_a_read_says_what_it_read(self, manager, containers, caplog, placed, line):
+    caplog.set_level("INFO")
+    if placed == "settled":
+      placed = TargetRecord(authority(containers[0]), settled=Settled("s1", "stopped", "succeeded", datetime(2026, 1, 1)))
+    elif placed == "executing":
+      placed = TargetRecord(authority(containers[0]), operation=Operation("d1", "deploy", "executing", datetime(2026, 1, 1),
+                                                                          input_hash="a" * 64))
+    if placed is not None:
+      place(containers[0], placed)
+    await manager.read_record(containers[0].id)
+    assert line in caplog.messages
+
+  async def test_a_read_of_a_worker_that_cannot_be_reached_says_so(self, manager, hosts, containers, caplog):
+    caplog.set_level("INFO")
+    hosts.unreachable.add("w1")
+    await manager.read_record(containers[0].id)
+    assert "Record read: unreachable." in caplog.messages
+
   async def test_a_container_deleted_before_its_read_is_nothing_to_do(self, manager, hosts, containers):
     container_id = containers[0].id
     containers[0].delete_instance()
@@ -575,7 +598,8 @@ class TestOrphans:
     await manager.observe_containers()
     assert cleanups(manager) == []
 
-  async def test_a_listing_finds_this_sages_orphan_records_and_bare_directories(self, manager, containers):
+  async def test_a_listing_finds_this_sages_orphan_records_and_bare_directories(self, manager, containers, caplog):
+    caplog.set_level("INFO")
     for orphan, authority_ in (("0f0f0f0f0f0f0f0f", Authority(Instance.get().id, "1111111111111111", "0f0f0f0f0f0f0f0f")),
                                ("0e0e0e0e0e0e0e0e", Authority("ffffffffffffffff", "1111111111111111", "0e0e0e0e0e0e0e0e"))):
       place(SimpleNamespace(id=orphan, worker_id="w1"), TargetRecord(authority_))
@@ -586,6 +610,7 @@ class TestOrphans:
     await manager.list_records("w1")
     assert sorted(params["container_id"] for params, _, _ in cleanups(manager)) == sorted(
         ["0d0d0d0d0d0d0d0d", "0f0f0f0f0f0f0f0f", containers[1].id])
+    assert "5 placements on w1: 1 to read again, 3 orphans." in caplog.messages
 
 
 class TestQueuedRequests:

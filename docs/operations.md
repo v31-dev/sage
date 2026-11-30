@@ -142,7 +142,7 @@ The platform restore holds no scope: it is the queue's own entry and starts once
 
 Pending tasks can be cancelled by key, name, or a scope and the scopes below it (`cancel_tasks`). A request can also be refused by tasks it names (`refused_by`), and supersede the pending tasks and cancel the running ones it names (`cancels`) as it is admitted, each named by task name and the start of its key: a container's Stop and Delete each remove its queued requests and cancel its running ones that they outrank, leaving a task shared with other containers (Traefik's attachment), and refuse its other requests while queued or running (a Delete refuses a Stop, a forced Delete a Delete).
 
-A visible request joining a quiet task with its key makes that task visible. Conflicting scopes defer admitted work; they do not reject it. A pending task holds back the later tasks it
+A request joining or replacing a quiet task leaves it quiet. Conflicting scopes defer admitted work; they do not reject it. A pending task holds back the later tasks it
 conflicts with: among conflicting tasks the one queued first starts first, and tasks that do not conflict start together. Paused queues admit work but start nothing; restoring starts the tasks queued
 before the restore, then the restore once nothing runs or waits; stopping cancels pending/new work and drains running tasks. The main API refuses mutations while
 the queue is not running, except pause/resume. The separate ingestion API keeps accepting pushes.

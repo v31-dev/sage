@@ -199,6 +199,7 @@ class BackupsMixin:
     if not volumes:
       logger.info(f"The volumes of container {container_id} were deleted or already backed up for {slot}; nothing to do.")
       return
+    logger.info(f"Due for the slot {slot}: {', '.join(volume.name for volume in volumes)}.")
     session, now = configured_session(storage_id), utcnow()
     backup_ids = add_backups(storage_id, slot_at, True, [
         session.get_full_path(volume_archive_key(volume.id, container.id, archive_name(now))) for volume in volumes],
@@ -240,6 +241,7 @@ class BackupsMixin:
         raise TaskFailed(failure)
     record_container_event(container, "backup_preserve", "succeeded", operation.id, dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Backed up")
+    logger.info("Automatic backup done.")
 
   async def restore_container(self, container_id: str, backup_id: str, volume_id: str, storage_id: str):
     """Replaces the container's copy of the volume with the backup, read from the store it was requested for, and
@@ -269,6 +271,8 @@ class BackupsMixin:
     try:
       await Containers().write(container, record)
       volume = Volume.get_by_id(volume_id)
+      logger.info(f"Restoring volume {volume.name} from the backup of {backup.source_volume_name} taken at "
+                  f"{taken_at(backup.s3_path)}.")
       run = f"{config.WORKER_TMP_DIR}/restore-{new_id()}"
       script = f"{run}/restore.sh"
       await Tailscale().sync_file(container.worker_id, config.TEMPLATES_DIR / "worker/application/restore.sh", script, {

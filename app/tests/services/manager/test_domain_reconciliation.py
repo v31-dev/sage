@@ -30,7 +30,7 @@ class ListedHosts(Hosts):
     super().__init__()
     self.listing_fails, self.while_listing = None, None
 
-  async def exec_command(self, hostname, command, timeout=300):
+  async def exec_command(self, hostname, command, timeout=300, listing=False):
     if command.startswith("grep -H -m1 "):
       self.commands.append((hostname, "list"))
       if self.while_listing:
@@ -286,13 +286,15 @@ class TestObservation:
     await manager.reconcile_domains()
     assert Domains().dns_conforms(public.id, fingerprint(public)) is False and applies(manager) == [public.id]
 
-  async def test_a_failed_apply_is_tried_again_by_the_pass(self, manager, public, hosts, provider):
+  async def test_a_failed_apply_is_tried_again_by_the_pass(self, manager, public, hosts, provider, caplog):
+    caplog.set_level("INFO")
     conforming(hosts, provider, public)
     hosts.found["w1"] = "unreachable"
     Domains().record_outcome(public, ApplyOutcome(fingerprint(public), False, "dns", "rate limited"))
     assert state(manager, public).view.status == "error"
     await manager.reconcile_domains()
     assert applies(manager) == [public.id]
+    assert "Applying again: shop.example.test (error)." in caplog.messages
 
   async def test_an_apply_queued_already_is_not_requested_again(self, manager, public, hosts, provider):
     manager.request_domain_applies([public.id])
@@ -470,7 +472,7 @@ class TestCleanup:
       hosts.put(hostname, "fedcba9876543210", "0" * 64)
     original = hosts.exec_command
 
-    async def exec_command(hostname, command, timeout=300):
+    async def exec_command(hostname, command, timeout=300, listing=False):
       if hostname == "w1" and command.startswith("rm -f "):
         raise Exception("Error executing command on w1: exit code 1")
       return await original(hostname, command, timeout)

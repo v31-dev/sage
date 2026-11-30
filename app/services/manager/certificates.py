@@ -70,18 +70,28 @@ class CertificatesMixin:
     certs = Certs()
     certs.set_workers({worker.hostname: worker.subdomain
                        for worker in Worker.select(Worker.hostname, Worker.subdomain).where(~Worker.removing)})
-    failures = []
+    failures, issued, kept = [], 0, 0
     for identity, certificate in (await run_in_executor_with_context(certs.stored)).items():
       try:
-        issued = await run_in_executor_with_context(certs.ensure if certificate.names else certs.retire, certificate)
+        if not certificate.names:
+          revoked = await run_in_executor_with_context(certs.retire, certificate)
+          if revoked is not None:
+            logger.info(f"Retired the certificate for {identity}; {revoked} leaves revoked.")
+          continue
+        new = await run_in_executor_with_context(certs.ensure, certificate)
       except Exception as error:
         failures.append(f"{', '.join(certificate.names) or identity}: {error}")
         continue
-      if issued:
+      if new:
+        issued += 1
         if identity == "manager":
           certs.reload_local_tls()
         Notifications().notify(f"Issued the certificate for {', '.join(certificate.names)}; it expires on "
                                f"{certificate.expiry():%Y-%m-%d}.", "success", "/cloudflare")
+      else:
+        kept += 1
+        logger.info(f"{', '.join(certificate.names)}: valid until {certificate.expiry():%Y-%m-%d}.")
+    logger.info(f"Certificates: {issued} issued, {kept} still valid, {len(failures)} failed.")
     for worker in Worker.select(Worker.hostname):
       if is_workable(worker.hostname):
         self.request_certificate_distribution(worker.hostname)
@@ -121,12 +131,13 @@ class CertificatesMixin:
       revisions = await Workers().read_revisions(hostname)
       _, lines = await Tailscale().exec_command(
           hostname, f"if [ -f {dynamic} ]; then printf '@config '; sha256sum {dynamic} | cut -d ' ' -f 1; fi; "
-          f"if [ -d {managed} ]; then find {managed} -mindepth 1 -maxdepth 1 -printf '%f\\n'; fi", timeout=30)
+          f"if [ -d {managed} ]; then find {managed} -mindepth 1 -maxdepth 1 -printf '%f\\n'; fi", timeout=30, listing=True)
       configured = next((line.removeprefix("@config ") for line in lines if line.startswith("@config ")), None)
       present = {line for line in lines if not line.startswith("@config ")}
       if (not force and present == files.keys() and Certs.read_proofs(revisions.get("certs")) == proofs
               and configured == hashlib.sha256(fill(template.read_text(), {"CERTIFICATES": certificates}).encode()).hexdigest()):
         Workers().record_certificates(hostname, proofs)
+        logger.info("Its certificates are up to date.")
         return
       for name, (source, mode) in files.items():
         if force or name not in present:

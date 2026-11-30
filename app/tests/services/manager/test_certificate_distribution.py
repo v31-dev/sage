@@ -55,7 +55,7 @@ class LocalWorkers:
     path.chmod(mode)
     self.log.append((hostname, "write", dst))
 
-  async def exec_command(self, hostname, command, timeout=300):
+  async def exec_command(self, hostname, command, timeout=300, listing=False):
     self.home(hostname).mkdir(parents=True, exist_ok=True)
     result = subprocess.run(command.replace(HOME, str(self.home(hostname))), shell=True, capture_output=True, text=True)
     self.log.append((hostname, "run", command))
@@ -175,7 +175,14 @@ class TestRequests:
     Workers().record_setup("w3", "succeeded")
     Worker.create(hostname="w4", subdomain="gold")
     hosts.reachable.add("w4")
-    monkeypatch.setattr(Certs(), "ensure", lambda certificate: False)
+
+    def valid(certificate):
+      if certificate.expiry() is None:
+        write_certificate(certificate.fullchain_path.parent, certificate.names)
+        Certs().reload(certificate)
+      return False
+
+    monkeypatch.setattr(Certs(), "ensure", valid)
     await manager.renew_certificates()
     assert [key for key, _, _ in queued(manager)] == [("distribute_certificates", "w1"), ("distribute_certificates", "w2")]
     assert manager.checks == 1
@@ -205,11 +212,14 @@ class TestDistribution:
     assert all(certificate["synced"] for certificate in state("w1", "red").values())
     assert manager.checks == 1
 
-  async def test_nothing_is_written_while_the_worker_holds_the_current_copy(self, manager, hosts, workers):
+  async def test_nothing_is_written_while_the_worker_holds_the_current_copy(self, manager, hosts, workers, caplog):
+    caplog.set_level("INFO")
     await manager.distribute_certificates("w1")
+    assert "Its certificates are up to date." not in caplog.messages
     hosts.log.clear()
     await manager.distribute_certificates("w1")
     assert hosts.writes("w1") == []
+    assert "Its certificates are up to date." in caplog.messages
 
   @pytest.mark.parametrize("drift", ["key", "extra", "config", "references", "stamp"])
   async def test_a_missing_or_unwanted_file_or_list_is_repaired_though_the_stamp_matches(self, manager, hosts, workers, drift):

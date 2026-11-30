@@ -173,6 +173,7 @@ class SettingsMixin:
     try:
       message = await run_in_executor_with_context(self.test_setting, key, snapshot.values, False)
       state = "ok"
+      logger.info(f"{key} check: {message}")
     except Exception as e:
       message, transient = self.describe_check_error(e)
       state = "retrying" if transient else "error"

@@ -138,11 +138,13 @@ class TestDailyMessage:
       ({"workers": ("online", "checking")}, "warning"),
       ({"domains": ("pending",), "containers": ("inactive", "deploying")}, "info"),
   ])
-  def test_its_severity_follows_what_is_wrong_now(self, summarised, change, severity):
+  def test_its_severity_follows_what_is_wrong_now(self, summarised, change, severity, caplog):
+    caplog.set_level("INFO")
     for field, values in change.items():
       setattr(summarised, field, values)
     summarised.send_summary_notification()
     assert summarised.sent[0]["type"] == severity
+    assert f"Summary sent to the notification channels ({severity}):\n{summarised.sent[0]['content']}" in caplog.messages
 
   @pytest.mark.parametrize("notices, severity", [(("warning",), "warning"), (("warning", "error"), "error")])
   def test_its_severity_follows_the_notices_of_the_day(self, summarised, notices, severity):

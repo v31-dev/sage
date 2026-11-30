@@ -291,11 +291,12 @@ class Tailscale(Base):
       except asyncssh.Error as e:
         raise CommandError(f"Error executing command on {hostname}: {e}", transient=True)
 
-  async def exec_command(self, hostname, command, timeout=300, unit=None):
+  async def exec_command(self, hostname, command, timeout=300, unit=None, listing=False):
     """
     Execute a command on a worker over the Tailscale SSH server via asyncssh,
-    reusing a pooled connection. Each output line is logged as it arrives. Returns
-    (exit_status, output_lines); raises on timeout, and `CommandError` on a failed connection or a non-zero exit.
+    reusing a pooled connection. The command is logged, and each output line as it arrives unless the command is a
+    read-only `listing`, whose output only the caller reads. Returns (exit_status, output_lines); raises on timeout,
+    and `CommandError` on a failed connection or a non-zero exit, with the last output lines.
 
     The worker stops the command at `timeout` (GNU or uutils `timeout`, run through the
     session's own shell): Tailscale SSH ignores signals and a closed channel, so nothing the
@@ -329,7 +330,8 @@ class Tailscale(Base):
             if "Warning: client version" in line:
               continue
             output_lines.append(line)
-            logger.info(f"[{hostname}] {line}")
+            if not listing:
+              logger.info(f"[{hostname}] {line}")
         result = await process.wait()
     except (TimeoutError, OSError, asyncssh.Error) as e:
       await self._evict(hostname)  # the worker is not answering or the connection is likely dead; do not reuse it
@@ -364,7 +366,6 @@ class Tailscale(Base):
           f"Error executing command on {hostname}: exit code {status}" + (f"\n{tail}" if tail else ""),
           transient=status == EX_TEMPFAIL)
 
-    logger.info(f"Successfully executed command on {hostname}.")
     return (status, output_lines)
 
   async def sync_file(self, hostname, src, dst, keys=None, formatter=None, timeout=120, mode=0o644):
@@ -416,7 +417,6 @@ class Tailscale(Base):
             await sftp.remove(temporary)
           raise
 
-    logger.info(f"Syncing file to {hostname} from {src} to {dst}.")
     for attempt in range(2):
       try:
         conn = await self._get_conn(hostname)
@@ -426,11 +426,11 @@ class Tailscale(Base):
         await asyncio.wait_for(_upload(conn), timeout)
         break
       except asyncio.TimeoutError:
-        raise Exception(f"Syncing file to {hostname} timed out after {timeout}s: {dst}")
+        raise Exception(f"Writing {dst} on {hostname} timed out after {timeout}s.")
       except LOST as e:
         await self._evict(hostname)
         if attempt == 1:
-          raise CommandError(f"Error syncing file to {hostname}: {e}", transient=True)
+          raise CommandError(f"Error writing {dst} on {hostname}: {e}", transient=True)
       except asyncssh.Error as e:
-        raise CommandError(f"Error syncing file to {hostname}: {e}", transient=isinstance(e, asyncssh.ChannelOpenError))
-    logger.info(f"Successfully synced file to {hostname}: {dst}.")
+        raise CommandError(f"Error writing {dst} on {hostname}: {e}", transient=isinstance(e, asyncssh.ChannelOpenError))
+    logger.info(f"Wrote {dst} on {hostname}.")

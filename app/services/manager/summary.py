@@ -1,5 +1,6 @@
 """The summary of the platform: what it holds, how it is now and what happened lately, for the home page and the daily
 message to the notification channels."""
+import logging
 from collections import Counter
 from datetime import timedelta
 
@@ -11,6 +12,8 @@ from services.settings import Settings
 from services.workers.decisions import STATUSES as WORKER_STATUSES
 from utils.common import utcnow
 from utils.executor import NOTIFICATIONS_EXECUTOR, submit_with_context
+
+logger = logging.getLogger(__name__)
 
 # A container's headlines while an operation on it is under way, which the daily message counts together.
 IN_PROGRESS = ("deploying", "stopping", "deleting", "backup", "restoring", "recovering")
@@ -94,4 +97,5 @@ class SummaryMixin:
       severity = "warning"
     else:
       severity = "info"
+    logger.info(f"Summary sent to the notification channels ({severity}):\n" + "\n".join(lines))
     submit_with_context(NOTIFICATIONS_EXECUTOR, Notifications().dispatch, {"content": "\n".join(lines), "type": severity})

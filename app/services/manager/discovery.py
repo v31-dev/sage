@@ -48,7 +48,7 @@ class DiscoveryMixin:
     states = self.domain_states(domains)
     dynamic = f"{config.WORKER_HOME_DIR}/traefik/dynamic"
     try:
-      _, lines = await Tailscale().exec_command(hostname, files_command(dynamic), timeout=30)
+      _, lines = await Tailscale().exec_command(hostname, files_command(dynamic), timeout=30, listing=True)
       present = parse_file_listing(lines)
       files = discovery_files(discovery_services(
           ((domain, states[domain.id]) for domain in domains),
@@ -89,3 +89,5 @@ class DiscoveryMixin:
     except Exception as error:
       Notifications().notify(f"The discovery DNS records could not be published: {error}", "error", "/domains")
       raise TaskFailed()
+    logger.info(f"discovery.int points at {sum(1 for member in members.values() if member)} worker(s); "
+                "discovery at the platform tunnel.")

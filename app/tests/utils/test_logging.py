@@ -4,7 +4,7 @@ import re
 import pytest
 from fastapi import APIRouter, FastAPI
 
-from utils.logging import NO_ACCESS_LOG, AccessLogFilter, TaskIdFilter, get_log_level, new_task_id, task_id, unlogged_paths
+from utils.logging import NO_ACCESS_LOG, AccessLogFilter, TaskIdFilter, TaskLines, get_log_level, new_task_id, task_id, task_lines, unlogged_paths
 
 
 def access_record(path, method="GET"):
@@ -107,6 +107,16 @@ class TestTaskIdFilter:
     record = logging.makeLogRecord({"msg": "x"})
     TaskIdFilter().filter(record)
     assert record.task_id == ""
+
+  def test_a_line_for_another_tasks_log_carries_that_tasks_id(self):
+    token, lines_token = task_id.set("runner01"), task_lines.set(TaskLines("removed1", quiet=False))
+    try:
+      record = logging.makeLogRecord({"msg": "x"})
+      TaskIdFilter().filter(record)
+      assert record.task_id == "removed1"
+    finally:
+      task_lines.reset(lines_token)
+      task_id.reset(token)
 
 
 class TestGetLogLevel:

@@ -74,7 +74,7 @@ class Hosts:
   def ip(self):
     return "100.64.0.1"
 
-  async def exec_command(self, hostname, command, timeout=300, unit=None):
+  async def exec_command(self, hostname, command, timeout=300, unit=None, listing=False):
     self.commands.append(command)
     if self.fails and self.fails in command:
       raise Exception(f"Error executing command on {hostname}: exit code 1")
@@ -280,7 +280,8 @@ def report(hostname="w1", running=config.WORKER_STACK_SERVICES, at=datetime(2026
 
 class TestConvergence:
   async def test_a_new_worker_is_claimed_given_its_tunnel_and_record_and_its_stack_is_applied(
-          self, manager, hosts, provider, worker):
+          self, manager, hosts, provider, worker, caplog):
+    caplog.set_level("INFO")
     await manager.converge_worker("w1")
     assert hosts.stamp("w1", "owner") == f"{Instance.get().id} example.test"
     assert (provider.tunnels, provider.records) == (["sage-example.test-w1"], {"w1": ("red", "100.64.0.2")})
@@ -294,12 +295,19 @@ class TestConvergence:
     assert hosts.stamp("w1", "firewall") == firewall_fingerprint(render_firewall((), HOME))
     assert (Workers().setup("w1"), Workers().setup_address("w1")) == ("succeeded", "100.64.0.2")
     assert events() == [("infrastructure", "admitted"), ("infrastructure", "succeeded")]
+    steps = ["Claimed for this Sage.", "Its stack is out of date (changed): writing its files and restarting it.",
+             "Firewall installed (changed).", "Set up at 100.64.0.2."]
+    assert [message for message in caplog.messages if message in steps] == steps
 
-  async def test_a_worker_whose_stamp_matches_only_gets_its_stack_started(self, manager, hosts, worker):
+  async def test_a_worker_whose_stamp_matches_only_gets_its_stack_started(self, manager, hosts, worker, caplog):
+    caplog.set_level("INFO")
     await manager.converge_worker("w1")
     hosts.files = {path: file for path, file in hosts.files.items() if "/revisions/" in path}
+    caplog.clear()
     await manager.converge_worker("w1")
     assert hosts.stack("w1") == {} and Workers().setup("w1") == "succeeded"
+    assert "Claimed for this Sage." not in caplog.messages
+    assert {"Its stack is up to date.", "Firewall up to date.", "Set up at 100.64.0.2."} <= set(caplog.messages)
     assert events() == [("infrastructure", "admitted"), ("infrastructure", "succeeded")]
 
   async def test_writing_the_stack_removes_what_an_older_version_left_in_traefiks_folders_before_it_starts(
@@ -367,11 +375,15 @@ class TestConvergence:
       await manager.converge_worker("w1")
     assert Workers().setup("w1") == "failed"
 
-  async def test_force_applies_whatever_the_stamp_says(self, manager, hosts, worker):
+  async def test_force_applies_whatever_the_stamp_says(self, manager, hosts, worker, caplog):
+    caplog.set_level("INFO")
     await manager.converge_worker("w1")
     hosts.files = {path: file for path, file in hosts.files.items() if "/revisions/" in path}
+    caplog.clear()
     await manager.converge_worker("w1", force=True)
     assert len(hosts.stack("w1")) == 8
+    assert {"Its stack is out of date (forced): writing its files and restarting it.", "Firewall installed (forced).",
+            "Resync: its certificates, its Domains' routes and its discovery files are written again."} <= set(caplog.messages)
     assert [transition for _, transition in events()] == ["admitted", "succeeded"] * 2
 
   async def test_a_resync_writes_again_its_certificates_its_domains_routes_and_its_discovery(
@@ -532,10 +544,12 @@ class TestStackRepair:
     assert events() == recorded
     assert notices() == [("warning", "Worker w1: started the parts of its stack that were stopped.", WORKER_PAGE)] * bool(stopped)
 
-  async def test_a_repair_recreates_only_the_services_that_are_not_running(self, manager, hosts, worker):
+  async def test_a_repair_recreates_only_the_services_that_are_not_running(self, manager, hosts, worker, caplog):
+    caplog.set_level("INFO")
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     hosts.running -= {"telegraf", "cloudflared"}
     await manager.repair_worker_stack("w1")
+    assert "Started the stopped parts of its stack: telegraf, cloudflared." in caplog.messages
     assert [command.split(" --quiet-pull ", 1)[1] for command in hosts.commands if " up -d " in command] == ["telegraf cloudflared"]
     assert hosts.running == set(config.WORKER_STACK_SERVICES)
 
@@ -605,9 +619,11 @@ class TestTraefikNetworks:
     return container
 
   async def test_the_check_removes_the_networks_of_containers_gone_and_queues_the_change_of_the_others_holding_them(
-          self, manager, hosts, placed, other):
+          self, manager, hosts, placed, other, caplog):
+    caplog.set_level("INFO")
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     await manager.sync_traefik_networks("w1")
+    assert "2 networks wait for their containers: their change is requested." in caplog.messages
     (command,) = self.changes(hosts)
     assert f"docker network rm sage-{self.GONE}" in command and "docker network connect " not in command
     ((task,),) = [manager.task_queue.snapshot()["queued"]]
@@ -616,12 +632,14 @@ class TestTraefikNetworks:
         {stack_scope("w1"), placement_scope("w1", placed.id), placement_scope("w1", other.id)},
         {"hostname": "w1", "container_ids": sorted([placed.id, other.id])}, False)
 
-  async def test_the_check_with_nothing_to_change_queues_nothing(self, manager, hosts, worker, application):
+  async def test_the_check_with_nothing_to_change_queues_nothing(self, manager, hosts, worker, application, caplog):
+    caplog.set_level("INFO")
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     container = Container.create(application=application, worker=worker)
     hosts.networks = [f"sage-{container.id} {container.id} 172.21.0.0/16, sage-{container.id},traefik,"]
     await manager.sync_traefik_networks("w1")
     assert (self.changes(hosts), requested(manager)) == ([], [])
+    assert "Traefik's networks need no change." in caplog.messages
 
   async def test_the_change_touches_only_the_networks_it_holds_and_asks_for_the_check_for_the_rest(
           self, manager, hosts, placed, other):
@@ -819,7 +837,8 @@ class TestTmpCleanup:
 
   @pytest.mark.parametrize("stays", [False, True], ids=["stopped", "still running"])
   async def test_the_folders_entries_go_only_once_nothing_a_placements_command_left_runs(
-          self, manager, shell, tmp_path, stays):
+          self, manager, shell, tmp_path, stays, caplog):
+    caplog.set_level("INFO")
     (tmp_path / "home" / "tmp" / "run").mkdir(parents=True)
     (tmp_path / "home" / "tmp" / "file.tmp").touch()
     shell.leave_unit("0f0f0f0f0f0f0f0f")
@@ -831,6 +850,7 @@ class TestTmpCleanup:
       await manager.cleanup_worker_tmp("w1")
     assert (sorted(path.name for path in (tmp_path / "home" / "tmp").iterdir()), bool(shell.units())) == (
         ["file.tmp", "run"] * stays, stays)
+    assert ("Temp folder cleaned." in caplog.messages) is not stays
 
   async def test_what_was_staged_after_it_started_stays(self, manager, shell, tmp_path):
     (tmp_path / "home" / "tmp" / "old").mkdir(parents=True)
@@ -958,7 +978,9 @@ class TestAdd:
 
 
 class TestRemove:
-  async def test_a_worker_that_answers_and_is_this_sages_is_cleaned_and_forgotten(self, manager, hosts, provider, worker, notices):
+  async def test_a_worker_that_answers_and_is_this_sages_is_cleaned_and_forgotten(self, manager, hosts, provider, worker, notices,
+                                                                                  caplog):
+    caplog.set_level("INFO")
     await manager.converge_worker("w1")
     hosts.answering.add("w1")
     manager.setup_failures["w1"] = 1.0
@@ -966,6 +988,7 @@ class TestRemove:
     commands.mark_removal("w1")
     await manager.remove_worker("w1")
     assert Worker.get_or_none(Worker.hostname == "w1") is None
+    assert "Stopped its stack and removed Sage's files." in caplog.messages
     assert any(command.endswith(
         f"down --remove-orphans && {remove_edge_network_command()} && (! test -e /etc/systemd/system/sage-firewall.service "
         "|| systemctl disable --now --quiet sage-firewall.service) && rm -f /etc/systemd/system/sage-firewall.service "
@@ -995,7 +1018,9 @@ class TestRemove:
       ("another Sage's", ("success", "Worker w1 removed.")),
       ("does not answer", ("warning", "Worker w1 is removed from Sage, but it does not answer: anything on the VM, including the "
                                       "VM itself, has to be removed by hand."))])
-  async def test_a_worker_it_cannot_clean_is_removed_from_sage_only(self, manager, hosts, provider, worker, trouble, notice, notices):
+  async def test_a_worker_it_cannot_clean_is_removed_from_sage_only(self, manager, hosts, provider, worker, trouble, notice, notices,
+                                                                    caplog):
+    caplog.set_level("INFO")
     if trouble == "another Sage's":
       hosts.answering.add("w1")
       hosts.files[f"w1:{HOME}/revisions/owner"] = ("ffffffffffffffff other.test", 0o644)
@@ -1004,6 +1029,7 @@ class TestRemove:
     assert Worker.get_or_none(Worker.hostname == "w1") is None
     assert not any("rm -rf" in command for command in hosts.commands)
     assert notices() == [(*notice, WORKERS_PAGE)]
+    assert ("Its files aren't this Sage's: left alone." in caplog.messages) is (trouble == "another Sage's")
 
   @pytest.mark.parametrize("keeps", ["keeps_tunnels", "keeps_records"])
   async def test_what_cloudflare_will_not_delete_keeps_the_worker_marked_and_known(self, manager, hosts, provider, worker, notices, keeps):
@@ -1146,7 +1172,9 @@ class TestReboot:
         report(at=datetime(2026, 1, 1, 10))
     return look
 
-  async def test_a_new_boot_set_up_again_and_reporting_after_it_is_verified(self, manager, hosts, worker, ticking, clock, notices):
+  async def test_a_new_boot_set_up_again_and_reporting_after_it_is_verified(self, manager, hosts, worker, ticking, clock, notices,
+                                                                            caplog):
+    caplog.set_level("INFO")
     await manager.converge_worker("w1")
     hosts.answering.add("w1")
     report()
@@ -1157,12 +1185,15 @@ class TestReboot:
     assert Workers().setup("w1") == "succeeded"
     assert [event for event in events() if event[0] == "reboot"] == [("reboot", "admitted"), ("reboot", "verified")]
     assert notices()[-1] == ("success", "Worker w1 rebooted.", WORKER_PAGE)
+    stages = ["Rebooting (boot id b1).", "Booted again (boot id b2).", "Ready again on a report after the boot."]
+    assert [message for message in caplog.messages if message in stages] == stages
 
   @pytest.mark.parametrize("boots, outcome, why", [(["b1"], "old_boot", "it did not restart"),
                                                    (["b1", "b2"], "not_ready", "it restarted but is not ready")],
                            ids=["it never rebooted", "no report after the new boot"])
   async def test_a_reboot_not_verified_in_time_fails_with_how_far_it_got(self, manager, hosts, worker, ticking, clock, boots,
-                                                                         outcome, why, notices):
+                                                                         outcome, why, notices, caplog):
+    caplog.set_level("INFO")
     await manager.converge_worker("w1")
     hosts.answering.add("w1")
     report()
@@ -1172,6 +1203,7 @@ class TestReboot:
     reboot = WorkerEvent.select().where(WorkerEvent.action == "reboot").order_by(WorkerEvent.id.desc()).first()
     assert (reboot.transition, reboot.reason) == ("failed", {"outcome": outcome})
     assert notices()[-1] == ("error", f"Worker w1's reboot could not be confirmed in time: {why}.", WORKER_PAGE)
+    assert caplog.messages.count("Booted again (boot id b2).") == (outcome == "not_ready")
 
   def test_the_request_queues_a_visible_reboot_of_its_worker_and_an_unknown_one_is_refused(self, manager, worker):
     manager.request_reboot("w1")
@@ -1198,7 +1230,7 @@ class TestSubdomain:
     inside, release = asyncio.Event(), asyncio.Event()
     original = hosts.exec_command
 
-    async def exec_command(hostname, command, timeout=300, unit=None):
+    async def exec_command(hostname, command, timeout=300, unit=None, listing=False):
       if command.startswith("stat -c %g") and not release.is_set():
         inside.set()
         await release.wait()

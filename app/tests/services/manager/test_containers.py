@@ -138,7 +138,7 @@ class Worker:
     if not self.reachable:
       raise CommandError("Error connecting to w1: no route", transient=True)
 
-  async def exec_command(self, hostname, command, timeout=300, unit=None):
+  async def exec_command(self, hostname, command, timeout=300, unit=None, listing=False):
     """Runs the command; a tracked one holding `loses` instead loses its connection, its unit not stopped."""
     self.answer(command)
     if unit is not None and self.loses is not None and self.loses in command:
@@ -290,13 +290,17 @@ class TestDeploy:
     second = worker_record(container).operation.id
     assert first != second and worker_host.runtime(container) == f"running {second}"
 
-  async def test_a_deploy_keeps_its_volumes_and_prunes_the_others_of_sage(self, manager, worker_host, container, application):
+  async def test_a_deploy_keeps_its_volumes_and_prunes_the_others_of_sage(self, manager, worker_host, container, application,
+                                                                          caplog):
+    caplog.set_level("INFO")
     volume = Volume.create(application=application, name="data", path="/data")
     volumes = placement_file(container, "volumes")
     for name in (volume.id, "0123456789abcdef", "planted"):
       (volumes / name).mkdir(parents=True)
     await deploy(manager, container)
     assert sorted(path.name for path in volumes.iterdir()) == sorted([volume.id, "planted"])
+    assert "Volume folders kept for /data; removed: 0123456789abcdef." in caplog.messages
+    assert f"Running deployment {worker_record(container).operation.id}, verified." in caplog.messages
 
   async def test_a_git_deploy_writes_its_build_secrets_private_and_drops_old_ones(
           self, manager, worker_host, container, application):
@@ -872,13 +876,15 @@ class TestIntent:
 
 class TestRecovery:
   async def test_it_stops_what_the_operation_left_running_and_the_container_then_settles_it_and_lets_a_deploy_run(
-          self, manager, worker_host, container, notices):
+          self, manager, worker_host, container, notices, caplog):
+    caplog.set_level("INFO")
     place(container, replace(unsettled(container), applied=Applied("d0", "a" * 64, VERIFIED)))
     worker_host.run(container, "running d9")
     worker_host.leave_unit(container.id)
     worker_host.leave_unit(ORPHAN)
     await manager.recover_container(container.id, "d9")
     assert notices() == [("warning", "Demo / Web on w1 was stopped after an interrupted deploy.", PAGE)]
+    assert "Found an unsettled deploy (d9); recovering." in caplog.messages
     assert worker_host.units() == [f"{placement_unit(ORPHAN)}-1"] and worker_host.runtime(container) is None
     record = worker_record(container)
     assert (record.settled.operation_id, record.settled.runtime_goal, record.settled.result, record.settled.reason) == (
@@ -890,10 +896,12 @@ class TestRecovery:
     await deploy(manager, container)
     assert worker_record(container).settled.result == "succeeded"
 
-  async def test_an_unreadable_record_is_settled_as_a_reset(self, manager, worker_host, container):
+  async def test_an_unreadable_record_is_settled_as_a_reset(self, manager, worker_host, container, caplog):
+    caplog.set_level("INFO")
     place(container, "not a record\n")
     worker_host.run(container, "running d9")
     await manager.recover_container(container.id, "unreadable")
+    assert "Found its record unreadable; recovering." in caplog.messages
     record = worker_record(container)
     assert (record.authority, record.operation.contract, record.operation.phase, record.settled.result,
             record.settled.reason) == (authority(container), "reset", "settled", "failed", "its record could not be read")
@@ -944,7 +952,8 @@ class TestRecovery:
 
 class TestStopTakeOver:
   async def test_a_stop_over_an_interrupted_deploy_stops_its_leftovers_and_the_container_and_settles_it_stopped(
-          self, manager, worker_host, container, notices):
+          self, manager, worker_host, container, notices, caplog):
+    caplog.set_level("INFO")
     place(container, replace(unsettled(container), applied=Applied("d0", "a" * 64, VERIFIED)))
     worker_host.run(container, "running d9")
     worker_host.leave_unit(container.id)
@@ -958,6 +967,8 @@ class TestStopTakeOver:
     assert [(action, transition) for action, transition, _ in events(container)] == [
         ("deploy", "interrupted"), ("stop", "admitted"), ("stop", "succeeded")]
     assert notices() == [("success", "Demo / Web on w1 stopped.", PAGE)]
+    steps = ["Takes over the interrupted deploy (d9).", f"Begins operation {record.operation.id}.", "Stopped; verified on the worker."]
+    assert [message for message in caplog.messages if message in steps] == steps
 
   async def test_a_stop_over_an_interrupted_restore_settles_it_stopped_and_failed(
           self, manager, worker_host, container, notices):

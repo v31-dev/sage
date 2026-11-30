@@ -46,6 +46,8 @@ class Releases(Base):
           "published_at": release.get("published_at"),
           "fetched_at": utcnow().isoformat(),
       }
+    logger.info(f"Latest release: {f'v{version}' if version else 'without a version'}"
+                f"{' (new)' if self.latest_version != previous else ''}.")
     Updates().changed(UpdateSource.RELEASE)
     if self.latest_version != previous:
       Updates().changed(UpdateSource.LATEST_VERSION)

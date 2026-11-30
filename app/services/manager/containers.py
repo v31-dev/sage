@@ -259,6 +259,8 @@ class ContainersMixin:
     if found != incident:
       logger.info(f"Container {container.id} no longer needs the recovery of {incident}; nothing to do.")
       return
+    logger.info("Found its record unreadable; recovering." if operation is None else
+                f"Found an unsettled {NAMES[operation.contract].lower()} ({operation.id}); recovering.")
     baseline = operation.baseline if record is not None and record.authority == authority else None
     if operation is None:
       operation = Operation(new_id(), "reset", "recovering", utcnow(), outcome="interrupted",
@@ -288,6 +290,7 @@ class ContainersMixin:
           verified_on_worker_at=resumed_at, recovery=Recovery("verified"))))
       record_container_event(container, operation.contract, "recovered", operation.id, dedupe_key=f"{operation.id}:recovered")
       await mark(container, "Back as it was before an interrupted backup")
+      logger.info("Back as it was before the interrupted backup.")
       return
     now = utcnow()
     reason = resume_failure or operation.reason or f"its {NAMES[operation.contract].lower()} was interrupted"
@@ -316,6 +319,7 @@ class ContainersMixin:
     if found is None or found.kind != "reset":
       logger.info(f"Container {container.id} no longer needs a reset; nothing to do.")
       return
+    logger.info(f"Its runtime contradicts its record: {RESETS[found.cause]}; stopping it.")
     kept = target.record if target.record is not None and target.record.authority == authority else None
     operation = Operation(new_id(), "reset", "executing", utcnow(), task_ref=task_id.get() or None)
     record = TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation)
@@ -348,7 +352,10 @@ class ContainersMixin:
     if container is None:
       logger.info(f"Container {container_id} was deleted before its record was read; nothing to do.")
       return
-    await Containers().read(container)
+    read = await Containers().read(container)
+    operation = read.record.operation if read.kind == "present" else None
+    logger.info(f"Record read: {read.kind}" + (
+        f", its {NAMES[operation.contract].lower()} {operation.phase}." if operation is not None else "."))
 
   def request_record_listings(self):
     """Queues, for each worker that reports, a listing of the container records on it."""
@@ -362,21 +369,23 @@ class ContainersMixin:
     the one held; the listing itself never replaces what the `Containers` owner holds, since it is taken outside the
     containers' scopes."""
     try:
-      _, lines = await Tailscale().exec_command(hostname, placements_command(config.WORKER_HOME_DIR), timeout=30)
+      _, lines = await Tailscale().exec_command(hostname, placements_command(config.WORKER_HOME_DIR), timeout=30, listing=True)
       directories, listed = parse_placements(lines)
     except Exception as error:
       logger.warning(f"Could not list the container placements on {hostname}: {error}")
       return
-    placed = set()
+    placed, reads = set(), 0
     for container in (Container.select(Container, Application, Project).join(Application).join(Project)
                       .where(Container.worker == hostname)):
       placed.add(container.id)
       if listed.get(container.id, TargetRead("absent")) != Containers().target(container.id):
         self.request_record_read(container)
+        reads += 1
     instance_id = Instance.get().id
     orphans = {container_id for container_id in (directories | listed.keys()) - placed
                if listed.get(container_id, TargetRead("absent")).record is None
                or listed[container_id].record.authority.instance_id == instance_id}
+    logger.info(f"{len(directories | listed.keys())} placements on {hostname}: {reads} to read again, {len(orphans)} orphans.")
     for container_id in orphans:
       self.request_orphan_cleanup(hostname, container_id)
 
@@ -396,7 +405,7 @@ class ContainersMixin:
       logger.info(f"Container {container_id} is on {hostname} again; nothing to clean up.")
       return
     instance_id = Instance.get().id
-    _, lines = await Tailscale().exec_command(hostname, records_command(config.WORKER_HOME_DIR, container_id), timeout=30)
+    _, lines = await Tailscale().exec_command(hostname, records_command(config.WORKER_HOME_DIR, container_id), timeout=30, listing=True)
     target = parse_record_listing(lines).get(container_id, TargetRead("absent"))
     reading, _ = await self.inspect_runtime(hostname, container_id)
     if any(authority is not None and authority.instance_id != instance_id
@@ -405,6 +414,7 @@ class ContainersMixin:
       return
     left = target.kind != "absent" or reading.state != "absent"
     directory = placement_dir(config.WORKER_HOME_DIR, container_id)
+    logger.info(f"Removing the runtime and placement of {container_id} on {hostname}, volume data included.")
     try:
       if left:
         await self.stop_leftovers(hostname, container_id)
@@ -490,9 +500,11 @@ class ContainersMixin:
                                     {"CONTENT": file.content}, mode=file.mode)
       kept = [volume_id for volume_id, _ in deploy.volumes]
       _, present = await Tailscale().exec_command(
-          host, f"mkdir -p {directory}/volumes && ls -1 {directory}/volumes", timeout=30)
+          host, f"mkdir -p {directory}/volumes && ls -1 {directory}/volumes", timeout=30, listing=True)
       # Only Sage's own volume names, so a directory planted on the worker can't put text into the command.
       pruned = [name for name in present if re.fullmatch(OPAQUE_ID, name) and name not in kept]
+      logger.info(f"Volume folders kept for {', '.join(path for _, path in deploy.volumes) or 'none'}; "
+                  f"removed: {', '.join(pruned) or 'none'}.")
       await Tailscale().exec_command(host, "; ".join(
           [f"mkdir -p {volume_dir(home, container.id, volume_id)}" for volume_id in kept]
           + [f"rm -rf {directory}/volumes/{name}" for name in pruned]) or "true", timeout=60)
@@ -505,6 +517,7 @@ class ContainersMixin:
         raise Exception(f"The container is {reading.state} after the deploy.")
       if reading.deployment_id != operation.id:
         raise Exception(f"The container runs deployment {reading.deployment_id}, not {operation.id}.")
+      logger.info(f"Running deployment {operation.id}, verified.")
       now = utcnow()
       await Containers().write(container, replace(
           record, applied=Applied(operation.id, deployment_hash(deploy), now),
@@ -563,6 +576,7 @@ class ContainersMixin:
     container, record = begun
     name, page = self.container_notice(container)
     if record is None:
+      logger.info("Worker can't be reached: only the row goes.")
       record_container_event(container, "delete", "succeeded", reason={"worker": "not cleaned up"})
       await mark(container, "Removed from Sage; the worker was not cleaned up")
     else:

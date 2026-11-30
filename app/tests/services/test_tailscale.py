@@ -153,6 +153,26 @@ async def test_each_line_is_logged_when_it_arrives_not_when_the_command_ends(tai
     assert await task == (0, ["building"])
 
 
+async def test_a_command_logs_itself_and_its_output_and_nothing_once_it_succeeds(tailscale, caplog):
+  with caplog.at_level(logging.INFO, logger="services.tailscale"):
+    await run(tailscale, FakeProcess(["pulled\n", "started\n"]), "docker compose up")
+
+  assert caplog.messages == [f"Executing command on {HOST}: docker compose up", f"[{HOST}] pulled", f"[{HOST}] started"]
+
+
+async def test_a_listing_logs_itself_but_not_its_output_which_it_returns(tailscale, caplog):
+  with caplog.at_level(logging.INFO, logger="services.tailscale"):
+    _, result = await run(tailscale, FakeProcess(["domain-a.yml\n", "domain-b.yml\n"]), "ls", listing=True)
+
+  assert caplog.messages == [f"Executing command on {HOST}: ls"]
+  assert result == (0, ["domain-a.yml", "domain-b.yml"])
+
+
+async def test_a_failing_listing_raises_with_the_tail_of_its_output(tailscale):
+  with pytest.raises(CommandError, match="no such file"):
+    await run(tailscale, FakeProcess(["ls: no such file\n"], status=2), "ls", listing=True)
+
+
 async def test_a_failing_command_raises_with_the_tail_of_its_output(tailscale):
   lines = [f"line {number}\n" for number in range(1, 16)]
 
@@ -542,6 +562,24 @@ class TestAFailedSync:
       await tailscale.sync_file(HOST, template, DESTINATION, {"CONTENT": "new"}, **arguments)
 
     assert sftp.files == {DESTINATION: {"data": b"old", "mode": 0o600}}
+
+
+class TestSyncLines:
+  async def test_a_file_written_is_one_line_naming_it_and_its_worker(self, tailscale, sftp, template, caplog):
+    with caplog.at_level(logging.INFO, logger="services.tailscale"):
+      await tailscale.sync_file(HOST, template, DESTINATION, {"CONTENT": "new"})
+
+    assert caplog.messages == [f"Wrote {DESTINATION} on {HOST}."]
+
+  async def test_a_file_that_could_not_be_written_is_named_in_the_error_and_not_logged(self, tailscale, sftp, template,
+                                                                                       caplog):
+    sftp.write_error = asyncssh.SFTPNoSpaceOnFilesystem("disk full")
+
+    with caplog.at_level(logging.INFO, logger="services.tailscale"), pytest.raises(CommandError) as raised:
+      await tailscale.sync_file(HOST, template, DESTINATION, {"CONTENT": "new"})
+
+    assert str(raised.value) == f"Error writing {DESTINATION} on {HOST}: disk full"
+    assert caplog.messages == []
 
 
 class TestSyncFailures:

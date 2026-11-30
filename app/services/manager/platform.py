@@ -212,6 +212,7 @@ class PlatformMixin:
         encrypted, plain = Path(directory) / "platform.db.enc", Path(directory) / "platform.db"
         await session.download_key(s3_path, str(encrypted), raw_path=True)
         await run_in_executor_with_context(decrypt_file, encrypted, plain)
+        logger.info(f"Downloaded and decrypted the backup taken at {taken_at(s3_path)}.")
         run = await run_in_executor_with_context(Database().install, plain, {"s3": store})
       restored = True
       Settings().load_all()
@@ -222,6 +223,7 @@ class PlatformMixin:
         owner.clear()
       for held in (self.setup_failures, self.stack_repairs, self.removal_failures):
         held.clear()
+      logger.info(f"Installed it (migration run {run}); settings and memory reloaded.")
     except Exception as error:
       Notifications().notify(f"The platform restore from the backup taken at {taken_at(s3_path)} failed"
                              f"{'' if restored else '; nothing changed'}: {error}", "error", "/backups")

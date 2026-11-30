@@ -267,12 +267,16 @@ class TestRenewal:
     assert ca.most == 1
     assert all(certificate.is_valid() for certificate in certs.inventory().values())
 
-  async def test_valid_certificates_are_left_and_one_due_is_renewed(self, manager, certs, ca, workers):
+  async def test_valid_certificates_are_left_and_one_due_is_renewed(self, manager, certs, ca, workers, caplog):
+    caplog.set_level("INFO")
     issued(certs)
     write_certificate(certs.workers["w2"].fullchain_path.parent, certs.workers["w2"].names, timedelta(days=3))
     certs.reload(certs.workers["w2"])
     await manager.renew_certificates()
     assert ca.events == [("issued", ("*.blue.int.example.test",))]
+    assert f"*.red.int.example.test: valid until {certs.workers['w1'].expiry():%Y-%m-%d}." in caplog.messages
+    assert not any(message.startswith("*.blue.int.example.test: valid until") for message in caplog.messages)
+    assert "Certificates: 1 issued, 3 still valid, 0 failed." in caplog.messages
 
   async def test_a_changed_subdomain_revokes_the_old_chain_before_the_new_one_is_issued(self, manager, certs, ca, workers):
     issued(certs)
@@ -282,12 +286,14 @@ class TestRenewal:
     assert certs.workers["w1"].covered == {"*.green.int.example.test"}
     assert not certs.workers["w1"].retired_directory.exists()
 
-  async def test_a_removed_workers_certificate_is_revoked_and_its_directory_removed(self, manager, certs, ca, workers):
+  async def test_a_removed_workers_certificate_is_revoked_and_its_directory_removed(self, manager, certs, ca, workers, caplog):
+    caplog.set_level("INFO")
     issued(certs, {"w1": "red", "w2": "blue", "w3": "green"})
     directory = certs.workers["w3"].fullchain_path.parent
     del certs.workers["w3"]
     await manager.renew_certificates()
     assert ca.events == [("revoked", ("*.green.int.example.test",))]
+    assert "Retired the certificate for worker:w3; 1 leaves revoked." in caplog.messages
     assert not directory.exists() and "w3" not in certs.workers
 
   async def test_a_failed_revocation_holds_back_only_its_own_issue_and_fails_the_task(self, manager, certs, ca, workers):

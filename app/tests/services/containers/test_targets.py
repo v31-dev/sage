@@ -23,7 +23,7 @@ class Worker:
     self.reachable = True
     self.writes_fail = False
 
-  async def exec_command(self, hostname, command, timeout=300):
+  async def exec_command(self, hostname, command, timeout=300, listing=False):
     if not self.reachable:
       raise Exception(f"Error connecting to {hostname}: no route")
     result = subprocess.run(["sh", "-c", command], capture_output=True, text=True)

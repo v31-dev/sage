@@ -48,11 +48,14 @@ class TestReleases:
     assert (releases.latest_version, signals) == (
         "1.2.3", [(UpdateSource.RELEASE, None), (UpdateSource.LATEST_VERSION, None)])
 
-  def test_the_same_version_again_or_the_running_one_is_a_release_and_no_new_version(self, github, signals):
+  def test_the_same_version_again_or_the_running_one_is_a_release_and_no_new_version(self, github, signals, caplog):
+    caplog.set_level("INFO")
     releases, answers = github
     answers.extend([answer(tag_name="v1.0.0"), answer(), answer()])
     for _ in range(3):
       releases.refresh()
+    assert [message for message in caplog.messages if message.startswith("Latest release")] == [
+        "Latest release: v1.0.0.", "Latest release: v1.2.3 (new).", "Latest release: v1.2.3."]
     assert (releases.latest_version, signals) == ("1.2.3", [
         (UpdateSource.RELEASE, None), (UpdateSource.RELEASE, None), (UpdateSource.LATEST_VERSION, None),
         (UpdateSource.RELEASE, None)])

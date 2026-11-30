@@ -275,9 +275,11 @@ class LifecycleMixin:
     if contract in TAKE_OVER and interrupted is not None:
       record_container_event(container, interrupted.contract, "interrupted", interrupted.id,
                              dedupe_key=f"{interrupted.id}:interrupted")
+      logger.info(f"Takes over the interrupted {NAMES[interrupted.contract].lower()} ({interrupted.id}).")
     operation = Operation(new_id(), contract, "executing", utcnow(), input_hash=input_hash, baseline=baseline,
                           reason=inherited_failure(contract, interrupted), task_ref=task_id.get() or None)
     record_container_event(container, contract, "admitted", operation.id, dedupe_key=f"{operation.id}:admitted")
+    logger.info(f"Begins operation {operation.id}.")
     return container, TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation)
 
   async def fail_lifecycle(self, container: Container, record: TargetRecord, error: Exception):
@@ -323,6 +325,7 @@ class LifecycleMixin:
     reading, verified_at = await self.inspect_runtime(hostname, container_id)
     if reading.state in RUNNING:
       raise Exception(f"The container is still {reading.state} after it was stopped.")
+    logger.info("Stopped; verified on the worker.")
     return verified_at
 
   async def quiesce_runtime(self, hostname: str, container_id: str):
@@ -333,6 +336,7 @@ class LifecycleMixin:
     reading, _ = await self.inspect_runtime(hostname, container_id)
     if reading.state in RUNNING:
       raise Exception(f"The container is still {reading.state} after it was stopped.")
+    logger.info("Paused for the backup.")
 
   async def resume_runtime(self, hostname: str, container_id: str, baseline: Baseline) -> datetime:
     """Brings the container back to the runtime `baseline` holds: started again as it was, the same Docker containers
@@ -345,17 +349,19 @@ class LifecycleMixin:
     if baseline.runtime == "stopped":
       if reading.state in RUNNING:
         raise Exception(f"The container is {reading.state}, though it was stopped before the backup.")
+      logger.info("Left stopped, as it was.")
       return verified_at
     if reading.state != "running" or reading.deployment_id != baseline.deployment_id:
       raise Exception(f"The container is {reading.state} with deployment {reading.deployment_id} after it was started again, "
                       f"not running {baseline.deployment_id}.")
     if await self.runtime_ids(hostname, container_id) != baseline.docker_ids:
       raise Exception("Other Docker containers run than those stopped for the backup.")
+    logger.info("Started again as before the backup.")
     return verified_at
 
   async def runtime_ids(self, hostname: str, container_id: str) -> tuple[str, ...]:
     """Docker's ids of the containers of the runtime that run, sorted."""
-    _, lines = await Tailscale().exec_command(hostname, f"docker compose -p {runtime_name(container_id)} ps -q", timeout=30)
+    _, lines = await Tailscale().exec_command(hostname, f"docker compose -p {runtime_name(container_id)} ps -q", timeout=30, listing=True)
     return tuple(sorted(line.strip() for line in lines if line.strip()))
 
   async def inspect_runtime(self, hostname: str, container_id: str) -> tuple[RuntimeReading, datetime]:
@@ -366,7 +372,7 @@ class LifecycleMixin:
     fields = "|".join(["{{.State.Status}}", *(f'{{{{index .Config.Labels "{label}"}}}}' for label in labels)])
     _, answer = await Tailscale().exec_command(
         hostname, f"date -u +%s; docker inspect --format '{fields}' {runtime_name(container_id)} 2>/dev/null || echo absent",
-        timeout=30)
+        timeout=30, listing=True)
     # Docker prints an empty line for a missing object before it fails.
     lines = [line for line in answer if line.strip()]
     parts = lines[1].strip().split("|") if len(lines) == 2 else []

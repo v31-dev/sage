@@ -232,8 +232,9 @@ class WorkersMixin:
       await self.stop_leftovers(hostname)
       if revisions.get("owner") != f"{instance_id} {cloudflare.domain}":
         await Workers().write_revision(hostname, "owner", f"{instance_id} {cloudflare.domain}")
+        logger.info("Claimed for this Sage.")
       Workers().record_certificates(hostname, Certs.read_proofs(revisions.get("certs")))
-      _, lines = await Tailscale().exec_command(hostname, routes_command(f"{home}/traefik/dynamic"), timeout=30)
+      _, lines = await Tailscale().exec_command(hostname, routes_command(f"{home}/traefik/dynamic"), timeout=30, listing=True)
       await self.remove_obsolete_routes(hostname, parse_route_listing(lines), {domain.id: capture(domain) for domain in Domain.select()})
       tunnel = await run_in_executor_with_context(cloudflare.create_tunnel, cloudflare.worker_tunnel_name(hostname))
       await run_in_executor_with_context(cloudflare.sync_worker_records, hostname, worker.subdomain, address)
@@ -242,14 +243,15 @@ class WorkersMixin:
                            config.REPORT_INTERVAL_SECONDS, edge_subnets(networks))
       fingerprint = infra_fingerprint(inputs)
       if force or revisions.get("infra") != fingerprint:
+        logger.info(f"Its stack is out of date ({'forced' if force else 'changed'}): writing its files and restarting it.")
         record_worker_event(hostname, "infrastructure", "admitted", reason={"force": force})
         tunnel_token = (await run_in_executor_with_context(cloudflare.get_tunnel_token, tunnel)).token
         discovery_token = (await run_in_executor_with_context(cloudflare.get_tunnel_token)).token
-        _, group = await Tailscale().exec_command(hostname, "stat -c %g /var/run/docker.sock", timeout=30)
+        _, group = await Tailscale().exec_command(hostname, "stat -c %g /var/run/docker.sock", timeout=30, listing=True)
         for file in render_infrastructure(inputs, tunnel_token, discovery_token, group[-1].strip(), home):
           await Tailscale().sync_file(hostname, config.TEMPLATES_DIR / "worker/file", f"{home}/{file.path}",
                                       {"CONTENT": file.content}, mode=file.mode)
-        _, listing = await Tailscale().exec_command(hostname, traefik_files_command(home), timeout=30)
+        _, listing = await Tailscale().exec_command(hostname, traefik_files_command(home), timeout=30, listing=True)
         if stray := stray_traefik_files(listing):
           await Tailscale().exec_command(hostname, "rm -rf -- " + " ".join(shlex.quote(f"{home}/{path}") for path in stray),
                                          timeout=30)
@@ -264,10 +266,11 @@ class WorkersMixin:
         await Workers().write_revision(hostname, "infra", fingerprint)
         record_worker_event(hostname, "infrastructure", "succeeded")
       else:
+        logger.info("Its stack is up to date.")
         await self._start_stack(hostname)
       await self._attach_traefik(hostname)
       _, resolv_conf = await Tailscale().exec_command(
-          hostname, f"cat \"$(docker inspect -f '{{{{.ResolvConfPath}}}}' {DEFAULT_DNS_CONTAINER})\"", timeout=30)
+          hostname, f"cat \"$(docker inspect -f '{{{{.ResolvConfPath}}}}' {DEFAULT_DNS_CONTAINER})\"", timeout=30, listing=True)
       firewall = render_firewall(dns_exceptions(resolv_conf), home)
       if force or revisions.get("firewall") != firewall_fingerprint(firewall):
         for file in firewall:
@@ -276,9 +279,12 @@ class WorkersMixin:
         await Tailscale().exec_command(hostname, f"install -m 0644 {home}/{FIREWALL_FILES[1]} {FIREWALL_UNIT_PATH} "
                                        f"&& systemctl daemon-reload && systemctl enable --quiet {FIREWALL_UNIT}", timeout=30)
         await Workers().write_revision(hostname, "firewall", firewall_fingerprint(firewall))
+        logger.info(f"Firewall installed ({'forced' if force else 'changed'}).")
+      else:
+        logger.info("Firewall up to date.")
       # Loaded again at every setup, so that a table deleted by hand comes back.
       await Tailscale().exec_command(hostname, f"systemctl restart {FIREWALL_UNIT}", timeout=30)
-      _, total = await Tailscale().exec_command(hostname, "awk '/^MemTotal:/ {print $2}' /proc/meminfo", timeout=10)
+      _, total = await Tailscale().exec_command(hostname, "awk '/^MemTotal:/ {print $2}' /proc/meminfo", timeout=10, listing=True)
       await Tailscale().exec_command(hostname, f"systemctl set-property {config.APPLICATIONS_SLICE} "
                                      f"MemoryMax={applications_memory_mb(int(total[-1]) // 1024)}M", timeout=30)
       # Tailscale masquerades what it forwards from the tailnet, so Traefik would see the bridge's address as every
@@ -286,20 +292,25 @@ class WorkersMixin:
       await Tailscale().exec_command(hostname, "tailscale set --snat-subnet-routes=false", timeout=30)
       certificates = Certs().worker_state(hostname, worker.subdomain, Workers().certificates(hostname), TEMPLATE_DIGEST).values()
       if not all(state["covered"] for state in certificates):
+        logger.info("Its certificates don't cover its names: renewal requested.")
         self.request_certificate_renewal()
       elif not force and not all(state["synced"] for state in certificates):
+        logger.info("Its certificates aren't copied yet: their copy requested.")
         self.request_certificate_distribution(hostname)
       moved = Workers().setup_address(hostname) != address
       Workers().record_setup(hostname, "succeeded", address)
       self.setup_failures.pop(hostname, None)
       if moved:
+        logger.info("Its address changed: Traefik's networks on every worker follow.")
         self.request_traefik_networks()
       self.request_domain_reconciliation()
       if force:
+        logger.info("Resync: its certificates, its Domains' routes and its discovery files are written again.")
         self.request_certificate_distribution(hostname, force=True)
         self.request_domain_applies(domain.id for domain in Domain.select(Domain.id).join(Container, JOIN.LEFT_OUTER).where(
             (Container.worker == hostname) | (Domain.namespace_worker == hostname)))
         self.request_discovery(hostname, force=True)
+      logger.info(f"Set up at {address}.")
     except Exception as error:
       Workers().record_setup(hostname, "failed", address)
       self.setup_failures[hostname] = monotonic()
@@ -352,6 +363,7 @@ class WorkersMixin:
       return
     await self.stop_leftovers(hostname)
     if due := await self._attach_traefik(hostname, held=set()):
+      logger.info(f"{len(due)} networks wait for their containers: their change is requested.")
       self.add_task(task=self.attach_traefik_networks, key=("attach_traefik_networks", hostname),
                     scopes={stack_scope(hostname), *(placement_scope(hostname, container_id) for container_id in due)},
                     executor="main", params={"hostname": hostname, "container_ids": sorted(due)}, labels={"Worker": hostname},
@@ -374,7 +386,7 @@ class WorkersMixin:
     containers gone, which their Compose project leaves while Traefik is on them. A network that went meanwhile is not
     a failure. The ids of the containers outside `held` whose networks it left unchanged."""
     listed_at = utcnow()
-    _, listing = await Tailscale().exec_command(hostname, networks_command(), timeout=30)
+    _, listing = await Tailscale().exec_command(hostname, networks_command(), timeout=30, listing=True)
     applications = {container.id: container.application_id
                     for container in Container.select(Container.id, Container.application).where(Container.worker == hostname)}
     networks = parse_networks(listing)
@@ -389,7 +401,7 @@ class WorkersMixin:
     if any(TRAEFIK_CONTAINER in network.members for network in networks):
       _, lines = await Tailscale().exec_command(
           hostname, f"docker inspect -f '{{{{range $name, $network := .NetworkSettings.Networks}}}}{{{{$name}}}} "
-          f"{{{{join $network.Aliases \",\"}}}}{{{{println}}}}{{{{end}}}}' {TRAEFIK_CONTAINER}", timeout=30)
+          f"{{{{join $network.Aliases \",\"}}}}{{{{println}}}}{{{{end}}}}' {TRAEFIK_CONTAINER}", timeout=30, listing=True)
       current = parse_aliases(lines)
     again = alias_changes(networks, aliases, current)
     containers = {network.name: network.container_id for network in networks}
@@ -411,6 +423,8 @@ class WorkersMixin:
       await Tailscale().exec_command(hostname, " && ".join(commands), timeout=60)
       logger.info(f"Traefik on {hostname} is attached to {len(attach)} more networks and again to {len(again)} whose "
                   f"names changed; {len(remove)} unused ones removed.")
+    elif not due:
+      logger.info("Traefik's networks need no change.")
     return due
 
   def request_worker_tmp_cleanup(self):
@@ -432,6 +446,7 @@ class WorkersMixin:
     await Tailscale().exec_command(
         hostname, f"{stop_units_command(UNIT_PREFIX)} && mkdir -p {config.WORKER_TMP_DIR} && mark=$(mktemp -p {config.WORKER_TMP_DIR}) "
         f"&& find {config.WORKER_TMP_DIR} -mindepth 1 -maxdepth 1 ! -newer \"$mark\" -exec rm -rf {{}} +", timeout=120)
+    logger.info("Temp folder cleaned.")
 
   def request_add_worker(self, host: str | None, subdomain: str | None) -> tuple[str, str]:
     """Adds the machine of the tailnet with that hostname (any case) or Tailscale IP as a worker, named by its hostname
@@ -504,6 +519,9 @@ class WorkersMixin:
               f"&& systemctl revert {config.APPLICATIONS_SLICE} && tailscale set --snat-subnet-routes=true", timeout=120,
               unit=WORKER_UNIT)
           cleaned = True
+          logger.info("Stopped its stack and removed Sage's files.")
+        else:
+          logger.info("Its files aren't this Sage's: left alone.")
       except Exception as error:
         left.append(f"its stack could not be stopped ({error}): stop it and remove its files by hand")
     else:
@@ -562,6 +580,7 @@ class WorkersMixin:
     record_worker_event(hostname, "reboot", "admitted", reason={"boot_id": baseline})
     for container in worker.containers:
       await mark(container, "Worker rebooted by Sage")
+    logger.info(f"Rebooting (boot id {baseline}).")
     await Tailscale().exec_command(hostname, "(sleep 2 && reboot) </dev/null >/dev/null 2>&1 &", timeout=30)
     Workers().record_setup(hostname, None)
     deadline, outcome, booted_at = monotonic() + config.WORKER_REBOOT_LIMIT_SECONDS, "unknown", None
@@ -572,7 +591,9 @@ class WorkersMixin:
       except Exception:
         boot = None
       if boot is not None and boot != baseline:
-        booted_at = booted_at or utcnow()
+        if booted_at is None:
+          booted_at = utcnow()
+          logger.info(f"Booted again (boot id {boot}).")
         if Workers().setup(hostname) != "succeeded":
           await Tailscale().observe_worker(hostname)
           try:
@@ -583,6 +604,7 @@ class WorkersMixin:
       reported = booted_at is not None and received is not None and received.arrived_at >= booted_at
       outcome = reboot_outcome(baseline, boot, worker_state(hostname, worker.subdomain, frozenset(), worker.removing).view.ready and reported)
       if outcome == "verified":
+        logger.info("Ready again on a report after the boot.")
         break
     if outcome != "verified":
       record_worker_event(hostname, "reboot", "failed", reason={"outcome": outcome})
@@ -602,19 +624,20 @@ class WorkersMixin:
     self.request_traefik_networks()
 
   async def _boot_id(self, hostname: str) -> str:
-    _, lines = await Tailscale().exec_command(hostname, "cat /proc/sys/kernel/random/boot_id", timeout=10)
+    _, lines = await Tailscale().exec_command(hostname, "cat /proc/sys/kernel/random/boot_id", timeout=10, listing=True)
     return lines[0].strip()
 
   async def _start_stack(self, hostname: str) -> bool:
     """Recreates the services of the worker's stack that are not running and leaves those that run alone. True when
     one was not running."""
     compose = f"docker compose -f {config.WORKER_HOME_DIR}/docker-compose.yml"
-    _, lines = await Tailscale().exec_command(hostname, f"{compose} ps --services --status running", timeout=60)
+    _, lines = await Tailscale().exec_command(hostname, f"{compose} ps --services --status running", timeout=60, listing=True)
     # A container whose task containerd failed to clean up can't be started again, only replaced.
     stopped = [service for service in config.WORKER_STACK_SERVICES if service not in {line.strip() for line in lines}]
     if stopped:
       await Tailscale().exec_command(hostname, f"{compose} up -d --force-recreate --quiet-pull {' '.join(stopped)}", timeout=120,
                                      unit=WORKER_UNIT)
+      logger.info(f"Started the stopped parts of its stack: {', '.join(stopped)}.")
     return bool(stopped)
 
   def request_worker_paths(self):

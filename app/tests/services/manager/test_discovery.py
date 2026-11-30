@@ -32,7 +32,7 @@ class DiscoveryHosts(Hosts):
   def address(self, hostname):
     return self.addresses.get(hostname)
 
-  async def exec_command(self, hostname, command, timeout=300):
+  async def exec_command(self, hostname, command, timeout=300, listing=False):
     if command.startswith("grep -H -m1 ") and "/_discovery-" in command:
       self.commands.append((hostname, "list"))
       files = sorted((path, content) for (host, path), content in self.files.items()
@@ -370,7 +370,8 @@ class TestNotKnownYet:
 
 class TestDns:
   async def test_the_internal_name_points_at_every_worker_reachable_and_set_up_and_the_public_one_at_the_platform(
-          self, manager, hosts, zone, workers):
+          self, manager, hosts, zone, workers, caplog):
+    caplog.set_level("INFO")
     manager.ready["w2"] = False
     Worker.create(hostname="w3", subdomain="green")
     hosts.found["w3"], hosts.addresses["w3"] = "unreachable", "100.64.0.4"
@@ -386,6 +387,7 @@ class TestDns:
         ("sage-tunnel", "discovery.example.test", "tunnel-platform.cfargotunnel.com", "CNAME", True),
         ("sage-worker-w1", "*.red.int.example.test", "100.64.0.2", "A", False)]
     assert zone.listings == 1
+    assert "discovery.int points at 2 worker(s); discovery at the platform tunnel." in caplog.messages
 
   async def test_a_worker_without_an_address_has_no_record(self, manager, hosts, zone, workers):
     hosts.addresses.pop("w2")

@@ -332,11 +332,13 @@ class TestTest:
 
 
 class TestCheck:
-  async def test_a_check_is_recorded_for_the_revision_it_checked(self, settled, signals):
+  async def test_a_check_is_recorded_for_the_revision_it_checked(self, settled, signals, caplog):
+    caplog.set_level("INFO")
     await settled.check_setting("tailscale")
     check = Settings().check("tailscale")
     assert (check.revision, check.state, check.message) == (
         0, "ok", "The node is running as manager; 2 other machine(s) on the tailnet.")
+    assert "tailscale check: The node is running as manager; 2 other machine(s) on the tailnet." in caplog.messages
     assert signals
 
   @pytest.mark.parametrize("error, state", [(ValueError("refused"), "error"), (client_error(503), "retrying")])

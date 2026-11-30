@@ -14,10 +14,11 @@ task_id = ContextVar("task_id", default="")
 
 
 class TaskLines:
-  """Where the lines of the queued task the code runs in are written, in the order they were logged. A quiet task's
-  are held until it fails or a request makes it visible, then written; dropped with it if it succeeds quietly."""
+  """Where the lines of a queued task are written, under its id, in the order they were logged. A quiet task's are
+  held until it fails, then written; dropped with it if it succeeds."""
 
-  def __init__(self, quiet: bool):
+  def __init__(self, task_id: str, quiet: bool):
+    self.task_id = task_id
     self.quiet = quiet
     self.held: list[Callable[[], None]] = []
     self._lock = threading.Lock()
@@ -38,7 +39,8 @@ class TaskLines:
         write()
 
 
-# Set while a queued task runs, and nowhere else: a request's own lines are not a task's.
+# The task whose log a line goes to: set while a queued task runs, and by the queue around the line of a task it removed
+# before it started; a request's own lines are not a task's. `task_id` stays the task the code runs in.
 task_lines: ContextVar[TaskLines | None] = ContextVar("task_lines", default=None)
 
 
@@ -47,10 +49,12 @@ def new_task_id():
 
 
 class TaskIdFilter(logging.Filter):
-  """Gives each record the id of the task it is logged in, for the stdout format."""
+  """Gives each record the id of the task whose log it goes to, else of the task it is logged in, for the stdout
+  format."""
 
   def filter(self, record):
-    record.task_id = task_id.get()
+    lines = task_lines.get()
+    record.task_id = lines.task_id if lines is not None else task_id.get()
     return True
 
 

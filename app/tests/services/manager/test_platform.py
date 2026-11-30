@@ -411,7 +411,8 @@ class TestRestore:
     Domains().record_outcome(SimpleNamespace(id="d1", container=container), ApplyOutcome("f", True))
     return row
 
-  async def test_it_restores_the_configuration_as_a_restart_would_find_it(self, manager, stores, backup, signals):
+  async def test_it_restores_the_configuration_as_a_restart_would_find_it(self, manager, stores, backup, signals, caplog):
+    caplog.set_level("INFO")
     generation, ran = Instance.get().state_generation, []
 
     async def waiting():
@@ -429,11 +430,17 @@ class TestRestore:
     assert manager.requested == STARTUP and manager.fetched == [True]
     assert ran == [2], "the task queued before the restore ran first, on the configuration it was queued against"
     assert manager.notices[-1] == (f"Platform restored from the backup taken at {taken_at(backup.s3_path)}.", "success", "/backups")
+    steps = [message for message in caplog.messages if message.startswith(("Downloaded and decrypted", "Installed it"))]
+    assert steps[0] == f"Downloaded and decrypted the backup taken at {taken_at(backup.s3_path)}."
+    assert steps[1].startswith("Installed it (migration run ") and steps[1].endswith("); settings and memory reloaded.")
+    assert len(steps) == 2
 
-  async def test_a_failed_download_changes_nothing(self, manager, stores, backup):
+  async def test_a_failed_download_changes_nothing(self, manager, stores, backup, caplog):
+    caplog.set_level("INFO")
     manager.request_platform_restore(backup.id)
     stores.a.fails = "AccessDenied"
     await manager.run()
+    assert not any(message.startswith(("Downloaded and decrypted", "Installed it")) for message in caplog.messages)
     assert sorted(worker.hostname for worker in Worker.select()) == ["w1", "w2"] and Settings().get("s3") == STORE_B
     assert Workers().setup("w1") == "succeeded" and manager.requested == []
     assert manager.task_state() == "running"

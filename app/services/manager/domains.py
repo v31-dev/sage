@@ -104,12 +104,16 @@ class DomainsMixin:
       return
     snapshot = capture(domain)
     if (snapshot.worker, list(snapshot.workers)) != (worker, list(workers)):
+      logger.info("Its workers changed since it was queued: applied again as it is now.")
       self.request_domain_applies([domain_id])
       return
     fingerprint = snapshot.content_hash
     goal = route_goal(self.container_states([domain.container])[snapshot.container_id].routable)
     reachable = [hostname for hostname in workers if is_workable(hostname)] if goal is not None else []
     routed = goal is not None and len(reachable) == len(workers)
+    if reachable:
+      logger.info(f"Its container can be routed to: writing its files on {', '.join(reachable)}." if goal != "absent" else
+                  f"Its container can't be routed to: removing its files on {', '.join(reachable)}.")
     address = Tailscale().address(worker)
     path = f"{config.WORKER_HOME_DIR}/traefik/dynamic/{snapshot.filename}"
     phase, failure = "route", None
@@ -122,11 +126,12 @@ class DomainsMixin:
         networks = {}
         if any(caller[0] == hostname for caller in snapshot.callers):
           listed_at = utcnow()
-          _, listing = await Tailscale().exec_command(hostname, networks_command(), timeout=30)
+          _, listing = await Tailscale().exec_command(hostname, networks_command(), timeout=30, listing=True)
           networks = {network.container_id: network.subnets for network in parse_networks(listing)}
           Workers().record_networks(hostname, networks, listed_at)
         rendered = domain_file(snapshot, hostname, networks, address)
         if rendered is None:
+          logger.info(f"No file on {hostname} yet: {worker}'s address isn't known.")
           routed = False
           continue
         written, content = rendered
@@ -151,6 +156,7 @@ class DomainsMixin:
     if current is None:
       Domains().forget(domain_id)
     elif capture(current).content_hash != fingerprint:
+      logger.info("Its configuration changed during the apply: another is requested.")
       self.request_domain_applies([domain_id])
     self.request_discovery()
     if failure is not None:
@@ -161,6 +167,8 @@ class DomainsMixin:
       logger.info(f"Domain {snapshot.host or domain.name}: DNS applied; its files wait for "
                   + ("its container's state to be known." if goal is None else
                      f"workers {', '.join(workers)} to be reachable and set up, and {worker}'s address."))
+    else:
+      logger.info("Applied: its files and DNS.")
 
   def domain_edited(self, domain_id: str):
     """After the domain's edit (its command): it is applied as it is configured now, the pass withdraws what the edit
@@ -199,7 +207,7 @@ class DomainsMixin:
     zone, tunnels, *listings = await asyncio.gather(
         run_in_executor_with_context(cloudflare.get_dns_records), run_in_executor_with_context(cloudflare.tunnels),
         *(Tailscale().exec_command(hostname, f"{routes_command(f'{config.WORKER_HOME_DIR}/traefik/dynamic')}; {networks_command()}",
-                                   timeout=30) for hostname in hostnames), return_exceptions=True)
+                                   timeout=30, listing=True) for hostname in hostnames), return_exceptions=True)
     for name, listed in (("the DNS zone", zone), ("the tunnels", tunnels)):
       if isinstance(listed, Exception):
         failures.append(f"{name} could not be listed: {listed}")
@@ -245,8 +253,13 @@ class DomainsMixin:
               for record in records)
         Domains().record_dns(domain, snapshot.content_hash, conforms)
     Domains().retain(configs.keys())
-    self.request_domain_applies(domain_id for domain_id, state in self.domain_states(domains.values()).items()
-                                if state.view.status == "error" or state.view.reason in ("drifted", "not_applied"))
+    due = {domain_id: "error" if state.view.status == "error" else state.view.reason.replace("_", " ")
+           for domain_id, state in self.domain_states(domains.values()).items()
+           if state.view.status == "error" or state.view.reason in ("drifted", "not_applied")}
+    if due:
+      logger.info("Applying again: " + ", ".join(f"{configs[domain_id].host or domains[domain_id].name} ({reason})"
+                                                 for domain_id, reason in due.items()) + ".")
+    self.request_domain_applies(due)
     self.request_discovery()
     self.request_traefik_networks()
     if not isinstance(zone, Exception) and not isinstance(tunnels, Exception):

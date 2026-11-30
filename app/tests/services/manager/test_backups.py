@@ -222,7 +222,7 @@ def steps(worker_host, lost=None):
   `lost` step loses its connection with its unit not stopped."""
   log, original = [], worker_host.exec_command
 
-  async def exec_command(hostname, command, timeout=300, unit=None):
+  async def exec_command(hostname, command, timeout=300, unit=None, listing=False):
     step = command.split()[4] if command.startswith("docker compose -p") else "archive" if command.endswith("/backup.sh") else None
     log.append(step)
     if step == lost and unit is not None and log.count(lost) == 1:
@@ -468,7 +468,7 @@ class TestAutomaticBackup:
     log = []
     original = worker_host.exec_command
 
-    async def exec_command(hostname, command, timeout=300, unit=None):
+    async def exec_command(hostname, command, timeout=300, unit=None, listing=False):
       log.append(command.split()[4] if command.startswith("docker compose -p") else "archive" if command.endswith("/backup.sh") else None)
       return await original(hostname, command, timeout)
 
@@ -853,7 +853,8 @@ class TestSlot:
       (False, "succeeded", False), (False, "failed", False), (True, "interrupted", False), (True, "cancelled", False),
       (True, "succeeded", True)])
   async def test_a_volume_whose_slot_any_backup_within_five_minutes_holds_is_skipped_and_the_others_taken(
-          self, manager, worker_host, container, volumes, automatic, status, deleted):
+          self, manager, worker_host, container, volumes, automatic, status, deleted, caplog):
+    caplog.set_level("INFO")
     place(container, stopped(container))
     for volume, minutes in zip(volumes, (4, 6)):
       [held] = add_backups("s1", utcnow() - timedelta(minutes=minutes), automatic, [f"base/{volume.name}"], [volume], container)
@@ -862,6 +863,8 @@ class TestSlot:
     slot = utcnow().replace(second=0, microsecond=0)
     assert [(row.source_volume_name, row.status) for row in Backup.select().where(Backup.slot_at == slot)] == [("logs", "succeeded")]
     assert [row.status for row in Backup.select().where(Backup.source_volume_id == volumes[0].id)] == [status]
+    assert [message for message in caplog.messages if message.startswith("Due for the slot") or message == "Automatic backup done."] == [
+        f"Due for the slot {slot.isoformat()}: logs.", "Automatic backup done."]
 
   async def test_one_whose_volumes_all_hold_their_slot_does_nothing(self, manager, worker_host, container, volumes):
     place(container, stopped(container))

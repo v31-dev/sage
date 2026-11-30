@@ -81,7 +81,7 @@ class QueuedTask:
   quiet: bool = False           # recorded and its lines kept only on failure (housekeeping)
   queued_at: datetime = field(default_factory=utcnow)
   started_at: datetime | None = None
-  lines: TaskLines | None = None  # from its start: where its lines go, and what tells this run apart
+  lines: TaskLines | None = None  # from its start: where its lines go
 
 
 class Outcome(Enum):
@@ -96,15 +96,14 @@ class Outcome(Enum):
 @dataclass(frozen=True)
 class Admission:
   """What `admit` decides for a new task. Accepted: `task` is what to queue at the end, once the `superseded` (those
-  with its key, then those it cancels) are removed. Existing: `task` is the pending or running one with its key, made
-  visible when `reveal`; `cancelling` are the running ones to cancel. Busy: `task` is the running one with its key.
+  with its key, then those it cancels) are removed; `cancelling` are the running ones to cancel. Existing: `task` is the
+  pending or running one with its key. Busy: `task` is the running one with its key.
   Blocked: `task` is the pending or running one `blocked_by` names. Refused: recorded as cancelled when `cancelled`."""
   outcome: Outcome
   task: QueuedTask | None = None
   superseded: tuple[QueuedTask, ...] = ()
   blocked_by: Named | None = None
   cancelling: tuple[QueuedTask, ...] = ()
-  reveal: bool = False
   cancelled: bool = False
 
 
@@ -122,8 +121,7 @@ def admit(state: QueueState, running: list[QueuedTask], queue: list[QueuedTask],
           on_conflict: OnConflict, refused_by: tuple[Named, ...] = (), cancels: tuple[Named, ...] = ()) -> Admission:
   """Whether `new` is queued, done by a task with its key, or refused. A task with another key on a conflicting scope
   never stops it: it is queued and waits, unless `refused_by` names it. Accepted, it supersedes the pending tasks
-  `cancels` names too, and cancels the running coroutine ones. A visible request makes the task that does it
-  visible."""
+  `cancels` names too, and cancels the running coroutine ones."""
   if state == QueueState.RESTORING:
     return Admission(Outcome.REFUSED)
   if state == QueueState.STOPPING:
@@ -138,7 +136,7 @@ def admit(state: QueueState, running: list[QueuedTask], queue: list[QueuedTask],
     # A pending task starts later than a running one, so it is the one that does what was asked.
     existing = next((task for task in (*queue, *running) if task.key == new.key), None)
     if existing is not None:
-      return Admission(Outcome.EXISTING, existing, reveal=existing.quiet and not new.quiet)
+      return Admission(Outcome.EXISTING, existing)
 
   if on_conflict == OnConflict.REVISE:
     current = next((task for task in running if task.key == new.key), None)
@@ -148,8 +146,6 @@ def admit(state: QueueState, running: list[QueuedTask], queue: list[QueuedTask],
   superseded = ()
   if on_conflict in (OnConflict.REPLACE, OnConflict.REVISE):
     superseded = tuple(task for task in queue if task.key == new.key)
-    if not all(task.quiet for task in superseded):
-      new = replace(new, quiet=False)
   superseded += tuple(task for task in queue if task not in superseded and any(_is_named(task, named) for named in cancels))
   cancelling = tuple(task for task in running if iscoroutinefunction(task.task)
                      and any(_is_named(task, named) for named in cancels))
@@ -238,8 +234,7 @@ class TaskQueue:
     - task_id: log-correlation id; generated here when omitted (scheduled work).
     - on_conflict: admission policy (see OnConflict).
     - quiet: record this task and keep its lines only when it fails, so
-      high-frequency housekeeping (e.g. metrics) does not flood the record. A
-      visible request with the same key makes it visible.
+      high-frequency housekeeping (e.g. metrics) does not flood the record.
     - refused_by: tasks by name and the start of their key, e.g. `("delete", ("delete", container_id))`: while a task
       one names is pending or running, the request is blocked, with that task's id, and leaves no trace.
     - cancels: tasks by name and the start of their key, e.g. `("deploy", ("lifecycle", container_id))`: an accepted
@@ -255,7 +250,7 @@ class TaskQueue:
     the queue as the ones before it leave it, and when one is busy or blocked none is queued, nothing is superseded
     or cancelled, and the others are withheld. Their answers, in order."""
     entries = [self._prepare(**request) for request in requests]
-    handles, cancelled, revealed = [], [], []
+    handles, cancelled = [], []
     with self._lock:
       queue, admissions = list(self._queue), []
       for new_task, on_conflict, refused_by, cancels in entries:
@@ -270,10 +265,6 @@ class TaskQueue:
           handles += [self._handles[task.task_id] for task in admission.cancelling]
           self._cancelling.update(task.task_id for task in admission.cancelling)
           cancelled += [new_task] if admission.cancelled else admission.superseded
-          if admission.reveal:
-            revealed.append(admission.task)
-            for tasks in (self._queue, self._running):
-              tasks[:] = [replace(entry, quiet=False) if entry is admission.task else entry for entry in tasks]
 
     # Behind the task's first step, queued when it was created under the lock, so it is cancelled inside run_task.
     for handle in handles:
@@ -281,10 +272,7 @@ class TaskQueue:
     # Persist cancellations outside the lock: _record does a DB write, which must
     # stay off the critical section so the event loop never blocks on it.
     self._record_cancelled(cancelled)
-    for task in revealed:
-      if task.lines is not None:
-        task.lines.release()
-    if not withheld and (cancelled or revealed or any(admission.outcome == Outcome.ACCEPTED for admission in admissions)):
+    if not withheld and (cancelled or any(admission.outcome == Outcome.ACCEPTED for admission in admissions)):
       self._emit()
     answers = []
     for (new_task, *_), admission in zip(entries, admissions):
@@ -465,7 +453,7 @@ class TaskQueue:
           self._restore = None
         else:
           self._queue.remove(task)
-        task = replace(task, started_at=utcnow(), lines=TaskLines(quiet=task.quiet))
+        task = replace(task, started_at=utcnow(), lines=TaskLines(task.task_id, task.quiet))
         self._running.append(task)
         handle = self._handles[task.task_id] = asyncio.create_task(self.run_task(task))
         handle.add_done_callback(lambda _, task_id=task.task_id: self._handles.pop(task_id, None))
@@ -479,13 +467,18 @@ class TaskQueue:
       logger.exception("The queue's change hook failed.")
 
   def _record_cancelled(self, tasks: list[QueuedTask]):
-    """Log and persist already-removed pending tasks as cancelled. Call this
-    OUTSIDE the lock -- `_record` writes to the DB, which must not run inside the
-    critical section. Callers (admission, cancel, stop()) remove
-    the tasks from the queue under the lock, then hand them here."""
+    """Log and persist already-removed pending tasks as cancelled: a line in the log of the request that removed them,
+    and in each one's own log unless it is quiet. Call this OUTSIDE the lock -- `_record` writes to the DB, which must
+    not run inside the critical section. Callers (admission, cancel, stop()) remove the tasks from the queue under the
+    lock, then hand them here."""
     for task in tasks:
-      logger.info(f"{task.name}: cancelled")
+      logger.info(f"Cancelled {task.name} {task.task_id}.")
       if not task.quiet:
+        token = task_lines.set(TaskLines(task.task_id, quiet=False))
+        try:
+          logger.info(f"{task.name}: cancelled")
+        finally:
+          task_lines.reset(token)
         self._record(task, "cancelled")
 
   async def run_task(self, task: QueuedTask):
@@ -522,12 +515,10 @@ class TaskQueue:
       task_lines.reset(lines_token)
       task_id.reset(token)
       with self._lock:
-        # A visible request may have replaced this run's entry; its lines are what this run alone has.
-        current = next(entry for entry in self._running if entry.lines is task.lines)
-        self._running.remove(current)
+        self._running.remove(task)
         self._cancelling.discard(task.task_id)
       # Quiet housekeeping (metrics, observations) skips routine completion so
       # they don't flood the store; failures and cancellations always record.
-      if status != "completed" or not current.quiet:
-        self._record(current, status)
+      if status != "completed" or not task.quiet:
+        self._record(task, status)
       self._emit()

@@ -35,7 +35,7 @@ class Workers(Base):
   async def read_revisions(self, hostname: str) -> dict[str, str]:
     """The worker's stamps by name; none when it has none yet."""
     _, lines = await Tailscale().exec_command(
-        hostname, f"grep -H . {config.WORKER_HOME_DIR}/revisions/* 2>/dev/null || true", timeout=30)
+        hostname, f"grep -H . {config.WORKER_HOME_DIR}/revisions/* 2>/dev/null || true", timeout=30, listing=True)
     revisions = {}
     for line in lines:
       path, separator, value = line.partition(":")

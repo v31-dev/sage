@@ -168,24 +168,21 @@ class TestAdmit:
                        on_conflict=OnConflict.REVISE, running=[queued("backup", "worker:w1:container:c1")])
     assert (result.outcome, result.superseded) == (Outcome.ACCEPTED, ())
 
-  def test_a_visible_request_makes_the_quiet_task_with_its_key_visible(self):
-    quiet = queued("reconcile", "worker:w1:container:c1", quiet=True)
-    assert admission(queued("reconcile", "worker:w1:container:c1"), queue=[quiet]).reveal is True
-
-  @pytest.mark.parametrize("existing_quiet, new_quiet", [(True, True), (False, True), (False, False)])
-  def test_nothing_is_revealed_otherwise(self, existing_quiet, new_quiet):
+  @pytest.mark.parametrize("existing_quiet, new_quiet", [(True, False), (True, True), (False, True), (False, False)])
+  @pytest.mark.parametrize("where", ["queue", "running"])
+  def test_a_request_joining_the_task_with_its_key_leaves_it_as_it_is(self, existing_quiet, new_quiet, where):
     existing = queued("reconcile", "worker:w1:container:c1", quiet=existing_quiet)
-    assert admission(queued("reconcile", "worker:w1:container:c1", quiet=new_quiet), running=[existing]).reveal is False
+    result = admission(queued("reconcile", "worker:w1:container:c1", quiet=new_quiet), **{where: [existing]})
+    assert (result.outcome, result.task) == (Outcome.EXISTING, existing)
 
   @pytest.mark.parametrize("on_conflict", [OnConflict.REPLACE, OnConflict.REVISE])
-  @pytest.mark.parametrize("superseded_quiet, new_quiet, expected", [
-      ((True, True), True, True), ((True, False), True, False), ((True,), False, False), ((), True, True)])
-  def test_a_replacement_is_visible_when_it_or_a_task_it_supersedes_is(self, superseded_quiet, new_quiet, expected,
-                                                                       on_conflict):
+  @pytest.mark.parametrize("superseded_quiet, new_quiet", [
+      ((True, True), True), ((True, False), True), ((False,), True), ((True,), False), ((), True)])
+  def test_a_replacement_keeps_its_own_quietness(self, superseded_quiet, new_quiet, on_conflict):
     queue = [queued("reconcile", "worker:w1:container:c1", quiet=quiet) for quiet in superseded_quiet]
     result = admission(queued("reconcile", "worker:w1:container:c1", quiet=new_quiet), queue=queue,
                        on_conflict=on_conflict)
-    assert result.task.quiet is expected
+    assert result.task.quiet is new_quiet
 
   def test_a_task_is_accepted_while_paused(self):
     assert admission(queued("a", "worker:w1"), state=QueueState.PAUSED).outcome == Outcome.ACCEPTED
@@ -204,8 +201,8 @@ class TestAdmit:
     pending = queued("sync", "domain:id:d1", key=("sync", "d1"), quiet=True)
     result = admission(queued("sync", "domain:id:d1", key=("sync", "d1")), state=QueueState.RESTORING, queue=[pending],
                        on_conflict=on_conflict)
-    assert (result.outcome, result.task, result.superseded, result.reveal, result.cancelled) == (
-        Outcome.REFUSED, None, (), False, False)
+    assert (result.outcome, result.task, result.superseded, result.cancelled) == (
+        Outcome.REFUSED, None, (), False)
 
 
 class TestNextToStart:
@@ -435,27 +432,26 @@ class TestRunTask:
     assert task.params == {"container_id": "c1"}
 
 
-class TestVisibility:
-  """A visible request for the work a quiet task does makes that task visible."""
+class TestQuietness:
+  """A task is quiet or not as it was added: a request that joins or replaces it leaves that as it is."""
 
-  async def test_a_pending_quiet_task_is_recorded_once_a_visible_request_joins_it(self, lane):
+  async def test_a_pending_quiet_task_a_visible_request_joins_stays_quiet(self, lane):
     first = lane.add(done, key=("reconcile", "c1"), quiet=True)
     second = lane.add(done, key=("reconcile", "c1"))
     assert second == Added(Outcome.EXISTING, first.task_id)
-    assert [task["quiet"] for task in lane.queue.snapshot()["queued"]] == [False]
+    assert [task["quiet"] for task in lane.queue.snapshot()["queued"]] == [True]
     await lane.run()
-    assert lane.recorded == [("reconcile", "completed")]
-    assert lane.recorded_tasks[0].task_id == first.task_id
+    assert lane.recorded == []
 
-  async def test_a_running_quiet_task_is_recorded_once_a_visible_request_joins_it(self, lane):
+  async def test_a_running_quiet_task_a_visible_request_joins_stays_quiet(self, lane):
     work, release = holding()
     first = lane.add(work, key=("reconcile", "c1"), quiet=True)
     lane.queue.dispatch_tick()
     assert lane.add(done, key=("reconcile", "c1")) == Added(Outcome.EXISTING, first.task_id)
-    assert [task["quiet"] for task in lane.queue.snapshot()["running"]] == [False]
+    assert [task["quiet"] for task in lane.queue.snapshot()["running"]] == [True]
     release.set()
     await lane.run()
-    assert lane.recorded == [("reconcile", "completed")]
+    assert lane.recorded == []
 
   async def test_a_quiet_request_leaves_a_quiet_task_quiet(self, lane):
     lane.add(done, key=("reconcile", "c1"), quiet=True)
@@ -463,11 +459,11 @@ class TestVisibility:
     await lane.run()
     assert lane.recorded == []
 
-  async def test_a_quiet_replacement_of_a_visible_task_is_visible(self, lane):
+  async def test_a_quiet_replacement_of_a_visible_task_stays_quiet(self, lane):
     lane.add(done, key=("sync", "d1"), on_conflict=OnConflict.REPLACE)
     lane.add(done, key=("sync", "d1"), on_conflict=OnConflict.REPLACE, quiet=True)
     await lane.run()
-    assert lane.recorded == [("sync", "cancelled"), ("sync", "completed")]
+    assert lane.recorded == [("sync", "cancelled")]
 
 
 class TestTimes:
@@ -1005,10 +1001,10 @@ class TestChangeHook:
     lane.add(done, key=("a",))
     assert lane.changes == 1
 
-  def test_a_request_that_makes_a_task_visible_is_a_change(self, lane):
+  def test_a_request_joining_a_quiet_task_is_no_change(self, lane):
     lane.add(done, key=("a",), quiet=True)
     lane.add(done, key=("a",))
-    assert lane.changes == 2
+    assert lane.changes == 1
 
   def test_a_replaced_task_is_a_change(self, lane):
     lane.add(done, key=("a",), on_conflict=OnConflict.REPLACE)

@@ -12,7 +12,7 @@ from services.logs.tasks import _CaptureHandler
 from services.updates import UpdateFeed
 from utils.executor import run_in_executor_with_context
 from utils.logging import TaskFailed, task_id
-from utils.queue import TaskQueue
+from utils.queue import OnConflict, TaskQueue
 
 from .builders import stamp, task_entries
 
@@ -128,48 +128,99 @@ class TestTaskLines:
     await tasks.run()
     assert tasks.messages("q1") == ["sync: started", "checking w1", "sync: failed"]
 
-  async def test_a_running_quiet_task_made_visible_keeps_its_lines_in_order(self, tasks):
-    reached, made_visible = asyncio.Event(), asyncio.Event()
+  async def test_a_running_quiet_task_a_visible_request_joins_keeps_its_lines_held(self, tasks):
+    reached, joined = asyncio.Event(), asyncio.Event()
 
     async def sync():
       log.info("before")
-      await run_in_executor_with_context(lambda: log.info("in a thread"))
       reached.set()
-      await made_visible.wait()
+      await joined.wait()
       log.info("after")
 
     tasks.add(sync, task_id="q1", quiet=True)
     tasks.queue.dispatch_tick()
     await reached.wait()
-    assert tasks.captured.empty()
     tasks.add(sync, task_id="v1")
-    made_visible.set()
+    joined.set()
     await tasks.run()
-    assert tasks.messages("q1") == ["sync: started", "before", "in a thread", "after", "sync: completed"]
-    assert tasks.messages("v1") == []
+    assert (tasks.messages("q1"), tasks.messages("v1")) == ([], [])
 
-  async def test_threads_logging_while_the_task_is_made_visible_lose_no_line_and_keep_each_threads_order(
+  async def test_threads_logging_in_a_quiet_task_that_fails_lose_no_line_and_keep_each_threads_order(
           self, tasks, eager_threads):
-    halfway = threading.Barrier(5)
-
     def chatter(number):
       for index in range(1000):
-        if index == 500:
-          halfway.wait(timeout=5)
         log.info(f"{number}:{index}")
 
     async def sync():
       await asyncio.gather(*(run_in_executor_with_context(chatter, number) for number in range(4)))
+      raise TaskFailed()
 
     tasks.add(sync, task_id="q1", quiet=True)
-    tasks.queue.dispatch_tick()
-    await asyncio.get_running_loop().run_in_executor(None, halfway.wait, 5)
-    tasks.add(sync, task_id="v1")
     await tasks.run()
     lines = tasks.messages("q1")[1:-1]
     assert len(lines) == 4000
     for number in range(4):
       assert [line for line in lines if line.startswith(f"{number}:")] == [f"{number}:{index}" for index in range(1000)]
+
+  async def test_a_task_a_request_removes_before_it_starts_has_that_in_its_own_log(self, tasks, caplog):
+    held = asyncio.Event()
+
+    async def hold():
+      await held.wait()
+
+    async def sync():
+      log.info("synced")
+
+    tasks.add(hold, task_id="h1")
+    tasks.queue.dispatch_tick()
+    tasks.add(sync, key=("sync",), task_id="p1", on_conflict=OnConflict.REPLACE)
+    tasks.add(sync, key=("sync",), task_id="p2", on_conflict=OnConflict.REPLACE)
+    held.set()
+    await tasks.run()
+    assert tasks.messages("p1") == ["sync: cancelled"]
+    assert tasks.messages("p2") == ["sync: started", "synced", "sync: completed"]
+    assert "Cancelled sync p1." in caplog.messages
+
+  async def test_a_task_that_removes_another_names_it_in_its_own_log(self, tasks):
+    held = asyncio.Event()
+
+    async def hold():
+      await held.wait()
+
+    async def sync():
+      pass
+
+    async def edit():
+      tasks.add(sync, key=("sync",), task_id="p2", on_conflict=OnConflict.REPLACE)
+      log.info("edited")
+
+    tasks.add(hold, task_id="h1")
+    tasks.queue.dispatch_tick()
+    tasks.add(sync, key=("sync",), task_id="p1", on_conflict=OnConflict.REPLACE)
+    tasks.add(edit, scope="app:b", task_id="e1")
+    tasks.queue.dispatch_tick()
+    await asyncio.sleep(0)
+    held.set()
+    await tasks.run()
+    assert tasks.messages("e1") == ["edit: started", "Cancelled sync p1.", "edited", "edit: completed"]
+    assert tasks.messages("p1") == ["sync: cancelled"]
+
+  async def test_a_quiet_task_removed_before_it_starts_leaves_no_lines(self, tasks):
+    held = asyncio.Event()
+
+    async def hold():
+      await held.wait()
+
+    async def sync():
+      pass
+
+    tasks.add(hold, task_id="h1")
+    tasks.queue.dispatch_tick()
+    tasks.add(sync, key=("sync",), task_id="q1", on_conflict=OnConflict.REPLACE, quiet=True)
+    tasks.add(sync, key=("sync",), task_id="q2", on_conflict=OnConflict.REPLACE, quiet=True)
+    held.set()
+    await tasks.run()
+    assert (tasks.messages("q1"), tasks.messages("q2")) == ([], [])
 
   def test_a_line_that_cannot_be_written_is_a_warning_and_the_next_one_is_written(self, logs, monkeypatch, caplog):
     written = threading.Event()

@@ -2,7 +2,7 @@
 domain syncs, certificate work, backups, restores, pauses and shutdowns, with random delays and failures. A task body
 is a coroutine or a function that waits, fails, or blocks in its lane's thread; the checks are the queue's promises:
 conflicting scopes never overlap, each request's outcome and the queue afterwards match a model written apart from the
-queue, nothing is lost or run twice, and every task is recorded once, visible when a visible request asked for it."""
+queue, nothing is lost or run twice, and every task is recorded once, a quiet one only when it fails."""
 import asyncio
 import random
 import threading
@@ -72,7 +72,6 @@ class Job:
     self.cancelled = False      # its pending task was cancelled by request
     self.targeted = False       # running when an accepted request named it in `cancels`
     self.superseded = False     # pending when an accepted request named it in `cancels`
-    self.quiet_now = None       # the model's word on whether its task is still quiet; None when not modelled
     self.task = self.run_sync if sync else self.run
 
   @property
@@ -281,22 +280,13 @@ class Sim:
       elif job.on_conflict == OnConflict.DEDUP and (
               any(same(key) for _, key, _, _ in queue) or any(same(tuple(entry["key"])) for entry in running)):
         outcome = Outcome.EXISTING
-        pending = [index for index, (_, key, _, _) in enumerate(queue) if same(key)]
-        if pending:
-          task_id_, key, scopes, quiet = queue[pending[0]]
-          queue[pending[0]] = (task_id_, key, scopes, quiet and job.quiet)
-        else:
-          task_id_ = next(entry["task_id"] for entry in running if same(tuple(entry["key"])))
-          running_quiet[task_id_] = running_quiet[task_id_] and job.quiet
-        if not job.quiet:
-          effects.append((self.jobs[task_id_], "quiet_now", False))
+        task_id_ = next(entry_id for entry_id, key, _, _ in [
+            *queue, *((entry["task_id"], tuple(entry["key"]), None, None) for entry in running)] if same(key))
       elif job.on_conflict == OnConflict.REVISE and any(same(tuple(entry["key"])) for entry in running):
         outcome = Outcome.BUSY
         task_id_ = next(entry["task_id"] for entry in running if same(tuple(entry["key"])))
       else:
-        quiet = job.quiet
         if job.on_conflict in (OnConflict.REPLACE, OnConflict.REVISE):
-          quiet = quiet and all(entry_quiet for _, key, _, entry_quiet in queue if same(key))
           queue = [entry for entry in queue if not same(entry[1])]
         for entry in running:
           other = self.jobs[entry["task_id"]]
@@ -307,8 +297,7 @@ class Sim:
         for entry in cleared:
           effects += [(self.jobs[entry[0]], "cancelled", True), (self.jobs[entry[0]], "superseded", True)]
         queue = [entry for entry in queue if entry not in cleared]
-        queue.append((job.label, tuple(job.key), set(job.scopes), quiet))
-        effects.append((job, "quiet_now", quiet))
+        queue.append((job.label, tuple(job.key), set(job.scopes), job.quiet))
       expected.append((outcome, task_id_))
     if any(outcome in (Outcome.BUSY, Outcome.BLOCKED) for outcome, _ in expected):
       expected = [(outcome, task_id_) if outcome in (Outcome.BUSY, Outcome.BLOCKED) else (Outcome.WITHHELD, None)
@@ -429,8 +418,6 @@ class Sim:
     for label, status in self.recorded:
       statuses.setdefault(label, []).append(status)
     assert set(statuses) <= set(self.jobs), "a task nobody added was recorded"
-    # The tasks a visible request was told would do its work.
-    asked_visibly = {job.added.task_id for job in self.jobs.values() if job.outcome == Outcome.EXISTING and not job.quiet}
     for label, job in self.jobs.items():
       recorded = statuses.get(label, [])
       assert job.runs <= 1, f"{label} ran {job.runs} times"
@@ -456,16 +443,7 @@ class Sim:
       else:
         assert self.superseded_later(job) or job.cancelled, f"{label} was accepted and never ran"
         ending = "cancelled"
-      if ending == "failed":
-        expected = [["failed"]]
-      elif job.quiet_now is not None:
-        expected = [[] if job.quiet_now else [ending]]
-      elif not job.quiet or label in asked_visibly:
-        expected = [[ending]]
-      elif any(other.key == job.key and not other.quiet for other in self.jobs.values()):
-        expected = [[], [ending]]
-      else:
-        expected = [[]]
+      expected = [["failed"]] if ending == "failed" else [[] if job.quiet else [ending]]
       # Without the admission model, a running coroutine whose key an accepted request named in `cancels` may have been
       # cancelled by it.
       if job.runs == 1 and (job.targeted or not self.verify_admission and job.task == job.run and any(
@@ -712,7 +690,7 @@ class TestReconciliations:
     assert sorted(label for label in sim.starts() if label.startswith("reconcile")) == [
         f"reconcile-{index}#119" for index in range(6)]
 
-  async def test_a_users_request_for_a_quiet_pending_reconciliation_is_recorded_under_its_successor(self, sim):
+  async def test_a_quiet_request_replacing_a_users_pending_one_stays_quiet(self, sim):
     deploy = sim.add("deploy", container(1), hold=True)
     await sim.settle()
     self.reconcile(sim, "background", 1)
@@ -721,9 +699,9 @@ class TestReconciliations:
     deploy.release()
     await sim.drain()
     sim.verify()
-    assert sorted(sim.recorded) == [("background#2", "completed"), ("deploy", "completed"), ("user", "cancelled")]
+    assert sorted(sim.recorded) == [("deploy", "completed"), ("user", "cancelled")]
 
-  async def test_a_users_request_for_a_running_quiet_task_has_its_completion_recorded(self, sim):
+  async def test_a_visible_request_joining_a_running_quiet_task_leaves_it_quiet(self, sim):
     background = sim.add("background", "worker:observations", key=("observe",), quiet=True, hold=True)
     await sim.settle()
     user = sim.add("user", "worker:observations", key=("observe",))
@@ -731,7 +709,7 @@ class TestReconciliations:
     background.release()
     await sim.drain()
     sim.verify()
-    assert sim.recorded == [("background", "completed")]
+    assert sim.recorded == []
 
 
 # --- keys across scopes
@@ -1211,7 +1189,7 @@ class TestBruteForce:
     sim.verify()
 
   @pytest.mark.parametrize("seed", range(4))
-  async def test_threads_making_quiet_work_visible_while_it_finishes_never_lose_its_record(self, sim, eager_threads, seed):
+  async def test_threads_joining_quiet_work_with_visible_requests_leave_it_quiet(self, sim, eager_threads, seed):
     sim.verify_admission = False
     stop = asyncio.Event()
     ticker = asyncio.create_task(sim.run_ticker(stop))
