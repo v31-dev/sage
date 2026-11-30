@@ -34,8 +34,8 @@ def known(state="running", deployment="d1", authority=OURS, **fields):
   return Runtime("known", RuntimeReading(state, deployment, authority=authority, **fields))
 
 
-def decide(target, runtime, live=None, desired="h1", intent=None):
-  return decide_container(ContainerFacts(OURS, target, runtime, live, desired, intent))
+def decide(target, runtime, live=None, desired="h1", intent=None, queued=()):
+  return decide_container(ContainerFacts(OURS, target, runtime, live, desired, intent, queued))
 
 
 DEPLOYED = present(applied=APPLIED, settled=RUNNING_OK)
@@ -159,9 +159,10 @@ def expected_config(target, desired):
 
 def test_every_combination_of_facts_keeps_the_invariants():
   seen_headlines, seen_reasons = set(), set()
-  for target, runtime, live, intent in itertools.product(every_target(), every_runtime(), (None, *CONTRACTS),
-                                                         (None, "deploy", "stop", "delete")):
-    view = decide(target, runtime, live, intent=intent)
+  for target, runtime, live, intent, queued in itertools.product(
+          every_target(), every_runtime(), (None, *CONTRACTS), (None, "deploy", "stop", "delete"),
+          ((), ("deploy",), ("backup_stopped",), ("stop",), ("delete",), ("force_delete",))):
+    view = decide(target, runtime, live, intent=intent, queued=queued)
     seen_headlines.add(view.headline)
     seen_reasons.add(view.reason)
     record = target.record
@@ -169,12 +170,13 @@ def test_every_combination_of_facts_keeps_the_invariants():
                                           runtime.reading.authority if runtime.knowledge == "known" else None)} - {None, OURS}
     orphaned = record is not None and record.operation is not None and record.operation.phase != "settled" and live is None
     settled = record.settled if record else None
-    facts = (target, runtime, live, intent)
-    pending = intent in ("stop", "delete")
+    facts = (target, runtime, live, intent, queued)
+    asked = {intent, *queued}
+    pending = bool(asked & {"stop", "delete", "force_delete"})
 
     assert view.headline in HEADLINES and view.config in CONFIG and view.reason in REASONS, facts
     unoccupied = decide(target, runtime)
-    assert routable(ContainerFacts(OURS, target, runtime, live, "h1", intent)) is (
+    assert routable(ContainerFacts(OURS, target, runtime, live, "h1", intent, queued)) is (
         None if unoccupied.headline == "checking" or unoccupied.reason == "unreachable" else unoccupied.headline == "active"), facts
     assert (view.reason is not None) == (view.headline in ("error", "recovering")) or view.reason == "backup_interrupted", facts
     recovers = not others and live not in PROGRESS and not pending and (
@@ -185,7 +187,7 @@ def test_every_combination_of_facts_keeps_the_invariants():
     elif live in PROGRESS:
       assert (view.headline, view.reason) == (PROGRESS[live], None), facts
     elif pending:
-      assert (view.headline, view.reason) == ({"stop": "stopping", "delete": "deleting"}[intent], None), facts
+      assert (view.headline, view.reason) == ("deleting" if asked & {"delete", "force_delete"} else "stopping", None), facts
     elif target.kind != "invalid" and not orphaned and settled is not None and settled.result == "failed":
       assert (view.headline, view.reason) == ("error", "failed"), facts
     elif target.kind != "invalid" and not orphaned and runtime.knowledge == "unreachable":
@@ -201,9 +203,10 @@ def test_every_combination_of_facts_keeps_the_invariants():
       assert runtime.knowledge in ("unobserved", "stale") or (record is None and target.kind != "absent"), facts
 
     assert view.config == expected_config(target, "h1"), facts
-    redone = [decide(target, runtime, live, "h2", intent), decide(target, runtime, live, None, intent)]
+    redone = [decide(target, runtime, live, "h2", intent, queued), decide(target, runtime, live, None, intent, queued)]
     if runtime.reading is not None:
-      redone.append(decide(target, replace(runtime, reading=replace(runtime.reading, health="unhealthy")), live, intent=intent))
+      redone.append(decide(target, replace(runtime, reading=replace(runtime.reading, health="unhealthy")), live, intent=intent,
+                           queued=queued))
     assert all((other.headline, other.reason) == (view.headline, view.reason) for other in redone), facts
 
   assert seen_headlines == set(HEADLINES)
@@ -224,9 +227,10 @@ def test_every_combination_of_facts_keeps_the_invariants():
     (TargetRead("unobserved"), Runtime("unobserved"), None, None),
 ], ids=["active", "a deploy before it records that it began", "a deploy that began", "stopped", "failed", "exited",
         "its worker unreachable", "its report stale", "never read"])
-@pytest.mark.parametrize("intent", [None, "stop", "delete"])
-def test_a_container_is_routable_by_its_record_and_runtime_whatever_is_asked_of_it(target, runtime, live, expected, intent):
-  assert routable(ContainerFacts(OURS, target, runtime, live, "h1", intent)) is expected
+@pytest.mark.parametrize("intent, queued", [(None, ()), ("stop", ()), ("delete", ()), (None, ("stop",)), (None, ("force_delete",))])
+def test_a_container_is_routable_by_its_record_and_runtime_whatever_is_asked_of_it(target, runtime, live, expected, intent,
+                                                                                   queued):
+  assert routable(ContainerFacts(OURS, target, runtime, live, "h1", intent, queued)) is expected
 
 
 class TestLifecycleRefusal:

@@ -38,7 +38,7 @@ def container_state(container: Container, instance: Instance, live: str | None, 
   reachable = {"reachable": True, "unreachable": False}.get(Tailscale().ssh(container.worker_id))
   runtime = runtime_of(WorkerReports().latest(container.worker_id), container.id, target.record, utcnow(), reachable)
   facts = ContainerFacts(Authority(instance.id, instance.state_generation, container.id), target, runtime, live, desired_hash,
-                         container.intent)
+                         container.intent, tuple(request.operation for request in queued))
   return ContainerState(decide_container(facts), target, runtime, live, routable(facts), queued)
 
 

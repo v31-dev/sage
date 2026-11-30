@@ -33,8 +33,8 @@ logger = logging.getLogger(__name__)
 REQUESTS = {"deploy": ("lifecycle", OnConflict.REVISE), "backup_stopped": ("maintenance", OnConflict.REVISE),
             "restore_stopped": ("maintenance", OnConflict.REVISE), "stop": ("stop", OnConflict.DEDUP),
             "delete": ("delete", OnConflict.DEDUP), "force_delete": ("delete", OnConflict.DEDUP)}
-# The intent each request leaves on the container until it reaches its outcome, so a restart resumes it; a resumed
-# Delete is never forced.
+# The intent each request leaves on the container from its task's start until it reaches its outcome, so a restart
+# resumes it; a resumed Delete is never forced.
 INTENTS = {"deploy": "deploy", "stop": "stop", "delete": "delete", "force_delete": "delete"}
 # The intents of the requests that outrank the container's others, and what the container is while one is pending.
 BLOCKING = {"stop": "being stopped", "delete": "being deleted"}
@@ -169,8 +169,8 @@ class LifecycleMixin:
     the others as `PRECEDENCE` says in the queue's own admission: a Stop or a Delete removes the container's queued requests it outranks and
     cancels its running ones as the queue takes it, and a request is refused while one that outranks it is pending or running. Any request
     but a Delete is refused first when the container refuses it (`request_refusal`). One of `INTENTS` is recorded as
-    the container's intent once the queue takes it, before its task can start, and cleared at its outcome; a Stop's or
-    a Delete's (`TAKE_OVER`) only once it succeeds, so a failed one is asked again. A request `resume`d from its intent
+    the container's intent as its task starts, and cleared at its outcome; a Stop's or a Delete's (`TAKE_OVER`) only
+    once it succeeds, so a failed one is asked again. A request `resume`d from its intent
     replaces nothing and cancels nothing: one queued or running with its key does it instead. The queue's answer."""
     slot, on_conflict = REQUESTS[name]
     forced, intended = name == "force_delete", INTENTS.get(name)
@@ -185,8 +185,10 @@ class LifecycleMixin:
     if intended is not None:
       body = task
 
-      # Only an outcome clears it: a coroutine cancelled by the loop's shutdown leaves it for the restart to resume.
+      # Only an outcome clears it: a cancelled coroutine leaves it, for the restart to resume or for the request that
+      # cancelled it to replace as it starts.
       async def task(**arguments):
+        commands.record_intent(container.id, intended)
         try:
           await body(**arguments)
         except Exception:
@@ -198,8 +200,7 @@ class LifecycleMixin:
     return self.add_task(
         task=task, key=(slot, container.id, *intent, *(("force",) if forced else ())), name=name, scopes={scope, *scopes},
         executor="main", params={"container_id": container.id, **(params or {})}, inputs=inputs,
-        labels={**self.container_labels(container), **(labels or {})}, on_conflict=on_conflict,
-        on_admit=(lambda: commands.record_intent(container.id, intended)) if intended is not None else None, **admission)
+        labels={**self.container_labels(container), **(labels or {})}, on_conflict=on_conflict, **admission)
 
   @staticmethod
   def container_labels(container: Container) -> dict[str, str]:

@@ -64,7 +64,7 @@ What Sage holds falls into seven kinds, each with one place and one meaning:
 | Kind | Where | What it is for |
 | --- | --- | --- |
 | Configuration | `data.db`: Project, Application, Volume, Container, Domain, DomainCaller, Worker (hostname, subdomain), Setting, Instance | What the user asked Sage to run; written by the routes' commands, read by every task at its start |
-| Accepted intent | `data.db`: `Container.intent`, `Worker.removing` | A request accepted before it reaches its target, kept across a restart (the queue is memory) and resumed until its outcome |
+| Accepted intent | `data.db`: `Container.intent`, `Worker.removing` | A request accepted before it reaches its target, kept across a restart (the queue is memory) and resumed until its outcome: a container's from its task's start, a worker's removal from its request |
 | Catalog | `data.db`: Backup | The store's archives as Sage knows them, and each backup asked for or taken with its outcome; backup discovery reconciles it with the store, and a row an earlier run left running is settled from the store, never resumed |
 | Target records | On the target: a container's `record.json`, a worker's stamps under `revisions/`, the proof lines in Sage's worker files, the comments on Sage's DNS records, the tunnels' names | Who owns it and what was done there: Sage's ownership and authority (a worker's owner stamp, a record's instance and state generation, the owning resource's id in a DNS comment or a tunnel's name), an operation in progress and its baseline, and what was applied from which configuration (the stamps, the proof lines, a record's settled outcome); recovery, drift and orphan cleanup are read from them |
 | Observations | Memory, in their owners (below) | Live status, rebuilt after a restart from reports, listings and checks; never authority to start a container |
@@ -111,13 +111,13 @@ A lane's pool size is not a lock: async task bodies overlap while their offloads
 
 | Writer | What it writes | What keeps it apart instead |
 | --- | --- | --- |
-| The routes' commands | Configuration, accepted intent, and the deletion mark of a backup not completed, in `data.db` | Its own `IMMEDIATE` transaction; a task re-fetches at its start and a frozen snapshot travels in `inputs` |
+| The routes' commands | Configuration, a worker's removal mark, and the deletion mark of a backup not completed, in `data.db` | Its own `IMMEDIATE` transaction; a task re-fetches at its start and a frozen snapshot travels in `inputs` |
 | `setup_domain`, at boot | The platform tunnel and the manager's DNS record (`cloudflare`'s), and the manager's certificate | Runs before the queue starts |
 | `restore_platform` | All of `data.db` | The queue's own entry: it starts once nothing runs or waits, and every other request is refused meanwhile |
 | `purge_history` | History rows past retention | Rows no other writer changes; DEDUP keeps one |
 | `observe_workers`, `refresh_worker_paths`, `list_tunnels`, `observe_containers`, `list_records` | Observations in memory | Their owners' locks; DEDUP keeps one of each |
 | `observe_workers` | A worker's setup outcome in `Workers`, dropped when its SSH server stops answering; `converge_worker` and `reboot_worker` write it under `worker:<host>` | `Workers`' lock; a drop that crosses a setup only causes another setup |
-| `observe_containers` | A container's accepted intent, cleared when asking for its request again is refused; the request it asks again writes it in its `on_admit` | `settle_intent`'s `IMMEDIATE` transaction, which clears it only while it is still that intent |
+| `observe_containers` | A container's accepted intent, cleared when asking for its request again is refused; the request it asks again writes it as its task starts | `settle_intent`'s `IMMEDIATE` transaction, which clears it only while it is still that intent |
 | Report intake (Telegraf) | Reports and metric peaks in memory | `WorkerReports`' lock |
 | The manager's metric sampler (`metrics-sampler` thread) | The manager's minute peaks in memory | `Metrics`' lock, under which `flush_metrics` drains them |
 | `test_<section>` | A result row pushed to its page; the S3 Test writes and deletes `<path>/.sage-check` in the candidate bucket, which can be the configured store's; the notifications Test sends a message to each configured channel | DEDUP, a second request refused; the marker is outside `<path>/backups/`, where every other store writer and backup discovery stay |
@@ -467,7 +467,7 @@ writes above apply in addition to the listed fields.
 | `Worker` | Workers POST: the row; PUT: `subdomain`; DELETE: `removing` | `remove_worker`: deletes the row through its command | Reachability, setup and readiness are memory, not columns |
 | `Project` | Project CRUD: configuration | None | `create_application` and `delete_application` recount `application_count` |
 | `Application` | Application CRUD: configuration | None | `attach_container` and `detach_container` recount `container_count`; no status column |
-| `Container` | Create placement (`attach_container`); Deploy, Stop and Delete requests: `intent` (`record_intent`), replacing the one before | `delete_container`: deletes the row (`detach_container`); Deploy, Stop and Delete clear their own `intent` at their outcome (`settle_intent`); `observe_containers` clears one whose request is refused when asked again | Its lifecycle evidence is its record on the worker, held by `Containers`; no status column. Platform backup clears `intent` |
+| `Container` | Create placement (`attach_container`); Deploy, Stop and Delete as their tasks start: `intent` (`record_intent`), replacing the one before | `delete_container`: deletes the row (`detach_container`); Deploy, Stop and Delete clear their own `intent` at their outcome (`settle_intent`); `observe_containers` clears one whose request is refused when asked again | Its lifecycle evidence is its record on the worker, held by `Containers`; no status column. Platform backup clears `intent` |
 | `Domain` | Domain CRUD through its commands, which derive the namespace worker and CORS policy | None: an apply's outcome and what it saw are memory (`Domains`) | Container deletion (`detach_container`) deletes its Domains by FK |
 | `DomainCaller` | A Domain's create and edit, in its command's transaction (`callers`); making a Domain public drops them | None | A Domain's or an application's deletion deletes them by FK |
 | `Volume` | Volume CRUD: name, mount path and backup cron | None | Application deletion cascades |

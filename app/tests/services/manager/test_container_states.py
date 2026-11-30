@@ -538,7 +538,6 @@ class TestResume:
     with pytest.raises(Conflict, match="^This container is being stopped.$"):
       manager.request_deploy(container.id, resume=True)
     assert lifecycle_requests(manager) == [("stop", container.id)]
-    assert Container.get_by_id(container.id).intent == "stop"
 
   def test_a_delete_asked_again_cancels_nothing(self, manager, containers):
     container = containers[0]
@@ -591,12 +590,15 @@ class TestOrphans:
 
 class TestQueuedRequests:
   @pytest.mark.parametrize("operation", ["deploy", "stop", "delete"])
-  def test_a_request_waiting_its_turn_is_in_the_payload_and_leaves_the_view_as_it_is(self, manager, containers, operation):
-    before = view(manager, containers[0])
+  def test_a_request_waiting_its_turn_is_in_the_payload(self, manager, containers, operation):
     task_id = getattr(manager, f"request_{operation}")(containers[0].id)
     [payload, other] = manager.container_payloads(containers)
-    assert payload["queued"] == [{"operation": operation, "task_id": task_id}]
-    assert (view(manager, containers[0]), payload["live"], other["queued"]) == (before, None, [])
+    assert (payload["queued"], payload["live"], other["queued"]) == ([{"operation": operation, "task_id": task_id}], None, [])
+
+  def test_a_deploy_waiting_its_turn_leaves_the_view_as_it_is(self, manager, containers):
+    before = view(manager, containers[0])
+    manager.request_deploy(containers[0].id)
+    assert view(manager, Container.get_by_id(containers[0].id)) == before
 
   def test_the_requests_that_show_progress_are_in_their_turn(self, manager, containers):
     async def automatic(container_id):
@@ -675,6 +677,23 @@ class TestPayloads:
     assert (payload["live"], payload["view"]["headline"]) == ("stop", "stopping")
     release.set()
     await manager.run()
+
+  @pytest.mark.parametrize("request_name, force, headline", [
+      ("request_stop", None, "stopping"), ("request_delete", False, "deleting"), ("request_delete", True, "deleting")])
+  async def test_a_stop_or_delete_still_queued_is_shown_before_it_records_its_intent(
+          self, manager, containers, request_name, force, headline):
+    await deployed(containers[0])
+    report(containers[0])
+    getattr(manager, request_name)(containers[0].id, **({} if force is None else {"force": force}))
+    assert Container.get_by_id(containers[0].id).intent is None
+    assert view(manager, Container.get_by_id(containers[0].id)).headline == headline
+
+  async def test_a_delete_queued_behind_a_stop_not_done_yet_is_shown(self, manager, containers):
+    await deployed(containers[0])
+    report(containers[0])
+    intend(containers[0], "stop")
+    manager.request_delete(containers[0].id)
+    assert view(manager, Container.get_by_id(containers[0].id)).headline == "deleting"
 
   def test_an_applications_graphs_are_each_containers_series_by_worker_asked_by_its_runtime_name(
           self, manager, containers, register):

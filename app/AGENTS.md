@@ -265,8 +265,8 @@ Stop](../docs/backend.md#pause-and-stop).
   task or with a task queued before it, either way (a parent before its child, a child before its parent); tasks that
   do not conflict start together. Nothing relies on when a queued task starts or on the order of tasks that do not
   conflict: order comes from scopes, or from a body requesting its follow-up at its end.
-- A write that must hold before a task can start, and only if the queue takes its request (a container's intent), is
-  the request's `on_admit`, never a write before or after `add_task`.
+- A write that must hold while a task runs, and only if the queue takes its request (a container's intent), is the
+  task's first step, never a write before or after `add_task`.
 - A DEDUP request that finds its task running is absorbed by it: right for a repeat of the same request, and for one
   that carries a change only with a periodic pass behind it; a change that must be seen after a running task uses
   REPLACE. A scope built from a binding that can change before the task runs (a Domain's worker, the store) is checked

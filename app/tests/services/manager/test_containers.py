@@ -2,7 +2,6 @@ import asyncio
 import os
 import stat
 import subprocess
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -700,7 +699,7 @@ class TestDeleteRequests:
     with pytest.raises(Conflict, match="^This container is being deleted.$"):
       manager.request_deploy(container.id, resume=resume)
     assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [delete]
-    assert intent(container) == "delete"
+    assert intent(container) is None
 
   def test_a_request_for_all_is_refused_while_a_container_is_being_deleted(self, manager, application, container, other):
     manager.request_delete(other.id)
@@ -749,13 +748,25 @@ def intent(container):
 
 
 class TestIntent:
-  def test_a_request_records_what_was_asked_and_a_later_one_replaces_it(self, manager, container):
+  async def test_a_request_records_what_was_asked_as_its_task_starts(self, manager, container):
+    release = asyncio.Event()
+
+    async def holds(container_id, deploy):
+      await release.wait()
+
+    manager.deploy_container = holds
     manager.request_deploy(container.id)
+    assert intent(container) is None
+    manager.task_queue.dispatch_tick()
+    await asyncio.sleep(0)
     assert intent(container) == "deploy"
+    release.set()
+    await manager.run()
+
+  def test_a_request_still_queued_when_the_manager_stops_leaves_none(self, manager, container):
     manager.request_stop(container.id)
-    assert intent(container) == "stop"
-    manager.request_delete(container.id)
-    assert intent(container) == "delete"
+    manager.task_queue.stop()
+    assert intent(container) is None
 
   async def test_a_forced_delete_is_its_own_task_and_leaves_the_intent_of_a_delete_until_it_succeeds(
           self, manager, container):
@@ -765,8 +776,8 @@ class TestIntent:
     manager.delete_container = deletes
     forced = manager.request_delete(container.id, force=True)
     [entry] = manager.task_queue.snapshot()["queued"]
-    assert (entry["task_id"], entry["name"], entry["key"], entry["params"], intent(container)) == (
-        forced, "force_delete", ["delete", container.id, "force"], {"container_id": container.id, "force": True}, "delete")
+    assert (entry["task_id"], entry["name"], entry["key"], entry["params"]) == (
+        forced, "force_delete", ["delete", container.id, "force"], {"container_id": container.id, "force": True})
     await manager.run()
     assert intent(container) is None
 
@@ -793,34 +804,6 @@ class TestIntent:
     release.set()
     await manager.run()
     assert intent(container) is None
-
-  def test_while_a_request_writes_its_intent_its_task_is_queued_and_cannot_start_so_a_resume_joins_it(
-          self, manager, container, monkeypatch):
-    entered, release, answers = threading.Event(), threading.Event(), {}
-    record_intent = commands.record_intent
-
-    def slow(container_id, name):
-      record_intent(container_id, name)
-      entered.set()
-      release.wait(5)
-
-    def ask(label, **options):
-      answers[label] = manager.request_deploy(container.id, **options)
-
-    monkeypatch.setattr(commands, "record_intent", slow)
-    route = threading.Thread(target=ask, args=("route",))
-    route.start()
-    assert entered.wait(5)
-    manager.task_queue.dispatch_tick()
-    assert intent(container) == "deploy" and manager.has_task(("lifecycle", container.id))
-    assert manager.task_queue.snapshot()["running"] == []
-    resume = threading.Thread(target=ask, args=("resume",), kwargs={"resume": True})
-    resume.start()
-    release.set()
-    route.join(5)
-    resume.join(5)
-    assert answers["resume"] == answers["route"]
-    assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [answers["route"]]
 
   async def test_a_deploy_that_succeeds_clears_it(self, manager, worker_host, container):
     manager.request_deploy(container.id)

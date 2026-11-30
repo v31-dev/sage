@@ -12,9 +12,9 @@ from utils.logging import TaskFailed, task_id
 from utils.queue import Added, OnConflict, Outcome, QueuedTask, QueueState, TaskQueue, admit, next_to_start
 
 
-def queued(name, *scopes, key=None, quiet=False, held=False):
+def queued(name, *scopes, key=None, quiet=False):
   return QueuedTask(name=name, key=key or (name,), scopes=frozenset(scopes), task=lambda: None, executor="app",
-                    task_id=f"{name}-{'-'.join(sorted(scopes))}", quiet=quiet, held=held)
+                    task_id=f"{name}-{'-'.join(sorted(scopes))}", quiet=quiet)
 
 
 RESTORE = queued("restore")
@@ -249,11 +249,6 @@ class TestNextToStart:
     queue = [queued("both", "certificate", "worker:w1:tls")]
     assert self.names(QueueState.RUNNING, queue, running=[queued("host", "worker:w1")]) == []
     assert self.names(QueueState.RUNNING, queue, running=[queued("c", "worker:w1:container:c1")]) == ["both"]
-
-  def test_a_held_task_does_not_start_and_holds_back_the_conflicting_tasks_after_it(self):
-    queue = [queued("a", "worker:w1:container:c1", held=True), queued("b", "worker:w1:container:c1"),
-             queued("c", "worker:w1:container:c2")]
-    assert self.names(QueueState.RUNNING, queue) == ["c"]
 
   def test_tasks_without_scopes_start_together(self):
     assert self.names(QueueState.RUNNING, [queued("a"), queued("b")]) == ["a", "b"]
@@ -687,87 +682,6 @@ class TestCancelRunning:
     await lane.run()
     await lane.run()
     assert lane.recorded == [("deploy", "completed"), ("delete", "completed")]
-
-
-class TestHeldAdmission:
-  async def test_a_task_is_held_until_its_on_admit_returns(self, lane):
-    seen = []
-
-    def on_admit():
-      lane.queue.dispatch_tick()
-      seen.append((lane.queue.has_task(("deploy",)), [task["name"] for task in lane.queue.snapshot()["queued"]],
-                   lane.queue.snapshot()["running"]))
-
-    assert lane.add(done, key=("deploy",), task_id="t1", on_admit=on_admit) == Added(Outcome.ACCEPTED, "t1")
-    assert seen == [(True, ["deploy"], [])]
-    await lane.run()
-    assert lane.recorded == [("deploy", "completed")]
-
-  async def test_an_on_admit_that_raises_withdraws_its_task_as_cancelled_and_raises(self, lane):
-    def on_admit():
-      raise RuntimeError("database is locked")
-
-    with pytest.raises(RuntimeError, match="database is locked"):
-      lane.add(done, key=("deploy",), on_admit=on_admit)
-    assert (lane.queue.snapshot()["queued"], lane.recorded) == ([], [("deploy", "cancelled")])
-
-  async def test_on_admit_is_called_only_for_a_request_the_queue_takes(self, lane):
-    called = []
-    work, release = holding()
-    lane.add(work, key=("lifecycle", "c1"), name="deploy", on_conflict=OnConflict.REVISE)
-    lane.queue.dispatch_tick()
-    lane.add(done, key=("lifecycle", "c1"), name="stop", on_conflict=OnConflict.REVISE,
-             on_admit=lambda: called.append("busy"))
-    lane.add(done, key=("lifecycle", "c1"), name="deploy", on_admit=lambda: called.append("existing"))
-    release.set()
-    await lane.run()
-    lane.queue.stop()
-    lane.add(done, key=("lifecycle", "c1"), name="deploy", on_admit=lambda: called.append("refused"))
-    assert called == []
-
-  def test_requests_with_on_admit_write_in_the_order_they_were_admitted_and_others_are_not_held_up(self, lane):
-    entered, release, written = threading.Event(), threading.Event(), []
-
-    def first():
-      entered.set()
-      release.wait(5)
-      written.append("first")
-
-    slow = threading.Thread(target=lambda: lane.add(done, key=("a",), task_id="t1", on_admit=first))
-    slow.start()
-    entered.wait(5)
-    second = threading.Thread(target=lambda: lane.add(done, key=("b",), task_id="t2",
-                                                      on_admit=lambda: written.append("second")))
-    second.start()
-    lane.add(done, key=("c",), task_id="t3")
-    second.join(0.1)
-    assert second.is_alive() and [task["task_id"] for task in lane.queue.snapshot()["queued"]] == ["t1", "t3"]
-    release.set()
-    slow.join(5)
-    second.join(5)
-    assert written == ["first", "second"]
-    assert [task["task_id"] for task in lane.queue.snapshot()["queued"]] == ["t1", "t3", "t2"]
-
-  def test_a_request_that_cancels_waits_for_a_running_on_admit_and_then_supersedes_its_task(self, lane):
-    entered, release = threading.Event(), threading.Event()
-
-    def slow():
-      entered.set()
-      release.wait(5)
-
-    held = threading.Thread(target=lambda: lane.add(done, key=("lifecycle", "c1"), task_id="t1", on_admit=slow))
-    held.start()
-    entered.wait(5)
-    clearing = threading.Thread(target=lambda: lane.add(done, key=("delete", "c1"), task_id="t2",
-                                                        cancels=[("lifecycle", ("lifecycle", "c1"))]))
-    clearing.start()
-    clearing.join(0.1)
-    assert clearing.is_alive()
-    release.set()
-    held.join(5)
-    clearing.join(5)
-    assert lane.recorded == [("lifecycle", "cancelled")]
-    assert [task["task_id"] for task in lane.queue.snapshot()["queued"]] == ["t2"]
 
 
 class TestCancel:

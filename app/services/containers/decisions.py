@@ -43,6 +43,7 @@ class ContainerFacts:
   live: str | None = None
   desired_hash: str | None = None
   intent: str | None = None
+  queued: tuple[str, ...] = ()  # the names of the requests waiting their turn on it
 
 
 @dataclass(frozen=True)
@@ -161,7 +162,7 @@ def correction(target: TargetRead, runtime: Runtime, live: str | None, expected:
 def decide_container(facts: ContainerFacts) -> ContainerView:
   """The headline and the configuration comparison. The headline is decided in precedence order: a record or a
   current runtime of another authority (this Sage's before a restore, or another Sage's), a live operation's progress,
-  a Stop or Delete asked and not done yet (`TAKE_OVER`, from the intent: queued, or failed and to be asked again), a
+  a Stop or Delete asked and not done yet (queued, or from the intent: cut off or failed, to be asked again), a
   record Sage recovers before any other operation on it (unreadable, or an operation that never settled), a known
   failure, too little evidence, then the committed goal against the current runtime."""
   record, runtime = facts.target.record, facts.runtime
@@ -188,8 +189,9 @@ def decide_container(facts: ContainerFacts) -> ContainerView:
     return view("error", "restored" if restored else "authority")
   if facts.live in PROGRESS:
     return view(PROGRESS[facts.live])
-  if facts.intent in TAKE_OVER:
-    return view(PROGRESS[facts.intent])
+  asked = {PROGRESS[name] for name in (facts.intent, *facts.queued) if name in (*TAKE_OVER, "force_delete")}
+  if asked:
+    return view("deleting" if "deleting" in asked else "stopping")
   if facts.target.kind == "invalid":
     return view("recovering", "invalid_record")
   operation = record.operation if record else None
@@ -216,5 +218,5 @@ def routable(facts: ContainerFacts) -> bool | None:
   """Whether the container can be routed to: active by its record and runtime, whatever operation runs on it or is
   asked of it, since an operation records that it began before it stops the container. None while that is not known: too little evidence,
   or its worker can't be reached."""
-  view = decide_container(replace(facts, live=None, intent=None))
+  view = decide_container(replace(facts, live=None, intent=None, queued=()))
   return None if view.headline == "checking" or view.reason == "unreachable" else view.headline == "active"
