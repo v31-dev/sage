@@ -267,6 +267,9 @@ Stop](../docs/backend.md#pause-and-stop).
   conflict: order comes from scopes, or from a body requesting its follow-up at its end.
 - A write that must hold while a task runs, and only if the queue takes its request (a container's intent), is the
   task's first step, never a write before or after `add_task`.
+- A request admitted whole across several resources (Deploy all, Stop all, a volume's backup from every container)
+  adds their tasks in one `add_tasks` call, never an `add_task` loop: one refused withholds the rest, so nothing is
+  queued, superseded or cancelled. Independent requests (automatic backups, per-worker fan-outs) stay separate.
 - A DEDUP request that finds its task running is absorbed by it: right for a repeat of the same request, and for one
   that carries a change only with a periodic pass behind it; a change that must be seen after a running task uses
   REPLACE. A scope built from a binding that can change before the task runs (a Domain's worker, the store) is checked
