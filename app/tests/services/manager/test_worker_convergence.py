@@ -546,14 +546,14 @@ class TestStackRepair:
     hosts.edge_network = False
     await manager.repair_worker_stack("w1")
     assert hosts.edge_network and hosts.running == set(config.WORKER_STACK_SERVICES)
-    assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], True),
-                                  ("converge_worker", ["converge_worker", "w1"], ["worker:w1"], True)]
+    assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False),
+                                  ("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
 
   async def test_a_repair_whose_edge_network_is_there_asks_for_no_setup(self, manager, hosts, worker):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     hosts.running -= {"traefik"}
     await manager.repair_worker_stack("w1")
-    assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], True)]
+    assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False)]
 
   async def test_a_repair_with_every_service_running_starts_nothing(self, manager, hosts, worker):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
@@ -594,7 +594,7 @@ class TestTraefikNetworks:
     hosts.running -= {"traefik"}
     await manager.repair_worker_stack("w1")
     assert any(" up -d " in command for command in hosts.commands) and self.changes(hosts) == []
-    assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], True)]
+    assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False)]
 
   @pytest.fixture
   def other(self, hosts, worker, application, placed):
@@ -614,7 +614,7 @@ class TestTraefikNetworks:
     assert (task["name"], task["key"], set(task["scopes"]), task["params"], task["quiet"]) == (
         "attach_traefik_networks", ["attach_traefik_networks", "w1"],
         {stack_scope("w1"), placement_scope("w1", placed.id), placement_scope("w1", other.id)},
-        {"hostname": "w1", "container_ids": sorted([placed.id, other.id])}, True)
+        {"hostname": "w1", "container_ids": sorted([placed.id, other.id])}, False)
 
   async def test_the_check_with_nothing_to_change_queues_nothing(self, manager, hosts, worker, application):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
@@ -629,7 +629,7 @@ class TestTraefikNetworks:
     await manager.attach_traefik_networks("w1", [placed.id])
     (command,) = self.changes(hosts)
     assert f"docker network connect sage-{placed.id} traefik" in command and f"sage-{other.id}" not in command
-    assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], True)]
+    assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False)]
 
   async def test_the_change_holding_every_network_due_asks_for_nothing_more(self, manager, hosts, placed, other):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
@@ -737,7 +737,7 @@ class TestTraefikNetworks:
     manager.request_traefik_networks("w1")
     manager.request_traefik_networks("w1")
     ((name, key, scopes, quiet),) = requested(manager)
-    assert (name, tuple(key), set(scopes), quiet) == ("sync_traefik_networks", ("sync_traefik_networks", "w1"), {stack_scope("w1")}, True)
+    assert (name, tuple(key), set(scopes), quiet) == ("sync_traefik_networks", ("sync_traefik_networks", "w1"), {stack_scope("w1")}, False)
     assert _scope_conflict(stack_scope("w1"), worker_scope("w1"))
     assert not _scope_conflict(stack_scope("w1"), placement_scope("w1", self.GONE))
 
@@ -787,14 +787,14 @@ class TestLeftovers:
 
 
 class TestTmpCleanup:
-  def test_each_worker_reachable_and_set_up_gets_a_quiet_cleanup_holding_the_whole_worker(self, manager, hosts, worker):
+  def test_each_worker_reachable_and_set_up_gets_a_visible_cleanup_holding_the_whole_worker(self, manager, hosts, worker):
     Worker.create(hostname="w2", subdomain="blue")
     Worker.create(hostname="w3", subdomain="green")
     hosts.found["w2"], hosts.found["w3"] = "unreachable", "reachable"
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     Workers().record_setup("w3", "failed")
     manager.request_worker_tmp_cleanup()
-    assert requested(manager) == [("cleanup_worker_tmp", ["cleanup_worker_tmp", "w1"], [worker_scope("w1")], True)]
+    assert requested(manager) == [("cleanup_worker_tmp", ["cleanup_worker_tmp", "w1"], [worker_scope("w1")], False)]
 
   @pytest.mark.parametrize("found, setup", [("unreachable", "succeeded"), ("reachable", None), ("reachable", "failed")])
   async def test_a_worker_no_longer_reachable_and_set_up_by_the_time_it_runs_is_left_alone(self, manager, hosts, worker, found, setup):
@@ -847,12 +847,12 @@ class TestTmpCleanup:
 
 
 class TestRequests:
-  async def test_a_reachable_worker_not_set_up_is_converged_quietly_and_one_that_does_not_answer_is_not(
+  async def test_a_reachable_worker_not_set_up_is_converged_visibly_and_one_that_does_not_answer_is_not(
           self, manager, hosts, worker, monotonic):
     Worker.create(hostname="w2", subdomain="blue")
     hosts.found["w2"], hosts.addresses["w2"] = "unreachable", "100.64.0.3"
     await manager.observe_workers()
-    assert requested(manager) == [("converge_worker", ["converge_worker", "w1"], ["worker:w1"], True)]
+    assert requested(manager) == [("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
 
   async def test_a_failed_setup_is_tried_again_only_after_the_retry_time(self, manager, hosts, worker, monotonic):
     Workers().record_setup("w1", "failed", "100.64.0.2")
@@ -875,7 +875,7 @@ class TestRequests:
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     report(running=config.WORKER_STACK_SERVICES[1:])
     await manager.observe_workers()
-    assert requested(manager) == [("repair_worker_stack", ["repair_worker_stack", "w1"], ["worker:w1:stack"], True)]
+    assert requested(manager) == [("repair_worker_stack", ["repair_worker_stack", "w1"], ["worker:w1:stack"], False)]
     manager.task_queue.cancel(scope="worker")
     monotonic.now += config.WORKER_STACK_REPAIR_COOLDOWN_SECONDS - 1
     await manager.observe_workers()
@@ -894,11 +894,11 @@ class TestRequests:
     await manager.observe_workers()
     assert [name for name, *_ in requested(manager)] == ["repair_worker_stack"]
 
-  def test_a_forced_convergence_is_a_visible_task_of_its_own_whose_id_is_answered(self, manager, worker):
+  def test_a_forced_convergence_is_a_task_of_its_own_whose_id_is_answered(self, manager, worker):
     manager.request_convergence("w1")
     task_id = manager.request_convergence("w1", force=True)
     assert [(task["key"], task["quiet"], task["task_id"] == task_id) for task in manager.task_queue.snapshot()["queued"]] == [
-        (["converge_worker", "w1"], True, False), (["converge_worker", "w1", "force"], False, True)]
+        (["converge_worker", "w1"], False, False), (["converge_worker", "w1", "force"], False, True)]
 
 
 class TestAdd:

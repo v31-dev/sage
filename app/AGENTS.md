@@ -282,7 +282,7 @@ Stop](../docs/backend.md#pause-and-stop).
   that changes it; a writer that holds a single side only removes.
 - `params` are JSON-safe ids and flags, recorded and shown; frozen execution objects (a deploy snapshot, an S3
   session) go in `inputs`, never recorded or pushed; `labels` name the subjects the way the UI does
-  (`{"Application": "shop / web"}`), taken when queued. `quiet=True` is for scheduled housekeeping only.
+  (`{"Application": "shop / web"}`), taken when queued. `quiet=True` is only for scheduled housekeeping that runs more often than every 5 minutes.
 - A task body takes ids and immutable request values, never ORM objects. It re-fetches identity and membership at
   execution without replacing a frozen snapshot with newer config. A row deleted before the task runs is a legitimate
   interleaving: `get_or_none`, then log and return quietly; so is an observation the request relied on that no longer

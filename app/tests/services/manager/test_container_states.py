@@ -341,7 +341,7 @@ class TestDiscoveryRequests:
 class TestReads:
   async def test_the_minutely_look_asks_once_for_the_record_of_a_container_never_read(self, manager, containers):
     await manager.observe_containers()
-    assert queued(manager) == [(("read_record", container.id), True, [f"worker:{container.worker_id}:container:{container.id}"])
+    assert queued(manager) == [(("read_record", container.id), False, [f"worker:{container.worker_id}:container:{container.id}"])
                                for container in containers]
     await manager.run()
     assert {Containers().target(container.id).kind for container in containers} == {"absent"}
@@ -405,11 +405,11 @@ class TestListings:
     await manager.list_records("w1")
     assert queued(manager) == []
 
-  def test_listings_are_quiet_and_only_for_the_workers_that_report(self, manager, containers):
+  def test_listings_are_visible_and_only_for_the_workers_that_report(self, manager, containers):
     report(containers[1])
     manager.request_record_listings()
     assert [(task["key"], task["quiet"], task["scopes"]) for task in manager.task_queue.snapshot()["queued"]] == [
-        (["list_records", "w2"], True, [])]
+        (["list_records", "w2"], False, [])]
 
 
 def requested(manager):

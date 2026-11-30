@@ -97,7 +97,7 @@ class CertificatesMixin:
     self.add_task(task=self.distribute_certificates, key=("distribute_certificates", hostname, *(("force",) if force else ())),
                   scopes={certificate_scope(hostname), certificate_files_scope(hostname)}, executor="main",
                   params={"hostname": hostname, "force": force}, labels={"Worker": hostname},
-                  on_conflict=OnConflict.REPLACE, quiet=not force)
+                  on_conflict=OnConflict.REPLACE)
 
   async def distribute_certificates(self, hostname: str, force: bool = False):
     """Brings the worker's copy of its own and the shared discovery certificate in line with Sage's: each valid pair

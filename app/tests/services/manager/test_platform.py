@@ -526,23 +526,22 @@ def queued(manager):
 
 
 class TestStartup:
-  def test_startup_requests_what_runs_when_sage_starts_and_checks_for_a_release_quietly(self, manager):
+  def test_startup_requests_what_runs_when_sage_starts_and_checks_for_a_release_visibly(self, manager):
     manager.request_startup()
     assert manager.requested == STARTUP
-    assert queued(manager) == [(("refresh_latest_release",), [], "main", True)]
-
-  def test_a_release_check_asked_for_while_one_is_queued_is_that_one_made_visible(self, manager):
-    queued_id = manager.request_release_check()
-    assert manager.request_release_check(quiet=False) == queued_id
     assert queued(manager) == [(("refresh_latest_release",), [], "main", False)]
 
-  async def test_a_release_check_asked_for_while_one_runs_is_that_one_made_visible(self, manager, register):
+  def test_a_release_check_asked_for_while_one_is_queued_is_that_one(self, manager):
+    queued_id = manager.request_release_check()
+    assert manager.request_release_check() == queued_id
+    assert queued(manager) == [(("refresh_latest_release",), [], "main", False)]
+
+  async def test_a_release_check_asked_for_while_one_runs_is_that_one(self, manager, register):
     register(Releases, SimpleNamespace(refresh=lambda: None))
     running_id = manager.request_release_check()
     manager.task_queue.dispatch_tick()
-    assert manager.request_release_check(quiet=False) == running_id
+    assert manager.request_release_check() == running_id
     assert queued(manager) == []
-    assert [task["quiet"] for task in manager.task_queue.snapshot()["running"]] == [False]
     await manager.run()
 
 
@@ -589,11 +588,11 @@ class TestCleanup:
     register(Logs, SimpleNamespace(cleanup=lambda: cleaned.append("logs")))
     return cleaned
 
-  def test_each_part_is_a_quiet_task_of_its_own_and_the_store_is_asked_to_prune(self, manager, cleaned):
+  def test_each_part_is_a_visible_task_of_its_own_and_the_store_is_asked_to_prune(self, manager, cleaned):
     manager.request_cleanup()
     manager.request_cleanup()
-    assert sorted(queued(manager)) == [(("logs_cleanup",), [], "common", True), (("metrics_cleanup",), ["metrics"], "main", True),
-                                       (("purge_history",), [], "common", True), (("safety_copies_cleanup",), [], "common", True)]
+    assert sorted(queued(manager)) == [(("logs_cleanup",), [], "common", False), (("metrics_cleanup",), ["metrics"], "main", False),
+                                       (("purge_history",), [], "common", False), (("safety_copies_cleanup",), [], "common", False)]
     assert manager.requested == ["request_worker_tmp_cleanup", "request_backup_retention"] * 2
 
   async def test_a_cleanup_asked_for_while_one_runs_queues_none_of_its_parts(self, manager, cleaned):

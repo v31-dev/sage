@@ -156,16 +156,16 @@ class TestRequests:
     hosts.found["w4"] = "reachable"
     manager.request_discovery()
     assert [(key, scopes, params, quiet) for key, scopes, params, _, quiet in queued(manager)] == [
-        (("publish_discovery", "w1"), ["worker:w1:discovery"], {"hostname": "w1", "force": False}, True),
-        (("publish_discovery", "w2"), ["worker:w2:discovery"], {"hostname": "w2", "force": False}, True),
-        (("publish_discovery_dns",), ["discovery"], {}, True)]
+        (("publish_discovery", "w1"), ["worker:w1:discovery"], {"hostname": "w1", "force": False}, False),
+        (("publish_discovery", "w2"), ["worker:w2:discovery"], {"hostname": "w2", "force": False}, False),
+        (("publish_discovery_dns",), ["discovery"], {}, False)]
 
-  def test_a_forced_request_names_one_worker_and_is_its_own_visible_task(self, manager, hosts, workers):
+  def test_a_forced_request_names_one_worker_and_is_its_own_task(self, manager, hosts, workers):
     manager.request_discovery()
     manager.request_discovery("w1", force=True)
-    assert [(key, params.get("force"), quiet) for key, _, params, _, quiet in queued(manager)] == [
-        (("publish_discovery", "w1"), False, True), (("publish_discovery", "w2"), False, True),
-        (("publish_discovery", "w1", "force"), True, False), (("publish_discovery_dns",), None, True)]
+    assert [(key, params.get("force")) for key, _, params, _, _ in queued(manager)] == [
+        (("publish_discovery", "w1"), False), (("publish_discovery", "w2"), False),
+        (("publish_discovery", "w1", "force"), True), (("publish_discovery_dns",), None)]
 
   async def test_a_request_while_one_runs_gets_one_after_it(self, manager, hosts, shop):
     seen = []

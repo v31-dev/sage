@@ -25,12 +25,12 @@ logger = logging.getLogger(__name__)
 SETTING_SECTIONS = ("tailscale", "cloudflare", "s3", "notifications")
 
 
-# While a task of one of these names is queued or running, its section shows as applying.
+# While a task with one of these keys is queued or running, its section shows as applying.
 APPLYING_TASKS = {
-    "tailscale": ("check_tailscale",),
-    "cloudflare": ("check_cloudflare", "renew_certificates"),
-    "s3": ("check_s3",),
-    "notifications": ("check_notifications",),
+    "tailscale": (("check_tailscale",),),
+    "cloudflare": (("check_cloudflare",), ("renew_certificates",)),
+    "s3": (("check_s3",),),
+    "notifications": (("check_notifications",),),
 }
 
 
@@ -47,7 +47,7 @@ TESTED = {
 
 def _is_applying(queued: dict, key: str) -> bool:
   """Whether a queued or running task (as in task_snapshot) makes the section apply."""
-  return queued["name"] in APPLYING_TASKS[key]
+  return tuple(queued["key"]) in APPLYING_TASKS[key]
 
 
 class SettingsMixin:
@@ -64,17 +64,18 @@ class SettingsMixin:
     elif key == "notifications":
       Notifications().install(saved.values, saved.revision)
     if self.section_configured(key):
-      self._request_check(key, quiet=False)
+      self._request_check(key)
 
   def request_settings_checks(self):
-    """Queues, quietly, the check of every configured section; scheduled every 5 minutes and at startup."""
+    """Queues the check of every configured section, on its own key, so the section does not show as applying;
+    scheduled every 5 minutes and at startup."""
     for key in SETTING_SECTIONS:
       if self.section_configured(key):
-        self._request_check(key, quiet=True)
+        self._request_check(key, scheduled=True)
 
-  def _request_check(self, key: str, quiet: bool):
-    self.add_task(task=self.check_setting, key=(f"check_{key}",), scopes={settings_scope(key)}, executor="main",
-                  params={"key": key}, on_conflict=OnConflict.REPLACE, quiet=quiet)
+  def _request_check(self, key: str, scheduled: bool = False):
+    self.add_task(task=self.check_setting, key=(f"check_{key}", *(("scheduled",) if scheduled else ())),
+                  scopes={settings_scope(key)}, executor="main", params={"key": key}, on_conflict=OnConflict.REPLACE)
 
   def request_test(self, key: str, value: dict) -> str:
     """Queues the explicit Test of a section's candidate values, with its test effects, apart from the section's
@@ -181,10 +182,9 @@ class SettingsMixin:
       Updates().changed(UpdateSource.CHECKS)
 
   def applying_tasks(self) -> dict:
-    """Per section, the queued or running task that makes it apply, or None. A quiet task is
-    scheduled housekeeping and never does."""
+    """Per section, the queued or running task that makes it apply, or None."""
     snapshot = self.task_snapshot()
-    active = [task for task in (*snapshot["running"], *snapshot["queued"]) if not task["quiet"]]
+    active = [*snapshot["running"], *snapshot["queued"]]
     return {key: next((t for t in active if _is_applying(t, key)), None) for key in SETTING_SECTIONS}
 
   def applying_task_ids(self) -> tuple:

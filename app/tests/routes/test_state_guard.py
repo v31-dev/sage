@@ -63,7 +63,7 @@ class TestRunning:
   def test_a_change_goes_through_and_answers_its_task(self, client, manager):
     response = client.post("/api/release/refresh")
     assert (response.status_code, response.json()) == (200, {"task_id": "task-1"})
-    assert manager.called("request_release_check") == [((), {"quiet": False})]
+    assert manager.called("request_release_check") == [((), {})]
 
   @pytest.mark.parametrize("error, status", [(ValueError("No such period."), 400), (LookupError("Worker not found."), 404),
                                              (Conflict("This container is busy with another action."), 409)])

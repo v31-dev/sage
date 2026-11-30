@@ -341,7 +341,7 @@ class ContainersMixin:
     """Queues a read of the container's record from its worker, under its scope so it never crosses a write."""
     self.add_task(
         task=self.read_record, key=("read_record", container.id), scopes={placement_scope(container.worker_id, container.id)},
-        executor="main", params={"container_id": container.id}, labels=self.container_labels(container), quiet=True)
+        executor="main", params={"container_id": container.id}, labels=self.container_labels(container))
 
   async def read_record(self, container_id: str):
     container = Container.get_or_none(Container.id == container_id)
@@ -355,7 +355,7 @@ class ContainersMixin:
     for worker in Worker.select():
       if WorkerReports().current(worker.hostname) is not None:
         self.add_task(task=self.list_records, key=("list_records", worker.hostname), scopes=set(), executor="main",
-                      params={"hostname": worker.hostname}, labels={"Worker": worker.hostname}, quiet=True)
+                      params={"hostname": worker.hostname}, labels={"Worker": worker.hostname})
 
   async def list_records(self, hostname: str):
     """Lists every container record on the worker and asks for a read of each container whose listed record is not

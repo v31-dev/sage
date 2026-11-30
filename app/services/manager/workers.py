@@ -201,8 +201,7 @@ class WorkersMixin:
     The task's id."""
     return self.add_task(task=self.converge_worker, key=("converge_worker", hostname, *(("force",) if force else ())),
                          scopes={worker_scope(hostname)}, executor="main", params={"hostname": hostname, "force": force},
-                         labels={"Worker": hostname}, on_conflict=OnConflict.REPLACE if changed else OnConflict.DEDUP,
-                         quiet=not force).task_id
+                         labels={"Worker": hostname}, on_conflict=OnConflict.REPLACE if changed else OnConflict.DEDUP).task_id
 
   async def converge_worker(self, hostname: str, force: bool = False):
     """Brings the worker's stack in line with Sage: claims it, removes the routing files there of Domains gone or bound
@@ -314,7 +313,7 @@ class WorkersMixin:
     """Queues the start of whatever of the worker's stack is stopped. It holds the stack's own scope, so a deploy on the
     worker does not delay it; convergence and reboot, holding the whole worker, exclude it."""
     self.add_task(task=self.repair_worker_stack, key=("repair_worker_stack", hostname), scopes={stack_scope(hostname)},
-                  executor="main", params={"hostname": hostname}, labels={"Worker": hostname}, quiet=True)
+                  executor="main", params={"hostname": hostname}, labels={"Worker": hostname})
 
   async def repair_worker_stack(self, hostname: str):
     if not is_workable(hostname):
@@ -345,7 +344,7 @@ class WorkersMixin:
     for name in hostnames:
       self.add_task(task=self.sync_traefik_networks, key=("sync_traefik_networks", name), scopes={stack_scope(name)},
                     executor="main", params={"hostname": name}, labels={"Worker": name},
-                    on_conflict=OnConflict.REPLACE, quiet=True)
+                    on_conflict=OnConflict.REPLACE)
 
   async def sync_traefik_networks(self, hostname: str):
     if not is_workable(hostname):
@@ -356,7 +355,7 @@ class WorkersMixin:
       self.add_task(task=self.attach_traefik_networks, key=("attach_traefik_networks", hostname),
                     scopes={stack_scope(hostname), *(placement_scope(hostname, container_id) for container_id in due)},
                     executor="main", params={"hostname": hostname, "container_ids": sorted(due)}, labels={"Worker": hostname},
-                    on_conflict=OnConflict.REPLACE, quiet=True)
+                    on_conflict=OnConflict.REPLACE)
 
   async def attach_traefik_networks(self, hostname: str, container_ids: list[str]):
     """Changes Traefik's attachment to the networks of `container_ids`, holding their scopes, so that no Deploy, Stop
@@ -423,7 +422,7 @@ class WorkersMixin:
       if is_workable(worker.hostname):
         self.add_task(task=self.cleanup_worker_tmp, key=("cleanup_worker_tmp", worker.hostname),
                       scopes={worker_scope(worker.hostname)}, executor="main", params={"hostname": worker.hostname},
-                      labels={"Worker": worker.hostname}, quiet=True)
+                      labels={"Worker": worker.hostname})
 
   async def cleanup_worker_tmp(self, hostname: str):
     if not is_workable(hostname):

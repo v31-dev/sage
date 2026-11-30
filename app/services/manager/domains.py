@@ -88,7 +88,7 @@ class DomainsMixin:
       scopes = {domain_scope(domain.id), *(route_scope(worker, domain.id) for worker in snapshot.workers)}
       self.add_task(task=self.apply_domain, key=("apply_domain", domain.id), scopes=scopes, executor="main",
                     params={"domain_id": domain.id, "worker": snapshot.worker, "workers": list(snapshot.workers)},
-                    labels={"Domain": snapshot.host or domain.name}, on_conflict=OnConflict.REPLACE, quiet=True)
+                    labels={"Domain": snapshot.host or domain.name}, on_conflict=OnConflict.REPLACE)
 
   async def apply_domain(self, domain_id: str, worker: str, workers: list[str]):
     """Writes the domain's file on each of `workers` while its container can be routed to and removes it once it
@@ -181,7 +181,7 @@ class DomainsMixin:
     """Queues the pass over every Domain's artifacts. A request while one runs gets a pass of its own after it, so a
     change that pass did not see is not missed."""
     self.add_task(task=self.reconcile_domains, key=("reconcile_domains",), scopes={domain_scope()}, executor="main",
-                  on_conflict=OnConflict.REPLACE, quiet=True)
+                  on_conflict=OnConflict.REPLACE)
 
   async def reconcile_domains(self):
     """Lists the Domains' files and the applications' networks on every worker reachable and set up, the zone and the

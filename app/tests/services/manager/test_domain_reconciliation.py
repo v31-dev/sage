@@ -148,9 +148,9 @@ def writes(hosts):
 
 
 class TestRequest:
-  def test_the_pass_holds_every_domain_quietly(self, manager):
+  def test_the_pass_holds_every_domain_visibly(self, manager):
     manager.request_domain_reconciliation()
-    assert queued(manager) == [(("reconcile_domains",), ["domain"], {}, {}, True)]
+    assert queued(manager) == [(("reconcile_domains",), ["domain"], {}, {}, False)]
 
   async def test_a_request_while_one_runs_gets_a_pass_after_it(self, manager, public, hosts):
     seen = []

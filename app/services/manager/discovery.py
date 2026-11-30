@@ -32,9 +32,9 @@ class DiscoveryMixin:
         self.add_task(task=self.publish_discovery, key=("publish_discovery", worker.hostname, *(("force",) if force else ())),
                       scopes={discovery_files_scope(worker.hostname)}, executor="main",
                       params={"hostname": worker.hostname, "force": force}, labels={"Worker": worker.hostname},
-                      on_conflict=OnConflict.REPLACE, quiet=not force)
+                      on_conflict=OnConflict.REPLACE)
     self.add_task(task=self.publish_discovery_dns, key=("publish_discovery_dns",), scopes={discovery_scope()}, executor="main",
-                  on_conflict=OnConflict.REPLACE, quiet=True)
+                  on_conflict=OnConflict.REPLACE)
 
   async def publish_discovery(self, hostname: str, force: bool = False):
     """Writes each of the worker's discovery files whose first line does not name the fingerprint its service gives

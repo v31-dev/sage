@@ -135,7 +135,7 @@ class TestRequests:
     manager.request_certificate_distribution("w1")
     manager.request_certificate_distribution("w1", force=True)
     assert queued(manager) == [
-        (("distribute_certificates", "w1"), ["certificate:worker:w1", "worker:w1:tls"], True),
+        (("distribute_certificates", "w1"), ["certificate:worker:w1", "worker:w1:tls"], False),
         (("distribute_certificates", "w1", "force"), ["certificate:worker:w1", "worker:w1:tls"], False)]
 
   async def test_a_renewal_and_the_workers_host_wide_work_hold_it_back_and_the_other_workers_go_on(

@@ -513,9 +513,9 @@ class TestVolumeDeletion:
 
 
 class TestRetention:
-  def test_it_is_quiet_holds_its_store_and_is_not_queued_without_one(self, manager, stores, db):
+  def test_it_is_visible_holds_its_store_and_is_not_queued_without_one(self, manager, stores, db):
     manager.request_backup_retention()
-    assert queued(manager) == [(("prune_backups",), ["backup:store:sa"], {"storage_id": "sa"}, {}, True)]
+    assert queued(manager) == [(("prune_backups",), ["backup:store:sa"], {"storage_id": "sa"}, {}, False)]
     stores.configured = None
     manager.task_queue.cancel(("prune_backups",))
     manager.request_backup_retention()

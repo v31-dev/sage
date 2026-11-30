@@ -78,10 +78,12 @@ class TestIsApplying:
       ("check_cloudflare", ["check_cloudflare"], {}, {"cloudflare"}),
       ("renew_certificates", ["renew_certificates"], {}, {"cloudflare"}),
       ("check_s3", ["check_s3"], {}, {"s3"}),
+      ("check_s3", ["check_s3", "scheduled"], {}, set()),
       ("check_notifications", ["check_notifications"], {}, {"notifications"}),
+      ("check_notifications", ["check_notifications", "scheduled"], {}, set()),
       ("backup_platform", ["backup_platform"], {}, set()),
   ])
-  def test_a_task_makes_only_its_own_sections_apply_by_its_name(self, name, key, params, sections):
+  def test_a_task_makes_only_its_own_sections_apply_by_its_key(self, name, key, params, sections):
     queued = {"name": name, "key": key, "params": params}
     assert {section for section in APPLYING_TASKS if _is_applying(queued, section)} == sections
 
@@ -92,7 +94,8 @@ class TestIsApplying:
   def test_every_section_applies_while_its_own_check_runs(self, key):
     assert _is_applying({"name": f"check_{key}", "key": [f"check_{key}"], "params": {"key": key}}, key)
 
-  @pytest.mark.parametrize("name", [name for key, names in APPLYING_TASKS.items() for name in names if name != f"check_{key}"])
+  @pytest.mark.parametrize("name", [key[0] for section, keys in APPLYING_TASKS.items() for key in keys
+                                    if key != (f"check_{section}",)])
   def test_the_other_tasks_are_manager_methods(self, name):
     assert callable(getattr(Manager, name))
 
@@ -236,21 +239,21 @@ class TestSave:
 
 
 class TestScheduledChecks:
-  def test_every_configured_section_is_checked_quietly(self, settled):
+  def test_every_configured_section_is_checked_visibly_on_its_own_key_without_applying(self, settled):
     Settings().set("notifications", WEBHOOK)
     settled.request_settings_checks()
     assert settled.queued() == [
-        (("check_tailscale",), ["settings:tailscale"], "main", {"key": "tailscale"}, True),
-        (("check_cloudflare",), ["settings:cloudflare"], "main", {"key": "cloudflare"}, True),
-        (("check_notifications",), ["settings:notifications"], "main", {"key": "notifications"}, True)]
+        (("check_tailscale", "scheduled"), ["settings:tailscale"], "main", {"key": "tailscale"}, False),
+        (("check_cloudflare", "scheduled"), ["settings:cloudflare"], "main", {"key": "cloudflare"}, False),
+        (("check_notifications", "scheduled"), ["settings:notifications"], "main", {"key": "notifications"}, False)]
     assert set(settled.applying_tasks().values()) == {None}
 
-  def test_a_scheduled_check_after_a_save_keeps_it_applying(self, settled):
+  def test_a_scheduled_check_after_a_save_leaves_the_saves_check_applying(self, settled):
     Settings().set("s3", STORE)
     settled.settings_saved("s3")
     settled.request_settings_checks()
-    assert [(key, quiet) for key, _, _, _, quiet in settled.queued() if key == ("check_s3",)] == [(("check_s3",), False)]
-    assert settled.applying_tasks()["s3"] is not None
+    assert [key for key, *_ in settled.queued() if key[0] == "check_s3"] == [("check_s3",), ("check_s3", "scheduled")]
+    assert settled.applying_tasks()["s3"]["key"] == ["check_s3"]
 
   def test_its_fact_is_the_task_that_makes_each_section_apply(self, settled):
     Settings().set("s3", STORE)
@@ -451,7 +454,7 @@ def test_overlapping_saves_of_a_section_end_with_the_last_saved_values_installed
     def request_backup_discovery(self):
       pass
 
-    def _request_check(self, key, quiet):
+    def _request_check(self, key, scheduled=False):
       pass
 
   monkeypatch.setattr(s3.boto3.session, "Session", Clients)

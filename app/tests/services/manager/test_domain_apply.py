@@ -201,7 +201,7 @@ class TestRequests:
     manager.request_domain_applies([public.id])
     assert queued(manager) == [(
         ("apply_domain", public.id), sorted({f"domain:{public.id}", f"worker:w1:routing:{public.id}"}),
-        {"domain_id": public.id, "worker": "w1", "workers": ["w1"]}, {"Domain": "shop.example.test"}, True)]
+        {"domain_id": public.id, "worker": "w1", "workers": ["w1"]}, {"Domain": "shop.example.test"}, False)]
 
   def test_an_internal_domains_name_is_under_its_workers_subdomain(self, manager, internal):
     manager.request_domain_applies([internal.id])
