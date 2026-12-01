@@ -24,12 +24,22 @@ import { Field, FieldGroup, FieldLabel, FieldSet, FieldError } from '@/component
 import { Spinner } from '@/components/ui/spinner'
 import { Label } from '@/components/ui/label'
 
-import { type Volume, type Application, deleteVolume, updateVolume } from '@/services/api'
+import {
+  type Volume,
+  type Application,
+  type BackupSchedule,
+  deleteVolume,
+  updateVolume,
+} from '@/services/api'
 import SectionTitle from '@/components/SectionTitle.vue'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import IconButton from '@/components/IconButton.vue'
 import VolumeBackupButton from './VolumeBackupButton.vue'
 import VolumeRestoreDialog from './VolumeRestoreDialog.vue'
+import BackupScheduleField, {
+  describeBackupSchedule,
+  localBackupSchedule,
+} from './BackupScheduleField.vue'
 
 interface Props {
   application: Application
@@ -49,7 +59,7 @@ const isEditVolumeDialogOpen = ref(false)
 const volume = ref({
   name: '',
   path: '',
-  backup_cron: '',
+  backup_schedule: null as BackupSchedule | null,
 })
 const editVolumeErrorMessage = ref('')
 const isClickedEditVolumeConfirm = ref(false)
@@ -58,7 +68,7 @@ function openEditVolumeDialog() {
   editVolumeErrorMessage.value = ''
   volume.value.name = props.volume.name
   volume.value.path = props.volume.path
-  volume.value.backup_cron = props.volume.backup_cron || ''
+  volume.value.backup_schedule = props.volume.backup_schedule
   isEditVolumeDialogOpen.value = true
 }
 
@@ -133,7 +143,13 @@ async function onClickConfirmDelete() {
       <div>
         <Label>Backup Schedule</Label>
         <p class="text-sm text-muted-foreground">
-          {{ props.volume.backup_cron ? props.volume.backup_cron : 'N/A' }}
+          {{ describeBackupSchedule(props.volume.backup_schedule) }}
+        </p>
+        <p
+          v-if="localBackupSchedule(props.volume.backup_schedule)"
+          class="text-xs text-muted-foreground"
+        >
+          {{ localBackupSchedule(props.volume.backup_schedule) }}
         </p>
       </div>
       <p v-if="deleteDisabled" class="text-sm text-muted-foreground">
@@ -177,14 +193,10 @@ async function onClickConfirmDelete() {
               placeholder="e.g. /var/lib/postgresql"
             />
           </Field>
-          <Field>
-            <FieldLabel for="edit-volume-backup-cron"> Backup Schedule (optional) </FieldLabel>
-            <Input
-              id="edit-volume-backup-cron"
-              v-model="volume.backup_cron"
-              placeholder="e.g. 0 3 * * *"
-            />
-          </Field>
+          <BackupScheduleField
+            :id="`edit-volume-backup-${props.volume.id}`"
+            v-model="volume.backup_schedule"
+          />
           <Field>
             <FieldError v-if="editVolumeErrorMessage">{{ editVolumeErrorMessage }}</FieldError>
           </Field>

@@ -266,7 +266,8 @@ the daily cleanup removes those older than `config.MIGRATION_COPY_RETENTION_DAYS
 none: its backup in the store is the copy.
 
 To change the schema, add the next step: SQL that takes the previous version's schema to the new one and carries the
-rows across, written without the models (they describe only the latest version). A release can ship no step or
+rows across, written without the models (they describe only the latest version). A step is named by the schema
+version it converts from, `from_schema_<n>`, and its docstring says which release that is, if one has shipped it. A release can ship no step or
 several. The migration test builds a 0.1.3 database with rows in every table, runs every step and requires the result
 to equal a fresh database from the models, so a model change without its step fails the suite.
 

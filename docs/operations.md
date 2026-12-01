@@ -154,7 +154,7 @@ See [queue semantics](backend.md#operation-queue) and [pause/restore/stop](backe
 ## Scheduler timetable
 
 Times below are **the manager process's scheduler timezone**: `AsyncIOScheduler` has no explicit timezone
-override. Volume crons are matched against naive UTC from `utcnow()`. They agree when the manager uses UTC.
+override. Volume schedules are matched against naive UTC from `utcnow()`. They agree when the manager uses UTC.
 Cron rows fire at wall-clock boundaries; interval rows run relative to scheduler start. These are enqueue
 times, not execution deadlines. APScheduler coalesces missed fires, permits one instance per trigger, and
 uses a 30-second misfire grace period.
@@ -180,13 +180,16 @@ uses a 30-second misfire grace period.
 | `start_work` | Startup only | Yes | `request_startup`: the workers' observation and paths, the tunnel listing, the containers' observation, certificate renewal, the Domain pass, backup discovery, the settings checks, the release check; also after a platform restore |
 | `catch_up_backups` | Startup only | No | `request_backup_catch_up`: for each volume on each container, and for the platform, the schedule's most recent slot before the start, which its task skips while a backup holds it; not after a platform restore, whose Backup table starts empty |
 
-A volume's slot is the UTC minute its `Volume.backup_cron` matches (at the catch-up, its most recent match before the
-start). Each container gets one automatic backup of each scheduled volume for each slot, queued without looking at
+A volume's schedule (`Volume.backup_schedule`) is one of `BACKUP_SCHEDULES` (`services/applications/rules.py`): every
+1, 2, 3, 4, 6, 8 or 12 hours at a minute (the hours at multiples of the interval from 00:00), or daily, weekly or
+monthly (days 1 to 28) at a time, all in UTC, so it runs at most once an hour. Its slot is the UTC minute the cron
+`backup_schedule_cron` gives for it matches (at the catch-up, its most recent match before the start). Each container gets one automatic backup of each scheduled volume for each slot, queued without looking at
 the rows; the task skips its volume when a backup holds its slot (`slot_due`, `services/backups/decisions.py`): any Backup
 row of that container and volume in the configured store within `BACKUP_SLOT_BUFFER_SECONDS` (300) of it, manual or
 automatic, of any outcome, deleted or not. A slot is never taken again: a failed, cancelled or interrupted backup
 holds it.
-`croniter` uses Sunday = 0 for these expressions; APScheduler's numeric weekday 0 means Monday.
+A schedule's weekday is 1 (Monday) to 7 (Sunday); its cron uses `croniter`'s Sunday = 0, while APScheduler's numeric
+weekday 0 means Monday.
 Sources: [trigger definitions](../app/scheduler.py), [due-volume selection](../app/services/manager/backups.py).
 
 ## Task catalog
@@ -360,7 +363,7 @@ ordinary CRUD writer beyond the action routes already listed.
 | PUT `<app>` | Application `label`, `description`, deploy configuration (`type`, `image`, `repo`, `path`, `env`, `args`, `build_secrets`, `command`) and `response_headers` (its changes to the headers its HTTP names send, over `SECURITY_HEADERS`) through `patch_application`: type-dependent fields derived, image and repo checked, the headers reduced to their changes and checked by `validate_response_headers` | Tells the pages of the application and its workers; when a field their routes carry changed (`ROUTE_FIELDS`: its headers), requests the applies of its containers' Domains (`application_edited`); no deploy queued, so its containers show their configuration changed |
 | DELETE `<app>` | Delete Application; refused while it has containers; the project's `application_count` | Cascades its Volumes and Backup rows; queues `delete_volume_archives` for each of its volumes (`request_application_deletion`) |
 | POST `<app>/containers` | Container (`attach_container`): its application and worker, one per worker; the application's `container_count` | Tells the pages of the application and its worker and the Domains page; no deploy or Domain work |
-| POST/PUT/DELETE `<app>/volumes[/{volume}]` | Volume (`create_volume`, `patch_volume`, `delete_volume`): `name`, `path`, `backup_cron`; a delete is refused while one of its backups is queued or running, and unless every container of the application is `inactive` with nothing queued on it (`request_volume_deletion`) | Tells the application's page; no remote volume operation. A deploy uses the current mounts; the due-backup scan reads the current cron. A delete queues `delete_volume_archives` (`request_volume_deletion`) |
+| POST/PUT/DELETE `<app>/volumes[/{volume}]` | Volume (`create_volume`, `patch_volume`, `delete_volume`): `name`, `path`, `backup_schedule`; a delete is refused while one of its backups is queued or running, and unless every container of the application is `inactive` with nothing queued on it (`request_volume_deletion`) | Tells the application's page; no remote volume operation. A deploy uses the current mounts; the due-backup scan reads the current schedule. A delete queues `delete_volume_archives` (`request_volume_deletion`) |
 | POST `/domains` | Domain (`create_domain`): `name`, `type`, `port`, `service`, `pool`, `cors_origins` and its container; the namespace worker derived | Requests its apply |
 | PUT `/domains/{id}` | The fields sent (`patch_domain`); its container stays, and a `container` field is refused | `domain_edited`: its apply and the Domain pass; tells the pages of its container's application and worker |
 | DELETE `/domains/{id}` | Delete Domain (`delete_domain`) | The Domain pass removes its route and records, which carry its id |
@@ -473,7 +476,7 @@ writes above apply in addition to the listed fields.
 | `Container` | Create placement (`attach_container`); Deploy, Stop and Delete as their tasks start: `intent` (`record_intent`), replacing the one before | `delete_container`: deletes the row (`detach_container`); Deploy, Stop and Delete clear their own `intent` at their outcome (`settle_intent`); `observe_containers` clears one whose request is refused when asked again | Its lifecycle evidence is its record on the worker, held by `Containers`; no status column. Platform backup clears `intent` |
 | `Domain` | Domain CRUD through its commands, which derive the namespace worker and CORS policy | None: an apply's outcome and what it saw are memory (`Domains`) | Container deletion (`detach_container`) deletes its Domains by FK |
 | `DomainCaller` | A Domain's create and edit, in its command's transaction (`callers`); making a Domain public drops them | None | A Domain's or an application's deletion deletes them by FK |
-| `Volume` | Volume CRUD: name, mount path and backup cron | None | Application deletion cascades |
+| `Volume` | Volume CRUD: name, mount path and backup schedule | None | Application deletion cascades |
 | `Backup` | Deletion of a backup not completed marks it (`mark_deleted`) | The backup tasks record their rows running as they start (`add_backups`) and settle them (`settle_backups`); a Stop or Delete settles the container's running ones cancelled as its first step, even when it is then refused (`cancel_unfinished_backups`); archive deletion marks rows deleted (`mark_deleted`); discovery and retention insert, settle or delete (`apply_catalog`) | Application deletion cascades its Backup rows |
 | `ContainerEvent` | None | Container operations append (`record_container_event`); `purge_history` deletes past retention | Container deletion clears its link; platform backup and restore empty it |
 | `WorkerEvent` | None | Worker operations and observed status changes append (`record_worker_event`); `purge_history` deletes past retention | Worker deletion clears its link; platform backup and restore empty it |

@@ -386,7 +386,7 @@ describe('a volume backup', () => {
 })
 
 describe('a volume delete', () => {
-  const volume = { name: 'data', path: '/data', backup_cron: null } as Volume
+  const volume = { name: 'data', path: '/data', backup_schedule: null } as Volume
 
   function mountCard(containers: Container[]) {
     const loadApplication = vi.fn(async () => {})

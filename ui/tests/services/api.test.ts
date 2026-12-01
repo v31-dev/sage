@@ -214,11 +214,11 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
   ],
   [
     'updateVolume',
-    () => api.updateVolume('demo', 'web', 'data', { backup_cron: '' }),
+    () => api.updateVolume('demo', 'web', 'data', { backup_schedule: null }),
     'PUT',
     `${APP}/volumes/data`,
     {},
-    { backup_cron: '' },
+    { backup_schedule: null },
   ],
   [
     'deleteVolume',

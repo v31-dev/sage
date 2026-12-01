@@ -16,7 +16,8 @@ import { Input } from '@/components/ui/input'
 import { Field, FieldGroup, FieldLabel, FieldSet, FieldError } from '@/components/ui/field'
 import { Spinner } from '@/components/ui/spinner'
 
-import { type Application, createVolume } from '@/services/api'
+import { type Application, type BackupSchedule, createVolume } from '@/services/api'
+import BackupScheduleField from './BackupScheduleField.vue'
 
 interface Props {
   application: Application
@@ -29,7 +30,7 @@ const isAddVolumeDialogOpen = ref(false)
 const volume = ref({
   name: '',
   path: '',
-  backup_cron: '',
+  backup_schedule: null as BackupSchedule | null,
 })
 const addVolumeErrorMessage = ref('')
 const isClickedAddVolumeConfirm = ref(false)
@@ -39,7 +40,7 @@ function openAddVolumeDialog() {
   volume.value = {
     name: '',
     path: '',
-    backup_cron: '',
+    backup_schedule: null,
   }
   isAddVolumeDialogOpen.value = true
 }
@@ -96,14 +97,7 @@ async function onClickAddVolumeConfirm() {
             <FieldLabel for="volume-path"> Path </FieldLabel>
             <Input id="volume-path" v-model="volume.path" placeholder="e.g. /var/lib/postgresql" />
           </Field>
-          <Field>
-            <FieldLabel for="volume-backup-cron"> Backup Schedule (optional) </FieldLabel>
-            <Input
-              id="volume-backup-cron"
-              v-model="volume.backup_cron"
-              placeholder="e.g. 0 3 * * *"
-            />
-          </Field>
+          <BackupScheduleField id="volume-backup" v-model="volume.backup_schedule" />
           <Field>
             <FieldError v-if="addVolumeErrorMessage">{{ addVolumeErrorMessage }}</FieldError>
           </Field>

@@ -1,13 +1,23 @@
 import re
 
-from croniter import croniter
-
 from values.headers import APPLICATION_OWN_HEADERS, SECURITY_HEADERS
 
 MAX_RESPONSE_HEADERS = 50
 MAX_HEADER_VALUE_LENGTH = 4096
 HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
+
+_MINUTE = (range(60), "The minute must be from 0 to 59.")
+_HOUR = (range(24), "The hour must be from 0 to 23.")
+# Each kind of backup schedule (`every`), with its fields in the order a schedule keeps them: the values each takes and
+# the refusal of any other. Times are UTC; the hours fall at multiples of the interval from 00:00.
+BACKUP_SCHEDULES = {
+    "hours": {"interval": ((1, 2, 3, 4, 6, 8, 12), "Backups can run every 1, 2, 3, 4, 6, 8 or 12 hours."), "minute": _MINUTE},
+    "day": {"hour": _HOUR, "minute": _MINUTE},
+    "week": {"weekday": (range(1, 8), "The day of the week must be from 1 (Monday) to 7 (Sunday)."), "hour": _HOUR,
+             "minute": _MINUTE},
+    "month": {"day": (range(1, 29), "The day of the month must be from 1 to 28."), "hour": _HOUR, "minute": _MINUTE},
+}
 
 
 def validate_image(image: str | None) -> str | None:
@@ -38,15 +48,29 @@ def validate_volume_path(path: str | None) -> str:
   return path
 
 
-def validate_backup_cron(expression: str | None) -> str | None:
-  """The expression, or None for blank: no scheduled backup."""
-  if expression is None or (isinstance(expression, str) and not expression.strip()):
+def validate_backup_schedule(value) -> dict | None:
+  """The schedule with its kind and then its fields in `BACKUP_SCHEDULES`' order, or None for no scheduled backup."""
+  if value is None:
     return None
-  if not isinstance(expression, str) or len(expression.split()) != 5:
-    raise ValueError("backup_cron must be a 5-part cron expression.")
-  if not croniter.is_valid(expression):
-    raise ValueError("Invalid backup_cron expression.")
-  return expression
+  if not isinstance(value, dict) or value.get("every") not in BACKUP_SCHEDULES:
+    raise ValueError("A backup schedule runs every few hours, every day, every week or every month.")
+  fields = BACKUP_SCHEDULES[value["every"]]
+  if unknown := set(value) - {"every", *fields}:
+    raise ValueError(f"Unknown fields: {', '.join(sorted(unknown))}.")
+  for name, (allowed, refusal) in fields.items():
+    if type(value.get(name)) is not int or value[name] not in allowed:
+      raise ValueError(refusal)
+  return {"every": value["every"], **{name: value[name] for name in fields}}
+
+
+def backup_schedule_cron(schedule: dict) -> str:
+  """The cron expression of a valid schedule, as croniter reads it (Sunday is 0)."""
+  if schedule["every"] == "hours":
+    hours = "*" if schedule["interval"] == 1 else f"*/{schedule['interval']}"
+    return f"{schedule['minute']} {hours} * * *"
+  day = schedule["day"] if schedule["every"] == "month" else "*"
+  weekday = schedule["weekday"] % 7 if schedule["every"] == "week" else "*"
+  return f"{schedule['minute']} {schedule['hour']} {day} * {weekday}"
 
 
 def validate_response_headers(headers: dict | None) -> dict | None:

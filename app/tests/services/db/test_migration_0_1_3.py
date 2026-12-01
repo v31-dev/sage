@@ -93,8 +93,8 @@ def test_workers_keep_their_hostnames_under_a_random_subdomain_each(migrated):
 
 def test_volumes_and_containers_get_opaque_ids_and_keep_their_links(migrated):
   volumes = {volume.name: volume for volume in Volume.select()}
-  assert {name: (volume.application_id, volume.path, volume.backup_cron) for name, volume in volumes.items()} == {
-      "data": (3, "/data", "0 3 * * *"), "cache": (3, "/cache", None)}
+  assert {name: (volume.application_id, volume.path, volume.backup_schedule) for name, volume in volumes.items()} == {
+      "data": (3, "/data", None), "cache": (3, "/cache", None)}
   containers = {container.worker_id: container for container in Container.select()}
   assert {hostname: (container.application_id, container.intent) for hostname, container in containers.items()} == {
       "w1": (3, None), "w2": (3, None)}
@@ -151,7 +151,7 @@ def test_the_actions_go_worker_by_worker_then_cloudflare_the_store_and_the_domai
   volumes = {volume.name: volume.id for volume in Volume.select()}
   steps = [(action["where"], action["command"] or "", action["why"]) for action in actions()]
 
-  assert [where for where, _, _ in steps] == ["Worker [w1]"] * 4 + ["Worker [w2]"] * 4 + ["Cloudflare", "S3 store"] + ["Sage"] * 2
+  assert [where for where, _, _ in steps] == ["Worker [w1]"] * 4 + ["Worker [w2]"] * 4 + ["Cloudflare", "S3 store"] + ["Sage"] * 3
   assert "docker compose -f /opt/sage/applications/shop-web/docker-compose.yml down" in steps[0][1]
   assert (f"mv /opt/sage/applications/shop-web/volumes/cache /opt/sage/containers/{web['w1']}/volumes/{volumes['cache']}"
           in steps[1][1])
@@ -165,7 +165,9 @@ def test_the_actions_go_worker_by_worker_then_cloudflare_the_store_and_the_domai
       "The internal domain [web] (port [8080]) of [shop-web] was removed by this upgrade. Add it again on the card of "
       "the [shop-web] container that should serve it, on its application's page.",
       "The public domain [shop] (port [80]) of [shop-web] was removed by this upgrade. Add it again on the card of "
-      "the [shop-web] container that should serve it, on its application's page."]
+      "the [shop-web] container that should serve it, on its application's page.",
+      "The backup schedule [0 3 * * *] of volume [data] of [shop-web] was cleared by this upgrade, which offers set "
+      "schedules instead of a cron. Choose a schedule again on the volume's card, on its application's page."]
 
 
 def test_a_move_puts_the_data_in_its_new_place_and_never_over_data_already_there(migrated, tmp_path, monkeypatch):
@@ -208,5 +210,5 @@ def test_its_log_says_what_it_did_with_the_old_and_new_ids_then_what_to_do_by_ha
                                     "this version doesn't manage 0.1.3's containers.\n###\n"
                                     "[ ! -f /opt/sage/applications/shop-web/docker-compose.yml ] || docker compose -f "
                                     "/opt/sage/applications/shop-web/docker-compose.yml down\n###")
-  assert actions[-1][1].startswith("Sage - The public domain [shop] (port [80]) of [shop-web] was removed by this upgrade.")
+  assert actions[-1][1].startswith("Sage - The backup schedule [0 3 * * *] of volume [data] of [shop-web] was cleared")
   assert lines[-len(actions):] == actions

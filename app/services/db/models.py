@@ -120,7 +120,7 @@ class Volume(BaseModel):
   id = CharField(primary_key=True, default=new_id)
   name = AlphaNumericField()
   path = CharField()
-  backup_cron = CharField(null=True)
+  backup_schedule = JSONField(null=True)
   application = ForeignKeyField(Application, backref="volumes", on_delete="CASCADE")
 
   class Meta:

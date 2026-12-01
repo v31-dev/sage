@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from croniter import croniter
 
 import config
+from services.applications.rules import backup_schedule_cron
 from services.backups.commands import add_backups, settle_backups
 from services.backups.decisions import slot_due
 from services.backups.keys import VOLUME_ARCHIVE_SUFFIX, archive_name, archive_scope, archive_write_scope, taken_at, volume_archive_key
@@ -87,13 +88,11 @@ class BackupsMixin:
     if session is None:
       return
     minute = now.replace(second=0, microsecond=0)
-    for volume in Volume.select().where(Volume.backup_cron.is_null(False) & (Volume.backup_cron != "")).order_by(Volume.name):
-      if not croniter.is_valid(volume.backup_cron):
-        logger.error(f"Volume {volume.name} has an invalid backup schedule: {volume.backup_cron!r}")
-        continue
+    for volume in Volume.select().where(Volume.backup_schedule.is_null(False)).order_by(Volume.name):
+      cron = backup_schedule_cron(volume.backup_schedule)
       if since_start:
-        slot = croniter(volume.backup_cron, self.started_at).get_prev(datetime)
-      elif croniter.match(volume.backup_cron, now):
+        slot = croniter(cron, self.started_at).get_prev(datetime)
+      elif croniter.match(cron, now):
         slot = minute
       else:
         continue

@@ -42,7 +42,7 @@ CREATE UNIQUE INDEX "volume_application_id_name" ON "volume" ("application_id", 
 """
 
 
-# 0.2's tables, by name, each with its indexes, as `from_0_1_3` builds them.
+# 0.2's tables, by name, each with its indexes, as `from_schema_0` builds them.
 SCHEMA_0_2 = {
     "instance": """
 CREATE TABLE "instance" ("id" VARCHAR(255) NOT NULL PRIMARY KEY, "created_at" DATETIME NOT NULL, "updated_at" DATETIME NOT NULL, "state_generation" VARCHAR(255) NOT NULL);
@@ -126,7 +126,7 @@ def rebuild_table(db: SqliteDatabase, table: str, schema: str, copied: list[dict
     db.execute_sql(index)
 
 
-def from_0_1_3(db: SqliteDatabase) -> list[dict]:
+def from_schema_0(db: SqliteDatabase) -> list[dict]:
   """0.1.3's database to 0.2's. The configuration comes across with containers and volumes under new opaque ids and
   every worker under a random subdomain; the Domains, the history (events, notifications, tasks) and the backup
   catalog start empty. 0.1.3's runtimes and volume data stay where 0.1.3 left them on the workers, so every container
@@ -233,7 +233,7 @@ def from_0_1_3(db: SqliteDatabase) -> list[dict]:
   return actions
 
 
-def from_0_2_0(db: SqliteDatabase) -> list[dict]:
+def from_schema_1(db: SqliteDatabase) -> list[dict]:
   """0.2.0's database: every application gets its response headers' changes, none yet, so each sends Sage's
   defaults. A domain belongs to its container and is deleted with it, so the domains 0.2.0 kept unlinked after their
   container's deletion are removed: they have no DNS record, and a route one left on a worker goes with the Domain
@@ -272,7 +272,7 @@ CREATE UNIQUE INDEX "domain_name_namespace_worker" ON "domain" ("name", coalesce
   return actions
 
 
-def from_0_2_1(db: SqliteDatabase) -> list[dict]:
+def from_schema_2(db: SqliteDatabase) -> list[dict]:
   """0.2.1's database: a backup's row is recorded as its task starts, so none is queued any more. A row 0.2.1 left
   queued never started and has no archive, so it is interrupted. A notice gets the key of the operation it tells of;
   those 0.2.1 recorded have none."""
@@ -290,4 +290,27 @@ CREATE INDEX "backup_application_id" ON "backup" ("application_id");
   return []
 
 
-STEPS = [from_0_1_3, from_0_2_0, from_0_2_1]
+def from_schema_3(db: SqliteDatabase) -> list[dict]:
+  """The database `from_schema_2` leaves, which no release has shipped yet: a volume's backup schedule is one of the
+  schedules this version offers (`backup_schedule`) instead of a cron, and no cron is carried over. Its actions list
+  each volume whose schedule was cleared, to choose one again."""
+  volumes = rows(db, "volume")
+  qualified = {row["id"]: f"{row['project_id']}-{row['name']}" for row in rows(db, "application")}
+  rebuild_table(db, "volume", """
+CREATE TABLE "volume" ("id" VARCHAR(255) NOT NULL PRIMARY KEY, "created_at" DATETIME NOT NULL, "updated_at" DATETIME NOT NULL, "name" VARCHAR(255) NOT NULL, "path" VARCHAR(255) NOT NULL, "backup_schedule" TEXT, "application_id" INTEGER NOT NULL, FOREIGN KEY ("application_id") REFERENCES "application" ("id") ON DELETE CASCADE);
+CREATE INDEX "volume_application_id" ON "volume" ("application_id");
+CREATE UNIQUE INDEX "volume_application_id_name" ON "volume" ("application_id", "name");
+""", [{key: value for key, value in row.items() if key != "backup_cron"} for row in volumes])
+  actions = []
+  for row in sorted((row for row in volumes if row["backup_cron"]), key=lambda row: (qualified[row["application_id"]], row["name"])):
+    application = qualified[row["application_id"]]
+    logger.info(f"Cleared the backup schedule [{row['backup_cron']}] of volume [{row['name']}] ([{row['id']}]) of "
+                f"[{application}]: this version offers set schedules instead of a cron.")
+    actions.append({"where": "Sage", "command": None,
+                    "why": f"The backup schedule [{row['backup_cron']}] of volume [{row['name']}] of [{application}] "
+                    "was cleared by this upgrade, which offers set schedules instead of a cron. Choose a schedule "
+                    "again on the volume's card, on its application's page."})
+  return actions
+
+
+STEPS = [from_schema_0, from_schema_1, from_schema_2, from_schema_3]

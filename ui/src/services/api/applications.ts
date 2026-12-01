@@ -175,11 +175,19 @@ export function refuses(
   )
 }
 
+// When a volume is backed up, in UTC: every few hours at a minute, or daily, weekly (1 = Monday … 7 = Sunday) or
+// monthly at a time.
+export type BackupSchedule =
+  | { every: 'hours'; interval: number; minute: number }
+  | { every: 'day'; hour: number; minute: number }
+  | { every: 'week'; weekday: number; hour: number; minute: number }
+  | { every: 'month'; day: number; hour: number; minute: number }
+
 export interface Volume {
   id: string
   name: string
   path: string
-  backup_cron: string | null
+  backup_schedule: BackupSchedule | null
   created_at: string
   updated_at: string
 }

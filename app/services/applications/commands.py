@@ -1,4 +1,4 @@
-from services.applications.rules import (apply_type, validate_backup_cron, validate_image, validate_repo, validate_response_headers,
+from services.applications.rules import (apply_type, validate_backup_schedule, validate_image, validate_repo, validate_response_headers,
                                          validate_volume_path)
 from services.applications.updates import application_changed, container_changed, hosts_changed
 from services.backups.catalog import UNFINISHED
@@ -11,7 +11,7 @@ PROJECT_FIELDS = ("label", "description", "env")
 APPLICATION_FIELDS = ("label", "description", "type", "image", "repo", "path", "env", "args", "build_secrets", "command",
                       "response_headers")
 TYPE_FIELDS = {"type", "image", "repo", "path", "args", "build_secrets"}
-VOLUME_FIELDS = ("name", "path", "backup_cron")
+VOLUME_FIELDS = ("name", "path", "backup_schedule")
 
 
 def _count_applications(project_name: str):
@@ -91,8 +91,8 @@ def delete_application(application_id: int):
   application_changed(application)
 
 
-def create_volume(application_id: int, name: str, path: str, backup_cron: str | None = None) -> Volume:
-  name, path, backup_cron = trim(name), trim(path), trim(backup_cron)
+def create_volume(application_id: int, name: str, path: str, backup_schedule: dict | None = None) -> Volume:
+  name, path = trim(name), trim(path)
   if name is None:
     raise ValueError("name is required.")
   with write():
@@ -100,7 +100,7 @@ def create_volume(application_id: int, name: str, path: str, backup_cron: str | 
     if application.volumes.where(Volume.name == name).exists():
       raise Conflict(f"A volume named '{name}' already exists in this application.")
     volume = Volume.create(application=application, name=name, path=validate_volume_path(path),
-                           backup_cron=validate_backup_cron(backup_cron))
+                           backup_schedule=validate_backup_schedule(backup_schedule))
   application_changed(application)
   return volume
 
@@ -110,7 +110,7 @@ def patch_volume(volume_id: str, fields: dict) -> Volume:
     volume = get(Volume, Volume.id == volume_id)
     config = merged(volume, fields, VOLUME_FIELDS)
     validate_volume_path(config["path"])
-    config["backup_cron"] = validate_backup_cron(config["backup_cron"])
+    config["backup_schedule"] = validate_backup_schedule(config["backup_schedule"])
     if config["name"] != volume.name and Volume.select().where(
             (Volume.application == volume.application_id) & (Volume.name == config["name"])).exists():
       raise Conflict(f"A volume named '{config['name']}' already exists in this application.")

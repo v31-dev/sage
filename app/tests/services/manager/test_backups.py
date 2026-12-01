@@ -726,6 +726,10 @@ class TestEdges:
                                                                             "Syncing file to w1 timed out"})
 
 
+AT_THREE = {"every": "day", "hour": 3, "minute": 0}
+HOURLY = {"every": "hours", "interval": 1, "minute": 0}
+
+
 def volume_of(task):
   """The volume a queued automatic backup takes, by id."""
   return task["params"].get("volume_id")
@@ -741,8 +745,8 @@ class TestAutomaticRequests:
 
   def test_each_container_of_an_application_with_volumes_scheduled_gets_its_own_automatic_backup(
           self, manager, container, volumes, at):
-    Volume.update(backup_cron="0 3 * * *").where(Volume.id == volumes[0].id).execute()
-    Volume.update(backup_cron="0 4 * * *").where(Volume.id == volumes[1].id).execute()
+    Volume.update(backup_schedule=AT_THREE).where(Volume.id == volumes[0].id).execute()
+    Volume.update(backup_schedule={"every": "day", "hour": 4, "minute": 0}).where(Volume.id == volumes[1].id).execute()
     manager.request_automatic_backups(at)
     slot = "2026-01-01T03:00:00"
     assert self.queued(manager) == [(("backup_preserve", container.id, volumes[0].id, slot), "backup_preserve", volumes[0].id, False)]
@@ -751,28 +755,28 @@ class TestAutomaticRequests:
     assert task["params"] == {"container_id": container.id, "volume_id": volumes[0].id, "slot": slot, "storage_id": "s1"}
 
   def test_volumes_on_the_same_schedule_get_an_automatic_backup_each(self, manager, container, volumes, at):
-    Volume.update(backup_cron="0 3 * * *").execute()
+    Volume.update(backup_schedule=AT_THREE).execute()
     manager.request_automatic_backups(at)
     slot = "2026-01-01T03:00:00"
     assert self.queued(manager) == [(("backup_preserve", container.id, volume.id, slot), "backup_preserve", volume.id, False)
                                     for volume in volumes]
 
   def test_every_slot_is_queued_and_a_repeat_of_one_waiting_is_absorbed_with_nothing_recorded(self, manager, container, volumes, at):
-    Volume.update(backup_cron="* * * * *").where(Volume.id == volumes[0].id).execute()
-    Volume.update(backup_cron="1 3 * * *").where(Volume.id == volumes[1].id).execute()
+    Volume.update(backup_schedule=HOURLY).where(Volume.id == volumes[0].id).execute()
+    Volume.update(backup_schedule={"every": "day", "hour": 4, "minute": 0}).where(Volume.id == volumes[1].id).execute()
     manager.request_deploy(container.id)
-    for minute in (0, 1, 1, 2):
-      manager.request_automatic_backups(at + timedelta(minutes=minute))
+    for hours in (0, 1, 1, 2):
+      manager.request_automatic_backups(at + timedelta(hours=hours))
     assert [(task["name"], volume_of(task), task["params"].get("slot")) for task in manager.task_queue.snapshot()["queued"]] == [
         ("deploy", None, None), ("backup_preserve", volumes[0].id, "2026-01-01T03:00:00"),
-        ("backup_preserve", volumes[0].id, "2026-01-01T03:01:00"), ("backup_preserve", volumes[1].id, "2026-01-01T03:01:00"),
-        ("backup_preserve", volumes[0].id, "2026-01-01T03:02:00")]
+        ("backup_preserve", volumes[0].id, "2026-01-01T04:00:00"), ("backup_preserve", volumes[1].id, "2026-01-01T04:00:00"),
+        ("backup_preserve", volumes[0].id, "2026-01-01T05:00:00")]
     assert Backup.select().count() == 0
 
   @pytest.mark.parametrize("intent", ["stop", "delete"])
   def test_nothing_is_queued_or_recorded_while_a_stop_or_delete_of_the_container_is_not_done_yet(
           self, manager, container, volumes, at, intent):
-    Volume.update(backup_cron="* * * * *").execute()
+    Volume.update(backup_schedule=AT_THREE).execute()
     Container.update(intent=intent).where(Container.id == container.id).execute()
     manager.request_automatic_backups(at)
     assert (manager.task_queue.snapshot()["queued"], Backup.select().count()) == ([], 0)
@@ -780,7 +784,7 @@ class TestAutomaticRequests:
   @pytest.mark.parametrize("request_name", ["request_stop", "request_delete"])
   def test_a_stop_or_delete_clears_a_waiting_automatic_backup_with_nothing_recorded(
           self, manager, container, volumes, at, request_name):
-    Volume.update(backup_cron="* * * * *").execute()
+    Volume.update(backup_schedule=AT_THREE).execute()
     manager.request_automatic_backups(at)
     getattr(manager, request_name)(container.id)
     assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == [request_name.removeprefix("request_")]
@@ -789,7 +793,7 @@ class TestAutomaticRequests:
   @pytest.mark.parametrize("request_name", ["request_stop", "request_delete"])
   def test_nothing_is_queued_or_recorded_while_the_container_is_being_stopped_or_deleted(
           self, manager, container, volumes, at, request_name):
-    Volume.update(backup_cron="* * * * *").execute()
+    Volume.update(backup_schedule=AT_THREE).execute()
     getattr(manager, request_name)(container.id)
     manager.request_automatic_backups(at)
     assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == [request_name.removeprefix("request_")]
@@ -798,7 +802,7 @@ class TestAutomaticRequests:
   def test_the_catch_up_asks_each_containers_most_recent_slot_before_the_start(self, manager, container, volumes):
     from services.db.models import Worker as Host
     other = Container.create(application=container.application, worker=Host.create(hostname="w2", subdomain="blue"))
-    Volume.update(backup_cron="0 3 * * *").where(Volume.id == volumes[0].id).execute()
+    Volume.update(backup_schedule=AT_THREE).where(Volume.id == volumes[0].id).execute()
     manager.started_at = datetime(2026, 1, 2, 9, 30)
     manager.request_automatic_backups(datetime(2026, 1, 3, 3, 10), since_start=True)
     assert sorted((task["params"]["container_id"], task["params"]["slot"]) for task in manager.task_queue.snapshot()["queued"]) == sorted(
@@ -808,7 +812,7 @@ class TestAutomaticRequests:
     def unset():
       raise Conflict("S3 is not configured.")
     register(S3, SimpleNamespace(session=unset))
-    Volume.update(backup_cron="0 3 * * *").execute()
+    Volume.update(backup_schedule=AT_THREE).execute()
     manager.request_automatic_backups(at)
     assert self.queued(manager) == []
 
@@ -817,23 +821,16 @@ class TestAutomaticRequests:
       lambda queue: queue.request_restore(task=lambda: None, name="restore_platform", executor="main")],
       ids=["paused", "stopping", "restoring"])
   def test_nothing_is_recorded_or_queued_while_the_queue_is_not_running(self, manager, container, volumes, at, hold):
-    Volume.update(backup_cron="0 3 * * *").execute()
+    Volume.update(backup_schedule=AT_THREE).execute()
     hold(manager.task_queue)
     before = manager.task_queue.snapshot()
     manager.request_automatic_backups(at)
     assert Backup.select().count() == 0 and manager.task_queue.snapshot() == before
 
-  def test_an_invalid_schedule_is_logged_and_skipped(self, manager, container, volumes, at, caplog):
-    Volume.update(backup_cron="not a cron").where(Volume.id == volumes[0].id).execute()
-    Volume.update(backup_cron="0 3 * * *").where(Volume.id == volumes[1].id).execute()
-    manager.request_automatic_backups(at)
-    assert [volume for _, _, volume, _ in self.queued(manager)] == [volumes[1].id]
-    assert "invalid backup schedule" in caplog.text
-
   async def test_a_user_request_during_a_running_automatic_backup_waits_for_it_and_is_not_refused(
           self, manager, worker_host, container, volumes, at):
     running(container, worker_host)
-    Volume.update(backup_cron="0 3 * * *").where(Volume.id == volumes[0].id).execute()
+    Volume.update(backup_schedule=AT_THREE).where(Volume.id == volumes[0].id).execute()
     release = asyncio.Event()
     original = manager._archive
 
@@ -964,7 +961,7 @@ class TestRestore:
         volumes[0].id, container.id, archive_name(taken)))], [volumes[0]], container)
     Backup.update(status="succeeded").where(Backup.id == selected_id).execute()
     selected = Backup.get_by_id(selected_id)
-    volumes[1].backup_cron = "* * * * *"
+    volumes[1].backup_schedule = HOURLY
     volumes[1].save()
     entered, release = asyncio.Event(), asyncio.Event()
 

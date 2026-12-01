@@ -40,7 +40,7 @@ CREATE INDEX "tasklogs_ts" ON "tasklogs" ("ts");
 """
 
 
-def tasks_from_0_1_3(db: SqliteDatabase):
+def tasks_from_schema_0(db: SqliteDatabase):
   """0.1.3's lines also named the part of the task they were logged in."""
   db.execute_sql('DROP INDEX "tasklogs_task_id_sub_task_id"')
   db.execute_sql('ALTER TABLE "tasklogs" DROP COLUMN "sub_task_id"')
@@ -48,4 +48,4 @@ def tasks_from_0_1_3(db: SqliteDatabase):
   logger.info("Dropped the column [sub_task_id] from [tasklogs].")
 
 
-TASKS_STEPS = [tasks_from_0_1_3]
+TASKS_STEPS = [tasks_from_schema_0]

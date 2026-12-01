@@ -349,8 +349,10 @@ How an install moves between versions: [Migrations](../docs/development.md#migra
   still runs on it. Before a boot's steps, the runner copies `data.db` to `data.db.migration-<its version>`, replacing
   one of that name, and a copy it can't write stops the boot; the daily cleanup removes copies past
   `MIGRATION_COPY_RETENTION_DAYS`. A restore takes none.
-- A step is SQL against its own version's schema and never uses the models, which are the latest. It may name the
-  version it converts from, the one place a comment or a name refers to an earlier version.
+- A step is SQL against its own version's schema and never uses the models, which are the latest. It is named by the
+  schema version it converts from (`from_schema_<n>`, a side file's with its kind first), since a release can ship
+  several; its docstring may name the release it converts from, the one place a comment refers to an earlier
+  version.
 - A pull request adds at most one step, its schema version: a further schema change in the same PR edits that step
   in place, and a later PR adds its own. A local database that already ran an earlier draft of the step is handled
   case by case for the change at hand.
