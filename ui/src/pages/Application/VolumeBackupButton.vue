@@ -5,10 +5,16 @@ import { CloudBackup } from 'lucide-vue-next'
 
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-import { type Application, createVolumeBackup, refuses, type Volume } from '@/services/api'
+import {
+  type Application,
+  backsUpLive,
+  createVolumeBackup,
+  refuses,
+  type Volume,
+} from '@/services/api'
 
-// A backup of the volume from each of the application's containers, which must all be stopped; the page is loaded
-// again once they are queued.
+// A backup of the volume from each of the application's containers, which must all be stopped, or all running for a
+// volume with a backup command; the page is loaded again once they are queued.
 const props = defineProps<{
   application: Application
   volume: Volume
@@ -17,14 +23,18 @@ const props = defineProps<{
 
 const isRequesting = ref(false)
 
-const disabled = computed(
-  () =>
+const disabled = computed(() => {
+  const [headline, request] = backsUpLive(props.volume)
+    ? (['active', 'backup_live'] as const)
+    : (['inactive', 'backup_stopped'] as const)
+  return (
     isRequesting.value ||
     props.application.containers.length === 0 ||
     props.application.containers.some(
-      container => container.view.headline !== 'inactive' || refuses(container, 'backup_stopped')
+      container => container.view.headline !== headline || refuses(container, request)
     )
-)
+  )
+})
 
 async function onClickCreateBackup() {
   isRequesting.value = true

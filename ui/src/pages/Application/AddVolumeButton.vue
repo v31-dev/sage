@@ -18,6 +18,7 @@ import { Spinner } from '@/components/ui/spinner'
 
 import { type Application, type BackupSchedule, createVolume } from '@/services/api'
 import BackupScheduleField from './BackupScheduleField.vue'
+import VolumeCommandFields from './VolumeCommandFields.vue'
 
 interface Props {
   application: Application
@@ -31,6 +32,8 @@ const volume = ref({
   name: '',
   path: '',
   backup_schedule: null as BackupSchedule | null,
+  backup_command: '',
+  restore_command: '',
 })
 const addVolumeErrorMessage = ref('')
 const isClickedAddVolumeConfirm = ref(false)
@@ -41,6 +44,8 @@ function openAddVolumeDialog() {
     name: '',
     path: '',
     backup_schedule: null,
+    backup_command: '',
+    restore_command: '',
   }
   isAddVolumeDialogOpen.value = true
 }
@@ -60,7 +65,11 @@ async function onClickAddVolumeConfirm() {
 
   try {
     isClickedAddVolumeConfirm.value = true
-    await createVolume(props.application.project.name, props.application.name, volume.value)
+    await createVolume(props.application.project.name, props.application.name, {
+      ...volume.value,
+      backup_command: volume.value.backup_command || null,
+      restore_command: volume.value.restore_command || null,
+    })
     isAddVolumeDialogOpen.value = false
     await props.loadApplication()
     toast.success('Volume added successfully')
@@ -98,6 +107,11 @@ async function onClickAddVolumeConfirm() {
             <Input id="volume-path" v-model="volume.path" placeholder="e.g. /var/lib/postgresql" />
           </Field>
           <BackupScheduleField id="volume-backup" v-model="volume.backup_schedule" />
+          <VolumeCommandFields
+            id="volume"
+            v-model:backup-command="volume.backup_command"
+            v-model:restore-command="volume.restore_command"
+          />
           <Field>
             <FieldError v-if="addVolumeErrorMessage">{{ addVolumeErrorMessage }}</FieldError>
           </Field>

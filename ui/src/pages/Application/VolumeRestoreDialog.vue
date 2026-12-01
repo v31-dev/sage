@@ -41,6 +41,7 @@ import {
   downloadVolumeBackup,
   fetchVolumeBackups,
   refuses,
+  restoreRule,
   restoreVolumeBackup,
   type Volume,
 } from '@/services/api'
@@ -48,9 +49,10 @@ import { watchState } from '@/lib/updates'
 import { formatDate } from '@/lib/utils'
 
 // The volume's backups, newest first, as the manager pushes them while the dialog is open: each taken one can be
-// downloaded, deleted or restored into a stopped container of the application, into this volume or another of the
-// application's, and another finished one deleted; one being deleted has no action. One row's restore is open at a
-// time; the page is loaded again once a restore is queued.
+// downloaded, deleted or restored into a container of the application, into this volume or another of the
+// application's, the container as a restore into that volume needs it (`restoreRule`), and another finished one
+// deleted; one being deleted has no action. One row's restore is open at a time; the page is loaded again once a
+// restore is queued.
 const props = defineProps<{
   application: Application
   volume: Volume
@@ -72,15 +74,23 @@ const selectedContainer = computed(
     props.application.containers.find(container => container.id === selectedContainerId.value) ??
     null
 )
-const containerStopped = computed(
+const rule = computed(() => {
+  const volume = props.application.volumes.find(volume => volume.name === selectedVolume.value)
+  return volume ? restoreRule(volume) : null
+})
+const containerReady = computed(
   () =>
     !!selectedContainer.value &&
-    selectedContainer.value.view.headline === 'inactive' &&
-    !refuses(selectedContainer.value, 'restore_stopped')
+    !!rule.value &&
+    rule.value.headlines.includes(selectedContainer.value.view.headline) &&
+    !refuses(selectedContainer.value, rule.value.request)
 )
-const restoreDisabled = computed(
-  () => !containerStopped.value || !selectedVolume.value || isRestoring.value
-)
+const needed = computed(() => {
+  const headlines = rule.value?.headlines ?? []
+  if (headlines.length > 1) return 'running or stopped'
+  return headlines[0] === 'active' ? 'running' : 'stopped'
+})
+const restoreDisabled = computed(() => !containerReady.value || isRestoring.value)
 
 const actionable = (backup: Backup) => backup.status !== 'running' && !backup.deleting
 
@@ -195,8 +205,8 @@ onUnmounted(() => stop?.())
       <DialogHeader>
         <DialogTitle>Backups of {{ props.volume.name }}</DialogTitle>
         <DialogDescription>
-          Each backup of this volume, newest first. A restore clears the chosen volume of the chosen
-          container before the backup is put in its place.
+          Each backup of this volume, newest first. A restore replaces the files of the chosen
+          volume with the backup, then runs the volume's restore command if it has one.
         </DialogDescription>
       </DialogHeader>
 
@@ -285,10 +295,10 @@ onUnmounted(() => stop?.())
                   </div>
                 </div>
                 <p
-                  v-if="selectedContainer && !containerStopped"
+                  v-if="selectedContainer && rule && !containerReady"
                   class="text-sm text-muted-foreground"
                 >
-                  A restore needs the container stopped.
+                  A restore into this volume needs the container {{ needed }}.
                 </p>
                 <div class="flex justify-end gap-2">
                   <Button size="sm" variant="outline" @click="restoringId = ''">Cancel</Button>

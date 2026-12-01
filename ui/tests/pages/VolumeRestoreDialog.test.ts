@@ -39,6 +39,12 @@ const confirmation = {
   props: ['triggerText', 'onConfirm'],
   template: '<button data-confirm @click="onConfirm()">{{ triggerText }}</button>',
 }
+// Chooses its value as it is told to.
+const select = {
+  props: ['modelValue'],
+  emits: ['update:modelValue'],
+  template: '<div><slot /></div>',
+}
 const stubs = {
   Dialog: dialog,
   DialogTrigger: inline,
@@ -47,7 +53,7 @@ const stubs = {
   DialogTitle: inline,
   DialogDescription: inline,
   DialogFooter: inline,
-  Select: inline,
+  Select: select,
   SelectTrigger: inline,
   SelectContent: inline,
   SelectValue: inline,
@@ -61,15 +67,21 @@ const stopped = container({
 })
 const running = container({ id: 'c2', worker: { hostname: 'w2', subdomain: 'blue' } })
 
+const data = { id: 'v1', name: 'data', backup_command: null, restore_command: null } as Volume
+const dump = { id: 'v3', name: 'dump', backup_command: 'pg_dump', restore_command: null } as Volume
+const loaded = {
+  id: 'v4',
+  name: 'loaded',
+  backup_command: 'pg_dump',
+  restore_command: 'psql',
+} as Volume
+
 const application = (containers = [stopped]) =>
   ({
     name: 'web',
     project: { name: 'demo' },
     containers,
-    volumes: [
-      { id: 'v1', name: 'data' },
-      { id: 'v2', name: 'logs' },
-    ],
+    volumes: [data, { id: 'v2', name: 'logs' }, dump, loaded],
   }) as unknown as Application
 
 const backup = (id: string, fields: Partial<Backup> = {}) =>
@@ -86,20 +98,20 @@ const backup = (id: string, fields: Partial<Backup> = {}) =>
     ...fields,
   }) as Backup
 
-async function mountDialog(containers = [stopped], backups = [backup('b7')]) {
+async function mountDialog(containers = [stopped], backups = [backup('b7')], volume = data) {
   const topics = followTopics()
   vi.mocked(fetchVolumeBackups).mockResolvedValue(backups)
   const loadApplication = vi.fn(async () => {})
   const wrapper = mount(VolumeRestoreDialog, {
     props: {
       application: application(containers),
-      volume: { id: 'v1', name: 'data' } as Volume,
+      volume,
       loadApplication,
     },
     global: { stubs },
   })
   await flushPromises()
-  const followed = topics.topic('volume-backups:v1')
+  const followed = topics.topic(`volume-backups:${volume.id}`)
   followed.push(await followed.load())
   await flushPromises()
   return { wrapper, loadApplication, followed }
@@ -268,7 +280,65 @@ describe('a volume restore', () => {
     await openRestore(wrapper, 'b7')
 
     expect(button(wrapper, 'b7', 'Restore here').attributes('disabled')).toBeDefined()
-    expect(wrapper.text()).toContain('A restore needs the container stopped.')
+    expect(wrapper.text()).toContain('A restore into this volume needs the container stopped.')
+  })
+
+  it.each([
+    ['running', running],
+    ['stopped', stopped],
+  ])(
+    'into a volume with a backup command goes into a container that is %s',
+    async (_name, chosen) => {
+      const { wrapper } = await mountDialog([chosen], [backup('b7')], dump)
+      await openRestore(wrapper, 'b7')
+
+      expect(button(wrapper, 'b7', 'Restore here').attributes('disabled')).toBeUndefined()
+      expect(wrapper.text()).not.toContain('needs the container')
+    }
+  )
+
+  it('into a volume with a backup command needs the container running or stopped, and says so', async () => {
+    const failed = container({
+      view: { headline: 'error', config: 'current', reason: 'failed', detail: null },
+    })
+    const { wrapper } = await mountDialog([failed], [backup('b7')], dump)
+    await openRestore(wrapper, 'b7')
+
+    expect(button(wrapper, 'b7', 'Restore here').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain(
+      'A restore into this volume needs the container running or stopped.'
+    )
+  })
+
+  it('into a volume with a restore command needs the container running, and says so', async () => {
+    const { wrapper } = await mountDialog([stopped], [backup('b7')], loaded)
+    await openRestore(wrapper, 'b7')
+
+    expect(button(wrapper, 'b7', 'Restore here').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('A restore into this volume needs the container running.')
+  })
+
+  it('follows the volume chosen, not the one whose backups it shows', async () => {
+    const { wrapper } = await mountDialog([stopped])
+    await openRestore(wrapper, 'b7')
+
+    wrapper.findAllComponents(select)[1]!.vm.$emit('update:modelValue', 'loaded')
+    await flushPromises()
+
+    expect(button(wrapper, 'b7', 'Restore here').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('A restore into this volume needs the container running.')
+  })
+
+  it('into a volume with a restore command goes into a running container while an automatic backup runs', async () => {
+    const backingUp = container({ id: 'c2', live: 'backup_live_automatic' })
+    vi.mocked(restoreVolumeBackup).mockResolvedValue({ task_id: 't1' })
+    const { wrapper } = await mountDialog([backingUp], [backup('b7')], loaded)
+
+    await openRestore(wrapper, 'b7')
+    await button(wrapper, 'b7', 'Restore here').trigger('click')
+    await flushPromises()
+
+    expect(restoreVolumeBackup).toHaveBeenCalledWith('demo', 'web', 'loaded', 'b7', 'c2', 'loaded')
   })
 
   it('that is refused says why, and loads nothing', async () => {
