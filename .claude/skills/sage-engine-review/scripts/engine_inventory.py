@@ -22,6 +22,9 @@ PROVIDER_VARIABLES = {"cloudflare": "Cloudflare", "session": "S3Session"}
 # The offload helpers, with the position of the function they run.
 OFFLOADS = {"run_in_executor_with_context": 0, "submit_with_context": 1}
 ENQUEUES = ("add_task", "add_restore", "request_restore")
+# A function that returns `dict(task=..., key=..., ...)` builds an `add_task`'s arguments for its callers to spread
+# into one, so that `dict` is an enqueue too, and the function a wrapper when its task is a parameter.
+BUILT = ("task", "key")
 QUEUE_READS = {"task_snapshot", "has_task", "cancel_tasks", "is_busy"}
 # The last name of a call that requests work, checks a Fact or publishes (besides any `request_*`).
 SIGNALS = {"add_task", "add_restore", "check", "changed", "publish", "notify"}
@@ -62,7 +65,7 @@ class Function:
     self.parameters = [arg.arg for arg in node.args.args]
     self.calls = []           # (kind, name, class, call node, argument node or None)
     self.remote = []          # (provider, method, line, summary)
-    self.enqueues = []        # (line, keywords)
+    self.enqueues = []        # (line, keywords, spread): the named arguments, and those spread from another value
     self.locks = []           # (line, lock or transaction, names called)
     self.entered = []         # (line, function name, text, names called): a `with` on a plain function's call
     self.queue_reads, self.params_read = set(), set()
@@ -124,14 +127,19 @@ def scan(function, classes, async_methods):
             function.remote.append((provider, reference.attr, node.lineno, summary))
         elif isinstance(reference, ast.Name):
           function.calls.append(("function", reference.id, None, node, argument))
-      if name in ENQUEUES and node.keywords and not any(keyword.arg is None for keyword in node.keywords):
-        function.enqueues.append((node.lineno, {keyword.arg: keyword.value for keyword in node.keywords}))
+      named = {keyword.arg: keyword.value for keyword in node.keywords if keyword.arg is not None}
+      if name in ENQUEUES and named:
+        function.enqueues.append((node.lineno, named, [keyword.value for keyword in node.keywords if keyword.arg is None]))
       if name in QUEUE_READS:
         function.queue_reads.add(name)
       if name == "check" and isinstance(func, ast.Attribute) and not node.args and not node.keywords:
         function.fact_checks.append((node.lineno, segment(source, func.value, 50)))
       if name == "Fact":
         function.facts.append((node.lineno, node))
+    elif (isinstance(node, ast.Return) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)
+          and node.value.func.id == "dict" and all(any(keyword.arg == built for keyword in node.value.keywords) for built in BUILT)):
+      function.enqueues.append((node.lineno, {keyword.arg: keyword.value for keyword in node.value.keywords if keyword.arg},
+                                [keyword.value for keyword in node.value.keywords if keyword.arg is None]))
     elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Subscript):
       inner = node.value
       if isinstance(inner.slice, ast.Constant) and inner.slice.value == "params" and isinstance(node.slice, ast.Constant):
@@ -387,7 +395,7 @@ def main():
   # argument its callers pass for it is the body.
   tasks, rows, wrappers, entries = defaultdict(list), [], {}, []
   for function in functions:
-    for line, keywords in function.enqueues:
+    for line, keywords, spread in function.enqueues:
       site = f"{function.module.path}:{line}"
       scopes, policy = text(function, keywords, "scopes", "—"), text(function, keywords, "on_conflict", "DEDUP")
       task = keywords.get("task")
@@ -400,6 +408,7 @@ def main():
                   f"  {policy.replace('OnConflict.', '')}  lane={text(function, keywords, 'executor')}"
                   f"  quiet={text(function, keywords, 'quiet', 'False')}  task={text(function, keywords, 'task')}"
                   f"  params={text(function, keywords, 'params', '—')}  inputs={text(function, keywords, 'inputs', '—')}"
+                  f"{'  spread=' + ', '.join('**' + segment(function.module.source, value, 80) for value in spread) if spread else ''}"
                   f"{'  writes=' + ', '.join(writes) if writes else ''}")
       if isinstance(task, ast.Name) and task.id in function.parameters:
         wrappers[function] = (task.id, keywords, site)

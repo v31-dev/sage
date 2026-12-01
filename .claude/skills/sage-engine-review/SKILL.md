@@ -60,8 +60,10 @@ From the repository root, `python3 -I .agents/skills/sage-engine-review/scripts/
 the source:
 
 - **enqueues:** each `add_task` with its key, name, scopes (what a variable in them holds), policy, lane, quiet flag,
-  task body, params and inputs, and each call of a wrapper that enqueues the task it is given, with that call; with
-  `writes=`, the commands its request function (and the wrapper) calls, which write rows around the `add_task`;
+  task body, params and inputs, and what it spreads from another value (`spread=`), and each call of a wrapper
+  that enqueues the task it is given, with that call (a function that returns an `add_task`'s arguments as
+  `dict(task=..., key=...)` for its callers to spread is one); with `writes=`, the commands its request function (and
+  the wrapper) calls, which write rows around the `add_task`;
 - **effects:** each remote call (SSH, Cloudflare, S3) by enclosing function, with every task body that reaches it
   through inline calls and that task's scopes and policy, or the root it is reached from when no task is;
 - **locks:** each block that holds a lock or a database transaction and what it calls, marking a request, a Fact
