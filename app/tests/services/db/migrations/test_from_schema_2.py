@@ -2,11 +2,12 @@ import contextlib
 import logging
 import os
 import sqlite3
+from pathlib import Path
 
 import pytest
 
 import config
-from services.db import encryption, migrations, migrator
+from services.db import encryption
 from services.db.database import Database
 from services.db.migration_log import migration_runs
 from services.db.models import Backup
@@ -28,14 +29,12 @@ ROWS = [
 
 @pytest.fixture
 def migrated(data_dir, monkeypatch, caplog):
-  """A database of 0.2.x with backups in each state, after this version's boot."""
+  """A 0.2.1 database with backups in each state, after this version's boot."""
   caplog.set_level(logging.INFO)
   monkeypatch.setattr(encryption, "_cipher", None)
   encryption.initialize_encryption(os.environ["ENCRYPTION_KEY"])
-  setting = next(statement for statement in migrator.statements(migrations.BASELINE)
-                 if statement.startswith('CREATE TABLE "setting"'))
   with contextlib.closing(sqlite3.connect(config.DB_PATH)) as file:
-    file.executescript("".join(migrations.SCHEMA_0_2.values()) + setting + ";\nPRAGMA user_version = 1;")
+    file.executescript((Path(__file__).parent / "schemas" / "schema_2.sql").read_text() + "PRAGMA user_version = 2;")
     for row in ROWS:
       file.execute(row)
     file.commit()

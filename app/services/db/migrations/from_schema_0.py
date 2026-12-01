@@ -1,4 +1,3 @@
-"""`data.db`'s migrations (`migrator.migrate`): its baseline and its steps."""
 import logging
 
 from peewee import SqliteDatabase
@@ -6,41 +5,9 @@ from peewee import SqliteDatabase
 import config
 from utils.common import get_env, new_id
 
-from . import migrator
+from .tables import rebuild_table, rows
 
 logger = logging.getLogger(__name__)
-
-# 0.1.3's `data.db`, as a fresh install of it creates it.
-BASELINE = """
-CREATE TABLE "application" ("id" INTEGER NOT NULL PRIMARY KEY, "created_at" DATETIME NOT NULL, "updated_at" DATETIME NOT NULL, "project_id" VARCHAR(255) NOT NULL, "name" VARCHAR(255) NOT NULL, "label" VARCHAR(255) NOT NULL, "description" VARCHAR(255), "type" VARCHAR(255) NOT NULL, "image" VARCHAR(255), "repo" VARCHAR(255), "path" VARCHAR(255) NOT NULL, "env" TEXT, "args" TEXT, "build_secrets" TEXT, "command" VARCHAR(255), "status" VARCHAR(255) NOT NULL, "domains_synced" INTEGER NOT NULL, "container_count" INTEGER NOT NULL, "deployed_at" DATETIME, "deployed_hash" VARCHAR(255), FOREIGN KEY ("project_id") REFERENCES "project" ("name") ON DELETE RESTRICT);
-CREATE TABLE "backup" ("id" INTEGER NOT NULL PRIMARY KEY, "created_at" DATETIME NOT NULL, "updated_at" DATETIME NOT NULL, "type" VARCHAR(255) NOT NULL, "s3_path" VARCHAR(255) NOT NULL, "source_volume_name" VARCHAR(255), "application_id" INTEGER, FOREIGN KEY ("application_id") REFERENCES "application" ("id") ON DELETE CASCADE);
-CREATE TABLE "container" ("id" INTEGER NOT NULL PRIMARY KEY, "created_at" DATETIME NOT NULL, "updated_at" DATETIME NOT NULL, "application_id" INTEGER NOT NULL, "worker_id" VARCHAR(255) NOT NULL, "status" VARCHAR(255) NOT NULL, "domain_tag" VARCHAR(255), FOREIGN KEY ("application_id") REFERENCES "application" ("id") ON DELETE RESTRICT, FOREIGN KEY ("worker_id") REFERENCES "worker" ("hostname"));
-CREATE TABLE "domain" ("id" INTEGER NOT NULL PRIMARY KEY, "created_at" DATETIME NOT NULL, "updated_at" DATETIME NOT NULL, "application_id" INTEGER NOT NULL, "name" VARCHAR(255) NOT NULL, "type" VARCHAR(255) NOT NULL, "port" INTEGER NOT NULL, FOREIGN KEY ("application_id") REFERENCES "application" ("id") ON DELETE CASCADE);
-CREATE TABLE "event" ("id" INTEGER NOT NULL PRIMARY KEY, "created_at" DATETIME NOT NULL, "updated_at" DATETIME NOT NULL, "container_id" INTEGER NOT NULL, "type" VARCHAR(255) NOT NULL, "application_task_id" VARCHAR(255) NOT NULL, "container_task_id" VARCHAR(255) NOT NULL, FOREIGN KEY ("container_id") REFERENCES "container" ("id") ON DELETE CASCADE);
-CREATE TABLE "instance" ("id" VARCHAR(255) NOT NULL PRIMARY KEY, "created_at" DATETIME NOT NULL, "updated_at" DATETIME NOT NULL);
-CREATE TABLE "notification" ("id" INTEGER NOT NULL PRIMARY KEY, "created_at" DATETIME NOT NULL, "updated_at" DATETIME NOT NULL, "type" VARCHAR(255) NOT NULL, "content" VARCHAR(255) NOT NULL, "link" VARCHAR(255));
-CREATE TABLE "project" ("name" VARCHAR(255) NOT NULL PRIMARY KEY, "created_at" DATETIME NOT NULL, "updated_at" DATETIME NOT NULL, "label" VARCHAR(255) NOT NULL, "description" VARCHAR(255), "env" TEXT, "application_count" INTEGER NOT NULL);
-CREATE TABLE "setting" ("key" VARCHAR(255) NOT NULL PRIMARY KEY, "created_at" DATETIME NOT NULL, "updated_at" DATETIME NOT NULL, "value" TEXT);
-CREATE TABLE "task" ("task_id" VARCHAR(255) NOT NULL PRIMARY KEY, "created_at" DATETIME NOT NULL, "updated_at" DATETIME NOT NULL, "name" VARCHAR(255) NOT NULL, "scopes" TEXT, "params" TEXT, "executor" VARCHAR(255) NOT NULL, "status" VARCHAR(255) NOT NULL, "started_at" DATETIME, "finished_at" DATETIME);
-CREATE TABLE "volume" ("id" INTEGER NOT NULL PRIMARY KEY, "created_at" DATETIME NOT NULL, "updated_at" DATETIME NOT NULL, "name" VARCHAR(255) NOT NULL, "path" VARCHAR(255) NOT NULL, "backup_cron" VARCHAR(255), "application_id" INTEGER NOT NULL, FOREIGN KEY ("application_id") REFERENCES "application" ("id") ON DELETE CASCADE);
-CREATE TABLE "worker" ("hostname" VARCHAR(255) NOT NULL PRIMARY KEY, "created_at" DATETIME NOT NULL, "updated_at" DATETIME NOT NULL, "ip" CHAR(15) NOT NULL);
-CREATE INDEX "application_project_id" ON "application" ("project_id");
-CREATE UNIQUE INDEX "application_project_id_name" ON "application" ("project_id", "name");
-CREATE INDEX "backup_application_id" ON "backup" ("application_id");
-CREATE INDEX "container_application_id" ON "container" ("application_id");
-CREATE UNIQUE INDEX "container_application_id_worker_id" ON "container" ("application_id", "worker_id");
-CREATE INDEX "container_worker_id" ON "container" ("worker_id");
-CREATE INDEX "domain_application_id" ON "domain" ("application_id");
-CREATE UNIQUE INDEX "domain_application_id_name_type" ON "domain" ("application_id", "name", "type");
-CREATE INDEX "event_container_id" ON "event" ("container_id");
-CREATE UNIQUE INDEX "event_container_id_application_task_id_container_task_id" ON "event" ("container_id", "application_task_id", "container_task_id");
-CREATE INDEX "notification_created_at" ON "notification" ("created_at");
-CREATE INDEX "task_created_at" ON "task" ("created_at");
-CREATE INDEX "task_finished_at" ON "task" ("finished_at");
-CREATE INDEX "volume_application_id" ON "volume" ("application_id");
-CREATE UNIQUE INDEX "volume_application_id_name" ON "volume" ("application_id", "name");
-"""
-
 
 # 0.2's tables, by name, each with its indexes, as `from_schema_0` builds them.
 SCHEMA_0_2 = {
@@ -104,26 +71,6 @@ CREATE INDEX "workerevent_worker_id" ON "worker_event" ("worker_id");
 CREATE INDEX "workerevent_created_at" ON "worker_event" ("created_at");
 """,
 }
-
-
-def rows(db: SqliteDatabase, table: str) -> list[dict]:
-  cursor = db.execute_sql(f'SELECT * FROM "{table}"')
-  return [dict(zip([column[0] for column in cursor.description], row)) for row in cursor.fetchall()]
-
-
-def rebuild_table(db: SqliteDatabase, table: str, schema: str, copied: list[dict]):
-  """Replaces `table` with the one `schema` creates, holding the `copied` rows."""
-  # SQLite's procedure: the new table under another name, the old one dropped, the new one renamed into its place,
-  # so the other tables' foreign keys keep naming it.
-  create, *indexes = migrator.statements(schema)
-  db.execute_sql(create.replace(f'CREATE TABLE "{table}"', f'CREATE TABLE "{table}_rebuilt"', 1))
-  for row in copied:
-    db.execute_sql(f'INSERT INTO "{table}_rebuilt" ({", ".join(f'"{key}"' for key in row)}) '
-                   f'VALUES ({", ".join("?" * len(row))})', list(row.values()))
-  db.execute_sql(f'DROP TABLE IF EXISTS "{table}"')
-  db.execute_sql(f'ALTER TABLE "{table}_rebuilt" RENAME TO "{table}"')
-  for index in indexes:
-    db.execute_sql(index)
 
 
 def from_schema_0(db: SqliteDatabase) -> list[dict]:
@@ -231,86 +178,3 @@ def from_schema_0(db: SqliteDatabase) -> list[dict]:
                     f"the [{qualified[row['application_id']]}] container that should serve it, on its application's "
                     "page."})
   return actions
-
-
-def from_schema_1(db: SqliteDatabase) -> list[dict]:
-  """0.2.0's database: every application gets its response headers' changes, none yet, so each sends Sage's
-  defaults. A domain belongs to its container and is deleted with it, so the domains 0.2.0 kept unlinked after their
-  container's deletion are removed: they have no DNS record, and a route one left on a worker goes with the Domain
-  pass, as any Domain gone. Its actions list them, to add again. An internal or TCP domain gets the applications
-  allowed to call it, none yet."""
-  db.execute_sql('ALTER TABLE "application" ADD COLUMN "response_headers" TEXT')
-  logger.info("Applications get their response headers: none is changed, so every application sends the defaults.")
-  domains = rows(db, "domain")
-  rebuild_table(db, "domain", """
-CREATE TABLE "domain" ("id" VARCHAR(255) NOT NULL PRIMARY KEY, "created_at" DATETIME NOT NULL, "updated_at" DATETIME NOT NULL, "name" VARCHAR(63) NOT NULL, "type" VARCHAR(255) NOT NULL CHECK ("type" IN ('internal', 'public', 'tcp')), "port" INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535), "container_id" VARCHAR(255) NOT NULL, "namespace_worker_id" VARCHAR(255), "service" VARCHAR(63), "pool" VARCHAR(63), "cors_origins" TEXT, FOREIGN KEY ("container_id") REFERENCES "container" ("id") ON DELETE CASCADE, FOREIGN KEY ("namespace_worker_id") REFERENCES "worker" ("hostname") ON DELETE RESTRICT);
-CREATE INDEX "domain_container_id" ON "domain" ("container_id");
-CREATE INDEX "domain_namespace_worker_id" ON "domain" ("namespace_worker_id");
-CREATE UNIQUE INDEX "domain_name_namespace_worker" ON "domain" ("name", coalesce(namespace_worker_id, ''));
-""", [row for row in domains if row["container_id"] is not None])
-  for statement in (
-      'CREATE TABLE "domaincaller" ("id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, "created_at" DATETIME NOT NULL, '
-      '"updated_at" DATETIME NOT NULL, "domain_id" VARCHAR(255) NOT NULL, "application_id" INTEGER NOT NULL, '
-      'FOREIGN KEY ("domain_id") REFERENCES "domain" ("id") ON DELETE CASCADE, '
-      'FOREIGN KEY ("application_id") REFERENCES "application" ("id") ON DELETE CASCADE)',
-      'CREATE INDEX "domaincaller_domain_id" ON "domaincaller" ("domain_id")',
-      'CREATE INDEX "domaincaller_application_id" ON "domaincaller" ("application_id")',
-      'CREATE UNIQUE INDEX "domaincaller_domain_id_application_id" ON "domaincaller" ("domain_id", "application_id")',
-  ):
-    db.execute_sql(statement)
-  logger.info("Internal and TCP domains get the applications allowed to call them: none yet.")
-  unlinked = sorted((row for row in domains if row["container_id"] is None), key=lambda row: (row["type"], row["name"]))
-  actions = []
-  for row in unlinked:
-    where = f" on worker [{row['namespace_worker_id']}]" if row["namespace_worker_id"] else ""
-    logger.info(f"Removed the unlinked {row['type']} domain [{row['name']}]{where} ([{row['id']}]): this version "
-                "deletes a domain with its container.")
-    actions.append({"where": "Sage", "command": None,
-                    "why": f"The unlinked {row['type']} domain [{row['name']}]{where} (port [{row['port']}]) was "
-                    "removed by this upgrade: a domain now belongs to its container. Add it again on the card of the "
-                    "container that should serve it, on its application's page."})
-  return actions
-
-
-def from_schema_2(db: SqliteDatabase) -> list[dict]:
-  """0.2.1's database: a backup's row is recorded as its task starts, so none is queued any more. A row 0.2.1 left
-  queued never started and has no archive, so it is interrupted. A notice gets the key of the operation it tells of;
-  those 0.2.1 recorded have none."""
-  db.execute_sql('ALTER TABLE "notification" ADD COLUMN "key" VARCHAR(255)')
-  backups = rows(db, "backup")
-  queued = [row for row in backups if row["status"] == "queued"]
-  for row in queued:
-    row["status"] = "interrupted"
-  rebuild_table(db, "backup", """
-CREATE TABLE "backup" ("id" VARCHAR(255) NOT NULL PRIMARY KEY, "created_at" DATETIME NOT NULL, "updated_at" DATETIME NOT NULL, "type" VARCHAR(255) NOT NULL CHECK ("type" IN ('platform', 'application')), "s3_path" VARCHAR(255) NOT NULL, "storage_id" VARCHAR(255) NOT NULL, "source_volume_id" VARCHAR(255), "source_volume_name" VARCHAR(255), "container_id" VARCHAR(255), "worker_hostname" VARCHAR(255), "application_id" INTEGER, "slot_at" DATETIME, "automatic" INTEGER NOT NULL, "status" VARCHAR(255) NOT NULL CHECK ("status" IN ('running', 'succeeded', 'failed', 'cancelled', 'interrupted')), "reason" VARCHAR(255), "deleted_at" DATETIME, FOREIGN KEY ("application_id") REFERENCES "application" ("id") ON DELETE CASCADE);
-CREATE INDEX "backup_application_id" ON "backup" ("application_id");
-""", backups)
-  for row in queued:
-    logger.info(f"The backup [{row['id']}] at [{row['s3_path']}] was queued and never started: it is interrupted.")
-  return []
-
-
-def from_schema_3(db: SqliteDatabase) -> list[dict]:
-  """The database `from_schema_2` leaves, which no release has shipped yet: a volume's backup schedule is one of the
-  schedules this version offers (`backup_schedule`) instead of a cron, and no cron is carried over. Its actions list
-  each volume whose schedule was cleared, to choose one again."""
-  volumes = rows(db, "volume")
-  qualified = {row["id"]: f"{row['project_id']}-{row['name']}" for row in rows(db, "application")}
-  rebuild_table(db, "volume", """
-CREATE TABLE "volume" ("id" VARCHAR(255) NOT NULL PRIMARY KEY, "created_at" DATETIME NOT NULL, "updated_at" DATETIME NOT NULL, "name" VARCHAR(255) NOT NULL, "path" VARCHAR(255) NOT NULL, "backup_schedule" TEXT, "application_id" INTEGER NOT NULL, FOREIGN KEY ("application_id") REFERENCES "application" ("id") ON DELETE CASCADE);
-CREATE INDEX "volume_application_id" ON "volume" ("application_id");
-CREATE UNIQUE INDEX "volume_application_id_name" ON "volume" ("application_id", "name");
-""", [{key: value for key, value in row.items() if key != "backup_cron"} for row in volumes])
-  actions = []
-  for row in sorted((row for row in volumes if row["backup_cron"]), key=lambda row: (qualified[row["application_id"]], row["name"])):
-    application = qualified[row["application_id"]]
-    logger.info(f"Cleared the backup schedule [{row['backup_cron']}] of volume [{row['name']}] ([{row['id']}]) of "
-                f"[{application}]: this version offers set schedules instead of a cron.")
-    actions.append({"where": "Sage", "command": None,
-                    "why": f"The backup schedule [{row['backup_cron']}] of volume [{row['name']}] of [{application}] "
-                    "was cleared by this upgrade, which offers set schedules instead of a cron. Choose a schedule "
-                    "again on the volume's card, on its application's page."})
-  return actions
-
-
-STEPS = [from_schema_0, from_schema_1, from_schema_2, from_schema_3]
