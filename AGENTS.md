@@ -115,7 +115,7 @@ docker compose up --build --watch
 
 ## Release Notes
 
-Skills live in `.agents/skills/`, each with an identical copy in `.claude/skills/`, where Claude Code finds them; edit both together.
+Skills live in `.agents/skills/`; each has a relative symlink at `.claude/skills/<name>`, where Claude Code finds them, added with the skill.
 
 How to write release notes is in [.agents/skills/release-notes/SKILL.md](.agents/skills/release-notes/SKILL.md).
 

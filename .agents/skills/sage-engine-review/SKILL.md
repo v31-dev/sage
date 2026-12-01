@@ -219,5 +219,4 @@ commands of other tasks on it.
   procedure or the script under `## Skill changes`; it is made only on the user's go-ahead, after the review. A rule
   goes to the AGENTS file that owns it, with the user's approval. Hard-code no task names, scope roots, counts or
   answers to past findings.
-- Keep `.agents/skills/sage-engine-review/` and `.claude/skills/sage-engine-review/` identical (SKILL.md and the
-  script), validate the frontmatter and links, run the script, and report what changed and why.
+- Validate the frontmatter and links, run the script, and report what changed and why.
