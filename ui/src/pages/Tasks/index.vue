@@ -33,9 +33,18 @@ const queueLoaded = ref(false)
 const failed = ref(false)
 let stopQueue: (() => void) | undefined
 
+// A quiet task shows only once it fails, in the finished list.
 const queueSections = computed(() => [
-  { title: 'Running', section: 'running' as const, rows: queue.value.running },
-  { title: 'Queued', section: 'queued' as const, rows: queue.value.queued },
+  {
+    title: 'Running',
+    section: 'running' as const,
+    rows: queue.value.running.filter(task => !task.quiet),
+  },
+  {
+    title: 'Queued',
+    section: 'queued' as const,
+    rows: queue.value.queued.filter(task => !task.quiet),
+  },
 ])
 
 const dropdowns = computed<FilterDropdown[]>(() => [

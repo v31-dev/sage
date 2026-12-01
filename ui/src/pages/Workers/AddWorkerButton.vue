@@ -95,8 +95,7 @@ async function onConfirm() {
               digits and dashes, unique to this worker.
             </FieldDescription>
             <FieldDescription>
-              Sage issues this worker's own certificate. Let's Encrypt rate limits apply across this
-              domain.
+              Setting up its names counts toward Let's Encrypt's limits for this domain.
             </FieldDescription>
           </Field>
           <Field>

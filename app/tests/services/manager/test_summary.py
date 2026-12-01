@@ -1,3 +1,4 @@
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from types import SimpleNamespace
@@ -27,7 +28,7 @@ class Summarised(SummaryMixin, QueueMixin):
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=1)
     self.queue_facts = []
-    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"common": self.pool}, record=lambda task, status: None,
+    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool, "common": self.pool}, record=lambda task, status: None,
                                 notify=self._queue_changed)
     self.workers, self.containers, self.domains = ("online",), ("active",), ("synced",)
 
@@ -137,11 +138,13 @@ class TestDailyMessage:
       ({"workers": ("online", "checking")}, "warning"),
       ({"domains": ("pending",), "containers": ("inactive", "deploying")}, "info"),
   ])
-  def test_its_severity_follows_what_is_wrong_now(self, summarised, change, severity):
+  def test_its_severity_follows_what_is_wrong_now(self, summarised, change, severity, caplog):
+    caplog.set_level("INFO")
     for field, values in change.items():
       setattr(summarised, field, values)
     summarised.send_summary_notification()
     assert summarised.sent[0]["type"] == severity
+    assert f"Summary sent to the notification channels ({severity}):\n{summarised.sent[0]['content']}" in caplog.messages
 
   @pytest.mark.parametrize("notices, severity", [(("warning",), "warning"), (("warning", "error"), "error")])
   def test_its_severity_follows_the_notices_of_the_day(self, summarised, notices, severity):
@@ -157,3 +160,12 @@ class TestDailyMessage:
     [task] = summarised.task_queue.snapshot()["queued"]
     assert (tuple(task["key"]), task["scopes"], task["executor"], task["quiet"]) == (
         ("send_summary_notification",), [], "common", False)
+
+  async def test_one_asked_for_while_one_runs_is_that_one(self, summarised, thread_connections):
+    Settings().set("notifications", {"discord_webhook": "https://discord.example.test/api/webhooks/1/x"})
+    running_id = summarised.request_summary()
+    summarised.task_queue.dispatch_tick()
+    assert summarised.request_summary() == running_id
+    assert summarised.task_queue.snapshot()["queued"] == []
+    while summarised.task_queue.snapshot()["running"]:
+      await asyncio.sleep(0.01)

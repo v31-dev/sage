@@ -2,12 +2,12 @@
 of its runtime and the operation running on it."""
 from dataclasses import dataclass, replace
 
-from services.containers.record import Applied, Authority, Settled, TargetRead
+from services.containers.record import Applied, Authority, Operation, Settled, TargetRead
 
-HEADLINES = ("active", "inactive", "deploying", "stopping", "backup", "restoring", "recovering", "error", "checking")
+HEADLINES = ("active", "inactive", "deploying", "stopping", "deleting", "backup", "restoring", "recovering", "error", "checking")
 CONFIG = ("current", "dirty", "not_deployed", "unknown")
 KNOWLEDGE = ("unobserved", "known", "stale", "unreachable")
-PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "stopping", "backup_stopped": "backup",
+PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "deleting", "force_delete": "deleting", "backup_stopped": "backup",
             "backup_preserve": "backup", "restore_stopped": "restoring"}
 RUNNING = ("running", "paused", "restarting")
 
@@ -42,6 +42,8 @@ class ContainerFacts:
   runtime: Runtime
   live: str | None = None
   desired_hash: str | None = None
+  intent: str | None = None
+  queued: tuple[str, ...] = ()  # the names of the requests waiting their turn on it
 
 
 @dataclass(frozen=True)
@@ -52,9 +54,13 @@ class ContainerView:
   detail: str | None = None
 
 
+# The operations that never wait for old work: they stop what it left running and take its record over.
+TAKE_OVER = ("stop", "delete")
+
+
 def lifecycle_refusal(target: TargetRead, expected: Authority, contract: str) -> str | None:
   """Why a lifecycle operation may not begin, from the read of the container's record just taken: its worker cannot
-  be asked, or the record is another Sage's; and for all but a Delete, which never waits for old work, the record
+  be asked, or the record is another Sage's; and for all but those that take old work over (`TAKE_OVER`), the record
   cannot be read or its operation never settled. A record of this Sage from an earlier state generation whose
   operation settled does not stop it."""
   if target.kind in ("unobserved", "unreachable"):
@@ -62,12 +68,20 @@ def lifecycle_refusal(target: TargetRead, expected: Authority, contract: str) ->
   record = target.record
   if record is not None and record.authority.instance_id != expected.instance_id:
     return "authority"
-  if contract == "delete":
+  if contract in TAKE_OVER:
     return None
   if target.kind == "invalid":
     return "invalid_record"
   if record is not None and record.operation is not None and record.operation.phase != "settled":
     return "interrupted"
+  return None
+
+
+def inherited_failure(contract: str, interrupted: Operation | None) -> str | None:
+  """The failure an operation that takes old work over inherits from the one it interrupted: a Stop that takes over a
+  volume restore, which may have left the volume part replaced."""
+  if contract == "stop" and interrupted is not None and interrupted.contract == "restore_stopped":
+    return "its restore was interrupted"
   return None
 
 
@@ -148,7 +162,8 @@ def correction(target: TargetRead, runtime: Runtime, live: str | None, expected:
 def decide_container(facts: ContainerFacts) -> ContainerView:
   """The headline and the configuration comparison. The headline is decided in precedence order: a record or a
   current runtime of another authority (this Sage's before a restore, or another Sage's), a live operation's progress,
-  a record Sage recovers before any other operation on it (unreadable, or an operation that never settled), a known
+  a Stop or Delete asked and not done yet (queued, or from the intent: cut off or failed, to be asked again), a
+  record Sage recovers before any other operation on it (unreadable, or an operation that never settled), a known
   failure, too little evidence, then the committed goal against the current runtime."""
   record, runtime = facts.target.record, facts.runtime
   foreign = record is not None and record.authority != facts.expected
@@ -174,6 +189,9 @@ def decide_container(facts: ContainerFacts) -> ContainerView:
     return view("error", "restored" if restored else "authority")
   if facts.live in PROGRESS:
     return view(PROGRESS[facts.live])
+  asked = {PROGRESS[name] for name in (facts.intent, *facts.queued) if name in (*TAKE_OVER, "force_delete")}
+  if asked:
+    return view("deleting" if "deleting" in asked else "stopping")
   if facts.target.kind == "invalid":
     return view("recovering", "invalid_record")
   operation = record.operation if record else None
@@ -197,8 +215,8 @@ def decide_container(facts: ContainerFacts) -> ContainerView:
 
 
 def routable(facts: ContainerFacts) -> bool | None:
-  """Whether the container can be routed to: active by its record and runtime, whatever operation runs on it, since an
-  operation records that it began before it stops the container. None while that is not known: too little evidence,
+  """Whether the container can be routed to: active by its record and runtime, whatever operation runs on it or is
+  asked of it, since an operation records that it began before it stops the container. None while that is not known: too little evidence,
   or its worker can't be reached."""
-  view = decide_container(replace(facts, live=None))
+  view = decide_container(replace(facts, live=None, intent=None, queued=()))
   return None if view.headline == "checking" or view.reason == "unreachable" else view.headline == "active"

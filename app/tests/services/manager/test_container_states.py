@@ -23,6 +23,7 @@ from services.tailscale import Tailscale
 from services.updates import UpdateSource
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from tests.services.containers.test_placement import runtime_labels
+from utils.errors import Conflict
 from utils.queue import TaskQueue
 
 WORKER_CLOCK = datetime(2026, 1, 1, 9)
@@ -46,7 +47,7 @@ class WorkerHosts:
     """`text` with the worker's home replaced by that worker's own directory here."""
     return text.replace(config.WORKER_HOME_DIR, str(self.root / hostname))
 
-  async def exec_command(self, hostname, command, timeout=300):
+  async def exec_command(self, hostname, command, timeout=300, listing=False):
     self.commands.append((hostname, command))
     if hostname in self.unreachable:
       raise Exception(f"Error connecting to {hostname}: no route")
@@ -69,10 +70,8 @@ class Manager(ContainersMixin, LifecycleMixin, QueueMixin):
     self.pool = ThreadPoolExecutor(max_workers=2)
     self.queue_facts = self.containers_queue_facts()
     self.container_state = self.containers_state_fact()
-    self.recoveries = {}
-    self.orphans = {}
     self.applied, self.discovered = [], 0
-    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES | {"record_read"}, executors={"app": self.pool},
+    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES | {"record_read"}, executors={"main": self.pool},
                                 record=lambda task, status: None, notify=self._queue_changed)
 
   def request_domain_applies(self, domain_ids):
@@ -122,7 +121,7 @@ async def deployed(container):
   config_hash = deployment_hash(capture_deploy_config(container.application_id))
   await Containers().write(container, TargetRecord(
       authority(container), Applied("d1", config_hash, at), Settled("d1", "running", "succeeded", at),
-      Operation("d1", "deploy", "settled", at, 905, at, config_hash, outcome="succeeded", verified_on_worker_at=WORKER_CLOCK)))
+      Operation("d1", "deploy", "settled", at, at, config_hash, outcome="succeeded", verified_on_worker_at=WORKER_CLOCK)))
 
 
 def report(container, state="running", deployment="d1", hostname=None, at=None):
@@ -219,10 +218,10 @@ class TestPublication:
     await manager.run()
     assert signals == pages(containers[0]) * 3
 
-  def test_a_cancelled_request_shows_its_container_again(self, manager, containers, signals):
-    manager.request_stop(containers[0].id)
+  def test_a_request_a_stop_clears_shows_its_container_again(self, manager, containers, signals):
+    manager.request_deploy(containers[0].id)
     signals.clear()
-    manager.request_cancel(containers[0].id, "stop")
+    manager.request_stop(containers[0].id)
     assert signals == pages(containers[0])
 
   async def test_the_minutely_look_shows_again_only_the_containers_whose_state_changed(self, manager, containers, signals,
@@ -291,6 +290,27 @@ class TestDomainApplies:
     assert manager.container_state.last[containers[0].id].routable is True
     assert manager.applied == []
 
+  async def test_a_change_whose_apply_request_raised_is_applied_at_the_next_check_and_once(
+          self, manager, containers, domains, monkeypatch):
+    request_domain_applies, raised = manager.request_domain_applies, []
+
+    def raising_once(domain_ids):
+      if not raised:
+        raised.append(True)
+        raise RuntimeError("database is locked")
+      request_domain_applies(domain_ids)
+
+    await deployed(containers[0])
+    report(containers[0])
+    manager.container_state.check()
+    monkeypatch.setattr(manager, "request_domain_applies", raising_once)
+    report(containers[0], state="exited", at=WORKER_CLOCK + timedelta(seconds=20))
+    manager.container_state.check()
+    assert manager.applied == []
+    manager.container_state.check()
+    manager.container_state.check()
+    assert manager.applied == [domains]
+
 
 class TestDiscoveryRequests:
   async def test_a_change_of_routable_republishes_discovery_its_becoming_known_included(self, manager, containers, clock):
@@ -321,7 +341,7 @@ class TestDiscoveryRequests:
 class TestReads:
   async def test_the_minutely_look_asks_once_for_the_record_of_a_container_never_read(self, manager, containers):
     await manager.observe_containers()
-    assert queued(manager) == [(("read_record", container.id), True, [f"worker:{container.worker_id}:container:{container.id}"])
+    assert queued(manager) == [(("read_record", container.id), False, [f"worker:{container.worker_id}:container:{container.id}"])
                                for container in containers]
     await manager.run()
     assert {Containers().target(container.id).kind for container in containers} == {"absent"}
@@ -357,6 +377,29 @@ class TestReads:
     await manager.read_record(containers[0].id)
     assert Containers().target(containers[0].id) == TargetRead("present", record)
 
+  @pytest.mark.parametrize("placed, line", [
+      (None, "Record read: absent."),
+      ("settled", "Record read: present."),
+      ("executing", "Record read: present, its deploy executing."),
+  ])
+  async def test_a_read_says_what_it_read(self, manager, containers, caplog, placed, line):
+    caplog.set_level("INFO")
+    if placed == "settled":
+      placed = TargetRecord(authority(containers[0]), settled=Settled("s1", "stopped", "succeeded", datetime(2026, 1, 1)))
+    elif placed == "executing":
+      placed = TargetRecord(authority(containers[0]), operation=Operation("d1", "deploy", "executing", datetime(2026, 1, 1),
+                                                                          input_hash="a" * 64))
+    if placed is not None:
+      place(containers[0], placed)
+    await manager.read_record(containers[0].id)
+    assert line in caplog.messages
+
+  async def test_a_read_of_a_worker_that_cannot_be_reached_says_so(self, manager, hosts, containers, caplog):
+    caplog.set_level("INFO")
+    hosts.unreachable.add("w1")
+    await manager.read_record(containers[0].id)
+    assert "Record read: unreachable." in caplog.messages
+
   async def test_a_container_deleted_before_its_read_is_nothing_to_do(self, manager, hosts, containers):
     container_id = containers[0].id
     containers[0].delete_instance()
@@ -385,27 +428,11 @@ class TestListings:
     await manager.list_records("w1")
     assert queued(manager) == []
 
-  def test_listings_are_quiet_and_only_for_the_workers_that_report(self, manager, containers):
+  def test_listings_are_visible_and_only_for_the_workers_that_report(self, manager, containers):
     report(containers[1])
     manager.request_record_listings()
     assert [(task["key"], task["quiet"], task["scopes"]) for task in manager.task_queue.snapshot()["queued"]] == [
-        (["list_records", "w2"], True, [])]
-
-
-class Monotonic:
-  def __init__(self):
-    self.now = 1000.0
-
-  def __call__(self):
-    return self.now
-
-
-@pytest.fixture
-def monotonic(monkeypatch):
-  import services.manager.containers as module
-  clock = Monotonic()
-  monkeypatch.setattr(module, "monotonic", clock)
-  return clock
+        (["list_records", "w2"], False, [])]
 
 
 def requested(manager):
@@ -417,36 +444,18 @@ def scopes(manager, name):
 
 
 class TestCorrections:
-  async def test_an_interrupted_operation_is_contained_once_and_settled_after_its_allowance(
-          self, manager, containers, monotonic):
+  async def test_an_interrupted_operation_is_asked_to_be_recovered_at_each_look_until_it_settles(self, manager, containers):
     container = containers[0]
     place(container, TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing", datetime(2026, 1, 1),
-                                                                            905, input_hash="a" * 64)))
+                                                                            input_hash="a" * 64)))
     await Containers().read(container)
     report(container)
     await manager.observe_containers()
-    assert ("recover", {"container_id": container.id, "incident": "d9", "final": False}, False) in requested(manager)
+    assert ("recover", {"container_id": container.id, "incident": "d9"}, False) in requested(manager)
     assert scopes(manager, "recover") == [[placement_scope("w1", container.id)]]
     manager.task_queue.cancel(scope="worker")
-    monotonic.now += 904
     await manager.observe_containers()
-    assert [name for name, _, _ in requested(manager) if name == "recover"] == []
-    monotonic.now += 1
-    await manager.observe_containers()
-    assert ("recover", {"container_id": container.id, "incident": "d9", "final": True}, False) in requested(manager)
-
-  async def test_a_restart_waits_the_whole_allowance_again(self, manager, containers, monotonic):
-    container = containers[0]
-    place(container, TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing", datetime(2026, 1, 1),
-                                                                            905, input_hash="a" * 64)))
-    await Containers().read(container)
-    report(container)
-    await manager.observe_containers()
-    manager.task_queue.cancel(scope="worker")
-    monotonic.now += 2000
-    manager.recoveries.clear()
-    await manager.observe_containers()
-    assert [params["final"] for name, params, _ in requested(manager) if name == "recover"] == [False]
+    assert ("recover", {"container_id": container.id, "incident": "d9"}, False) in requested(manager)
 
   async def test_a_contradicting_runtime_is_reset_visibly(self, manager, containers):
     container = containers[0]
@@ -456,20 +465,6 @@ class TestCorrections:
     await manager.observe_containers()
     assert ("reset", {"container_id": container.id, "cause": "unexpected_running"}, False) in requested(manager)
     assert scopes(manager, "reset") == [[placement_scope("w1", container.id)]]
-
-  async def test_the_bookkeeping_goes_when_the_record_no_longer_needs_recovery_or_the_container_is_gone(
-          self, manager, containers, monotonic):
-    for container in containers:
-      place(container, TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing", datetime(2026, 1, 1),
-                                                                              905, input_hash="a" * 64)))
-      await Containers().read(container)
-      report(container)
-    await manager.observe_containers()
-    assert set(manager.recoveries) == {container.id for container in containers}
-    await deployed(containers[0])
-    containers[1].delete_instance()
-    await manager.observe_containers()
-    assert manager.recoveries == {}
 
 
 ORPHAN = "0f0f0f0f0f0f0f0f"
@@ -493,7 +488,8 @@ def intend(container, intent):
 
 
 def lifecycle_requests(manager):
-  return [(task["name"], task["key"][1]) for task in manager.task_queue.snapshot()["queued"] if task["key"][0] in ("lifecycle", "delete")]
+  return [(task["name"], task["key"][1]) for task in manager.task_queue.snapshot()["queued"]
+          if task["key"][0] in ("lifecycle", "maintenance", "stop", "delete")]
 
 
 class TestResume:
@@ -503,15 +499,52 @@ class TestResume:
       intend(container, "stop")
     report(containers[0])
     await manager.observe_containers()
-    assert queued(manager) == [(("lifecycle", containers[0].id), False, [placement_scope("w1", containers[0].id)])]
+    assert queued(manager) == [(("stop", containers[0].id), False, [placement_scope("w1", containers[0].id)])]
     assert lifecycle_requests(manager) == [("stop", containers[0].id)]
     await manager.observe_containers()
     assert lifecycle_requests(manager) == [("stop", containers[0].id)]
 
+  async def test_a_resume_the_queue_refuses_is_left_and_the_look_goes_on(self, manager, containers, monkeypatch):
+    request_stop = manager.request_stop
+
+    def refused_for_the_first(container_id, resume=False):
+      if container_id == containers[0].id:
+        raise Conflict("This container is being deleted.")
+      return request_stop(container_id, resume=resume)
+
+    for container in containers:
+      await deployed(container)
+      intend(container, "stop")
+      report(container)
+    monkeypatch.setattr(manager, "request_stop", refused_for_the_first)
+    await manager.observe_containers()
+    assert lifecycle_requests(manager) == [("stop", containers[1].id)]
+    assert Container.get_by_id(containers[0].id).intent == "stop"
+
+  @pytest.mark.parametrize("operation", ["stop", "delete"])
+  async def test_a_stop_or_delete_not_done_yet_is_asked_again_before_any_correction_and_shown(
+          self, manager, containers, operation):
+    container = containers[0]
+    place(container, TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing", datetime(2026, 1, 1),
+                                                                            input_hash="a" * 64)))
+    await Containers().read(container)
+    report(container)
+    intend(container, operation)
+    assert view(manager, Container.get_by_id(container.id)).headline == {"stop": "stopping", "delete": "deleting"}[operation]
+    await manager.observe_containers()
+    assert lifecycle_requests(manager) == [(operation, container.id)]
+    assert ("recover", container.id) not in [key for key, _, _ in queued(manager)]
+
+  async def test_a_stop_not_done_yet_waits_for_its_worker_to_report(self, manager, containers):
+    await deployed(containers[0])
+    intend(containers[0], "stop")
+    await manager.observe_containers()
+    assert lifecycle_requests(manager) == []
+
   async def test_it_waits_for_the_recovery_of_an_operation_the_restart_cut_off(self, manager, containers):
     container = containers[0]
     place(container, TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing", datetime(2026, 1, 1),
-                                                                            905, input_hash="a" * 64)))
+                                                                            input_hash="a" * 64)))
     await Containers().read(container)
     report(container)
     intend(container, "deploy")
@@ -525,9 +558,9 @@ class TestResume:
     intend(container, "deploy")
     manager.request_stop(container.id)
     await manager.observe_containers()
-    manager.request_deploy(container.id, resume=True)
+    with pytest.raises(Conflict, match="^This container is being stopped.$"):
+      manager.request_deploy(container.id, resume=True)
     assert lifecycle_requests(manager) == [("stop", container.id)]
-    assert Container.get_by_id(container.id).intent == "stop"
 
   def test_a_delete_asked_again_cancels_nothing(self, manager, containers):
     container = containers[0]
@@ -544,7 +577,7 @@ class TestResume:
     await manager.observe_containers()
     assert lifecycle_requests(manager) == [] and Container.get_by_id(container.id).intent is None
     [(kind, content, _)] = notices()
-    assert (kind, content.startswith("The Deploy of Demo / Web on w1, cut off by a restart, was not done again")) == ("error", True)
+    assert (kind, content.startswith("Demo / Web on w1: the deploy interrupted when Sage restarted was not resumed")) == ("error", True)
 
 
 class TestOrphans:
@@ -565,7 +598,8 @@ class TestOrphans:
     await manager.observe_containers()
     assert cleanups(manager) == []
 
-  async def test_a_listing_finds_this_sages_orphan_records_and_bare_directories(self, manager, containers):
+  async def test_a_listing_finds_this_sages_orphan_records_and_bare_directories(self, manager, containers, caplog):
+    caplog.set_level("INFO")
     for orphan, authority_ in (("0f0f0f0f0f0f0f0f", Authority(Instance.get().id, "1111111111111111", "0f0f0f0f0f0f0f0f")),
                                ("0e0e0e0e0e0e0e0e", Authority("ffffffffffffffff", "1111111111111111", "0e0e0e0e0e0e0e0e"))):
       place(SimpleNamespace(id=orphan, worker_id="w1"), TargetRecord(authority_))
@@ -576,44 +610,33 @@ class TestOrphans:
     await manager.list_records("w1")
     assert sorted(params["container_id"] for params, _, _ in cleanups(manager)) == sorted(
         ["0d0d0d0d0d0d0d0d", "0f0f0f0f0f0f0f0f", containers[1].id])
-
-  async def test_an_orphan_waiting_out_old_work_is_not_asked_for_again_until_its_allowance_has_passed(
-          self, manager, containers, monotonic):
-    reported_runtime("w1", ORPHAN, runtime_labels(Authority(Instance.get().id, Instance.get().state_generation, ORPHAN), "d1",
-                                                  "demo-web"))
-    manager.orphans[("w1", ORPHAN)] = ("d9", monotonic.now, 905)
-    await manager.observe_containers()
-    assert cleanups(manager) == []
-    monotonic.now += 905
-    await manager.observe_containers()
-    assert len(cleanups(manager)) == 1
+    assert "5 placements on w1: 1 to read again, 3 orphans." in caplog.messages
 
 
 class TestQueuedRequests:
   @pytest.mark.parametrize("operation", ["deploy", "stop", "delete"])
-  def test_a_request_waiting_its_turn_is_in_the_payload_and_leaves_the_view_as_it_is(self, manager, containers, operation):
-    before = view(manager, containers[0])
+  def test_a_request_waiting_its_turn_is_in_the_payload(self, manager, containers, operation):
     task_id = getattr(manager, f"request_{operation}")(containers[0].id)
     [payload, other] = manager.container_payloads(containers)
-    assert payload["queued"] == [{"operation": operation, "task_id": task_id, "cancellable": True}]
-    assert (view(manager, containers[0]), payload["live"], other["queued"]) == (before, None, [])
+    assert (payload["queued"], payload["live"], other["queued"]) == ([{"operation": operation, "task_id": task_id}], None, [])
 
-  def test_requests_are_in_their_turn_and_cancellable_exactly_when_cancel_takes_them(self, manager, containers):
+  def test_a_deploy_waiting_its_turn_leaves_the_view_as_it_is(self, manager, containers):
+    before = view(manager, containers[0])
+    manager.request_deploy(containers[0].id)
+    assert view(manager, Container.get_by_id(containers[0].id)) == before
+
+  def test_the_requests_that_show_progress_are_in_their_turn(self, manager, containers):
     async def automatic(container_id):
       pass
 
     container = containers[0]
     manager.request_deploy(container.id)
     manager.add_task(task=automatic, key=("backup_preserve", container.id), scopes={f"worker:w1:container:{container.id}"},
-                     executor="app", params={"container_id": container.id})
-    manager.add_task(task=automatic, key=("record_read", container.id), scopes=set(), executor="app",
+                     executor="main", params={"container_id": container.id})
+    manager.add_task(task=automatic, key=("record_read", container.id), scopes=set(), executor="main",
                      params={"container_id": container.id})
     queued = manager.container_states([container])[container.id].queued
-    assert [(request.operation, request.cancellable) for request in queued] == [("deploy", True), ("backup_preserve", False)]
-    with pytest.raises(ValueError):
-      manager.request_cancel(container.id, "backup_preserve")
-    assert manager.request_cancel(container.id, "deploy") == queued[0].task_id
-    assert [request.operation for request in manager.container_states([container])[container.id].queued] == ["backup_preserve"]
+    assert [request.operation for request in queued] == ["deploy", "backup_preserve"]
 
   def test_a_request_counts_for_the_container_its_key_names_whatever_its_params_say(self, manager, containers):
     async def automatic(container_id):
@@ -621,7 +644,7 @@ class TestQueuedRequests:
 
     first, second = containers
     manager.add_task(task=automatic, key=("backup_preserve", first.id), scopes={f"worker:w1:container:{first.id}"},
-                     executor="app", params={"container_id": second.id})
+                     executor="main", params={"container_id": second.id})
     states = manager.container_states(containers)
     assert ([request.operation for request in states[first.id].queued], states[second.id].queued) == (["backup_preserve"], ())
 
@@ -679,6 +702,23 @@ class TestPayloads:
     assert (payload["live"], payload["view"]["headline"]) == ("stop", "stopping")
     release.set()
     await manager.run()
+
+  @pytest.mark.parametrize("request_name, force, headline", [
+      ("request_stop", None, "stopping"), ("request_delete", False, "deleting"), ("request_delete", True, "deleting")])
+  async def test_a_stop_or_delete_still_queued_is_shown_before_it_records_its_intent(
+          self, manager, containers, request_name, force, headline):
+    await deployed(containers[0])
+    report(containers[0])
+    getattr(manager, request_name)(containers[0].id, **({} if force is None else {"force": force}))
+    assert Container.get_by_id(containers[0].id).intent is None
+    assert view(manager, Container.get_by_id(containers[0].id)).headline == headline
+
+  async def test_a_delete_queued_behind_a_stop_not_done_yet_is_shown(self, manager, containers):
+    await deployed(containers[0])
+    report(containers[0])
+    intend(containers[0], "stop")
+    manager.request_delete(containers[0].id)
+    assert view(manager, Container.get_by_id(containers[0].id)).headline == "deleting"
 
   def test_an_applications_graphs_are_each_containers_series_by_worker_asked_by_its_runtime_name(
           self, manager, containers, register):

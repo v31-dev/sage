@@ -51,7 +51,7 @@ const workerIndicator = computed(() => {
     <CardHeader class="flex items-start justify-between border-b">
       <div class="min-w-0 space-y-3">
         <CardTitle class="min-w-0">
-          <ContainerStatus :container="props.container" :reload="props.loadApplication" />
+          <ContainerStatus :container="props.container" />
         </CardTitle>
         <dl class="grid grid-cols-[max-content_minmax(0,1fr)] items-center gap-x-4 text-sm">
           <dt class="text-muted-foreground">Worker</dt>

@@ -11,6 +11,7 @@ from services.certs import Certs
 from services.cloudflare import Cloudflare, CloudflareError
 from services.containers.placement import runtime_name
 from services.db.models import Application, Container, Domain, Project, Worker, WorkerEvent
+from services.history import record_worker_event
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.manager.workers import WorkersMixin
 from services.metrics import Metrics
@@ -62,7 +63,7 @@ class Manager(WorkersMixin, QueueMixin):
     self.tunnel_state = self.tunnels_fact()
     self.setup_failures, self.stack_repairs, self.removal_failures = {}, {}, {}
     self.discovered = 0
-    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"app": self.pool, "common": self.pool}, record=lambda task, status: None,
+    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None,
                                 notify=self._queue_changed)
 
   def request_discovery(self):
@@ -147,10 +148,10 @@ class TestObservation:
     [task] = manager.task_queue.snapshot()["queued"]
     assert (task["key"], task["scopes"], task["quiet"]) == (key, [], True)
 
-  def test_the_tunnel_listing_runs_on_the_low_priority_lane(self, manager):
+  def test_the_tunnel_listing_runs_on_main(self, manager):
     manager.request_tunnel_listing()
     [task] = manager.task_queue.snapshot()["queued"]
-    assert task["executor"] == "common"
+    assert task["executor"] == "main"
 
 
 class TestTunnelListing:
@@ -161,7 +162,7 @@ class TestTunnelListing:
     cloudflare = register(Cloudflare, Cloudflare())
     cloudflare.http.close()
     cloudflare.http = httpx.Client(base_url="https://cloudflare.test", transport=httpx.MockTransport(api.handle))
-    cloudflare.zone_id, cloudflare.account_id = "zone1", ACCOUNT
+    cloudflare._zone_id, cloudflare._account_id = "zone1", ACCOUNT
     token = active_executor.set(manager.pool)
     manager.tunnel_state.check()
     manager.worker_state.check()
@@ -255,7 +256,7 @@ class TestPublication:
     async def reboot_worker(hostname):
       pass
 
-    manager.add_task(task=reboot_worker, key=("reboot_worker", "w1"), scopes={"worker:w1"}, executor="app", params={"hostname": "w2"})
+    manager.add_task(task=reboot_worker, key=("reboot_worker", "w1"), scopes={"worker:w1"}, executor="main", params={"hostname": "w2"})
     states = manager.worker_states()
     assert (states["w1"].view.status, states["w2"].tasks) == ("rebooting", frozenset())
 
@@ -265,7 +266,7 @@ class TestPublication:
     async def reboot_worker(hostname):
       await release.wait()
 
-    manager.add_task(task=reboot_worker, key=("reboot_worker", "w1"), scopes={"worker:w1"}, executor="app", params={"hostname": "w1"})
+    manager.add_task(task=reboot_worker, key=("reboot_worker", "w1"), scopes={"worker:w1"}, executor="main", params={"hostname": "w1"})
     assert signals == pages("w1")
     assert manager.worker_states()["w1"].view.status == "rebooting"
     manager.task_queue.dispatch_tick()
@@ -299,6 +300,27 @@ class TestDiscoveryRequests:
     await manager.observe_workers()
     assert manager.discovered == before + 1
 
+  async def test_a_discovery_request_that_raised_is_made_at_the_next_check_and_once(self, manager, tailnet, workers, monkeypatch):
+    request_discovery, raised = manager.request_discovery, []
+
+    def raising_once():
+      if not raised:
+        raised.append(True)
+        raise RuntimeError("database is locked")
+      request_discovery()
+
+    tailnet.answers, tailnet.addresses = {"w1": "reachable"}, {"w1": "100.64.0.2"}
+    ready("w1")
+    await manager.observe_workers()
+    monkeypatch.setattr(manager, "request_discovery", raising_once)
+    tailnet.addresses["w1"] = "100.64.0.9"
+    before = manager.discovered
+    await manager.observe_workers()
+    assert raised and manager.discovered == before
+    await manager.observe_workers()
+    await manager.observe_workers()
+    assert manager.discovered == before + 1
+
 
 class TestEvents:
   async def test_observed_changes_between_offline_not_ready_and_online_are_recorded_once_each(
@@ -317,7 +339,7 @@ class TestEvents:
         ("w1", "connectivity", {"status": "not ready", "reason": "setup_failed"})]
     assert {transition for _, _, transition, _ in events()} == {"observed"}
     assert notices() == [("error", "Worker w1 is offline.", "https://manager.core.example.test/workers/w1"),
-                         ("success", "Worker w1 is reachable again.", "https://manager.core.example.test/workers/w1")]
+                         ("success", "Worker w1 is back online.", "https://manager.core.example.test/workers/w1")]
 
   @pytest.mark.parametrize("found", ["unreachable", "unknown"], ids=["not over the tailnet", "manager cut off"])
   async def test_a_worker_whose_tunnel_still_answers_is_not_offline_until_its_tunnel_is_down_too(
@@ -389,7 +411,7 @@ class TestEvents:
     ready("w1")
     manager.worker_reported("w1")
     assert manager.worker_state.last["w1"].view.status == "online"
-    assert [content for _, content, _ in notices()] == ["Worker w1 is offline.", "Worker w1 is reachable again."]
+    assert [content for _, content, _ in notices()] == ["Worker w1 is offline.", "Worker w1 is back online."]
 
   async def test_a_worker_offline_when_first_observed_or_unknown_to_the_manager_sends_nothing(self, manager, tailnet, workers, notices):
     tailnet.answers = {"w1": "unreachable"}
@@ -413,6 +435,33 @@ class TestEvents:
     manager.worker_reported("w1")
     assert events() == [("w1", "readiness", "observed", {"status": "not ready", "reason": "owned_elsewhere"})]
     assert notices() == []
+
+  @pytest.mark.parametrize("failing", ["w1", "w2"])
+  async def test_a_change_whose_event_write_raised_is_recorded_and_noticed_at_the_next_check_and_once(
+          self, manager, tailnet, workers, notices, monkeypatch, failing):
+    raised = []
+
+    def raising_once(hostname, *arguments, **fields):
+      if hostname == failing and not raised:
+        raised.append(hostname)
+        raise RuntimeError("database is locked")
+      return record_worker_event(hostname, *arguments, **fields)
+
+    monkeypatch.setattr("services.manager.workers.record_worker_event", raising_once)
+    tailnet.answers = {"w1": "reachable", "w2": "reachable"}
+    ready("w1")
+    ready("w2")
+    await manager.observe_workers()
+    tailnet.answers = {"w1": "unreachable", "w2": "unreachable"}
+    await manager.observe_workers()
+    assert raised == [failing]
+    await manager.observe_workers()
+    await manager.observe_workers()
+    tailnet.answers = {"w1": "reachable", "w2": "reachable"}
+    await manager.observe_workers()
+    assert sorted((subject, reason["status"]) for subject, _, _, reason in events()) == [("w1", "offline"), ("w2", "offline")]
+    assert sorted(content for _, content, _ in notices()) == [
+        "Worker w1 is back online.", "Worker w1 is offline.", "Worker w2 is back online.", "Worker w2 is offline."]
 
 
 @pytest.fixture

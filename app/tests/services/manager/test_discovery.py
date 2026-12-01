@@ -32,7 +32,7 @@ class DiscoveryHosts(Hosts):
   def address(self, hostname):
     return self.addresses.get(hostname)
 
-  async def exec_command(self, hostname, command, timeout=300):
+  async def exec_command(self, hostname, command, timeout=300, listing=False):
     if command.startswith("grep -H -m1 ") and "/_discovery-" in command:
       self.commands.append((hostname, "list"))
       files = sorted((path, content) for (host, path), content in self.files.items()
@@ -66,11 +66,11 @@ class Zone:
   tunnel's status as known now (`tunnels`, by hostname)."""
 
   def __init__(self):
-    self.domain, self.tunnel_id, self.records, self.listings, self.fails = "example.test", "tunnel-platform", [], 0, None
+    self.domain, self._tunnel_id, self.records, self.listings, self.fails = "example.test", "tunnel-platform", [], 0, None
     self.manager_hostname, self.tunnels = "manager.core.example.test", {}
 
-  def connect(self):
-    pass
+  get_tunnel_id = Cloudflare.get_tunnel_id
+  _found = Cloudflare._found
 
   def worker_tunnel_name(self, hostname):
     return hostname
@@ -156,16 +156,16 @@ class TestRequests:
     hosts.found["w4"] = "reachable"
     manager.request_discovery()
     assert [(key, scopes, params, quiet) for key, scopes, params, _, quiet in queued(manager)] == [
-        (("publish_discovery", "w1"), ["worker:w1:discovery"], {"hostname": "w1", "force": False}, True),
-        (("publish_discovery", "w2"), ["worker:w2:discovery"], {"hostname": "w2", "force": False}, True),
-        (("publish_discovery_dns",), ["discovery"], {}, True)]
+        (("publish_discovery", "w1"), ["worker:w1:discovery"], {"hostname": "w1", "force": False}, False),
+        (("publish_discovery", "w2"), ["worker:w2:discovery"], {"hostname": "w2", "force": False}, False),
+        (("publish_discovery_dns",), ["discovery"], {}, False)]
 
-  def test_a_forced_request_names_one_worker_and_is_its_own_visible_task(self, manager, hosts, workers):
+  def test_a_forced_request_names_one_worker_and_is_its_own_task(self, manager, hosts, workers):
     manager.request_discovery()
     manager.request_discovery("w1", force=True)
-    assert [(key, params.get("force"), quiet) for key, _, params, _, quiet in queued(manager)] == [
-        (("publish_discovery", "w1"), False, True), (("publish_discovery", "w2"), False, True),
-        (("publish_discovery", "w1", "force"), True, False), (("publish_discovery_dns",), None, True)]
+    assert [(key, params.get("force")) for key, _, params, _, _ in queued(manager)] == [
+        (("publish_discovery", "w1"), False), (("publish_discovery", "w2"), False),
+        (("publish_discovery", "w1", "force"), True), (("publish_discovery_dns",), None)]
 
   async def test_a_request_while_one_runs_gets_one_after_it(self, manager, hosts, shop):
     seen = []
@@ -194,7 +194,7 @@ class TestRequests:
     async def converge_worker(hostname):
       await release.wait()
 
-    manager.add_task(task=converge_worker, key=("converge_worker", "w1"), scopes={"worker:w1"}, executor="app",
+    manager.add_task(task=converge_worker, key=("converge_worker", "w1"), scopes={"worker:w1"}, executor="main",
                      params={"hostname": "w1"})
     manager.task_queue.dispatch_tick()
     manager.request_discovery()
@@ -284,7 +284,7 @@ class TestPublication:
       await manager.publish_discovery("w1")
     assert hosts.discovery("w1") == {}
     [(level, content, link)] = notices()
-    assert (level, content.startswith("Discovery could not be published on worker w1: Error writing"), link) == (
+    assert (level, content.startswith("Service discovery could not be updated on worker w1: Error writing"), link) == (
         "error", True, f"{MANAGER}/workers/w1")
 
 
@@ -370,7 +370,8 @@ class TestNotKnownYet:
 
 class TestDns:
   async def test_the_internal_name_points_at_every_worker_reachable_and_set_up_and_the_public_one_at_the_platform(
-          self, manager, hosts, zone, workers):
+          self, manager, hosts, zone, workers, caplog):
+    caplog.set_level("INFO")
     manager.ready["w2"] = False
     Worker.create(hostname="w3", subdomain="green")
     hosts.found["w3"], hosts.addresses["w3"] = "unreachable", "100.64.0.4"
@@ -386,6 +387,7 @@ class TestDns:
         ("sage-tunnel", "discovery.example.test", "tunnel-platform.cfargotunnel.com", "CNAME", True),
         ("sage-worker-w1", "*.red.int.example.test", "100.64.0.2", "A", False)]
     assert zone.listings == 1
+    assert "discovery.int points at 2 worker(s); discovery at the platform tunnel." in caplog.messages
 
   async def test_a_worker_without_an_address_has_no_record(self, manager, hosts, zone, workers):
     hosts.addresses.pop("w2")
@@ -450,4 +452,4 @@ class TestDns:
     zone.fails = "rate limited"
     with pytest.raises(TaskFailed):
       await manager.publish_discovery_dns()
-    assert notices() == [("error", "The discovery DNS records could not be published: rate limited", f"{MANAGER}/domains")]
+    assert notices() == [("error", "Service discovery's DNS records could not be updated: rate limited", f"{MANAGER}/domains")]

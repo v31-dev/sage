@@ -28,7 +28,7 @@ const props = withDefaults(defineProps<Props>(), {})
 
 const appStore = useAppStore()
 const taken = computed(() => props.backup.status === 'succeeded')
-const finished = computed(() => !['queued', 'running'].includes(props.backup.status))
+const actionable = computed(() => props.backup.status !== 'running' && !props.backup.deleting)
 
 async function onClickDownload() {
   try {
@@ -41,7 +41,7 @@ async function onClickDownload() {
 async function onConfirmDeleteBackup(backupId: string) {
   try {
     const { task_id } = await deleteBackup(backupId)
-    toast.success(task_id ? 'Backup deletion queued' : 'Backup deleted')
+    toast.success(task_id ? 'Deleting the backup' : 'Backup deleted')
     await props.loadBackups()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Failed to delete backup')
@@ -51,7 +51,7 @@ async function onConfirmDeleteBackup(backupId: string) {
 async function onConfirmRestoreBackup(backupId: string) {
   try {
     await restoreBackup(backupId)
-    toast.success('Backup restore initiated successfully')
+    toast.success('Restoring the backup')
     appStore.setState('restoring')
     await appStore.refresh()
   } catch (err) {
@@ -79,7 +79,7 @@ async function onConfirmRestoreBackup(backupId: string) {
         {{ backup.restore_refusal }}
       </p>
     </ItemContent>
-    <ItemActions v-if="finished" class="gap-2">
+    <ItemActions v-if="actionable" class="gap-2">
       <Button v-if="taken" variant="outline" @click="onClickDownload"><Download />Download</Button>
       <ConfirmationButton
         v-if="taken"

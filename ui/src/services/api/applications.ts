@@ -38,6 +38,7 @@ export type ContainerHeadline =
   | 'inactive'
   | 'deploying'
   | 'stopping'
+  | 'deleting'
   | 'backup'
   | 'restoring'
   | 'recovering'
@@ -73,6 +74,7 @@ export type ContainerOperation =
   | 'deploy'
   | 'stop'
   | 'delete'
+  | 'force_delete'
   | 'backup_stopped'
   | 'backup_preserve'
   | 'restore_stopped'
@@ -82,17 +84,17 @@ export const OPERATION_LABELS: Record<ContainerOperation | 'reset', string> = {
   deploy: 'Deploy',
   stop: 'Stop',
   delete: 'Delete',
+  force_delete: 'Delete',
   backup_stopped: 'Backup',
   backup_preserve: 'Automatic backup',
   restore_stopped: 'Restore',
   reset: 'Reset',
 }
 
-// A request waiting its turn on the container; `cancellable` when Cancel takes it.
+// A request waiting its turn on the container.
 export interface QueuedRequest {
   operation: ContainerOperation
   task_id: string
-  cancellable: boolean
 }
 
 // A step of an operation on the container; its lines are those of the task `task_id`.
@@ -140,13 +142,36 @@ export interface Container extends ContainerReference {
   updated_at: string
 }
 
-// Whether the container refuses a Deploy, Stop, backup or restore now: one of its own operations runs, Sage recovers
-// it, or a Delete runs or waits. An automatic backup running leaves a request to wait its turn behind it.
-export function refusesRequests(container: Container): boolean {
+// The operations of a Stop and of a Delete, a forced one included.
+export const PENDING_OPERATIONS: Record<'stop' | 'delete', readonly ContainerOperation[]> = {
+  stop: ['stop'],
+  delete: ['delete', 'force_delete'],
+}
+
+// Whether a Stop or a Delete of the container is asked and not done yet: running, waiting its turn, or failed and to be
+// asked again (its headline, from the intent).
+function pending(container: Container, operation: 'stop' | 'delete'): boolean {
+  const operations = PENDING_OPERATIONS[operation]
   return (
+    (container.live !== null && operations.includes(container.live)) ||
+    container.queued.some(request => operations.includes(request.operation)) ||
+    container.view.headline === (operation === 'stop' ? 'stopping' : 'deleting')
+  )
+}
+
+// Whether the container refuses its `request` now, as the manager does: a Stop while it is being deleted; a Deploy,
+// backup or restore while it is being stopped or deleted, while one of its own operations runs (an automatic backup
+// running leaves a request to wait its turn behind it) or while Sage recovers it.
+export function refuses(
+  container: Container,
+  request: 'deploy' | 'stop' | 'backup_stopped' | 'restore_stopped'
+): boolean {
+  if (pending(container, 'delete')) return true
+  if (request === 'stop') return false
+  return (
+    pending(container, 'stop') ||
     (container.live !== null && container.live !== 'backup_preserve') ||
-    container.view.headline === 'recovering' ||
-    container.queued.some(request => request.operation === 'delete')
+    container.view.headline === 'recovering'
   )
 }
 
@@ -191,18 +216,6 @@ export const deployContainer = (project: string, application: string, id: string
 
 export const stopContainer = (project: string, application: string, id: string) =>
   request<{ task_id: string }>('POST', `${containerPath(project, application, id)}/stop`)
-
-// Takes the container's queued `operation` out of the queue.
-export const cancelContainerRequest = (
-  project: string,
-  application: string,
-  id: string,
-  operation: ContainerOperation
-) =>
-  request<{ task_id: string }>(
-    'POST',
-    `${containerPath(project, application, id)}/cancel/${operation}`
-  )
 
 // `force` removes the container from Sage without cleaning up after it on a worker that can't be reached.
 export const deleteContainer = (project: string, application: string, id: string, force = false) =>

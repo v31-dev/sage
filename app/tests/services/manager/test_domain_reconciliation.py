@@ -30,7 +30,7 @@ class ListedHosts(Hosts):
     super().__init__()
     self.listing_fails, self.while_listing = None, None
 
-  async def exec_command(self, hostname, command, timeout=300):
+  async def exec_command(self, hostname, command, timeout=300, listing=False):
     if command.startswith("grep -H -m1 "):
       self.commands.append((hostname, "list"))
       if self.while_listing:
@@ -148,9 +148,9 @@ def writes(hosts):
 
 
 class TestRequest:
-  def test_the_pass_holds_every_domain_quietly(self, manager):
+  def test_the_pass_holds_every_domain_visibly(self, manager):
     manager.request_domain_reconciliation()
-    assert queued(manager) == [(("reconcile_domains",), ["domain"], {}, {}, True)]
+    assert queued(manager) == [(("reconcile_domains",), ["domain"], {}, {}, False)]
 
   async def test_a_request_while_one_runs_gets_a_pass_after_it(self, manager, public, hosts):
     seen = []
@@ -286,13 +286,15 @@ class TestObservation:
     await manager.reconcile_domains()
     assert Domains().dns_conforms(public.id, fingerprint(public)) is False and applies(manager) == [public.id]
 
-  async def test_a_failed_apply_is_tried_again_by_the_pass(self, manager, public, hosts, provider):
+  async def test_a_failed_apply_is_tried_again_by_the_pass(self, manager, public, hosts, provider, caplog):
+    caplog.set_level("INFO")
     conforming(hosts, provider, public)
     hosts.found["w1"] = "unreachable"
     Domains().record_outcome(public, ApplyOutcome(fingerprint(public), False, "dns", "rate limited"))
     assert state(manager, public).view.status == "error"
     await manager.reconcile_domains()
     assert applies(manager) == [public.id]
+    assert "Applying again: shop.example.test (error)." in caplog.messages
 
   async def test_an_apply_queued_already_is_not_requested_again(self, manager, public, hosts, provider):
     manager.request_domain_applies([public.id])
@@ -397,6 +399,45 @@ class TestCallers:
     assert manager.traefik_networks == [None]
 
 
+class TestWorkerArtifacts:
+  """The pass sets up again each worker it works on whose own tunnel or `*.<subdomain>.int` record drifted."""
+
+  @pytest.fixture
+  def right(self, manager, workers, hosts, provider):
+    hosts.addresses = {"w1": "100.64.0.2", "w2": "100.64.0.3"}
+    provider.others = [{"id": f"r-{hostname}", "comment": f"sage-worker-{hostname}", "name": f"*.{subdomain}.int.example.test",
+                        "content": hosts.addresses[hostname], "type": "A", "proxied": False}
+                       for hostname, subdomain in (("w1", "red"), ("w2", "blue"))]
+    return provider
+
+  async def test_workers_whose_tunnel_and_record_are_right_are_left_alone(self, manager, right):
+    await manager.reconcile_domains()
+    assert manager.converged == []
+
+  async def test_a_worker_whose_record_drifted_is_set_up_again_and_no_other(self, manager, right, hosts):
+    hosts.addresses["w2"] = "100.64.0.9"
+    await manager.reconcile_domains()
+    assert manager.converged == ["w2"]
+
+  async def test_a_worker_whose_tunnel_is_gone_is_set_up_again(self, manager, right):
+    del right.listed["sage-example.test-w1"]
+    await manager.reconcile_domains()
+    assert manager.converged == ["w1"]
+
+  async def test_a_worker_the_pass_does_not_work_on_is_not_checked(self, manager, right):
+    right.others = []
+    Workers().record_setup("w2", "failed", "100.64.0.3")
+    await manager.reconcile_domains()
+    assert manager.converged == ["w1"]
+
+  @pytest.mark.parametrize("listing", ["zone", "tunnels"])
+  async def test_while_a_listing_fails_no_worker_is_set_up_again(self, manager, right, listing):
+    right.others, right.listing_fails = [], (listing,)
+    with pytest.raises(TaskFailed):
+      await manager.reconcile_domains()
+    assert manager.converged == []
+
+
 class TestCleanup:
   async def test_routes_of_domains_gone_or_bound_to_another_worker_are_removed_in_one_command(
           self, manager, public, hosts, provider, application):
@@ -431,7 +472,7 @@ class TestCleanup:
       hosts.put(hostname, "fedcba9876543210", "0" * 64)
     original = hosts.exec_command
 
-    async def exec_command(hostname, command, timeout=300):
+    async def exec_command(hostname, command, timeout=300, listing=False):
       if hostname == "w1" and command.startswith("rm -f "):
         raise Exception("Error executing command on w1: exit code 1")
       return await original(hostname, command, timeout)

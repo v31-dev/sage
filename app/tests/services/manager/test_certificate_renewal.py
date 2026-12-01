@@ -94,12 +94,62 @@ class TestSetupDomain:
     assert f"Cloudflare setup failed during startup: {error}. Continuing on the current certificate." in caplog.text
 
 
+class TestConnectCloudflare:
+  """The connection after Sage serves: what `setup_domain` did not find, and the repair of what drifted."""
+
+  @pytest.fixture
+  def connecting(self, db, register):
+    """The task on a Manager that records what it requests, with Cloudflare's `connect` answering `changed`, or raising
+    `fails`."""
+    state = SimpleNamespace(changed=False, fails=None, requested=[])
+
+    def connect():
+      if state.fails:
+        raise state.fails
+      return state.changed
+
+    class Connecting(CertificatesMixin):
+      def request_certificate_renewal(self):
+        state.requested.append("renewal")
+
+      def request_domain_reconciliation(self):
+        state.requested.append("domains")
+
+      def request_convergence(self, hostname, force=False, changed=False):
+        state.requested.append(("convergence", hostname, force, changed))
+
+    register(Cloudflare, SimpleNamespace(connect=connect))
+    for hostname, removing in (("w1", False), ("w2", False), ("w3", True)):
+      Worker.create(hostname=hostname, subdomain=hostname, removing=removing)
+    pool = ThreadPoolExecutor(max_workers=1)
+    token = active_executor.set(pool)
+    state.run = lambda: asyncio.run(Connecting().connect_cloudflare())
+    yield state
+    active_executor.reset(token)
+    pool.shutdown(wait=False)
+
+  def test_a_changed_id_asks_for_the_work_that_reads_it_after_any_running_convergence(self, connecting):
+    connecting.changed = True
+    connecting.run()
+    assert connecting.requested == ["renewal", "domains", ("convergence", "w1", False, True), ("convergence", "w2", False, True)]
+
+  def test_nothing_changed_asks_for_nothing(self, connecting):
+    connecting.run()
+    assert connecting.requested == []
+
+  def test_a_failed_connection_fails_the_task_and_asks_for_nothing(self, connecting):
+    connecting.fails = CloudflareError(503, "busy")
+    with pytest.raises(CloudflareError):
+      connecting.run()
+    assert connecting.requested == []
+
+
 class Manager(CertificatesMixin, QueueMixin):
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=1)
     self.queue_facts = []
     self.worker_state = SimpleNamespace(check=lambda: None)
-    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"platform": self.pool},
+    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool},
                                 record=lambda task, status: None, notify=self._queue_changed)
 
 
@@ -178,6 +228,12 @@ class TestRequest:
     assert [(task["key"], task["scopes"], task["quiet"]) for task in manager.task_queue.snapshot()["queued"]] == [
         (["renew_certificates"], ["certificate"], False)]
 
+  def test_the_connection_holds_the_platforms_cloudflare_artifacts_and_keeps_out_of_the_history(self, manager):
+    manager.request_cloudflare_connection()
+    manager.request_cloudflare_connection()
+    assert [(task["key"], task["scopes"], task["quiet"]) for task in manager.task_queue.snapshot()["queued"]] == [
+        (["connect_cloudflare"], ["cloudflare"], True)]
+
   async def test_a_request_while_one_runs_gets_one_after_it(self, manager, certs, ca, workers):
     ca.hold = threading.Event()
     manager.request_certificate_renewal()
@@ -201,22 +257,26 @@ class TestRenewal:
   async def test_missing_certificates_are_issued_one_at_a_time_for_the_names_the_rows_give(
           self, manager, certs, ca, workers, notices):
     await manager.renew_certificates()
-    assert notices()[0] == ("success", f"Issued the certificate for manager.core.example.test; it expires on "
+    assert notices()[0] == ("success", f"Certificate for manager.core.example.test issued; it expires on "
                             f"{certs.manager.expiry():%Y-%m-%d}.", f"{MANAGER}/cloudflare")
     assert [content.split(";")[0] for _, content, _ in notices()] == [
-        f"Issued the certificate for {name}" for name in ("manager.core.example.test", "discovery.int.example.test",
-                                                          "*.red.int.example.test", "*.blue.int.example.test")]
+        f"Certificate for {name} issued" for name in ("manager.core.example.test", "discovery.int.example.test",
+                                                      "*.red.int.example.test", "*.blue.int.example.test")]
     assert ca.events == [("issued", ("manager.core.example.test",)), ("issued", ("discovery.int.example.test",)),
                          ("issued", ("*.red.int.example.test",)), ("issued", ("*.blue.int.example.test",))]
     assert ca.most == 1
     assert all(certificate.is_valid() for certificate in certs.inventory().values())
 
-  async def test_valid_certificates_are_left_and_one_due_is_renewed(self, manager, certs, ca, workers):
+  async def test_valid_certificates_are_left_and_one_due_is_renewed(self, manager, certs, ca, workers, caplog):
+    caplog.set_level("INFO")
     issued(certs)
     write_certificate(certs.workers["w2"].fullchain_path.parent, certs.workers["w2"].names, timedelta(days=3))
     certs.reload(certs.workers["w2"])
     await manager.renew_certificates()
     assert ca.events == [("issued", ("*.blue.int.example.test",))]
+    assert f"*.red.int.example.test: valid until {certs.workers['w1'].expiry():%Y-%m-%d}." in caplog.messages
+    assert not any(message.startswith("*.blue.int.example.test: valid until") for message in caplog.messages)
+    assert "Certificates: 1 issued, 3 still valid, 0 failed." in caplog.messages
 
   async def test_a_changed_subdomain_revokes_the_old_chain_before_the_new_one_is_issued(self, manager, certs, ca, workers):
     issued(certs)
@@ -226,12 +286,14 @@ class TestRenewal:
     assert certs.workers["w1"].covered == {"*.green.int.example.test"}
     assert not certs.workers["w1"].retired_directory.exists()
 
-  async def test_a_removed_workers_certificate_is_revoked_and_its_directory_removed(self, manager, certs, ca, workers):
+  async def test_a_removed_workers_certificate_is_revoked_and_its_directory_removed(self, manager, certs, ca, workers, caplog):
+    caplog.set_level("INFO")
     issued(certs, {"w1": "red", "w2": "blue", "w3": "green"})
     directory = certs.workers["w3"].fullchain_path.parent
     del certs.workers["w3"]
     await manager.renew_certificates()
     assert ca.events == [("revoked", ("*.green.int.example.test",))]
+    assert "Retired the certificate for worker:w3; 1 leaves revoked." in caplog.messages
     assert not directory.exists() and "w3" not in certs.workers
 
   async def test_a_failed_revocation_holds_back_only_its_own_issue_and_fails_the_task(self, manager, certs, ca, workers):

@@ -25,7 +25,7 @@ class Containers(Base):
     the worker cannot be asked."""
     try:
       _, lines = await Tailscale().exec_command(
-          container.worker_id, records_command(config.WORKER_HOME_DIR, container.id), timeout=30)
+          container.worker_id, records_command(config.WORKER_HOME_DIR, container.id), timeout=30, listing=True)
     except Exception:
       read = TargetRead("unreachable", self.target(container.id).record)
     else:

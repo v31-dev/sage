@@ -1,7 +1,6 @@
 from fastapi import APIRouter
 
-from services.backups.download import download_link
-from services.backups.payload import platform_backup, platform_backups
+from services.backups.payload import platform_backup
 from services.manager import Manager
 from services.s3 import S3
 
@@ -10,7 +9,7 @@ router = APIRouter()
 
 @router.get("/")
 def list_backups():
-  return platform_backups()
+  return Manager().platform_backup_list()
 
 
 @router.get("/platform_backup_status")
@@ -34,7 +33,7 @@ def discover_backups():
 
 @router.get("/{backup}/download")
 def download_backup(backup: str):
-  return download_link(platform_backup(backup))
+  return Manager().backup_download_link(platform_backup(backup).id)
 
 
 @router.delete("/{backup}")

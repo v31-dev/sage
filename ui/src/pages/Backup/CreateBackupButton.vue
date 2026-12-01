@@ -19,7 +19,7 @@ async function onClickCreateBackup() {
 
   try {
     await createBackup()
-    toast.success('Backup initiated successfully')
+    toast.success('Creating a backup')
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Failed to initiate backup')
     isBackupInProgress.value = false

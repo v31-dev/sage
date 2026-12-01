@@ -30,11 +30,11 @@ class DiscoveryMixin:
     for worker in workers:
       if is_workable(worker.hostname):
         self.add_task(task=self.publish_discovery, key=("publish_discovery", worker.hostname, *(("force",) if force else ())),
-                      scopes={discovery_files_scope(worker.hostname)}, executor="app",
+                      scopes={discovery_files_scope(worker.hostname)}, executor="main",
                       params={"hostname": worker.hostname, "force": force}, labels={"Worker": worker.hostname},
-                      on_conflict=OnConflict.REPLACE, quiet=not force)
-    self.add_task(task=self.publish_discovery_dns, key=("publish_discovery_dns",), scopes={discovery_scope()}, executor="app",
-                  on_conflict=OnConflict.REPLACE, quiet=True)
+                      on_conflict=OnConflict.REPLACE)
+    self.add_task(task=self.publish_discovery_dns, key=("publish_discovery_dns",), scopes={discovery_scope()}, executor="main",
+                  on_conflict=OnConflict.REPLACE)
 
   async def publish_discovery(self, hostname: str, force: bool = False):
     """Writes each of the worker's discovery files whose first line does not name the fingerprint its service gives
@@ -48,7 +48,7 @@ class DiscoveryMixin:
     states = self.domain_states(domains)
     dynamic = f"{config.WORKER_HOME_DIR}/traefik/dynamic"
     try:
-      _, lines = await Tailscale().exec_command(hostname, files_command(dynamic), timeout=30)
+      _, lines = await Tailscale().exec_command(hostname, files_command(dynamic), timeout=30, listing=True)
       present = parse_file_listing(lines)
       files = discovery_files(discovery_services(
           ((domain, states[domain.id]) for domain in domains),
@@ -61,7 +61,8 @@ class DiscoveryMixin:
       if stale := sorted(present.keys() - files.keys()):
         await Tailscale().exec_command(hostname, "rm -f " + " ".join(f"{dynamic}/{name}" for name in stale), timeout=30)
     except Exception as error:
-      Notifications().notify(f"Discovery could not be published on worker {hostname}: {error}", "error", f"/workers/{hostname}")
+      Notifications().notify(f"Service discovery could not be updated on worker {hostname}: {error}", "error", f"/workers/{hostname}",
+                             ("publish_discovery", hostname))
       raise TaskFailed()
     logger.info(f"Discovery on {hostname}: {len(written)} file(s) written, {len(stale)} removed.")
 
@@ -77,7 +78,6 @@ class DiscoveryMixin:
                                                  since_start, worker.removing)
                for worker in Worker.select(Worker.hostname, Worker.removing)}
     try:
-      await run_in_executor_with_context(cloudflare.connect)
       zone = await run_in_executor_with_context(cloudflare.get_dns_records)
       internal = {comment: {} for record in zone if (comment := record.get("comment") or "").startswith("sage-discovery-")
                   and members.get(comment.removeprefix("sage-discovery-"), False) is False}
@@ -85,8 +85,11 @@ class DiscoveryMixin:
                        for hostname, member in members.items() if member})
       await run_in_executor_with_context(cloudflare.sync_dns_records, internal, zone=zone, type="A", proxied=False)
       await run_in_executor_with_context(
-          cloudflare.sync_dns_records, {"sage-tunnel": {f"discovery.{cloudflare.domain}": f"{cloudflare.tunnel_id}.cfargotunnel.com"}},
+          cloudflare.sync_dns_records, {"sage-tunnel": {f"discovery.{cloudflare.domain}": f"{cloudflare.get_tunnel_id()}.cfargotunnel.com"}},
           zone=zone, type="CNAME", proxied=True)
     except Exception as error:
-      Notifications().notify(f"The discovery DNS records could not be published: {error}", "error", "/domains")
+      Notifications().notify(f"Service discovery's DNS records could not be updated: {error}", "error", "/domains",
+                             ("publish_discovery_dns",))
       raise TaskFailed()
+    logger.info(f"discovery.int points at {sum(1 for member in members.values() if member)} worker(s); "
+                "discovery at the platform tunnel.")

@@ -3,8 +3,7 @@ from fastapi import APIRouter, Body
 from services.applications import commands
 from services.applications.lookup import find_application, find_container, find_volume
 from services.applications.payload import volume_payload
-from services.backups.download import download_link
-from services.backups.payload import volume_backup, volume_backups
+from services.backups.payload import volume_backup
 from services.manager import Manager
 
 router = APIRouter()
@@ -29,7 +28,7 @@ def delete_volume(project: str, application: str, volume: str):
 
 @router.get("/{volume}/backups/")
 def list_backups(project: str, application: str, volume: str):
-  return volume_backups(find_volume(find_application(project, application).id, volume).id)
+  return Manager().volume_backup_list(find_volume(find_application(project, application).id, volume).id)
 
 
 @router.post("/{volume}/backups/")
@@ -41,7 +40,7 @@ def back_up(project: str, application: str, volume: str):
 
 @router.get("/{volume}/backups/{backup}/download")
 def download_backup(project: str, application: str, volume: str, backup: str):
-  return download_link(volume_backup(find_volume(find_application(project, application).id, volume).id, backup))
+  return Manager().backup_download_link(volume_backup(find_volume(find_application(project, application).id, volume).id, backup).id)
 
 
 @router.delete("/{volume}/backups/{backup}")

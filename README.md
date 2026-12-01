@@ -137,7 +137,9 @@ manager's DNS record) and gets the manager's certificate from Let's Encrypt. A f
 a few minutes. If Cloudflare is unreachable or answers with a server error, Sage retries
 for about 20 minutes and then exits, and its log says why. A token Cloudflare rejects, or a
 domain the token can't use, exits at once with the reason. With a certificate from an
-earlier start, it serves even while the Cloudflare setup fails.
+earlier start, it serves even while the Cloudflare setup fails, and tries again every two minutes; until then, worker
+setup, domains and certificates wait. Sage also puts back the platform's tunnel and the manager's record if they are
+changed or deleted in Cloudflare.
 
 `unless-stopped` restarts Sage after a crash and after a host reboot, without limit. A
 start that keeps failing then loops, which Let's Encrypt tolerates: failed validations are

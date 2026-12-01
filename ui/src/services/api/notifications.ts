@@ -5,6 +5,8 @@ export interface Notification {
   type: 'info' | 'success' | 'warning' | 'error'
   content: string
   link: string | null
+  // The operation it tells of and its subject's ids, joined by ":".
+  key: string | null
   created_at: string
   updated_at: string
 }

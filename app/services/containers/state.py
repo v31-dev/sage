@@ -13,10 +13,9 @@ from utils.common import utcnow
 
 @dataclass(frozen=True)
 class QueuedRequest:
-  """A request waiting its turn on the container: its operation, its task, and whether Cancel takes it."""
+  """A request waiting its turn on the container: its operation and its task."""
   operation: str
   task_id: str
-  cancellable: bool
 
 
 @dataclass(frozen=True)
@@ -38,7 +37,8 @@ def container_state(container: Container, instance: Instance, live: str | None, 
   target = Containers().target(container.id)
   reachable = {"reachable": True, "unreachable": False}.get(Tailscale().ssh(container.worker_id))
   runtime = runtime_of(WorkerReports().latest(container.worker_id), container.id, target.record, utcnow(), reachable)
-  facts = ContainerFacts(Authority(instance.id, instance.state_generation, container.id), target, runtime, live, desired_hash)
+  facts = ContainerFacts(Authority(instance.id, instance.state_generation, container.id), target, runtime, live, desired_hash,
+                         container.intent, tuple(request.operation for request in queued))
   return ContainerState(decide_container(facts), target, runtime, live, routable(facts), queued)
 
 

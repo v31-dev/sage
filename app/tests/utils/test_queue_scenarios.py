@@ -2,7 +2,7 @@
 domain syncs, certificate work, backups, restores, pauses and shutdowns, with random delays and failures. A task body
 is a coroutine or a function that waits, fails, or blocks in its lane's thread; the checks are the queue's promises:
 conflicting scopes never overlap, each request's outcome and the queue afterwards match a model written apart from the
-queue, nothing is lost or run twice, and every task is recorded once, visible when a visible request asked for it."""
+queue, nothing is lost or run twice, and every task is recorded once, a quiet one only when it fails."""
 import asyncio
 import random
 import threading
@@ -16,10 +16,8 @@ from utils.logging import TaskFailed, task_id
 from utils.queue import OnConflict, Outcome, QueueState, TaskQueue
 
 # Worker counts of the lanes in utils.executor.LANES.
-POOLS = {"platform": 1, "common": 1, "app": 6, "metrics": 2}
-ROOTS = frozenset({"worker", "domain", "certificate", "backup", "discovery", "settings", "release", "metrics"})
-LANE_OF_ROOT = {"certificate": "platform", "backup": "platform", "settings": "common",
-                "release": "common", "metrics": "metrics"}
+POOLS = {"main": 6, "common": 1}
+ROOTS = frozenset({"worker", "domain", "certificate", "backup", "discovery", "settings", "metrics"})
 GATE = object()    # a blocking call that ends when the test opens the thread gate
 
 
@@ -29,12 +27,17 @@ def conflict(first, second):
 
 
 def lane_of(scopes):
-  roots = sorted({scope.split(":")[0] for scope in scopes})
-  return next((LANE_OF_ROOT[root] for root in roots if root in LANE_OF_ROOT), "app")
+  """Every task that holds a scope runs on main; common runs housekeeping that holds none."""
+  return "main" if scopes else "common"
 
 
 def container(index, workers=3):
   return f"worker:w{index % workers}:container:c{index}"
+
+
+def is_named(name, key, named):
+  """Whether `named`, an entry of a request's `refused_by` or `cancels`, names a task of `name` and `key`."""
+  return name == named[0] and tuple(key)[:len(named[1])] == tuple(named[1])
 
 
 def lifecycle(sim, label, index, name, **options):
@@ -62,12 +65,13 @@ class Job:
     self.block = block
     self.fail = fail
     self.during = during
-    self.lane = "platform" if restore else lane_of(self.scopes)
+    self.lane = "main" if restore else lane_of(self.scopes)
     self.gate = asyncio.Event()
     self.runs = 0
     self.added = None
     self.cancelled = False      # its pending task was cancelled by request
-    self.quiet_now = None       # the model's word on whether its task is still quiet; None when not modelled
+    self.targeted = False       # running when an accepted request named it in `cancels`
+    self.superseded = False     # pending when an accepted request named it in `cancels`
     self.task = self.run_sync if sync else self.run
 
   @property
@@ -129,6 +133,7 @@ class Sim:
     self.verify_admission = True
     self.seen_key = None
     self.seen_notified = 0
+    self.lists = []             # the jobs of each request of several, added together
 
   # --- what the bodies report
 
@@ -169,27 +174,49 @@ class Sim:
 
   # --- driving it
 
-  def add(self, label, *scopes, key=None, name=None, on_conflict=OnConflict.DEDUP, quiet=False, restore=False,
-          **options):
-    key = key or (label,)
-    if restore and "during" not in options:
+  def add(self, label, *scopes, **options):
+    if not options.get("restore"):
+      return self.add_together((label, scopes, options))[0]
+    if "during" not in options:
       options["during"] = lambda job: self.queue.end_restore()
-    job = Job(self, label, key, scopes, on_conflict=on_conflict, quiet=quiet, name=name, restore=restore, **options)
-    before = None
-    if self.verify_admission:
-      snapshot = self.queue.snapshot()
-      before = (snapshot["running"], snapshot["queued"], self.queue.state)
+    before = self.before()
+    job = self.job(label, scopes, **options)
+    job.added = self.queue.request_restore(task=job.task, name=job.name, executor=job.lane, params={"label": label},
+                                           labels={"Job": label}, task_id=label)
+    if before:
+      self.check_admission([job], before)
+    return job
+
+  def add_together(self, *requests):
+    """Requests added in one call, each (label, scopes, options), as a bulk request does."""
+    before = self.before()
+    jobs = [self.job(label, scopes, **options) for label, scopes, options in requests]
+    if len(jobs) > 1:
+      with self.lock:
+        self.lists.append(jobs)
+    answers = self.queue.add_tasks(*(dict(
+        task=job.task, key=job.key, name=job.name, scopes=set(job.scopes), executor=job.lane, params={"label": job.label},
+        labels={"Job": job.label}, task_id=job.label, on_conflict=job.on_conflict, quiet=job.quiet,
+        refused_by=job.refused_by, cancels=job.cancels) for job in jobs))
+    for job, added in zip(jobs, answers):
+      job.added = added
+    if before:
+      self.check_admission(jobs, before)
+    return jobs
+
+  def before(self):
+    if not self.verify_admission:
+      return None
+    snapshot = self.queue.snapshot()
+    return snapshot["running"], snapshot["queued"], self.queue.state
+
+  def job(self, label, scopes, key=None, name=None, on_conflict=OnConflict.DEDUP, quiet=False, refused_by=(),
+          cancels=(), **options):
+    job = Job(self, label, key or (label,), scopes, on_conflict=on_conflict, quiet=quiet, name=name, **options)
+    job.refused_by, job.cancels = (tuple((named, tuple(prefix)) for named, prefix in entries)
+                                   for entries in (refused_by, cancels))
     with self.lock:
       self.jobs[label] = job
-    if restore:
-      job.added = self.queue.request_restore(task=job.task, name=job.name, executor=job.lane, params={"label": label},
-                                             labels={"Job": label}, task_id=label)
-    else:
-      job.added = self.queue.add_task(
-          task=job.task, key=key, name=name, scopes=set(scopes), executor=job.lane, params={"label": label},
-          labels={"Job": label}, task_id=label, on_conflict=on_conflict, quiet=quiet)
-    if before:
-      self.check_admission(job, before)
     return job
 
   def cancel(self, key=None, name=None, scope=None):
@@ -214,65 +241,82 @@ class Sim:
     return cancelled
 
   def perform(self, label, scopes, options):
-    """A request from `random_operation`: a cancel, or a task to add, after cancelling the pending tasks within
-    `clears` (a Delete)."""
+    """A request from `random_operation`: a cancel, or a task to add."""
     options = dict(options)
     if "cancel" in options:
       return self.cancel(**options["cancel"])
-    if "clears" in options:
-      self.cancel(scope=options.pop("clears"))
     return self.add(label, *scopes, **options)
 
-  def check_admission(self, job, before):
-    """The queue's answer and its queue afterwards against a model written apart from the queue's own code."""
+  def check_admission(self, jobs, before):
+    """The queue's answers and its queue afterwards against a model written apart from the queue's own code: each
+    request in turn against the queue the ones before it leave, and none of them applied when one is busy or
+    blocked."""
     running, queued, state = before
     running_quiet = {entry["task_id"]: entry["quiet"] for entry in running}
     queue = [(entry["task_id"], tuple(entry["key"]), set(entry["scopes"]), entry["quiet"]) for entry in queued]
+    unchanged = (list(queue), dict(running_quiet))
+    expected, effects = [], []   # effects: (job, attribute, value), set once the requests are applied
+    for job in jobs:
+      def same(entry_key):
+        return entry_key == tuple(job.key)
 
-    def same(entry_key):
-      return entry_key == tuple(job.key)
-
-    outcome, task_id_ = Outcome.ACCEPTED, job.label
-    if job.restore:
-      if state == QueueState.RUNNING:
-        queue.append((job.label, tuple(job.key), set(), False))
-      else:
+      blocking = [(named, entry_id) for named in job.refused_by
+                  for entry_id, entry_name, entry_key in [
+                      *((entry["task_id"], entry["name"], entry["key"]) for entry in running),
+                      *((entry_id, self.jobs[entry_id].name, entry_key) for entry_id, entry_key, _, _ in queue)]
+                  if is_named(entry_name, entry_key, named)]
+      outcome, task_id_ = Outcome.ACCEPTED, job.label
+      if job.restore:
+        if state == QueueState.RUNNING:
+          queue.append((job.label, tuple(job.key), set(), False))
+        else:
+          outcome, task_id_ = Outcome.REFUSED, None
+      elif state == QueueState.RESTORING:
         outcome, task_id_ = Outcome.REFUSED, None
-    elif state == QueueState.RESTORING:
-      outcome, task_id_ = Outcome.REFUSED, None
-    elif state == QueueState.STOPPING:
-      outcome = Outcome.REFUSED
-    elif job.on_conflict == OnConflict.DEDUP and (
-            any(same(key) for _, key, _, _ in queue) or any(same(tuple(entry["key"])) for entry in running)):
-      outcome = Outcome.EXISTING
-      pending = [index for index, (_, key, _, _) in enumerate(queue) if same(key)]
-      if pending:
-        task_id_, key, scopes, quiet = queue[pending[0]]
-        queue[pending[0]] = (task_id_, key, scopes, quiet and job.quiet)
-      else:
+      elif state == QueueState.STOPPING:
+        outcome = Outcome.REFUSED
+      elif blocking:
+        outcome, task_id_ = Outcome.BLOCKED, blocking[0][1]
+      elif job.on_conflict == OnConflict.DEDUP and (
+              any(same(key) for _, key, _, _ in queue) or any(same(tuple(entry["key"])) for entry in running)):
+        outcome = Outcome.EXISTING
+        task_id_ = next(entry_id for entry_id, key, _, _ in [
+            *queue, *((entry["task_id"], tuple(entry["key"]), None, None) for entry in running)] if same(key))
+      elif job.on_conflict == OnConflict.REVISE and any(same(tuple(entry["key"])) for entry in running):
+        outcome = Outcome.BUSY
         task_id_ = next(entry["task_id"] for entry in running if same(tuple(entry["key"])))
-        running_quiet[task_id_] = running_quiet[task_id_] and job.quiet
-      if not job.quiet:
-        self.jobs[task_id_].quiet_now = False
-    elif job.on_conflict == OnConflict.REVISE and any(same(tuple(entry["key"])) for entry in running):
-      outcome = Outcome.BUSY
-      task_id_ = next(entry["task_id"] for entry in running if same(tuple(entry["key"])))
+      else:
+        if job.on_conflict in (OnConflict.REPLACE, OnConflict.REVISE):
+          queue = [entry for entry in queue if not same(entry[1])]
+        for entry in running:
+          other = self.jobs[entry["task_id"]]
+          if other.task == other.run and any(is_named(entry["name"], entry["key"], named) for named in job.cancels):
+            effects.append((other, "targeted", True))
+        cleared = [entry for entry in queue
+                   if any(is_named(self.jobs[entry[0]].name, entry[1], named) for named in job.cancels)]
+        for entry in cleared:
+          effects += [(self.jobs[entry[0]], "cancelled", True), (self.jobs[entry[0]], "superseded", True)]
+        queue = [entry for entry in queue if entry not in cleared]
+        queue.append((job.label, tuple(job.key), set(job.scopes), job.quiet))
+      expected.append((outcome, task_id_))
+    if any(outcome in (Outcome.BUSY, Outcome.BLOCKED) for outcome, _ in expected):
+      expected = [(outcome, task_id_) if outcome in (Outcome.BUSY, Outcome.BLOCKED) else (Outcome.WITHHELD, None)
+                  for outcome, task_id_ in expected]
+      queue, running_quiet = unchanged
     else:
-      quiet = job.quiet
-      if job.on_conflict in (OnConflict.REPLACE, OnConflict.REVISE):
-        quiet = quiet and all(entry_quiet for _, key, _, entry_quiet in queue if same(key))
-        queue = [entry for entry in queue if not same(entry[1])]
-      queue.append((job.label, tuple(job.key), set(job.scopes), quiet))
-      job.quiet_now = quiet
+      for job, attribute, value in effects:
+        setattr(job, attribute, value)
 
-    assert (job.outcome, job.added.task_id) == (outcome, task_id_), (
-        f"{job.label}: {job.added}, the model says {outcome} {task_id_}")
+    for job, (outcome, task_id_) in zip(jobs, expected):
+      assert (job.outcome, job.added.task_id) == (outcome, task_id_), (
+          f"{job.label}: {job.added}, the model says {outcome} {task_id_}")
+    labels = [job.label for job in jobs]
     snapshot = self.queue.snapshot()
     actual_queue = [(entry["task_id"], entry["quiet"]) for entry in snapshot["queued"]]
     assert actual_queue == [(label, quiet) for label, _, _, quiet in queue], (
-        f"{job.label}: the queue is {actual_queue}, the model says {queue}")
+        f"{labels}: the queue is {actual_queue}, the model says {queue}")
     actual_running = {entry["task_id"]: entry["quiet"] for entry in snapshot["running"]}
-    assert actual_running == running_quiet, f"{job.label}: running {actual_running}, the model says {running_quiet}"
+    assert actual_running == running_quiet, f"{labels}: running {actual_running}, the model says {running_quiet}"
 
   def expected_starts(self):
     """What a dispatch tick starts, from the queue as it is now, by a model written apart from the queue's own."""
@@ -361,6 +405,12 @@ class Sim:
   def verify(self):
     """Every promise at once, once the queue is idle."""
     assert self.violations == []
+    for jobs in self.lists:
+      outcomes = [job.outcome for job in jobs]
+      others = [outcome for outcome in outcomes if outcome not in (Outcome.BUSY, Outcome.BLOCKED)]
+      withheld = len(others) < len(outcomes)
+      assert all((outcome == Outcome.WITHHELD) == withheld for outcome in others), (
+          f"{[job.label for job in jobs]} were admitted in part: {outcomes}")
     assert self.queue.snapshot() == {"running": [], "queued": []}
     assert self.queue.state == QueueState.RUNNING
     assert self.active == {}
@@ -368,14 +418,20 @@ class Sim:
     for label, status in self.recorded:
       statuses.setdefault(label, []).append(status)
     assert set(statuses) <= set(self.jobs), "a task nobody added was recorded"
-    # The tasks a visible request was told would do its work.
-    asked_visibly = {job.added.task_id for job in self.jobs.values() if job.outcome == Outcome.EXISTING and not job.quiet}
     for label, job in self.jobs.items():
       recorded = statuses.get(label, [])
       assert job.runs <= 1, f"{label} ran {job.runs} times"
-      if job.outcome in (Outcome.EXISTING, Outcome.BUSY):
+      if job.outcome in (Outcome.EXISTING, Outcome.BUSY, Outcome.BLOCKED):
         assert job.runs == 0 and recorded == [], f"{label} was {job.outcome.value} with {job.added.task_id} but left a trace"
-        assert self.jobs[job.added.task_id].key == job.key, f"{label} was given a task with another key"
+        if job.outcome == Outcome.BLOCKED:
+          named, blocking = job.added.blocked_by, self.jobs[job.added.task_id]
+          assert named in job.refused_by and is_named(blocking.name, blocking.key, named), (
+              f"{label} was blocked by {job.added.task_id}, whose key it is not refused by")
+        else:
+          assert self.jobs[job.added.task_id].key == job.key, f"{label} was given a task with another key"
+        continue
+      if job.outcome == Outcome.WITHHELD:
+        assert job.runs == 0 and recorded == [], f"{label} was withheld but left a trace"
         continue
       if job.outcome == Outcome.REFUSED:
         assert job.runs == 0, f"{label} was refused but ran"
@@ -387,22 +443,22 @@ class Sim:
       else:
         assert self.superseded_later(job) or job.cancelled, f"{label} was accepted and never ran"
         ending = "cancelled"
-      if ending == "failed":
-        expected = [["failed"]]
-      elif job.quiet_now is not None:
-        expected = [[] if job.quiet_now else [ending]]
-      elif not job.quiet or label in asked_visibly:
-        expected = [[ending]]
-      elif any(other.key == job.key and not other.quiet for other in self.jobs.values()):
-        expected = [[], [ending]]
-      else:
-        expected = [[]]
+      expected = [["failed"]] if ending == "failed" else [[] if job.quiet else [ending]]
+      # Without the admission model, a running coroutine whose key an accepted request named in `cancels` may have been
+      # cancelled by it.
+      if job.runs == 1 and (job.targeted or not self.verify_admission and job.task == job.run and any(
+              other.outcome == Outcome.ACCEPTED and any(is_named(job.name, job.key, named) for named in other.cancels)
+              for other in self.jobs.values())):
+        expected.append(["cancelled"])
       assert recorded in expected, f"{label}: recorded {recorded}, expected one of {expected}"
 
   def superseded_later(self, job):
-    """A pending task is replaced by a later accepted REPLACE or REVISE with the same key, whatever admitted it."""
-    return any(other.on_conflict in (OnConflict.REPLACE, OnConflict.REVISE) and other.outcome == Outcome.ACCEPTED
-               and other is not job and other.key == job.key for other in self.jobs.values())
+    """A pending task is replaced by a later accepted REPLACE or REVISE with the same key, or superseded by an accepted
+    request that names it in `cancels`, whatever admitted it."""
+    return any(other.outcome == Outcome.ACCEPTED and other is not job and (
+        (other.on_conflict in (OnConflict.REPLACE, OnConflict.REVISE) and other.key == job.key)
+        or any(is_named(job.name, job.key, named) for named in other.cancels))
+        for other in self.jobs.values())
 
   async def close(self):
     self.thread_gate.set()
@@ -490,13 +546,13 @@ class TestContainerOperations:
     sim.verify()
     assert pending.runs == 0 and ("stop#2", "cancelled") in sim.recorded
 
-  async def test_a_delete_clears_the_containers_queued_tasks_and_waits_for_the_running_one(self, sim):
+  async def test_a_delete_supersedes_the_containers_queued_tasks_it_names_and_waits_for_the_running_one(self, sim):
     running = lifecycle(sim, "deploy#1", 1, "deploy", hold=True)
     await sim.settle()
     backup = sim.add("backup", container(1), key=("backup", "c1"))
     other = lifecycle(sim, "deploy#2", 2, "deploy", hold=True)
     delete = sim.perform("delete", [container(1)], dict(key=("delete", "c1"), name="delete",
-                                                        on_conflict=OnConflict.REPLACE, clears=container(1)))
+                                                        on_conflict=OnConflict.REPLACE, cancels=[("backup", ("backup", "c1"))]))
     assert (backup.cancelled, other.cancelled, delete.outcome) == (True, False, Outcome.ACCEPTED)
     await sim.settle()
     assert sim.queued() == ["delete"]
@@ -543,14 +599,14 @@ class TestContainerOperations:
   async def test_blocking_work_of_many_deploys_is_limited_by_the_size_of_the_lane(self, sim):
     for index in range(10):
       sim.add(f"deploy#{index}", container(index), block=GATE)
-    await sim.until(lambda: sim.in_thread["app"] == POOLS["app"])
+    await sim.until(lambda: sim.in_thread["main"] == POOLS["main"])
     await asyncio.sleep(0.05)
-    assert sim.in_thread["app"] == POOLS["app"]
+    assert sim.in_thread["main"] == POOLS["main"]
     assert len(sim.running()) == 10
     sim.thread_gate.set()
     await sim.drain()
     sim.verify()
-    assert sim.max_in_thread["app"] == POOLS["app"]
+    assert sim.max_in_thread["main"] == POOLS["main"]
 
   async def test_a_task_that_adds_another_does_not_wait_for_it(self, sim):
     def add_children(job):
@@ -634,7 +690,7 @@ class TestReconciliations:
     assert sorted(label for label in sim.starts() if label.startswith("reconcile")) == [
         f"reconcile-{index}#119" for index in range(6)]
 
-  async def test_a_users_request_for_a_quiet_pending_reconciliation_is_recorded_under_its_successor(self, sim):
+  async def test_a_quiet_request_replacing_a_users_pending_one_stays_quiet(self, sim):
     deploy = sim.add("deploy", container(1), hold=True)
     await sim.settle()
     self.reconcile(sim, "background", 1)
@@ -643,9 +699,9 @@ class TestReconciliations:
     deploy.release()
     await sim.drain()
     sim.verify()
-    assert sorted(sim.recorded) == [("background#2", "completed"), ("deploy", "completed"), ("user", "cancelled")]
+    assert sorted(sim.recorded) == [("deploy", "completed"), ("user", "cancelled")]
 
-  async def test_a_users_request_for_a_running_quiet_task_has_its_completion_recorded(self, sim):
+  async def test_a_visible_request_joining_a_running_quiet_task_leaves_it_quiet(self, sim):
     background = sim.add("background", "worker:observations", key=("observe",), quiet=True, hold=True)
     await sim.settle()
     user = sim.add("user", "worker:observations", key=("observe",))
@@ -653,7 +709,7 @@ class TestReconciliations:
     background.release()
     await sim.drain()
     sim.verify()
-    assert sim.recorded == [("background", "completed")]
+    assert sim.recorded == []
 
 
 # --- keys across scopes
@@ -876,7 +932,7 @@ class TestShutdownOfTheLoop:
     sim.add("queued-behind", container(0), on_conflict=OnConflict.QUEUE)
     await sim.settle()
     assert len(sim.running()) == 5
-    handles = list(sim.queue._tasks)
+    handles = list(sim.queue._handles.values())
     for handle in handles:
       handle.cancel()
     await asyncio.gather(*handles, return_exceptions=True)
@@ -892,13 +948,12 @@ class TestShutdownOfTheLoop:
 class TestLanes:
   @pytest.mark.parametrize("sync", [False, True], ids=["offloaded from a coroutine", "a function"])
   @pytest.mark.parametrize("lane, scopes, size", [
-      ("common", [f"settings:{key}" for key in "abcdef"], 1),
-      ("metrics", [f"metrics:h{index}" for index in range(8)], 2),
-      ("app", [container(index) for index in range(12)], 6),
+      ("common", [None] * 6, 1),
+      ("main", [container(index) for index in range(12)], 6),
   ])
   async def test_blocking_work_never_exceeds_the_lane_however_many_scopes_are_free(self, sim, sync, lane, scopes, size):
     for index, scope in enumerate(scopes):
-      sim.add(f"job#{index}", scope, block=0.03, sync=sync)
+      sim.add(f"job#{index}", *([scope] if scope else []), block=0.03, sync=sync)
     await sim.drain()
     sim.verify()
     assert sim.max_in_thread[lane] == size
@@ -919,10 +974,10 @@ class TestLanes:
       seen[job.label] = (task_id.get(), active_executor.get())
 
     rng = random.Random(7)
-    scopes = [container(1), container(2), "settings:x", "metrics:h", "certificate"]
+    scopes = [container(1), container(2), "settings:x", "metrics", "certificate", None]
     for index in range(60):
       scope = rng.choice(scopes)
-      sim.add(f"job#{index}", scope, on_conflict=OnConflict.QUEUE, delay=rng.uniform(0, 0.01),
+      sim.add(f"job#{index}", *([scope] if scope else []), on_conflict=OnConflict.QUEUE, delay=rng.uniform(0, 0.01),
               block=rng.choice([None, 0.001]), during=look)
     await sim.drain()
     sim.verify()
@@ -935,6 +990,8 @@ class TestLanes:
 # --- brute force
 
 CONTAINERS = range(8)
+# The containers of each application, for a request on all of them.
+APPLICATIONS = [(0, 1, 2), (3, 4), (5, 6, 7)]
 
 
 def random_operation(rng, index):
@@ -943,20 +1000,23 @@ def random_operation(rng, index):
   placement = container(number)
   kind = rng.choices(
       ["deploy", "stop", "cancel", "delete", "reconcile", "user-reconcile", "observe", "setup", "certificate", "backup",
-       "check", "metrics", "delete-archive", "domain"],
+       "check", "flush", "delete-archive", "domain"],
       weights=[20, 8, 3, 3, 24, 4, 6, 4, 3, 4, 5, 6, 5, 6])[0]
   options = dict(delay=rng.uniform(0, 0.012), fail=rng.choices([None, "task", "error"], [90, 5, 5])[0],
                  block=rng.choice([None, None, rng.uniform(0, 0.006)]), sync=rng.random() < 0.2)
   label = f"{kind}#{index}"
   if kind in ("deploy", "stop"):
     return label, [placement], dict(key=("lifecycle", f"c{number}"), name=kind, on_conflict=OnConflict.REVISE,
-                                    **options)
+                                    refused_by=[("delete", ("delete", f"c{number}"))], **options)
   if kind == "cancel":
     operation = rng.choice(["deploy", "stop", "delete"])
     return label, [], dict(cancel=dict(key=("delete" if operation == "delete" else "lifecycle", f"c{number}"), name=operation))
   if kind == "delete":
     return label, [placement], dict(key=("delete", f"c{number}"), name="delete", on_conflict=OnConflict.REPLACE,
-                                    clears=placement, **options)
+                                    cancels=[(name, (slot, f"c{number}")) for name, slot in (
+                                        ("deploy", "lifecycle"), ("stop", "lifecycle"), ("reconcile", "reconcile"),
+                                        ("backup", "backup"))],
+                                    **options)
   if kind in ("reconcile", "user-reconcile"):
     return label, [placement], dict(key=("reconcile", f"c{number}"), on_conflict=OnConflict.REPLACE,
                                     quiet=kind == "reconcile", **options)
@@ -973,9 +1033,8 @@ def random_operation(rng, index):
     section = rng.choice("abc")
     return label, [f"settings:{section}"], dict(key=("check", section), on_conflict=OnConflict.REPLACE,
                                                 quiet=rng.random() < 0.7, **options)
-  if kind == "metrics":
-    host = f"h{rng.randrange(3)}"
-    return label, [f"metrics:{host}"], dict(key=("collect", host), quiet=True, **options)
+  if kind == "flush":
+    return label, ["metrics"], dict(key=("flush_metrics",), quiet=True, **options)
   if kind == "delete-archive":
     return label, [f"backup:store:s1:object:{rng.randrange(4)}"], dict(key=(label,), on_conflict=OnConflict.QUEUE,
                                                                        **options)
@@ -987,8 +1046,16 @@ def random_operation(rng, index):
 SEEDS = range(12)
 
 KEYS = [("deploy", "c1"), ("deploy", "c2"), ("reconcile", "c1"), ("sync_domain", "d1"), ("check", "s3"), ("renew",)]
+# Each key's task by its name, a prefix shared by two keys, and an entry whose name no task with that key has.
+NAMED = [*((key[0], key) for key in KEYS), ("deploy", ("deploy",)), ("check", ("deploy", "c1"))]
 SCOPE_CHOICES = ["worker", "worker:w1", "worker:w1:container:c1", "worker:w1:container:c2", "worker:w2:container:c3",
-                 "domain:id:d1", "certificate", "settings:s3", "metrics:h1", "backup:store:s1"]
+                 "domain:id:d1", "certificate", "settings:s3", "metrics", "backup:store:s1"]
+
+
+def random_precedence(rng):
+  """What refuses a request and what it supersedes, from the keys the storms use."""
+  return dict(refused_by=rng.sample(NAMED, rng.choice([0, 0, 0, 1, 2])),
+              cancels=rng.sample(NAMED, rng.choice([0, 0, 0, 0, 1])))
 
 
 def random_scopes(rng):
@@ -1012,7 +1079,8 @@ class TestAdmission:
       restore = rng.random() < 0.03
       scopes = [] if restore else random_scopes(rng)
       sim.add(f"op#{index}", *scopes, key=("restore",) if restore else rng.choice(KEYS),
-              on_conflict=rng.choice(list(OnConflict)), quiet=rng.random() < 0.4, restore=restore)
+              on_conflict=rng.choice(list(OnConflict)), quiet=rng.random() < 0.4, restore=restore,
+              **({} if restore else random_precedence(rng)))
     sim.queue.resume()
     stop = asyncio.Event()
     ticker = asyncio.create_task(sim.run_ticker(stop))
@@ -1020,6 +1088,8 @@ class TestAdmission:
     stop.set()
     await ticker
     sim.verify()
+    assert any(job.outcome == Outcome.BLOCKED for job in sim.jobs.values()), "no request was ever blocked"
+    assert any(job.superseded for job in sim.jobs.values()), "nothing pending was ever superseded"
 
   @pytest.mark.parametrize("seed", range(8))
   async def test_a_storm_of_requests_while_tasks_start_and_end(self, sim, seed):
@@ -1032,12 +1102,34 @@ class TestAdmission:
         continue
       sim.add(f"op#{index}", *random_scopes(rng), key=rng.choice(KEYS), on_conflict=rng.choice(list(OnConflict)),
               quiet=rng.random() < 0.4, delay=rng.uniform(0, 0.006),
-              fail=rng.choice([None, None, None, "error"]))
+              fail=rng.choice([None, None, None, "error"]), **random_precedence(rng))
       await asyncio.sleep(rng.uniform(0, 0.002))
     await sim.drain()
     stop.set()
     await ticker
     sim.verify()
+    assert any(job.outcome == Outcome.BLOCKED for job in sim.jobs.values()), "no request was ever blocked"
+    assert any((label, "cancelled") in sim.recorded and job.runs == 1 for label, job in sim.jobs.items()), (
+        "no running task was ever cancelled")
+
+  @pytest.mark.parametrize("seed", range(8))
+  async def test_a_storm_of_requests_some_added_together_while_tasks_start_and_end(self, sim, seed):
+    rng = random.Random(seed)
+    stop = asyncio.Event()
+    ticker = asyncio.create_task(sim.run_ticker(stop))
+    for index in range(400):
+      requests = [(f"op#{index}.{part}", random_scopes(rng), dict(
+          key=rng.choice(KEYS), on_conflict=rng.choice(list(OnConflict)), quiet=rng.random() < 0.4,
+          delay=rng.uniform(0, 0.006), fail=rng.choice([None, None, None, "error"]), **random_precedence(rng)))
+          for part in range(rng.choice([1, 2, 2, 3]))]
+      sim.add_together(*requests)
+      await asyncio.sleep(rng.uniform(0, 0.002))
+    await sim.drain()
+    stop.set()
+    await ticker
+    sim.verify()
+    assert any(any(job.outcome == Outcome.WITHHELD for job in jobs) for jobs in sim.lists), "no list was withheld"
+    assert any(all(job.outcome == Outcome.ACCEPTED for job in jobs) for jobs in sim.lists), "no list was accepted"
 
   async def test_the_requests_after_a_stop_are_all_refused(self, sim):
     sim.queue.stop()
@@ -1097,7 +1189,7 @@ class TestBruteForce:
     sim.verify()
 
   @pytest.mark.parametrize("seed", range(4))
-  async def test_threads_making_quiet_work_visible_while_it_finishes_never_lose_its_record(self, sim, eager_threads, seed):
+  async def test_threads_joining_quiet_work_with_visible_requests_leave_it_quiet(self, sim, eager_threads, seed):
     sim.verify_admission = False
     stop = asyncio.Event()
     ticker = asyncio.create_task(sim.run_ticker(stop))
@@ -1180,6 +1272,38 @@ class TestBruteForce:
     await ticker
     assert len(sim.jobs) == len(added)
     sim.verify()
+
+  @pytest.mark.parametrize("seed", range(4))
+  async def test_threads_adding_bulk_requests_beside_single_ones_admit_each_whole_or_not_at_all(
+          self, sim, eager_threads, seed):
+    sim.verify_admission = False
+    stop = asyncio.Event()
+    ticker = asyncio.create_task(sim.run_ticker(stop))
+    threads, per_thread = 6, 50
+
+    def produce(number):
+      rng = random.Random(seed * 100 + number)
+      for index in range(per_thread):
+        label, scopes, options = random_operation(rng, number * per_thread + index)
+        if rng.random() < 0.3:
+          name = rng.choice(["deploy", "stop"])
+          sim.add_together(*(
+              (f"t{number}-{name}-all#{index}.c{placement}", [container(placement)], dict(
+                  key=("lifecycle", f"c{placement}"), name=name, on_conflict=OnConflict.REVISE,
+                  refused_by=[("delete", ("delete", f"c{placement}"))], delay=rng.uniform(0, 0.004)))
+              for placement in rng.choice(APPLICATIONS)))
+        else:
+          sim.perform(f"t{number}-{label}", scopes, options)
+        time.sleep(rng.uniform(0, 0.002))
+
+    loop = asyncio.get_running_loop()
+    with ThreadPoolExecutor(max_workers=threads) as producers:
+      await asyncio.gather(*(loop.run_in_executor(producers, produce, number) for number in range(threads)))
+    await sim.drain()
+    stop.set()
+    await ticker
+    sim.verify()
+    assert any(any(job.outcome == Outcome.WITHHELD for job in jobs) for jobs in sim.lists), "no bulk request was refused"
 
   @pytest.mark.parametrize("seed", range(6))
   async def test_operations_on_one_container_keep_the_order_they_were_added_in(self, sim, seed):

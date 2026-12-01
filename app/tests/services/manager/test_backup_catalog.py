@@ -66,7 +66,7 @@ class Manager(BackupCatalogMixin, QueueMixin):
   def __init__(self):
     self.pool, self.started_at = ThreadPoolExecutor(max_workers=1), NOW
     self.queue_facts = []
-    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"common": self.pool},
+    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool},
                                 record=lambda task, status: None, notify=self._queue_changed)
 
   async def run(self):
@@ -163,11 +163,10 @@ class TestDeletion:
     assert queued(manager) == [] and signals.count((UpdateSource.BACKUPS, None)) == 3
 
   def test_a_backup_being_taken_cannot_be_deleted(self, manager, stores, volume):
-    for status in ("queued", "running"):
-      backup = row(stores.a, archive_key(volume), volume, status=status)
-      with pytest.raises(Conflict, match="still being taken"):
-        manager.request_backup_deletion(backup.id)
-      assert Backup.get_by_id(backup.id).deleted_at is None
+    backup = row(stores.a, archive_key(volume), volume, status="running")
+    with pytest.raises(Conflict, match="still being taken"):
+      manager.request_backup_deletion(backup.id)
+    assert Backup.get_by_id(backup.id).deleted_at is None
     assert queued(manager) == []
 
   async def test_exactly_its_archive_is_deleted(self, manager, stores, volume):
@@ -273,6 +272,73 @@ class TestDeletion:
     assert Backup.get_by_id(backup.id).s3_path == key
 
 
+class TestBeingDeleted:
+  async def test_an_archive_is_being_deleted_while_its_deletion_is_queued_or_running_and_not_after(
+          self, manager, stores, volume):
+    backup = row(stores.a, archive_key(volume), volume)
+    stores.a.put(backup.s3_path, full=True)
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = stores.a.delete_key
+
+    async def delete_key(*args, **kwargs):
+      entered.set()
+      await release.wait()
+      return await original(*args, **kwargs)
+
+    stores.a.delete_key = delete_key
+    assert manager.deleting_archives() == frozenset()
+    manager.request_backup_deletion(backup.id)
+    manager.request_backup_discovery()
+    assert manager.deleting_archives() == {("sa", backup.s3_path)}
+    manager.task_queue.dispatch_tick()
+    await asyncio.wait_for(entered.wait(), 5)
+    assert manager.deleting_archives() == {("sa", backup.s3_path)}
+    release.set()
+    await manager.run()
+    assert manager.deleting_archives() == frozenset()
+
+  def test_the_lists_say_which_backups_are_being_deleted(self, manager, stores, volume):
+    going, staying = row(stores.a, archive_key(volume), volume), row(stores.a, archive_key(volume, 1), volume)
+    platform = row(stores.a, f"backups/platform/{named()}_0.2.0_1.db.enc")
+    manager.request_backup_deletion(going.id)
+    assert {backup["id"]: backup["deleting"] for backup in manager.volume_backup_list(volume.id)} == {
+        going.id: True, staying.id: False}
+    assert [(backup["id"], backup["deleting"]) for backup in manager.platform_backup_list()] == [(platform.id, False)]
+    manager.request_backup_deletion(platform.id)
+    assert [backup["deleting"] for backup in manager.platform_backup_list()] == [True]
+
+  def test_a_download_is_refused_while_its_archive_is_being_deleted(self, manager, stores, volume, monkeypatch):
+    monkeypatch.setattr("services.manager.backup_catalog.download_link", lambda backup: {"backup": backup.id})
+    going, staying = row(stores.a, archive_key(volume), volume), row(stores.a, archive_key(volume, 1), volume)
+    manager.request_backup_deletion(going.id)
+    with pytest.raises(Conflict, match="^A backup that is being deleted can't be downloaded.$"):
+      manager.backup_download_link(going.id)
+    assert manager.backup_download_link(staying.id) == {"backup": staying.id}
+    with pytest.raises(LookupError):
+      manager.backup_download_link("missing")
+
+  async def test_a_deletion_queued_or_ended_sends_again_the_lists_that_show_its_backup(self, manager, stores, application, signals):
+    volume, other = (Volume.create(application=application, name=name, path=f"/{name}") for name in ("data", "logs"))
+    backup = row(stores.a, archive_key(volume), volume)
+    row(stores.b, archive_key(volume), other)
+    stores.a.fails = "backups"
+    manager.queue_facts = manager.backup_catalog_queue_facts()
+    manager.request_backup_deletion(backup.id)
+    assert signals == [(UpdateSource.BACKUPS, None), (UpdateSource.VOLUME_BACKUPS, volume.id)]
+    signals.clear()
+    await manager.run()
+    assert Backup.get_by_id(backup.id).deleted_at is None
+    assert signals == [(UpdateSource.BACKUPS, None), (UpdateSource.VOLUME_BACKUPS, volume.id)]
+
+  def test_a_task_that_changes_no_deletion_sends_nothing(self, manager, stores, signals):
+    manager.queue_facts = manager.backup_catalog_queue_facts()
+    for fact in manager.queue_facts:
+      fact.check()
+    signals.clear()
+    manager.request_backup_discovery()
+    assert signals == []
+
+
 class TestDiscovery:
   def test_a_catalog_plan_does_not_delete_a_replacement(self, stores, db):
     original = row(stores.a, f"backups/platform/{named()}_0.2.0_1.db.enc")
@@ -290,7 +356,7 @@ class TestDiscovery:
     earlier = NOW - timedelta(minutes=1)
     uploaded = row(stores.a, archive_key(volume), volume, status="running")
     stores.a.put(uploaded.s3_path, full=True)
-    lost = row(stores.a, archive_key(volume, 1), volume, status="queued")
+    lost = row(stores.a, archive_key(volume, 1), volume, status="running")
     Backup.update(updated_at=earlier).where(Backup.id.in_([uploaded.id, lost.id])).execute()
     taking = row(stores.a, archive_key(volume, 2), volume, status="running")
     await manager.discover_backups("sa")
@@ -447,13 +513,20 @@ class TestVolumeDeletion:
 
 
 class TestRetention:
-  def test_it_is_quiet_holds_its_store_and_is_not_queued_without_one(self, manager, stores, db):
+  def test_it_is_visible_holds_its_store_and_is_not_queued_without_one(self, manager, stores, db):
     manager.request_backup_retention()
-    assert queued(manager) == [(("prune_backups",), ["backup:store:sa"], {"storage_id": "sa"}, {}, True)]
+    assert queued(manager) == [(("prune_backups",), ["backup:store:sa"], {"storage_id": "sa"}, {}, False)]
     stores.configured = None
     manager.task_queue.cancel(("prune_backups",))
     manager.request_backup_retention()
     assert queued(manager) == []
+
+  async def test_one_asked_for_while_one_runs_is_that_one(self, manager, stores, db):
+    manager.request_backup_retention()
+    manager.task_queue.dispatch_tick()
+    manager.request_backup_retention()
+    assert queued(manager) == []
+    await manager.run()
 
   async def test_backups_past_the_retention_period_go_with_their_rows(self, manager, stores, volume):
     old = [row(stores.a, key, volume if "applications" in key else None)
@@ -511,7 +584,7 @@ class TestScopes:
     async def held():
       await release.wait()
 
-    manager.add_task(task=held, key=("discover_backups",), scopes={"backup:store:sa"}, executor="common")
+    manager.add_task(task=held, key=("discover_backups",), scopes={"backup:store:sa"}, executor="main")
     manager.task_queue.dispatch_tick()
     here = row(stores.a, archive_key(volume), volume)
     there = row(stores.b, archive_key(volume, 1), volume)

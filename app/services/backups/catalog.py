@@ -4,7 +4,7 @@ from datetime import datetime
 
 from services.backups.keys import BACKUP_TIMESTAMP_FORMAT, parse_volume_archive, timestamp_from_key
 
-UNFINISHED = ("queued", "running")
+UNFINISHED = ("running",)
 
 
 @dataclass(frozen=True)

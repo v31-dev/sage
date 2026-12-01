@@ -352,7 +352,7 @@ describe('the worker', () => {
       .find(indicator => indicator.props('tooltip'))!
 
     expect(badge.text()).toBe('SSH down')
-    expect(badge.props('tooltip')).toBe('Its SSH server does not answer.')
+    expect(badge.props('tooltip')).toBe("Sage can't reach it to manage it.")
   })
 
   it('shows its address in the tailnet when the graphs have none', () => {

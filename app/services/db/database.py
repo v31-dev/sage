@@ -104,13 +104,16 @@ class Database(Base):
     """Removes the copies beside the live database past their retention: an interrupted restore's safety copies
     (`RETENTION_DAYS`), which only an install killed part way leaves, and the copies a boot took before migrating
     (`MIGRATION_COPY_RETENTION_DAYS`)."""
+    removed = 0
     for pattern, days, kind in ((".restore-*", config.RETENTION_DAYS, "the safety copy of an interrupted restore"),
                                 (".migration-*", config.MIGRATION_COPY_RETENTION_DAYS, "the copy from before a migration")):
       before = utcnow() - timedelta(days=days)
       for path in config.DB_PATH.parent.glob(f"{config.DB_PATH.name}{pattern}"):
         if datetime.fromtimestamp(path.stat().st_mtime, UTC).replace(tzinfo=None) < before:
           path.unlink(missing_ok=True)
+          removed += 1
           logger.info(f"Removed {path.name}, {kind}.")
+    logger.info(f"Copies beside the database: {removed} removed.")
 
   def checkpoint(self):
     """Writes everything the WAL holds into the database file and empties the WAL, so the file alone holds every

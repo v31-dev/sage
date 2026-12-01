@@ -1,12 +1,10 @@
-"""Container lifecycle requests and the operations they queue: Deploy and Stop of one container, which share its
-lifecycle slot, its Delete, Deploy all and Stop all of an application's containers, and Cancel of a queued request;
-the recovery of an operation that never settled; and each container's state, with what tells its pages that it
-changed."""
+"""Container lifecycle requests and the operations they queue: Deploy, Stop and Delete of one container, Deploy all
+and Stop all of an application's containers; the recovery of an operation that never settled; and each container's
+state, with what tells its pages that it changed."""
 import logging
 import re
 from collections import Counter
 from dataclasses import replace
-from time import monotonic
 
 import config
 from services.applications.commands import detach_container
@@ -14,11 +12,11 @@ from services.applications.deploy_input import DeployConfig, capture_deploy_conf
 from services.applications.lookup import find_application
 from services.applications.payload import application_payload, application_summary, project_payload
 from services.applications.updates import container_changed
-from services.backups.commands import cancel_queued_backups
+from services.backups.commands import cancel_unfinished_backups
 from services.containers.commands import settle_intent
-from services.containers.decisions import PROGRESS, Runtime, correction
-from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placements_command,
-                                           records_command, runtime_name, runtime_owner, volume_dir)
+from services.containers.decisions import PROGRESS, TAKE_OVER, Runtime, correction
+from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placement_unit,
+                                           placements_command, records_command, runtime_name, runtime_owner, volume_dir)
 from services.containers.record import Applied, Authority, Operation, Recovery, Settled, TargetRead, TargetRecord, parse_record_listing
 from services.containers.rendering import deployment_hash, render_placement
 from services.containers.state import ContainerState, QueuedRequest, container_payload, container_state
@@ -28,13 +26,12 @@ from services.domains.callers import allowing
 from services.history import record_container_event
 from services.metrics import Metrics
 from services.notification import Notifications
-from services.tailscale import Tailscale
+from services.tailscale import Tailscale, still_running
 from services.updates import Fact
 from services.worker_reports import WorkerReports
 from utils.common import OPAQUE_ID, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
-from utils.queue import Outcome
 
 from .lifecycle import INTENTS, NAMES, REQUESTS, mark
 
@@ -42,10 +39,10 @@ logger = logging.getLogger(__name__)
 
 # Why a reset stopped a container, as its log marker says it.
 RESETS = {
-    "restored": "its record is from before a platform restore",
+    "restored": "Sage's settings were restored from a backup",
     "unexpected_running": "it ran after it was stopped",
     "unexpected_deployment": "it ran a deployment it was not deployed with",
-    "no_record": "it ran without a record",
+    "no_record": "it was running without Sage having started it",
 }
 
 
@@ -126,9 +123,9 @@ class ContainersMixin:
     def changed(current):
       nonlocal previous
       affected = {container_id for container_id, *_ in current ^ previous}
-      previous = current
       for container in Container.select().where(Container.id.in_(affected)):
         container_changed(container)
+      previous = current
 
     def tasks():
       live, queued = self._container_tasks()
@@ -152,12 +149,12 @@ class ContainersMixin:
           state.routable for state in (previous.get(container_id), current.get(container_id)) if state is not None} == {True, False}}
       routability = {container_id for container_id in affected if container_id in previous and container_id in current
                      and previous[container_id].routable != current[container_id].routable}
-      previous = current
       for container in Container.select().where(Container.id.in_(affected)):
         container_changed(container)
       self.request_domain_applies(domain.id for domain in Domain.select(Domain.id).where(Domain.container.in_(rerouted)))
       if Domain.select().where(Domain.container.in_(routability) & Domain.service.is_null(False)).exists():
         self.request_discovery()
+      previous = current
 
     return Fact(lambda: self.container_states(Container.select()), on_change=changed)
 
@@ -169,13 +166,14 @@ class ContainersMixin:
 
   def request_container_observation(self):
     """Queues the minutely look at every container's state."""
-    self.add_task(task=self.observe_containers, key=("observe_containers",), scopes=set(), executor="app", quiet=True)
+    self.add_task(task=self.observe_containers, key=("observe_containers",), scopes=set(), executor="main", quiet=True)
 
   async def observe_containers(self):
     """Tells the pages of the containers whose state changed, then asks for what reconciliation does about each. A
-    container that needs nothing of it, on a worker that reports, with an intent and no lifecycle request queued or
-    running, has that request asked again: one a restart cut off. A Deploy whose inputs can no longer be deployed is
-    not, and its intent is cleared with a notice."""
+    container on a worker that reports, with an intent and no request of its own queued or running, has that request
+    asked again: one a restart cut off, once it needs nothing of reconciliation, or a Stop or Delete that hasn't
+    succeeded yet, before any correction, since it takes the record over. A Deploy whose inputs can no longer be
+    deployed is not, and its intent is cleared with a notice."""
     self.container_state.check()
     instance = Instance.get()
     containers = {container.id: container for container in
@@ -189,20 +187,21 @@ class ContainersMixin:
         reporting[container.worker_id] = WorkerReports().current(container.worker_id) is not None
       found = correction(state.target, state.runtime, state.live,
                          Authority(instance.id, instance.state_generation, container.id), reporting[container.worker_id])
-      if found is None or found.kind != "recover":
-        self.recoveries.pop(container.id, None)
-      if found is None:
+      # A Stop or Delete not done yet takes over whatever correction is due, so it is asked again first.
+      if found is None or container.intent in TAKE_OVER:
         if container.intent is not None and reporting[container.worker_id] and not any(
-                self.has_task((slot, container.id)) for slot in ("lifecycle", "delete")):
+                self.has_task((slot, container.id)) for slot, _ in REQUESTS.values()):
           resume = {"deploy": self.request_deploy, "stop": self.request_stop, "delete": self.request_delete}[container.intent]
           try:
             resume(container.id, resume=True)
-            logger.info(f"Asked again for the {NAMES[container.intent]} of container {container.id}, cut off by a restart.")
+            logger.info(f"Asked again for the {NAMES[container.intent]} of container {container.id}, not done yet.")
           except ValueError as refusal:
             settle_intent(container.id, container.intent)
             name, page = self.container_notice(container)
-            Notifications().notify(f"The {NAMES[container.intent]} of {name}, cut off by a restart, was not done again: "
-                                   f"{refusal}", "error", page)
+            Notifications().notify(f"{name}: the {NAMES[container.intent].lower()} interrupted when Sage restarted was not resumed: "
+                                   f"{refusal}", "error", page, (container.intent, container.id))
+          except Conflict as refusal:
+            logger.info(f"The {NAMES[container.intent]} of container {container.id} was not asked again: {refusal}")
         continue
       if found.kind == "read":
         self.request_record_read(container)
@@ -210,17 +209,7 @@ class ContainersMixin:
         self.request_reset(container, found.cause)
       else:
         operation = state.target.record.operation if state.target.record is not None else None
-        incident = operation.id if operation is not None else "unreadable"
-        bound = (operation.effect_bound_seconds if operation is not None
-                 else config.CONTAINER_UP_TIMEOUT_SECONDS + config.COMMAND_KILL_AFTER_SECONDS)
-        seen = self.recoveries.get(container.id)
-        if seen is None or seen[0] != incident:
-          self.recoveries[container.id] = (incident, monotonic())
-          self.request_recovery(container, incident, final=False)
-        elif monotonic() - seen[1] >= bound:
-          self.request_recovery(container, incident, final=True)
-    for container_id in self.recoveries.keys() - containers.keys():
-      self.recoveries.pop(container_id, None)
+        self.request_recovery(container, operation.id if operation is not None else "unreadable")
 
     # Runtimes of this Sage's that no container owns any more, on the workers that report.
     placed = {}
@@ -233,26 +222,25 @@ class ContainersMixin:
         if orphan and orphan not in placed.get(worker.hostname, ()) and owner is not None and owner.instance_id == instance.id:
           self.request_orphan_cleanup(worker.hostname, orphan, reading.labels.get(LABEL_APPLICATION))
 
-  def request_recovery(self, container: Container, incident: str, final: bool):
-    """Queues the recovery of the operation `incident` on the container (or of its unreadable record): its
-    containment, or once the old work's allowance has passed its settlement."""
+  def request_recovery(self, container: Container, incident: str):
+    """Queues the recovery of the operation `incident` on the container, or of its unreadable record."""
     self.add_task(task=self.recover_container, key=("recover", container.id),
-                  scopes={placement_scope(container.worker_id, container.id)}, executor="app",
-                  params={"container_id": container.id, "incident": incident, "final": final}, labels=self.container_labels(container))
+                  scopes={placement_scope(container.worker_id, container.id)}, executor="main",
+                  params={"container_id": container.id, "incident": incident}, labels=self.container_labels(container))
 
   def request_reset(self, container: Container, cause: str):
     """Queues the reset of a container whose runtime contradicts its record."""
     self.add_task(task=self.reset_container, key=("reset", container.id),
-                  scopes={placement_scope(container.worker_id, container.id)}, executor="app",
+                  scopes={placement_scope(container.worker_id, container.id)}, executor="main",
                   params={"container_id": container.id, "cause": cause}, labels=self.container_labels(container))
 
-  async def recover_container(self, container_id: str, incident: str, final: bool):
+  async def recover_container(self, container_id: str, incident: str):
     """Recovers from an operation on the container that never settled, or from its unreadable record, once no task
-    owns it: stops the container and keeps the record recovering with the old work's allowance; once that allowance
-    has passed (`final`), stops it again and settles the record stopped, failed by the interruption. An operation that
-    kept a baseline under this Sage's current authority (an automatic backup) is stopped as it is instead, and at the
-    end brought back to that baseline, its last intentional outcome kept; when that fails it is stopped and settled
-    failed. Nothing is done when the record no longer shows that incident."""
+    owns it: stops what its runtime commands left running, then the container, and settles the record stopped, failed
+    by the interruption. An operation that kept a baseline under this Sage's current authority (an automatic backup)
+    is brought back to that baseline instead, its last intentional outcome kept; when that fails it is stopped and
+    settled failed. A stop that fails, or a command that may still run, leaves the record recovering. Nothing is done
+    when the record no longer shows that incident."""
     container = Container.get_or_none(Container.id == container_id)
     if container is None:
       logger.info(f"Container {container_id} was deleted before its recovery; nothing to do.")
@@ -271,54 +259,51 @@ class ContainersMixin:
     if found != incident:
       logger.info(f"Container {container.id} no longer needs the recovery of {incident}; nothing to do.")
       return
-    contract = operation.contract if operation is not None else "reset"
-    baseline = operation.baseline if operation is not None and record.authority == authority else None
-    resume_failure = None
-    if final and baseline is not None:
-      try:
-        verified_at = await self.resume_runtime(container.worker_id, container.id, baseline)
-      except Exception as error:
-        resume_failure = f"it could not be started again as it was before the backup: {error}"
-      else:
-        await Containers().write(container, replace(record, operation=replace(
-            operation, phase="settled", outcome=operation.outcome or "interrupted", finished_at=utcnow(),
-            verified_on_worker_at=verified_at, recovery=Recovery("verified"))))
-        record_container_event(container, contract, "recovered", operation.id, dedupe_key=f"{operation.id}:recovered")
-        await mark(container, "Back as it was before an interrupted backup")
-        return
+    logger.info("Found its record unreadable; recovering." if operation is None else
+                f"Found an unsettled {NAMES[operation.contract].lower()} ({operation.id}); recovering.")
+    baseline = operation.baseline if record is not None and record.authority == authority else None
+    if operation is None:
+      operation = Operation(new_id(), "reset", "recovering", utcnow(), outcome="interrupted",
+                            reason="its record could not be read", recovery=Recovery("unresolved"),
+                            task_ref=task_id.get() or None)
+    record_container_event(container, operation.contract, "interrupted", operation.id,
+                           dedupe_key=f"{operation.id}:interrupted")
+    resumed_at = resume_failure = None
     try:
-      if baseline is not None and not final:
-        await self.quiesce_runtime(container.worker_id, container.id)
-      else:
+      await self.stop_leftovers(container.worker_id, container.id)
+      if baseline is not None:
+        try:
+          resumed_at = await self.resume_runtime(container.worker_id, container.id, baseline)
+        except Exception as error:
+          if still_running(error):
+            raise
+          resume_failure = f"it could not be started again as it was before the backup: {error}"
+      if resumed_at is None:
         verified_at = await self.stop_runtime(container.worker_id, container.id)
     except Exception as error:
-      record_container_event(container, contract, "recovery_failed", operation.id if operation else None,
-                             reason={"error": str(error)})
+      record_container_event(container, operation.contract, "recovery_failed", operation.id, reason={"error": str(error)})
       logger.error(f"The recovery could not stop the container: {error}")
       raise TaskFailed()
-    now = utcnow()
-    if operation is None:
-      operation = Operation(new_id(), "reset", "recovering", now, config.CONTAINER_UP_TIMEOUT_SECONDS + config.COMMAND_KILL_AFTER_SECONDS,
-                            outcome="interrupted", reason="its record could not be read", recovery=Recovery("unresolved"),
-                            task_ref=task_id.get() or None)
-    if not final:
-      await Containers().write(container, TargetRecord(
-          record.authority if record is not None else authority, record.applied if record else None,
-          record.settled if record else None,
-          replace(operation, phase="recovering", outcome=operation.outcome or "interrupted", recovery=Recovery("unresolved"))))
-      record_container_event(container, contract, "interrupted", operation.id, dedupe_key=f"{operation.id}:interrupted")
-      await mark(container, "Stopped: an earlier operation on it was interrupted")
+    if resumed_at is not None:
+      await Containers().write(container, replace(record, operation=replace(
+          operation, phase="settled", outcome=operation.outcome or "interrupted", finished_at=utcnow(),
+          verified_on_worker_at=resumed_at, recovery=Recovery("verified"))))
+      record_container_event(container, operation.contract, "recovered", operation.id, dedupe_key=f"{operation.id}:recovered")
+      await mark(container, "Back as it was before an interrupted backup")
+      logger.info("Back as it was before the interrupted backup.")
       return
-    reason = resume_failure or operation.reason or f"its {NAMES[contract].lower()} was interrupted"
+    now = utcnow()
+    reason = resume_failure or operation.reason or f"its {NAMES[operation.contract].lower()} was interrupted"
     kept = record if record is not None and record.authority == authority else None
     await Containers().write(container, TargetRecord(
         authority, kept.applied if kept else None, Settled(operation.id, "stopped", "failed", now, reason),
         replace(operation, phase="settled", outcome=operation.outcome or "interrupted", finished_at=now,
                 verified_on_worker_at=verified_at, recovery=Recovery("verified"))))
-    record_container_event(container, contract, "recovered", operation.id, dedupe_key=f"{operation.id}:recovered")
+    record_container_event(container, operation.contract, "recovered", operation.id, dedupe_key=f"{operation.id}:recovered")
     await mark(container, "Stopped and settled after an interrupted operation")
     name, page = self.container_notice(container)
-    Notifications().notify(f"{name} was stopped after an interrupted {NAMES[contract].lower()}.", "warning", page)
+    Notifications().notify(f"{name} was stopped: its {NAMES[operation.contract].lower()} did not finish.", "warning", page,
+                           ("recover", container.id))
 
   async def reset_container(self, container_id: str, cause: str):
     """Stops a container whose runtime contradicts its record, once its record and its runtime, read again now, still
@@ -335,9 +320,9 @@ class ContainersMixin:
     if found is None or found.kind != "reset":
       logger.info(f"Container {container.id} no longer needs a reset; nothing to do.")
       return
+    logger.info(f"Its runtime contradicts its record: {RESETS[found.cause]}; stopping it.")
     kept = target.record if target.record is not None and target.record.authority == authority else None
-    operation = Operation(new_id(), "reset", "executing", utcnow(),
-                          config.CONTAINER_DOWN_TIMEOUT_SECONDS + config.COMMAND_KILL_AFTER_SECONDS, task_ref=task_id.get() or None)
+    operation = Operation(new_id(), "reset", "executing", utcnow(), task_ref=task_id.get() or None)
     record = TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation)
     record_container_event(container, "reset", "admitted", operation.id, reason={"cause": found.cause},
                            dedupe_key=f"{operation.id}:admitted")
@@ -355,121 +340,108 @@ class ContainersMixin:
                            dedupe_key=f"{operation.id}:succeeded")
     await mark(container, f"Stopped: {RESETS[found.cause]}")
     name, page = self.container_notice(container)
-    Notifications().notify(f"{name} was stopped: {RESETS[found.cause]}.", "warning", page)
+    Notifications().notify(f"{name} was stopped: {RESETS[found.cause]}.", "warning", page, ("reset", container.id))
 
   def request_record_read(self, container: Container):
     """Queues a read of the container's record from its worker, under its scope so it never crosses a write."""
     self.add_task(
         task=self.read_record, key=("read_record", container.id), scopes={placement_scope(container.worker_id, container.id)},
-        executor="app", params={"container_id": container.id}, labels=self.container_labels(container), quiet=True)
+        executor="main", params={"container_id": container.id}, labels=self.container_labels(container))
 
   async def read_record(self, container_id: str):
     container = Container.get_or_none(Container.id == container_id)
     if container is None:
       logger.info(f"Container {container_id} was deleted before its record was read; nothing to do.")
       return
-    await Containers().read(container)
+    read = await Containers().read(container)
+    operation = read.record.operation if read.kind == "present" else None
+    logger.info(f"Record read: {read.kind}" + (
+        f", its {NAMES[operation.contract].lower()} {operation.phase}." if operation is not None else "."))
 
   def request_record_listings(self):
     """Queues, for each worker that reports, a listing of the container records on it."""
     for worker in Worker.select():
       if WorkerReports().current(worker.hostname) is not None:
-        self.add_task(task=self.list_records, key=("list_records", worker.hostname), scopes=set(), executor="app",
-                      params={"hostname": worker.hostname}, labels={"Worker": worker.hostname}, quiet=True)
+        self.add_task(task=self.list_records, key=("list_records", worker.hostname), scopes=set(), executor="main",
+                      params={"hostname": worker.hostname}, labels={"Worker": worker.hostname})
 
   async def list_records(self, hostname: str):
     """Lists every container record on the worker and asks for a read of each container whose listed record is not
     the one held; the listing itself never replaces what the `Containers` owner holds, since it is taken outside the
     containers' scopes."""
     try:
-      _, lines = await Tailscale().exec_command(hostname, placements_command(config.WORKER_HOME_DIR), timeout=30)
+      _, lines = await Tailscale().exec_command(hostname, placements_command(config.WORKER_HOME_DIR), timeout=30, listing=True)
       directories, listed = parse_placements(lines)
     except Exception as error:
       logger.warning(f"Could not list the container placements on {hostname}: {error}")
       return
-    placed = set()
+    placed, reads = set(), 0
     for container in (Container.select(Container, Application, Project).join(Application).join(Project)
                       .where(Container.worker == hostname)):
       placed.add(container.id)
       if listed.get(container.id, TargetRead("absent")) != Containers().target(container.id):
         self.request_record_read(container)
+        reads += 1
     instance_id = Instance.get().id
     orphans = {container_id for container_id in (directories | listed.keys()) - placed
                if listed.get(container_id, TargetRead("absent")).record is None
                or listed[container_id].record.authority.instance_id == instance_id}
+    logger.info(f"{len(directories | listed.keys())} placements on {hostname}: {reads} to read again, {len(orphans)} orphans.")
     for container_id in orphans:
       self.request_orphan_cleanup(hostname, container_id)
-    for key in [key for key in self.orphans if key[0] == hostname and key[1] not in orphans]:
-      self.orphans.pop(key, None)
 
   def request_orphan_cleanup(self, hostname: str, container_id: str, application: str | None = None):
-    """Queues the removal of what this Sage left on the worker for a container it has no row for, unless it is still
-    waiting out an operation its record shows unsettled."""
-    seen = self.orphans.get((hostname, container_id))
-    if seen is not None and monotonic() - seen[1] < seen[2]:
-      return
+    """Queues the removal of what this Sage left on the worker for a container it has no row for."""
     self.add_task(task=self.cleanup_orphan, key=("cleanup_orphan", hostname, container_id),
-                  scopes={placement_scope(hostname, container_id)}, executor="app",
+                  scopes={placement_scope(hostname, container_id)}, executor="main",
                   params={"hostname": hostname, "container_id": container_id},
                   labels={"Worker": hostname, "Container": container_id, **({"Application": application} if application else {})})
 
   async def cleanup_orphan(self, hostname: str, container_id: str):
     """Removes what this Sage left on the worker for a container it has no row for: its runtime and its placement,
-    volume data included. Nothing is done while the row is there, when its record or runtime is another Sage's, or
-    when nothing of it is left (what asked for it saw the worker before the container's Delete ended); an operation its
-    record shows unsettled (any, when the record is unreadable) is first waited out from when Sage saw it."""
+    volume data included, after what its runtime commands left running. Nothing is done while the row is there, when
+    its record or runtime is another Sage's, or when nothing of it is left (what asked for it saw the worker before the
+    container's Delete ended)."""
     if Container.select().where((Container.id == container_id) & (Container.worker == hostname)).exists():
       logger.info(f"Container {container_id} is on {hostname} again; nothing to clean up.")
       return
     instance_id = Instance.get().id
-    _, lines = await Tailscale().exec_command(hostname, records_command(config.WORKER_HOME_DIR, container_id), timeout=30)
+    _, lines = await Tailscale().exec_command(hostname, records_command(config.WORKER_HOME_DIR, container_id), timeout=30, listing=True)
     target = parse_record_listing(lines).get(container_id, TargetRead("absent"))
     reading, _ = await self.inspect_runtime(hostname, container_id)
     if any(authority is not None and authority.instance_id != instance_id
            for authority in (target.record.authority if target.record else None, reading.authority)):
       logger.info(f"The placement of {container_id} on {hostname} is another Sage's; it is left alone.")
       return
-    operation = target.record.operation if target.record else None
-    if target.kind == "invalid" or (operation is not None and operation.phase != "settled"):
-      incident = operation.id if target.kind == "present" else "unreadable"
-      bound = (operation.effect_bound_seconds if target.kind == "present"
-               else config.CONTAINER_UP_TIMEOUT_SECONDS + config.COMMAND_KILL_AFTER_SECONDS)
-      seen = self.orphans.get((hostname, container_id))
-      if seen is None or seen[0] != incident:
-        self.orphans[(hostname, container_id)] = (incident, monotonic(), bound)
-        logger.info(f"The orphan {container_id} on {hostname} waits up to {bound} s for its earlier work to end.")
-        return
-      if monotonic() - seen[1] < seen[2]:
-        return
     left = target.kind != "absent" or reading.state != "absent"
     directory = placement_dir(config.WORKER_HOME_DIR, container_id)
+    logger.info(f"Removing the runtime and placement of {container_id} on {hostname}, volume data included.")
     try:
       if left:
+        await self.stop_leftovers(hostname, container_id)
         await self.stop_runtime(hostname, container_id, "--volumes --rmi local --remove-orphans")
       _, removed = await Tailscale().exec_command(
           hostname, f"if [ -d {directory} ]; then rm -rf {directory}; echo removed; fi", timeout=30)
     except Exception as error:
       logger.error(f"The orphan {container_id} on {hostname} could not be removed: {error}")
       raise TaskFailed()
-    self.orphans.pop((hostname, container_id), None)
     self.request_traefik_networks(hostname)
     if not left and not removed:
       logger.info(f"Nothing of container {container_id} is left on {hostname}; nothing to clean up.")
       return
-    Notifications().notify(f"Removed a container Sage no longer has from worker {hostname}.", "warning", f"/workers/{hostname}")
+    Notifications().notify(f"Removed a leftover container from worker {hostname}.", "warning", f"/workers/{hostname}",
+                           ("cleanup_orphan", hostname, container_id))
 
   def _container_tasks(self) -> tuple[dict[str, str], dict[str, tuple[QueuedRequest, ...]]]:
     """By container id, from one look at the queue: the operation running on each container that shows its progress,
-    and the requests of that kind queued on it in their turn, each cancellable when it is the user's request that
-    `request_cancel` takes."""
+    and the requests of that kind queued on it in their turn."""
     snapshot = self.task_snapshot()
     live = {task["key"][1]: task["name"] for task in snapshot["running"] if task["name"] in PROGRESS}
     queued = {}
     for task in snapshot["queued"]:
       if task["name"] in PROGRESS:
         container_id = task["key"][1]
-        cancellable = task["name"] in REQUESTS and task["key"] == [REQUESTS[task["name"]][0], container_id]
-        queued[container_id] = (*queued.get(container_id, ()), QueuedRequest(task["name"], task["task_id"], cancellable))
+        queued[container_id] = (*queued.get(container_id, ()), QueuedRequest(task["name"], task["task_id"]))
     return live, queued
 
   def request_deploy(self, container_id: str, resume: bool = False) -> str:
@@ -478,52 +450,36 @@ class ContainersMixin:
     container = self.lifecycle_container(container_id)
     deploy = capture_deploy_config(container.application_id)
     deploy.check_deployable()
-    return self.admitted_task_id(self.queue_lifecycle(container, "deploy", self.deploy_container, {"deploy": deploy},
-                                                      resume=resume))
+    return self.admitted_task_id(self.add_task(**self.lifecycle_request(
+        container, "deploy", self.deploy_container, {"deploy": deploy}, resume=resume)))
 
   def request_stop(self, container_id: str, resume: bool = False) -> str:
     """Queues a Stop of the container (`resume`: from its intent); the task's id."""
-    return self.admitted_task_id(self.queue_lifecycle(self.lifecycle_container(container_id), "stop", self.stop_container, {},
-                                                      resume=resume))
+    return self.admitted_task_id(self.add_task(**self.lifecycle_request(
+        self.lifecycle_container(container_id), "stop", self.stop_container, {}, resume=resume)))
 
   def request_deploy_all(self, application_id: int) -> list[str]:
-    """Queues a Deploy of each of the application's containers, all with its inputs as they are now; the ids of the
-    tasks queued."""
-    containers = self.application_containers(application_id)
+    """Queues a Deploy of each of the application's containers, all with its inputs as they are now, together: all or
+    none; the ids of the tasks queued."""
+    containers = self.application_containers(application_id, "deploy")
     deploy = capture_deploy_config(application_id)
     deploy.check_deployable()
-    added = [self.queue_lifecycle(container, "deploy", self.deploy_container, {"deploy": deploy})
-             for container in containers]
-    return [result.task_id for result in added if result.outcome == Outcome.ACCEPTED]
+    return self.admitted_task_ids(self.add_tasks(*(
+        self.lifecycle_request(container, "deploy", self.deploy_container, {"deploy": deploy}, checked=True)
+        for container in containers)))
 
   def request_stop_all(self, application_id: int) -> list[str]:
-    """Queues a Stop of each of the application's containers; the ids of the tasks queued."""
-    added = [self.queue_lifecycle(container, "stop", self.stop_container, {})
-             for container in self.application_containers(application_id)]
-    return [result.task_id for result in added if result.outcome == Outcome.ACCEPTED]
+    """Queues a Stop of each of the application's containers, together: all or none; the ids of the tasks queued."""
+    return self.admitted_task_ids(self.add_tasks(*(
+        self.lifecycle_request(container, "stop", self.stop_container, {}, checked=True)
+        for container in self.application_containers(application_id, "stop"))))
 
   def request_delete(self, container_id: str, force: bool = False, resume: bool = False) -> str:
     """Queues a Delete of the container, after cancelling its queued tasks (`resume`: from its intent, cancelling
     nothing); with `force`, a worker that can't be reached is left as it is. The task's id."""
-    return self.admitted_task_id(self.queue_lifecycle(
-        self.lifecycle_container(container_id), "delete", self.delete_container, {}, {"force": force}, resume=resume))
-
-  def request_cancel(self, container_id: str, operation: str) -> str:
-    """Cancels the container's queued `operation` (one of `REQUESTS`: deploy, stop, a manual backup, a volume restore or
-    delete); the cancelled task's id."""
-    if operation not in REQUESTS:
-      raise ValueError(f"Unknown operation {operation!r}.")
-    key = (REQUESTS[operation][0], container_id)
-    cancelled = self.cancel_tasks(key, operation)
-    if cancelled:
-      if operation in INTENTS:
-        settle_intent(container_id, operation)
-      if operation == "backup_stopped":
-        cancel_queued_backups([], container_id)
-      return cancelled[0]
-    if self.has_task(key, running_only=True):
-      raise Conflict(f"The {operation} of this container has already started.")
-    raise LookupError(f"This container has no queued {operation}.")
+    return self.admitted_task_id(self.add_task(**self.lifecycle_request(
+        self.lifecycle_container(container_id), "force_delete" if force else "delete", self.delete_container, {},
+        {"force": force}, resume=resume)))
 
   async def deploy_container(self, container_id: str, deploy: DeployConfig):
     """Stops the container, writes the deployment's files, starts it and verifies it runs this deployment."""
@@ -546,21 +502,24 @@ class ContainersMixin:
                                     {"CONTENT": file.content}, mode=file.mode)
       kept = [volume_id for volume_id, _ in deploy.volumes]
       _, present = await Tailscale().exec_command(
-          host, f"mkdir -p {directory}/volumes && ls -1 {directory}/volumes", timeout=30)
+          host, f"mkdir -p {directory}/volumes && ls -1 {directory}/volumes", timeout=30, listing=True)
       # Only Sage's own volume names, so a directory planted on the worker can't put text into the command.
       pruned = [name for name in present if re.fullmatch(OPAQUE_ID, name) and name not in kept]
+      logger.info(f"Volume folders kept for {', '.join(path for _, path in deploy.volumes) or 'none'}; "
+                  f"removed: {', '.join(pruned) or 'none'}.")
       await Tailscale().exec_command(host, "; ".join(
           [f"mkdir -p {volume_dir(home, container.id, volume_id)}" for volume_id in kept]
           + [f"rm -rf {directory}/volumes/{name}" for name in pruned]) or "true", timeout=60)
 
       await Tailscale().exec_command(
           host, f"docker compose -f {directory}/docker-compose.yml up -d --wait --remove-orphans --quiet-pull --build",
-          timeout=config.CONTAINER_UP_TIMEOUT_SECONDS)
+          timeout=config.CONTAINER_UP_TIMEOUT_SECONDS, unit=placement_unit(container.id))
       reading, verified_at = await self.inspect_runtime(container.worker_id, container.id)
       if reading.state != "running":
         raise Exception(f"The container is {reading.state} after the deploy.")
       if reading.deployment_id != operation.id:
         raise Exception(f"The container runs deployment {reading.deployment_id}, not {operation.id}.")
+      logger.info(f"Running deployment {operation.id}, verified.")
       now = utcnow()
       await Containers().write(container, replace(
           record, applied=Applied(operation.id, deployment_hash(deploy), now),
@@ -574,46 +533,59 @@ class ContainersMixin:
     self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
     self.request_traefik_networks(container.worker_id)
     name, page = self.container_notice(container)
-    Notifications().notify(f"{name} deployed.", "success", page)
+    Notifications().notify(f"{name} deployed.", "success", page, ("deploy", container.id))
 
   async def stop_container(self, container_id: str):
-    """Stops the container and verifies nothing of it runs."""
+    """Stops what earlier work on the container left running and the container, verifies nothing of it runs, and
+    settles it stopped: failed with the reason it inherited from the operation it interrupted, if any, else
+    succeeded. Its backups still running were cut off by it and are cancelled first, even when it is refused."""
+    cancel_unfinished_backups(container_id)
     begun = await self.begin_lifecycle(container_id, "stop")
     if begun is None:
       return
     container, record = begun
     operation = record.operation
+    result = "failed" if operation.reason else "succeeded"
     try:
       await Containers().write(container, record)
+      await self.stop_leftovers(container.worker_id, container.id)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
       now = utcnow()
       await Containers().write(container, replace(
-          record, settled=Settled(operation.id, "stopped", "succeeded", now),
-          operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
+          record, settled=Settled(operation.id, "stopped", result, now, operation.reason),
+          operation=replace(operation, phase="settled", outcome=result, finished_at=now,
                             verified_on_worker_at=verified_at)))
     except Exception as error:
       await self.fail_lifecycle(container, record, error)
-    record_container_event(container, "stop", "succeeded", operation.id, dedupe_key=f"{operation.id}:succeeded")
-    await mark(container, "Stopped")
+    record_container_event(container, "stop", result, operation.id, reason=operation.reason and {"error": operation.reason},
+                           dedupe_key=f"{operation.id}:{result}")
+    await mark(container, f"Stopped; {operation.reason}" if operation.reason else "Stopped")
     self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
     name, page = self.container_notice(container)
-    Notifications().notify(f"{name} stopped.", "success", page)
+    if operation.reason:
+      Notifications().notify(f"{name} stopped: {operation.reason}.", "error", page, ("stop", container.id))
+    else:
+      Notifications().notify(f"{name} stopped.", "success", page, ("stop", container.id))
 
   async def delete_container(self, container_id: str, force: bool = False):
-    """Stops the container and removes its placement from the worker, then its row. With `force`, a worker that can't
-    be reached is left as it is and only the row goes."""
+    """Stops what earlier work on the container left running and the container, and removes its placement from the
+    worker, then its row. With `force`, a worker that can't be reached is left as it is and only the row goes. Its
+    backups still running were cut off by it and are cancelled first, even when it is refused."""
+    cancel_unfinished_backups(container_id)
     begun = await self.begin_lifecycle(container_id, "delete", force=force)
     if begun is None:
       return
     container, record = begun
     name, page = self.container_notice(container)
     if record is None:
+      logger.info("Worker can't be reached: only the row goes.")
       record_container_event(container, "delete", "succeeded", reason={"worker": "not cleaned up"})
       await mark(container, "Removed from Sage; the worker was not cleaned up")
     else:
       operation = record.operation
       try:
         await Containers().write(container, record)
+        await self.stop_leftovers(container.worker_id, container.id)
         await self.stop_runtime(container.worker_id, container.id, "--volumes --rmi local --remove-orphans")
         await Tailscale().exec_command(
             container.worker_id, f"rm -rf {placement_dir(config.WORKER_HOME_DIR, container.id)}", timeout=30)
@@ -632,7 +604,7 @@ class ContainersMixin:
       self.request_domain_reconciliation()
     if record is None:
       Notifications().notify(f"{name} deleted from Sage; the worker could not be reached, so its files stay there.",
-                             "warning", page)
+                             "warning", page, ("delete", container.id))
     else:
-      Notifications().notify(f"{name} deleted.", "success", page)
+      Notifications().notify(f"{name} deleted.", "success", page, ("delete", container.id))
     logger.info(f"Container {container.id} deleted with its {len(domains)} domains.")

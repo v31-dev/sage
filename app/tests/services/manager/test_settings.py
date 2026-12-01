@@ -21,7 +21,7 @@ from services.settings import SettingCheck, Settings
 from services.tailscale import Tailscale
 from services.updates import UpdateFeed, Updates
 from tests.services.test_certs import write_certificate
-from tests.services.test_cloudflare import ACCOUNT, TUNNELS, ZONE, Api, ok, zone
+from tests.services.test_cloudflare import ACCOUNT, INGRESS, MANAGER_RECORD, TUNNELS, ZONE, Api, fail, ok, zone
 from utils.errors import Conflict
 from utils.executor import active_executor
 from utils.logging import TaskFailed
@@ -78,10 +78,12 @@ class TestIsApplying:
       ("check_cloudflare", ["check_cloudflare"], {}, {"cloudflare"}),
       ("renew_certificates", ["renew_certificates"], {}, {"cloudflare"}),
       ("check_s3", ["check_s3"], {}, {"s3"}),
+      ("check_s3", ["check_s3", "scheduled"], {}, set()),
       ("check_notifications", ["check_notifications"], {}, {"notifications"}),
+      ("check_notifications", ["check_notifications", "scheduled"], {}, set()),
       ("backup_platform", ["backup_platform"], {}, set()),
   ])
-  def test_a_task_makes_only_its_own_sections_apply_by_its_name(self, name, key, params, sections):
+  def test_a_task_makes_only_its_own_sections_apply_by_its_key(self, name, key, params, sections):
     queued = {"name": name, "key": key, "params": params}
     assert {section for section in APPLYING_TASKS if _is_applying(queued, section)} == sections
 
@@ -92,7 +94,8 @@ class TestIsApplying:
   def test_every_section_applies_while_its_own_check_runs(self, key):
     assert _is_applying({"name": f"check_{key}", "key": [f"check_{key}"], "params": {"key": key}}, key)
 
-  @pytest.mark.parametrize("name", [name for key, names in APPLYING_TASKS.items() for name in names if name != f"check_{key}"])
+  @pytest.mark.parametrize("name", [key[0] for section, keys in APPLYING_TASKS.items() for key in keys
+                                    if key != (f"check_{section}",)])
   def test_the_other_tasks_are_manager_methods(self, name):
     assert callable(getattr(Manager, name))
 
@@ -148,7 +151,7 @@ def account(register):
   cloudflare = Cloudflare()
   cloudflare.http.close()
   cloudflare.http = httpx.Client(base_url="https://cloudflare.test", transport=httpx.MockTransport(api.handle))
-  cloudflare.zone_id, cloudflare.account_id, cloudflare.tunnel_id = ZONE, ACCOUNT, "tunnel1"
+  cloudflare._zone_id, cloudflare._account_id, cloudflare._tunnel_id = ZONE, ACCOUNT, "tunnel1"
   register(Cloudflare, cloudflare)
   yield api
   cloudflare.http.close()
@@ -166,6 +169,10 @@ class TestCloudflareCheck:
     Cloudflare().tunnels()
     assert self.check(account, statuses) == "API token, zone example.test and account verified; tunnel degraded."
 
+  def test_it_checks_the_tunnel_in_the_zones_account_while_not_connected(self, account):
+    Cloudflare()._zone_id = Cloudflare()._account_id = Cloudflare()._tunnel_id = None
+    assert self.check(account, {"sage-example.test": "healthy"}).startswith("API token, zone example.test and account verified")
+
   def test_without_the_platform_tunnel_the_check_fails(self, account):
     with pytest.raises(ValueError, match="The tunnel sage-example.test is not in the account."):
       self.check(account, {"sage-example.test-w1": "healthy"})
@@ -177,7 +184,7 @@ class Settled(SettingsMixin, QueueMixin):
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=1)
     self.queue_facts, self.requested = [], []
-    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"common": self.pool}, record=lambda task, status: None,
+    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None,
                                 notify=self._queue_changed)
 
   def request_backup_discovery(self):
@@ -209,7 +216,7 @@ class TestSave:
     settled.settings_saved("s3")
     assert (settled.installed.s3, settled.installed.notifications, settled.requested) == (
         [STORE], [], ["request_backup_discovery"])
-    assert settled.queued() == [(("check_s3",), ["settings:s3"], "common", {"key": "s3"}, False)]
+    assert settled.queued() == [(("check_s3",), ["settings:s3"], "main", {"key": "s3"}, False)]
     assert settled.applying_tasks()["s3"]["name"] == "check_s3"
 
   def test_a_cleared_store_is_installed_off_and_not_checked(self, settled):
@@ -232,21 +239,21 @@ class TestSave:
 
 
 class TestScheduledChecks:
-  def test_every_configured_section_is_checked_quietly(self, settled):
+  def test_every_configured_section_is_checked_visibly_on_its_own_key_without_applying(self, settled):
     Settings().set("notifications", WEBHOOK)
     settled.request_settings_checks()
     assert settled.queued() == [
-        (("check_tailscale",), ["settings:tailscale"], "common", {"key": "tailscale"}, True),
-        (("check_cloudflare",), ["settings:cloudflare"], "common", {"key": "cloudflare"}, True),
-        (("check_notifications",), ["settings:notifications"], "common", {"key": "notifications"}, True)]
+        (("check_tailscale", "scheduled"), ["settings:tailscale"], "main", {"key": "tailscale"}, False),
+        (("check_cloudflare", "scheduled"), ["settings:cloudflare"], "main", {"key": "cloudflare"}, False),
+        (("check_notifications", "scheduled"), ["settings:notifications"], "main", {"key": "notifications"}, False)]
     assert set(settled.applying_tasks().values()) == {None}
 
-  def test_a_scheduled_check_after_a_save_keeps_it_applying(self, settled):
+  def test_a_scheduled_check_after_a_save_leaves_the_saves_check_applying(self, settled):
     Settings().set("s3", STORE)
     settled.settings_saved("s3")
     settled.request_settings_checks()
-    assert [(key, quiet) for key, _, _, _, quiet in settled.queued() if key == ("check_s3",)] == [(("check_s3",), False)]
-    assert settled.applying_tasks()["s3"] is not None
+    assert [key for key, *_ in settled.queued() if key[0] == "check_s3"] == [("check_s3",), ("check_s3", "scheduled")]
+    assert settled.applying_tasks()["s3"]["key"] == ["check_s3"]
 
   def test_its_fact_is_the_task_that_makes_each_section_apply(self, settled):
     Settings().set("s3", STORE)
@@ -281,8 +288,8 @@ class TestTest:
     settled.request_test("s3", STORE)
     settled.request_test("notifications", WEBHOOK)
     assert settled.queued() == [
-        (("test_s3",), [], "common", {"section": "s3", "endpoint": STORE["endpoint"], "bucket": "a", "path": "base"}, False),
-        (("test_notifications",), [], "common", {"section": "notifications", "channels": ["Discord"], "discord_webhook_id": "1"},
+        (("test_s3",), [], "main", {"section": "s3", "endpoint": STORE["endpoint"], "bucket": "a", "path": "base"}, False),
+        (("test_notifications",), [], "main", {"section": "notifications", "channels": ["Discord"], "discord_webhook_id": "1"},
          False)]
     assert [task.inputs for task in settled.task_queue._queue] == [{"value": STORE}, {"value": WEBHOOK}]
 
@@ -325,11 +332,13 @@ class TestTest:
 
 
 class TestCheck:
-  async def test_a_check_is_recorded_for_the_revision_it_checked(self, settled, signals):
+  async def test_a_check_is_recorded_for_the_revision_it_checked(self, settled, signals, caplog):
+    caplog.set_level("INFO")
     await settled.check_setting("tailscale")
     check = Settings().check("tailscale")
     assert (check.revision, check.state, check.message) == (
         0, "ok", "The node is running as manager; 2 other machine(s) on the tailnet.")
+    assert "tailscale check: The node is running as manager; 2 other machine(s) on the tailnet." in caplog.messages
     assert signals
 
   @pytest.mark.parametrize("error, state", [(ValueError("refused"), "error"), (client_error(503), "retrying")])
@@ -371,8 +380,15 @@ def catalog(db, clock, register):
 
 
 class TestSettingsStatus:
-  def status(self, register, applying=None, testing=()):
-    register(Cloudflare, SimpleNamespace(account_id="a", tunnel_id="t", tunnel_name="platform", tunnel_status="healthy"))
+  def status(self, register, applying=None, testing=(), fake=True):
+    if fake:
+      register(
+          Cloudflare,
+          SimpleNamespace(
+              get_account_id=lambda required=True: "a",
+              get_tunnel_id=lambda required=True: "t", connection=lambda: None,
+              tunnel_name="platform",
+              tunnel_status="healthy"))
     manager = SimpleNamespace(applying_tasks=lambda: {**dict.fromkeys(SETTING_SECTIONS), **(applying or {})},
                               testing_sections=lambda: tuple(key in testing for key in SETTING_SECTIONS),
                               section_configured=lambda key: key != "notifications")
@@ -391,6 +407,26 @@ class TestSettingsStatus:
     assert "order rejected" in status["message"]
     assert status["details"]["certificates"][1]["valid"]
     assert status["details"]["tunnel_status"] == "healthy"
+
+  def test_cloudflare_shows_why_it_is_not_connected_ahead_of_its_check_until_it_connects(self, catalog, account, register,
+                                                                                         monkeypatch):
+    for certificate in catalog.inventory().values():
+      write_certificate(certificate.fullchain_path.parent, certificate.names)
+      catalog.reload(certificate)
+    monkeypatch.setattr(config, "CLOUDFLARE_RETRY_DELAYS", ())
+    register(Tailscale, SimpleNamespace(ip=lambda: "100.64.0.1"))
+    cloudflare = Cloudflare()
+    cloudflare._zone_id = cloudflare._account_id = cloudflare._tunnel_id = None
+    account.on("GET", "/user/tokens/verify", fail(503, "busy"), ok({"status": "active"}))
+    account.on("GET", TUNNELS, ok([{"id": "tunnel1", "name": "sage-example.test"}]))
+    account.on("GET", f"{TUNNELS}/tunnel1/configurations", ok({"config": {"ingress": INGRESS}}))
+    account.on("GET", f"/zones/{ZONE}/dns_records", ok([MANAGER_RECORD]))
+    with pytest.raises(CloudflareError):
+      cloudflare.connect()
+    status = self.status(register, fake=False)["cloudflare"]
+    assert (status["state"], status["message"]) == ("retrying", "Not connected to Cloudflare: Cloudflare answered HTTP 503: busy")
+    cloudflare.connect()
+    assert self.status(register, fake=False)["cloudflare"]["state"] == "ok"
 
   def test_a_section_shows_whether_its_test_runs_apart_from_its_state(self, catalog, register):
     status = self.status(register, testing=("s3",))
@@ -420,7 +456,7 @@ def test_overlapping_saves_of_a_section_end_with_the_last_saved_values_installed
     def request_backup_discovery(self):
       pass
 
-    def _request_check(self, key, quiet):
+    def _request_check(self, key, scheduled=False):
       pass
 
   monkeypatch.setattr(s3.boto3.session, "Session", Clients)

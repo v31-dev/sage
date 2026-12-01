@@ -30,6 +30,10 @@ async def list_tunnels():
   Manager().request_tunnel_listing()
 
 
+async def connect_cloudflare():
+  Manager().request_cloudflare_connection()
+
+
 async def observe_containers():
   Manager().request_container_observation()
 
@@ -88,6 +92,7 @@ _JOBS = [
     (observe_workers, IntervalTrigger(seconds=30)),
     (refresh_worker_paths, IntervalTrigger(seconds=60)),
     (list_tunnels, CronTrigger.from_crontab("* * * * *")),
+    (connect_cloudflare, CronTrigger.from_crontab("*/2 * * * *")),
     (observe_containers, CronTrigger.from_crontab("* * * * *")),
     (list_container_records, CronTrigger.from_crontab("*/10 * * * *")),
     (schedule_application_backups, CronTrigger.from_crontab("* * * * *")),

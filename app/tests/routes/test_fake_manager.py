@@ -5,8 +5,8 @@ from tests.routes.fakes import ManagerStandIn
 
 def test_a_call_is_recorded_and_answered_with_a_task_id():
   manager = ManagerStandIn()
-  assert manager.request_release_check(quiet=False) == "task-1"
-  assert manager.called("request_release_check") == [((), {"quiet": False})]
+  assert manager.request_release_check() == "task-1"
+  assert manager.called("request_release_check") == [((), {})]
 
 
 def test_an_answer_is_returned_raised_or_called_with_the_arguments():

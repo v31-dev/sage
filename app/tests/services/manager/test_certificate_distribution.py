@@ -55,7 +55,7 @@ class LocalWorkers:
     path.chmod(mode)
     self.log.append((hostname, "write", dst))
 
-  async def exec_command(self, hostname, command, timeout=300):
+  async def exec_command(self, hostname, command, timeout=300, listing=False):
     self.home(hostname).mkdir(parents=True, exist_ok=True)
     result = subprocess.run(command.replace(HOME, str(self.home(hostname))), shell=True, capture_output=True, text=True)
     self.log.append((hostname, "run", command))
@@ -71,7 +71,7 @@ class Manager(CertificatesMixin, QueueMixin):
     self.queue_facts = []
     self.checks = 0
     self.worker_state = SimpleNamespace(check=self.count_check)
-    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"platform": self.pool, "app": self.pool}, record=lambda task, status: None,
+    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None,
                                 notify=self._queue_changed)
 
   def count_check(self):
@@ -135,7 +135,7 @@ class TestRequests:
     manager.request_certificate_distribution("w1")
     manager.request_certificate_distribution("w1", force=True)
     assert queued(manager) == [
-        (("distribute_certificates", "w1"), ["certificate:worker:w1", "worker:w1:tls"], True),
+        (("distribute_certificates", "w1"), ["certificate:worker:w1", "worker:w1:tls"], False),
         (("distribute_certificates", "w1", "force"), ["certificate:worker:w1", "worker:w1:tls"], False)]
 
   async def test_a_renewal_and_the_workers_host_wide_work_hold_it_back_and_the_other_workers_go_on(
@@ -148,7 +148,7 @@ class TestRequests:
       return wait
 
     for name, scopes in (("renew_certificates", {"certificate"}), ("converge_worker", {"worker:w2"})):
-      manager.add_task(task=held(name), key=(name,), scopes=scopes, executor="app")
+      manager.add_task(task=held(name), key=(name,), scopes=scopes, executor="main")
     manager.task_queue.dispatch_tick()
     for hostname in ("w1", "w2"):
       manager.request_certificate_distribution(hostname)
@@ -175,7 +175,14 @@ class TestRequests:
     Workers().record_setup("w3", "succeeded")
     Worker.create(hostname="w4", subdomain="gold")
     hosts.reachable.add("w4")
-    monkeypatch.setattr(Certs(), "ensure", lambda certificate: False)
+
+    def valid(certificate):
+      if certificate.expiry() is None:
+        write_certificate(certificate.fullchain_path.parent, certificate.names)
+        Certs().reload(certificate)
+      return False
+
+    monkeypatch.setattr(Certs(), "ensure", valid)
     await manager.renew_certificates()
     assert [key for key, _, _ in queued(manager)] == [("distribute_certificates", "w1"), ("distribute_certificates", "w2")]
     assert manager.checks == 1
@@ -205,11 +212,14 @@ class TestDistribution:
     assert all(certificate["synced"] for certificate in state("w1", "red").values())
     assert manager.checks == 1
 
-  async def test_nothing_is_written_while_the_worker_holds_the_current_copy(self, manager, hosts, workers):
+  async def test_nothing_is_written_while_the_worker_holds_the_current_copy(self, manager, hosts, workers, caplog):
+    caplog.set_level("INFO")
     await manager.distribute_certificates("w1")
+    assert "Its certificates are up to date." not in caplog.messages
     hosts.log.clear()
     await manager.distribute_certificates("w1")
     assert hosts.writes("w1") == []
+    assert "Its certificates are up to date." in caplog.messages
 
   @pytest.mark.parametrize("drift", ["key", "extra", "config", "references", "stamp"])
   async def test_a_missing_or_unwanted_file_or_list_is_repaired_though_the_stamp_matches(self, manager, hosts, workers, drift):
@@ -268,7 +278,7 @@ class TestDistribution:
     with pytest.raises(TaskFailed):
       await manager.distribute_certificates("w1")
     [(level, content, link)] = notices()
-    assert (level, content.startswith("The certificates could not be copied to worker w1: Error writing"), link) == (
+    assert (level, content.startswith("Worker w1's certificates could not be updated: Error writing"), link) == (
         "error", True, f"{MANAGER}/workers/w1")
     assert not (hosts.home("w1") / "revisions/certs").exists()
     assert Workers().certificates("w1") is None and manager.checks == 1

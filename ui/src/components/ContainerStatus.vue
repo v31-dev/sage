@@ -1,29 +1,17 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { toast } from 'vue-sonner'
-import { X } from 'lucide-vue-next'
+import { computed } from 'vue'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Spinner } from '@/components/ui/spinner'
 
 import StateIndicator from '@/components/StateIndicator.vue'
-import {
-  type Container,
-  type IndicatorState,
-  type QueuedRequest,
-  cancelContainerRequest,
-  OPERATION_LABELS,
-} from '@/services/api'
+import { type Container, type IndicatorState, OPERATION_LABELS } from '@/services/api'
 import { formatDateStringAgo } from '@/lib/utils'
 import { useAppStore } from '@/stores/app'
 
 // A container's state as the manager decides it, as badges: its headline, labelled by its reason with the reason in full
 // in its tooltip, how its configuration compares with its deployment, Docker's state when the headline doesn't already
-// say it, and its health; then when it was deployed, and the requests waiting their turn on it, each with its own Cancel.
+// say it, and its health; then when it was deployed, and the requests waiting their turn on it.
 const props = defineProps<{
   container: Container
-  // Loads the page again once a Cancel is done.
-  reload: () => Promise<void>
 }>()
 
 const appStore = useAppStore()
@@ -37,15 +25,11 @@ const CONFIGS: Partial<Record<Container['view']['config'], string>> = {
 const REASONS: Record<string, { text: string; detail?: boolean }> = {
   restored: { text: 'Its deployment is from before the platform was restored' },
   authority: { text: 'Another Sage manages it' },
-  invalid_record: {
-    text: "Its record on the worker can't be read. Sage is stopping it; other actions wait until then",
-  },
+  invalid_record: { text: "Its state on its worker can't be read, so it is being stopped" },
   backup_interrupted: {
-    text: 'An automatic backup was interrupted; it is being put back as it was',
+    text: 'An automatic backup was cut off; it is being started again as it was',
   },
-  interrupted: {
-    text: 'An operation on it was interrupted. Sage is stopping it; other actions wait until then',
-  },
+  interrupted: { text: 'Its last action was cut off, so it is being stopped' },
   failed: { text: 'The last operation failed', detail: true },
   unreachable: { text: "Its worker can't be reached" },
   unexpected_running: { text: 'It is running though it was stopped' },
@@ -90,25 +74,6 @@ const health = computed(() => {
 })
 
 const deployedAt = computed(() => props.container.target.record?.applied?.committed_at ?? null)
-
-const cancelling = ref('')
-
-async function onClickCancel(request: QueuedRequest) {
-  cancelling.value = request.task_id
-  try {
-    await cancelContainerRequest(
-      props.container.application.project.name,
-      props.container.application.name,
-      props.container.id,
-      request.operation
-    )
-    await props.reload()
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : 'Failed to cancel')
-  } finally {
-    cancelling.value = ''
-  }
-}
 </script>
 
 <template>
@@ -130,17 +95,7 @@ async function onClickCancel(request: QueuedRequest) {
       class="flex items-center justify-between gap-2 text-sm"
       data-queued
     >
-      <span class="text-muted-foreground">{{ OPERATION_LABELS[request.operation] }} queued</span>
-      <Button
-        v-if="request.cancellable"
-        size="sm"
-        variant="outline"
-        :disabled="cancelling !== ''"
-        @click="onClickCancel(request)"
-      >
-        <Spinner v-if="cancelling === request.task_id" class="animate-spin" />
-        <X v-else />Cancel
-      </Button>
+      <span class="text-muted-foreground">{{ OPERATION_LABELS[request.operation] }} waiting</span>
     </div>
   </div>
 </template>

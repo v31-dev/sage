@@ -64,15 +64,13 @@ def test_a_deleted_backup_stays_and_its_leftover_object_is_not_added_again():
 
 
 def test_a_backup_an_earlier_run_left_unfinished_is_settled_by_its_object():
-  for status in ("queued", "running"):
-    assert plan(platform=[PLATFORM], rows=[stored("b1", PLATFORM, status=status)]) == CatalogPlan(settles={"b1": "succeeded"})
-    assert plan(rows=[stored("b1", PLATFORM, status=status)]) == CatalogPlan(settles={"b1": "interrupted"})
+  assert plan(platform=[PLATFORM], rows=[stored("b1", PLATFORM, status="running")]) == CatalogPlan(settles={"b1": "succeeded"})
+  assert plan(rows=[stored("b1", PLATFORM, status="running")]) == CatalogPlan(settles={"b1": "interrupted"})
 
 
 def test_a_backup_this_run_is_taking_is_left_alone():
-  for status in ("queued", "running"):
-    assert plan(rows=[stored("b1", PLATFORM, status=status, updated_at=AFTER)]) == CatalogPlan()
-    assert plan(platform=[PLATFORM], rows=[stored("b1", PLATFORM, status=status, updated_at=AFTER)]) == CatalogPlan()
+  assert plan(rows=[stored("b1", PLATFORM, status="running", updated_at=AFTER)]) == CatalogPlan()
+  assert plan(platform=[PLATFORM], rows=[stored("b1", PLATFORM, status="running", updated_at=AFTER)]) == CatalogPlan()
 
 
 def test_a_backup_of_another_store_is_dropped_even_where_the_same_key_is_listed_here():
@@ -84,7 +82,7 @@ def test_a_backup_of_another_store_is_dropped_even_where_the_same_key_is_listed_
 
 def test_a_backup_of_another_store_is_dropped_whatever_its_status():
   rows = [stored(status, PLATFORM, OTHER, status=status, deleted=status == "failed")
-          for status in ("queued", "running", "succeeded", "failed", "cancelled", "interrupted")]
+          for status in ("running", "succeeded", "failed", "cancelled", "interrupted")]
   assert sorted(plan(rows=rows).deletes) == sorted(row.id for row in rows)
 
 
@@ -105,7 +103,7 @@ def test_applying_any_plan_records_each_listed_backup_once_and_keeps_every_recor
     assert sorted(recorded) == sorted(set(recorded)), (keys, held)
     assert keys - {STRANGER} <= set(recorded), (keys, held)
     assert all(key in keys for key, status, deleted in after if status == "succeeded" and not deleted), (keys, held)
-    assert not any(status in ("queued", "running") for _, status, _ in after), (keys, held)
+    assert not any(status == "running" for _, status, _ in after), (keys, held)
     assert all(row.id not in result.deletes for row in held
                if row.storage_id == CURRENT and (row.status != "succeeded" or row.deleted)), (keys, held)
     assert all(row.id in result.deletes for row in held if row.storage_id != CURRENT), (keys, held)

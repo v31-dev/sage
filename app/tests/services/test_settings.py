@@ -277,6 +277,16 @@ class TestSectionStatus:
                                                   "checked_at": "2026-01-01T12:00:00", "details": None,
                                                   "channels": {"discord_webhook": "404"}}
 
+  def test_not_being_connected_shows_ahead_of_a_good_check_and_its_certificates(self):
+    unconnected = {"state": "retrying", "message": "Not connected to Cloudflare: busy"}
+    broken = [{**CERTIFICATES[0], "error": "order rejected"}]
+    assert {key: section_status(True, None, ok(0, "Verified."), broken, unconnected)[key]
+            for key in ("state", "message")} == unconnected
+
+  def test_a_task_that_makes_it_apply_shows_ahead_of_not_being_connected(self):
+    status = section_status(True, "t1", ok(0), CERTIFICATES, {"state": "error", "message": "Not connected to Cloudflare: no"})
+    assert (status["state"], status["task_id"]) == ("applying", "t1")
+
   def test_cloudflare_adds_the_earliest_certificate_expiry_to_a_good_check(self):
     status = section_status(True, None, ok(0, "Verified."), CERTIFICATES)
     assert (status["state"], status["message"]) == ("ok", "Verified. Certificates valid until 2026-02-15.")

@@ -104,13 +104,13 @@ describe('the Domains page', () => {
     expect(wrapper.get('[data-domain]').text()).toContain('sync failed')
     expect(wrapper.get('[data-domain]').text()).toContain('active')
     expect(wrapper.get('[data-reason]').text()).toBe(
-      'Its DNS records could not be applied: Traefik: unavailable'
+      'Its DNS could not be updated: Traefik: unavailable'
     )
   })
 
   it.each([
     ['worker_not_ready', 'Its worker is not ready.'],
-    ['not_applied', 'It has not been applied yet.'],
+    ['not_applied', 'Not set up yet.'],
   ])('says why a pending domain is pending: %s', async (reason, text) => {
     const pending = domain(1, { status: 'pending' })
     const wrapper = shown({

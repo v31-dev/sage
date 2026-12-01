@@ -29,9 +29,3 @@ def deploy_container(project: str, application: str, container: str):
 def stop_container(project: str, application: str, container: str):
   find_container(find_application(project, application).id, container)
   return {"task_id": Manager().request_stop(container)}
-
-
-@router.post("/{container}/cancel/{operation}")
-def cancel_request(project: str, application: str, container: str, operation: str):
-  find_container(find_application(project, application).id, container)
-  return {"task_id": Manager().request_cancel(container, operation)}

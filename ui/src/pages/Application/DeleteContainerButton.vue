@@ -3,7 +3,12 @@ import { computed } from 'vue'
 import { Trash } from 'lucide-vue-next'
 
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
-import { type Application, type Container, deleteContainer } from '@/services/api'
+import {
+  type Application,
+  type Container,
+  deleteContainer,
+  PENDING_OPERATIONS,
+} from '@/services/api'
 
 interface Props {
   application: Application
@@ -13,11 +18,11 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {})
 
-// A Delete already running or waiting takes the container away; another would only replace it.
+// A Delete already running or waiting takes the container away; another would only join it.
 const deleting = computed(
   () =>
-    props.container.live === 'delete' ||
-    props.container.queued.some(request => request.operation === 'delete')
+    (props.container.live !== null && PENDING_OPERATIONS.delete.includes(props.container.live)) ||
+    props.container.queued.some(request => PENDING_OPERATIONS.delete.includes(request.operation))
 )
 
 // The names that go with the container.

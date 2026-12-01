@@ -168,6 +168,7 @@ class Notification(BaseModel):
   type = ChoiceField(("info", "success", "warning", "error"), default="info")
   content = CharField()
   link = CharField(null=True)
+  key = CharField(null=True)  # the operation and its subject's ids, joined by ":"
 
   class Meta:
     indexes = ((("created_at",), False),)
@@ -190,7 +191,7 @@ class Backup(BaseModel):
   # One row per slot: the instant it was taken for, its schedule's when `automatic`.
   slot_at = DateTimeField(null=True)
   automatic = BooleanField(default=False)
-  status = ChoiceField(("queued", "running", "succeeded", "failed", "cancelled", "interrupted"), default="succeeded")
+  status = ChoiceField(("running", "succeeded", "failed", "cancelled", "interrupted"), default="succeeded")
   reason = CharField(null=True)
   # Deleted by the user: hidden, and its slot stays taken.
   deleted_at = DateTimeField(null=True)

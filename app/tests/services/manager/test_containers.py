@@ -1,7 +1,9 @@
 import asyncio
+import contextlib
 import os
 import stat
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime
@@ -12,16 +14,20 @@ import pytest
 
 import config
 from services.applications.deploy_input import capture_deploy_config
-from services.containers.placement import placement_dir, record_path, runtime_name
-from services.containers.record import Applied, Authority, Operation, Recovery, Settled, TargetRead, TargetRecord, decode_record, encode_record
+from services.backups.commands import add_backups, settle_backups
+from services.containers import commands
+from services.containers.placement import placement_dir, placement_scope, placement_unit, record_path, runtime_name
+from services.containers.record import (Applied, Authority, Baseline, Operation, Recovery, Settled, TargetRead, TargetRecord, decode_record,
+                                        encode_record)
 from services.containers.rendering import deployment_hash
 from services.containers.targets import Containers
 from services.db.models import Application, Container, ContainerEvent, Domain, Instance, Volume
 from services.logs import Logs
 from services.manager.containers import ContainersMixin
-from services.manager.lifecycle import LifecycleMixin, mark
+from services.manager.lifecycle import NAMES, LifecycleMixin, mark
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.tailscale import EX_TEMPFAIL, CommandError, Tailscale
+from services.workers.rendering import stack_scope
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
 from utils.queue import TaskQueue
@@ -70,6 +76,18 @@ esac
 exit 0
 """
 
+SYSTEMCTL = """#!/bin/sh
+# The worker's systemd: a file `unit-<name>` under $FAKE_DOCKER for each active unit; `units-stay` keeps them active
+# through a stop.
+state="$FAKE_DOCKER"
+for last; do :; done
+case "$1" in
+  stop) [ -e "$state/units-stay" ] || rm -f "$state"/unit-$last ;;
+  is-active) for unit in "$state"/unit-$last; do [ -e "$unit" ] && exit 0; done; exit 4 ;;
+esac
+exit 0
+"""
+
 
 class Worker:
   """A worker whose commands run in a local shell over the test's directory, with Docker and the clock replaced, and
@@ -80,13 +98,14 @@ class Worker:
     self.state.mkdir()
     binaries = root / "bin"
     binaries.mkdir()
-    for name, script in (("docker", DOCKER), ("date", f"#!/bin/sh\necho {WORKER_CLOCK}\n")):
+    for name, script in (("docker", DOCKER), ("systemctl", SYSTEMCTL), ("date", f"#!/bin/sh\necho {WORKER_CLOCK}\n")):
       (binaries / name).write_text(script)
       (binaries / name).chmod(stat.S_IRWXU)
     self.env = {**os.environ, "PATH": f"{binaries}:{os.environ['PATH']}", "FAKE_DOCKER": str(self.state)}
     self.reachable = True
     self.breaks_at = None
     self.records_fail = False
+    self.loses = None
 
   def flag(self, *names):
     for name in names:
@@ -104,6 +123,13 @@ class Worker:
     (self.state / f"runtime-{runtime_name(container.id)}").write_text(
         "|".join([status, deployment, authority.instance_id, authority.state_generation, authority.container_id]) + "\n")
 
+  def leave_unit(self, container_id):
+    """A unit of the placement's runtime commands, left active."""
+    (self.state / f"unit-{placement_unit(container_id)}-{len(self.units())}").touch()
+
+  def units(self) -> list[str]:
+    return sorted(path.name.removeprefix("unit-") for path in self.state.glob("unit-*"))
+
   def ssh(self, hostname):
     return "reachable" if self.reachable else "unreachable"
 
@@ -113,8 +139,11 @@ class Worker:
     if not self.reachable:
       raise CommandError("Error connecting to w1: no route", transient=True)
 
-  async def exec_command(self, hostname, command, timeout=300):
+  async def exec_command(self, hostname, command, timeout=300, unit=None, listing=False):
+    """Runs the command; a tracked one holding `loses` instead loses its connection, its unit not stopped."""
     self.answer(command)
+    if unit is not None and self.loses is not None and self.loses in command:
+      raise CommandError(f"Error executing command on {hostname}: gone It may still be running.", running=True)
     result = subprocess.run(["sh", "-c", command], capture_output=True, text=True, env=self.env)
     if result.returncode:
       raise CommandError(f"Error executing command on {hostname}: exit code {result.returncode}\n{result.stdout}",
@@ -137,10 +166,8 @@ class Lifecycle(ContainersMixin, LifecycleMixin, QueueMixin):
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=2)
     self.queue_facts = []
-    self.recoveries = {}
-    self.orphans = {}
     self.applied, self.reconciled, self.traefik_networks = [], 0, []
-    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"app": self.pool}, record=lambda task, status: None, notify=self._queue_changed)
+    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None, notify=self._queue_changed)
 
   def request_domain_applies(self, domain_ids):
     if ids := sorted(domain_ids):
@@ -152,9 +179,13 @@ class Lifecycle(ContainersMixin, LifecycleMixin, QueueMixin):
   def request_traefik_networks(self, hostname):
     self.traefik_networks.append(hostname)
 
-  async def run(self):
+  async def run(self, seconds=30):
+    """Start what can start and wait until nothing is running, failing after `seconds`."""
+    deadline = time.monotonic() + seconds
     self.task_queue.dispatch_tick()
     while self.task_queue.snapshot()["running"]:
+      if time.monotonic() > deadline:
+        raise AssertionError(f"still running after {seconds}s: {self.task_queue.snapshot()['running']}")
       await asyncio.sleep(0)
       self.task_queue.dispatch_tick()
 
@@ -216,7 +247,7 @@ def events(container):
 def deployed(container, at=VERIFIED):
   """A record of a deploy that succeeded."""
   return TargetRecord(authority(container), Applied("d0", "a" * 64, at), Settled("d0", "running", "succeeded", at),
-                      Operation("d0", "deploy", "settled", at, 905, at, "a" * 64, outcome="succeeded", verified_on_worker_at=at))
+                      Operation("d0", "deploy", "settled", at, at, "a" * 64, outcome="succeeded", verified_on_worker_at=at))
 
 
 async def deploy(manager, container):
@@ -241,7 +272,7 @@ class TestDeploy:
     assert record.applied.deployment_id == operation.id
     assert record.applied.config_hash == deployment_hash(capture_deploy_config(container.application_id))
     assert (record.settled.operation_id, record.settled.runtime_goal, record.settled.result) == (operation.id, "running", "succeeded")
-    assert operation.verified_on_worker_at == VERIFIED and operation.effect_bound_seconds == 905
+    assert operation.verified_on_worker_at == VERIFIED
     assert worker_host.runtime(container) == f"running {operation.id}"
     assert Containers().target(container.id) == TargetRead("present", record)
     assert events(container) == [("deploy", "admitted", None), ("deploy", "succeeded", None)]
@@ -260,13 +291,17 @@ class TestDeploy:
     second = worker_record(container).operation.id
     assert first != second and worker_host.runtime(container) == f"running {second}"
 
-  async def test_a_deploy_keeps_its_volumes_and_prunes_the_others_of_sage(self, manager, worker_host, container, application):
+  async def test_a_deploy_keeps_its_volumes_and_prunes_the_others_of_sage(self, manager, worker_host, container, application,
+                                                                          caplog):
+    caplog.set_level("INFO")
     volume = Volume.create(application=application, name="data", path="/data")
     volumes = placement_file(container, "volumes")
     for name in (volume.id, "0123456789abcdef", "planted"):
       (volumes / name).mkdir(parents=True)
     await deploy(manager, container)
     assert sorted(path.name for path in volumes.iterdir()) == sorted([volume.id, "planted"])
+    assert "Volume folders kept for /data; removed: 0123456789abcdef." in caplog.messages
+    assert f"Running deployment {worker_record(container).operation.id}, verified." in caplog.messages
 
   async def test_a_git_deploy_writes_its_build_secrets_private_and_drops_old_ones(
           self, manager, worker_host, container, application):
@@ -278,6 +313,20 @@ class TestDeploy:
     secret = placement_file(container, "secrets/TOKEN")
     assert (secret.read_text(), stat.S_IMODE(secret.stat().st_mode)) == ("abc", 0o600)
     assert not placement_file(container, "secrets/OLD").exists()
+
+  async def test_a_deploy_that_fails_again_is_noticed_again_only_after_one_succeeded_between(
+          self, manager, worker_host, container, notices):
+    place(container, deployed(container))
+    for fails in (True, True, False, True):
+      if fails:
+        worker_host.flag("up-fails")
+      else:
+        (worker_host.state / "up-fails").unlink()
+      with pytest.raises(TaskFailed) if fails else contextlib.nullcontext():
+        await deploy(manager, container)
+    assert [(level, content.split(":")[0]) for level, content, _ in notices()] == [
+        ("error", "Deploy of Demo / Web on w1 failed"), ("success", "Demo / Web on w1 deployed."),
+        ("error", "Deploy of Demo / Web on w1 failed")]
 
   async def test_a_deploy_whose_start_fails_leaves_it_stopped_with_the_failure(self, manager, worker_host, container, notices):
     place(container, deployed(container))
@@ -319,6 +368,14 @@ class TestDeploy:
     assert (record.operation.phase, record.operation.outcome) == ("recovering", "failed")
     assert record.settled == deployed(container).settled
     assert worker_host.runtime(container) == "running d0"
+
+  async def test_a_deploy_whose_command_may_still_run_is_left_recovering_without_a_stop(self, manager, worker_host, container):
+    worker_host.loses = "up -d"
+    with pytest.raises(TaskFailed):
+      await deploy(manager, container)
+    record = worker_record(container)
+    assert (record.operation.phase, record.operation.outcome, record.settled) == ("recovering", "failed", None)
+    assert "may still be running" in record.operation.reason
 
   async def test_a_failed_deploy_that_cannot_be_stopped_is_left_recovering(self, manager, worker_host, container):
     worker_host.flag("up-fails", "down-is-ignored")
@@ -364,8 +421,8 @@ class TestStop:
     assert record.applied == deployed(container).applied
     assert (record.settled.runtime_goal, record.settled.result, record.settled.operation_id) == (
         "stopped", "succeeded", record.operation.id)
-    assert (record.operation.contract, record.operation.phase, record.operation.effect_bound_seconds,
-            record.operation.verified_on_worker_at) == ("stop", "settled", 65, VERIFIED)
+    assert (record.operation.contract, record.operation.phase, record.operation.verified_on_worker_at) == (
+        "stop", "settled", VERIFIED)
     assert events(container) == [("stop", "admitted", None), ("stop", "succeeded", None)]
 
   async def test_a_stop_of_a_container_never_deployed_records_it_stopped(self, manager, worker_host, container):
@@ -400,7 +457,7 @@ class TestRefusals:
       ("unsettled", "interrupted"), ("invalid", "invalid_record"), ("another Sage", "authority")])
   async def test_a_record_it_cannot_build_on_refuses_it_untouched(self, manager, worker_host, container, found, refusal):
     record = {
-        "unsettled": TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing", VERIFIED, 905,
+        "unsettled": TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing", VERIFIED,
                                                                             input_hash="a" * 64)),
         "invalid": "not a record\n",
         "another Sage": replace(deployed(container), authority=Authority("ffffffffffffffff", "1111111111111111", container.id)),
@@ -408,9 +465,9 @@ class TestRefusals:
     place(container, record)
     before = Path(record_path(config.WORKER_HOME_DIR, container.id)).read_text()
     with pytest.raises(TaskFailed):
-      await manager.stop_container(container.id)
+      await deploy(manager, container)
     assert Path(record_path(config.WORKER_HOME_DIR, container.id)).read_text() == before
-    assert events(container) == [("stop", "rejected", {"refusal": refusal})]
+    assert events(container) == [("deploy", "rejected", {"refusal": refusal})]
 
   async def test_a_record_from_before_a_restore_does_not_refuse_and_gives_nothing_to_the_new_authority(
           self, manager, worker_host, container):
@@ -430,7 +487,7 @@ class TestRefusals:
 
 
 def unsettled(container):
-  return TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing", VERIFIED, 905, input_hash="a" * 64))
+  return TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing", VERIFIED, input_hash="a" * 64))
 
 
 class TestDelete:
@@ -452,24 +509,39 @@ class TestDelete:
         "Removed from this worker (task t1)"]
 
   @pytest.mark.parametrize("found", ["unsettled", "invalid"])
-  async def test_a_delete_does_not_wait_for_old_work(self, manager, worker_host, container, found):
+  async def test_a_delete_stops_what_old_work_left_running_and_does_not_wait_for_it(
+          self, manager, worker_host, container, found):
     place(container, unsettled(container) if found == "unsettled" else "not a record\n")
     worker_host.run(container, "running d9")
+    worker_host.leave_unit(container.id)
     await manager.delete_container(container.id)
     assert Container.get_or_none(Container.id == container.id) is None and worker_host.runtime(container) is None
+    assert worker_host.units() == []
+
+  async def test_a_delete_whose_old_work_cannot_be_stopped_runs_nothing_beside_it(self, manager, worker_host, container):
+    place(container, unsettled(container))
+    worker_host.run(container, "running d9")
+    worker_host.leave_unit(container.id)
+    worker_host.flag("units-stay")
+    with pytest.raises(TaskFailed):
+      await manager.delete_container(container.id)
+    record = worker_record(container)
+    assert (record.operation.contract, record.operation.phase, worker_host.runtime(container)) == (
+        "delete", "recovering", "running d9")
+    assert Container.get_or_none(Container.id == container.id) is not None
 
   @pytest.mark.parametrize("found", ["unsettled", "invalid"])
-  async def test_a_failed_delete_over_old_work_keeps_its_allowance(self, manager, worker_host, container, found):
+  async def test_a_failed_delete_over_old_work_is_left_recovering(self, manager, worker_host, container, found):
     place(container, unsettled(container) if found == "unsettled" else "not a record\n")
     worker_host.run(container, "running d9")
     worker_host.flag("down-is-ignored")
     with pytest.raises(TaskFailed):
       await manager.delete_container(container.id)
     record = worker_record(container)
-    assert (record.operation.contract, record.operation.phase, record.operation.effect_bound_seconds) == (
-        "delete", "recovering", 905)
+    assert (record.operation.contract, record.operation.phase) == ("delete", "recovering")
     assert Container.get_or_none(Container.id == container.id) is not None
-    assert [(action, transition) for action, transition, _ in events(container)] == [("delete", "admitted"), ("delete", "failed")]
+    assert [(action, transition) for action, transition, _ in events(container)] == [
+        *([("deploy", "interrupted")] if found == "unsettled" else []), ("delete", "admitted"), ("delete", "failed")]
 
   async def test_an_unreachable_worker_refuses_a_delete_without_force(self, manager, worker_host, container):
     worker_host.reachable = False
@@ -609,24 +681,29 @@ class TestDeleteRequests:
     assert (entry["name"], entry["key"], entry["params"]) == (
         "delete", ["delete", container.id], {"container_id": container.id, "force": False})
 
-  async def test_a_delete_waits_for_the_running_operation_instead_of_being_refused(self, manager, container):
+  @pytest.mark.parametrize("running", ["deploy", "stop"])
+  async def test_a_delete_cancels_the_running_operation_and_runs_once_it_has_ended(self, manager, container, running):
     release, ran = asyncio.Event(), []
 
-    async def holds(container_id, deploy):
-      await release.wait()
-      ran.append("deploy")
+    async def holds(container_id, **arguments):
+      try:
+        await release.wait()
+      except asyncio.CancelledError:
+        ran.append(f"{running} cancelled")
+        raise
 
     async def deletes(container_id, force):
       ran.append("delete")
 
-    manager.deploy_container, manager.delete_container = holds, deletes
-    manager.request_deploy(container.id)
+    setattr(manager, f"{running}_container", holds)
+    manager.delete_container = deletes
+    getattr(manager, f"request_{running}")(container.id)
     manager.task_queue.dispatch_tick()
+    await asyncio.sleep(0)
     assert manager.request_delete(container.id)
-    release.set()
     await manager.run()
     await manager.run()
-    assert ran == ["deploy", "delete"]
+    assert ran == [f"{running} cancelled", "delete"]
 
   @pytest.mark.parametrize("request_name", ["request_deploy", "request_stop"])
   def test_deploy_and_stop_are_refused_while_it_is_being_deleted(self, manager, container, request_name):
@@ -634,28 +711,50 @@ class TestDeleteRequests:
     with pytest.raises(Conflict, match="being deleted"):
       getattr(manager, request_name)(container.id)
 
+  @pytest.mark.parametrize("resume", [False, True], ids=["past a check that let it through", "resumed"])
+  def test_the_queue_itself_refuses_a_request_while_it_is_being_deleted(self, manager, container, monkeypatch, resume):
+    delete = manager.request_delete(container.id)
+    monkeypatch.setattr(manager, "request_refusal", lambda container, name: None)
+    with pytest.raises(Conflict, match="^This container is being deleted.$"):
+      manager.request_deploy(container.id, resume=resume)
+    assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [delete]
+    assert intent(container) is None
+
   def test_a_request_for_all_is_refused_while_a_container_is_being_deleted(self, manager, application, container, other):
     manager.request_delete(other.id)
     with pytest.raises(Conflict, match="^A container of this application can't take this request: it is being deleted.$"):
       manager.request_deploy_all(application.id)
 
-  async def test_a_forced_delete_asked_while_a_delete_runs_waits_for_it(self, manager, container):
+  async def test_a_forced_delete_cancels_a_running_delete_and_runs_once_it_has_ended(self, manager, container):
     release, given = asyncio.Event(), []
 
     async def deletes(container_id, force):
       given.append(force)
       if not force:
         await release.wait()
+        given.append("finished")
 
     manager.delete_container = deletes
     manager.request_delete(container.id)
     manager.task_queue.dispatch_tick()
     await asyncio.sleep(0)
     assert manager.request_delete(container.id, force=True)
-    release.set()
     await manager.run()
     await manager.run()
     assert given == [False, True]
+
+  def test_a_delete_asked_while_a_forced_one_waits_is_refused(self, manager, container):
+    forced = manager.request_delete(container.id, force=True)
+    with pytest.raises(Conflict, match="^This container is being deleted.$"):
+      manager.request_delete(container.id)
+    assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [forced]
+
+  @pytest.mark.parametrize("force", [False, True])
+  def test_a_stop_asked_again_while_a_delete_waits_is_refused_by_it_in_the_queue(self, manager, container, force):
+    delete = manager.request_delete(container.id, force=force)
+    with pytest.raises(Conflict, match="^This container is being deleted.$"):
+      manager.request_stop(container.id, resume=True)
+    assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [delete]
 
   def test_a_forced_delete_replaces_a_waiting_one(self, manager, container):
     manager.request_delete(container.id)
@@ -668,15 +767,7 @@ def intent(container):
 
 
 class TestIntent:
-  def test_a_request_records_what_was_asked_and_a_later_one_replaces_it(self, manager, container):
-    manager.request_deploy(container.id)
-    assert intent(container) == "deploy"
-    manager.request_stop(container.id)
-    assert intent(container) == "stop"
-    manager.request_delete(container.id)
-    assert intent(container) == "delete"
-
-  async def test_a_request_the_queue_does_not_take_leaves_the_earlier_one(self, manager, container):
+  async def test_a_request_records_what_was_asked_as_its_task_starts(self, manager, container):
     release = asyncio.Event()
 
     async def holds(container_id, deploy):
@@ -684,27 +775,89 @@ class TestIntent:
 
     manager.deploy_container = holds
     manager.request_deploy(container.id)
+    assert intent(container) is None
     manager.task_queue.dispatch_tick()
     await asyncio.sleep(0)
-    with pytest.raises(Conflict):
-      manager.request_stop(container.id)
     assert intent(container) == "deploy"
     release.set()
     await manager.run()
+
+  def test_a_request_still_queued_when_the_manager_stops_leaves_none(self, manager, container):
+    manager.request_stop(container.id)
+    manager.task_queue.stop()
+    assert intent(container) is None
+
+  async def test_a_forced_delete_is_its_own_task_and_leaves_the_intent_of_a_delete_until_it_succeeds(
+          self, manager, container):
+    async def deletes(container_id, force):
+      assert intent(container) == "delete"
+
+    manager.delete_container = deletes
+    forced = manager.request_delete(container.id, force=True)
+    [entry] = manager.task_queue.snapshot()["queued"]
+    assert (entry["task_id"], entry["name"], entry["key"], entry["params"]) == (
+        forced, "force_delete", ["delete", container.id, "force"], {"container_id": container.id, "force": True})
+    await manager.run()
+    assert intent(container) is None
+
+  async def test_a_request_the_queue_does_not_take_writes_none_and_the_running_one_clears_its_own(
+          self, manager, container, monkeypatch):
+    release, written = asyncio.Event(), []
+    record_intent = commands.record_intent
+
+    async def holds(container_id, deploy):
+      await release.wait()
+
+    def recording(container_id, name):
+      written.append(name)
+      record_intent(container_id, name)
+
+    monkeypatch.setattr(commands, "record_intent", recording)
+    manager.deploy_container = holds
+    manager.request_deploy(container.id)
+    manager.task_queue.dispatch_tick()
+    await asyncio.sleep(0)
+    with pytest.raises(Conflict):
+      manager.request_deploy(container.id)
+    assert (written, intent(container)) == (["deploy"], "deploy")
+    release.set()
+    await manager.run()
+    assert intent(container) is None
 
   async def test_a_deploy_that_succeeds_clears_it(self, manager, worker_host, container):
     manager.request_deploy(container.id)
     await manager.run()
     assert worker_record(container).settled.result == "succeeded" and intent(container) is None
 
-  async def test_a_failed_or_refused_request_clears_it(self, manager, container):
-    async def fails(container_id):
+  @pytest.mark.parametrize("operation, kept", [("deploy", None), ("stop", "stop"), ("delete", "delete")])
+  async def test_a_failed_deploy_clears_it_and_a_failed_stop_or_delete_keeps_it_to_be_asked_again(
+          self, manager, container, operation, kept):
+    async def fails(container_id, **arguments):
       raise TaskFailed()
 
-    manager.stop_container = fails
-    manager.request_stop(container.id)
+    setattr(manager, f"{operation}_container", fails)
+    getattr(manager, f"request_{operation}")(container.id)
     await manager.run()
-    assert intent(container) is None
+    assert intent(container) == kept
+
+  def test_while_a_stop_is_not_done_every_other_request_is_refused_but_a_stop_or_a_delete(self, manager, container):
+    Container.update(intent="stop").where(Container.id == container.id).execute()
+    with pytest.raises(Conflict, match="^Deploy refused: it is being stopped.$"):
+      manager.request_deploy(container.id)
+    assert manager.request_stop(container.id)
+    assert manager.request_delete(container.id)
+
+  def test_while_a_delete_is_not_done_a_stop_is_refused(self, manager, container):
+    Container.update(intent="delete").where(Container.id == container.id).execute()
+    with pytest.raises(Conflict, match="^Stop refused: it is being deleted.$"):
+      manager.request_stop(container.id)
+
+  @pytest.mark.parametrize("operation", ["stop", "delete"])
+  async def test_a_stop_or_delete_refused_at_its_start_says_so(self, manager, worker_host, container, notices, operation):
+    worker_host.reachable = False
+    with pytest.raises(TaskFailed):
+      await getattr(manager, f"{operation}_container")(container.id)
+    assert notices() == [("error", f"{operation.title()} of Demo / Web on w1 was refused: its worker can't be reached.", PAGE)]
 
   async def test_a_request_cut_off_by_the_shutdown_keeps_it(self, manager, container):
     async def cut_off(container_id):
@@ -735,73 +888,59 @@ class TestIntent:
     await manager.run()
     assert deleting.is_set() and intent(container) is None
 
-  def test_cancelling_the_queued_request_clears_it(self, manager, container):
-    manager.request_deploy(container.id)
-    manager.request_cancel(container.id, "deploy")
-    assert intent(container) is None
-
 
 class TestRecovery:
-  async def test_containment_stops_it_and_keeps_the_record_recovering_with_the_old_works_allowance(
-          self, manager, worker_host, container):
+  async def test_it_stops_what_the_operation_left_running_and_the_container_then_settles_it_and_lets_a_deploy_run(
+          self, manager, worker_host, container, notices, caplog):
+    caplog.set_level("INFO")
     place(container, replace(unsettled(container), applied=Applied("d0", "a" * 64, VERIFIED)))
     worker_host.run(container, "running d9")
-    await manager.recover_container(container.id, "d9", final=False)
+    worker_host.leave_unit(container.id)
+    worker_host.leave_unit(ORPHAN)
+    await manager.recover_container(container.id, "d9")
+    assert notices() == [("warning", "Demo / Web on w1 was stopped: its deploy did not finish.", PAGE)]
+    assert "Found an unsettled deploy (d9); recovering." in caplog.messages
+    assert worker_host.units() == [f"{placement_unit(ORPHAN)}-1"] and worker_host.runtime(container) is None
     record = worker_record(container)
-    assert worker_host.runtime(container) is None
-    assert (record.operation.id, record.operation.phase, record.operation.outcome, record.operation.recovery,
-            record.operation.effect_bound_seconds) == ("d9", "recovering", "interrupted", Recovery("unresolved"), 905)
-    assert events(container) == [("deploy", "interrupted", None)]
-
-  async def test_settling_after_the_allowance_records_the_interruption_and_lets_a_deploy_run(
-          self, manager, worker_host, container, notices):
-    place(container, replace(unsettled(container), applied=Applied("d0", "a" * 64, VERIFIED)))
-    await manager.recover_container(container.id, "d9", final=False)
-    assert notices() == []
-    worker_host.run(container, "running d9")
-    await manager.recover_container(container.id, "d9", final=True)
-    assert notices() == [("warning", "Demo / Web on w1 was stopped after an interrupted deploy.", PAGE)]
-    record = worker_record(container)
-    assert worker_host.runtime(container) is None
     assert (record.settled.operation_id, record.settled.runtime_goal, record.settled.result, record.settled.reason) == (
         "d9", "stopped", "failed", "its deploy was interrupted")
-    assert (record.operation.phase, record.operation.recovery, record.operation.verified_on_worker_at) == (
-        "settled", Recovery("verified"), VERIFIED)
+    assert (record.operation.phase, record.operation.outcome, record.operation.recovery,
+            record.operation.verified_on_worker_at) == ("settled", "interrupted", Recovery("verified"), VERIFIED)
     assert record.applied == Applied("d0", "a" * 64, VERIFIED)
     assert [transition for _, transition, _ in events(container)] == ["interrupted", "recovered"]
     await deploy(manager, container)
     assert worker_record(container).settled.result == "succeeded"
 
-  async def test_an_unreadable_record_is_replaced_by_a_reset_that_waits_the_longest_allowance(
-          self, manager, worker_host, container):
+  async def test_an_unreadable_record_is_settled_as_a_reset(self, manager, worker_host, container, caplog):
+    caplog.set_level("INFO")
     place(container, "not a record\n")
     worker_host.run(container, "running d9")
-    await manager.recover_container(container.id, "unreadable", final=False)
+    await manager.recover_container(container.id, "unreadable")
+    assert "Found its record unreadable; recovering." in caplog.messages
     record = worker_record(container)
-    assert (record.authority, record.operation.contract, record.operation.phase, record.operation.effect_bound_seconds) == (
-        authority(container), "reset", "recovering", 905)
-    await manager.recover_container(container.id, record.operation.id, final=True)
-    assert worker_record(container).settled.result == "failed" and worker_record(container).operation.phase == "settled"
+    assert (record.authority, record.operation.contract, record.operation.phase, record.settled.result,
+            record.settled.reason) == (authority(container), "reset", "settled", "failed", "its record could not be read")
+    assert worker_host.runtime(container) is None
 
   async def test_a_record_from_before_a_restore_settles_under_the_current_authority_without_its_proof(
           self, manager, worker_host, container):
     place(container, replace(unsettled(container), authority=authority(container, generation="9999999999999999"),
                              applied=Applied("d0", "a" * 64, VERIFIED)))
-    await manager.recover_container(container.id, "d9", final=True)
+    await manager.recover_container(container.id, "d9")
     record = worker_record(container)
     assert (record.authority, record.applied, record.settled.result) == (authority(container), None, "failed")
 
   async def test_a_recovery_the_record_no_longer_needs_does_nothing(self, manager, worker_host, container):
     place(container, deployed(container))
     worker_host.run(container, "running d0")
-    await manager.recover_container(container.id, "d9", final=True)
+    await manager.recover_container(container.id, "d9")
     assert (worker_record(container), worker_host.runtime(container), events(container)) == (deployed(container), "running d0", [])
 
   async def test_a_recovery_of_one_incident_leaves_a_newer_one_to_its_own_wait(self, manager, worker_host, container):
-    newer = TargetRecord(authority(container), operation=Operation("d10", "deploy", "executing", VERIFIED, 905, input_hash="b" * 64))
+    newer = TargetRecord(authority(container), operation=Operation("d10", "deploy", "executing", VERIFIED, input_hash="b" * 64))
     place(container, newer)
     worker_host.run(container, "running d10")
-    await manager.recover_container(container.id, "d9", final=True)
+    await manager.recover_container(container.id, "d9")
     assert (worker_record(container), worker_host.runtime(container)) == (newer, "running d10")
 
   async def test_a_recovery_that_cannot_stop_it_is_a_failure_and_leaves_the_record(self, manager, worker_host, container):
@@ -809,16 +948,101 @@ class TestRecovery:
     worker_host.run(container, "running d9")
     worker_host.flag("down-is-ignored")
     with pytest.raises(TaskFailed):
-      await manager.recover_container(container.id, "d9", final=False)
+      await manager.recover_container(container.id, "d9")
     assert worker_record(container) == unsettled(container)
-    assert [(action, transition) for action, transition, _ in events(container)] == [("deploy", "recovery_failed")]
+    assert [(action, transition) for action, transition, _ in events(container)] == [
+        ("deploy", "interrupted"), ("deploy", "recovery_failed")]
+
+  async def test_a_recovery_that_cannot_stop_what_the_operation_left_running_runs_nothing_beside_it(
+          self, manager, worker_host, container):
+    place(container, unsettled(container))
+    worker_host.run(container, "running d9")
+    worker_host.leave_unit(container.id)
+    worker_host.flag("units-stay")
+    with pytest.raises(TaskFailed):
+      await manager.recover_container(container.id, "d9")
+    assert (worker_record(container), worker_host.runtime(container)) == (unsettled(container), "running d9")
+    assert [transition for _, transition, _ in events(container)] == ["interrupted", "recovery_failed"]
+
+
+class TestStopTakeOver:
+  async def test_a_stop_over_an_interrupted_deploy_stops_its_leftovers_and_the_container_and_settles_it_stopped(
+          self, manager, worker_host, container, notices, caplog):
+    caplog.set_level("INFO")
+    place(container, replace(unsettled(container), applied=Applied("d0", "a" * 64, VERIFIED)))
+    worker_host.run(container, "running d9")
+    worker_host.leave_unit(container.id)
+    worker_host.leave_unit(ORPHAN)
+    await manager.stop_container(container.id)
+    assert worker_host.units() == [f"{placement_unit(ORPHAN)}-1"] and worker_host.runtime(container) is None
+    record = worker_record(container)
+    assert (record.settled.operation_id, record.settled.result, record.settled.reason) == (record.operation.id, "succeeded", None)
+    assert (record.operation.contract, record.operation.phase, record.applied) == (
+        "stop", "settled", Applied("d0", "a" * 64, VERIFIED))
+    assert [(action, transition) for action, transition, _ in events(container)] == [
+        ("deploy", "interrupted"), ("stop", "admitted"), ("stop", "succeeded")]
+    assert notices() == [("success", "Demo / Web on w1 stopped.", PAGE)]
+    steps = ["Takes over the interrupted deploy (d9).", f"Begins operation {record.operation.id}.", "Stopped; verified on the worker."]
+    assert [message for message in caplog.messages if message in steps] == steps
+
+  async def test_a_stop_over_an_interrupted_restore_settles_it_stopped_and_failed(
+          self, manager, worker_host, container, notices):
+    place(container, TargetRecord(authority(container), settled=Settled("s0", "stopped", "succeeded", VERIFIED),
+                                  operation=Operation("r9", "restore_stopped", "executing", VERIFIED)))
+    await manager.stop_container(container.id)
+    record = worker_record(container)
+    assert (record.settled.result, record.settled.reason, record.operation.outcome) == (
+        "failed", "its restore was interrupted", "failed")
+    assert [(action, transition) for action, transition, _ in events(container)] == [
+        ("restore_stopped", "interrupted"), ("stop", "admitted"), ("stop", "failed")]
+    assert notices() == [("error", "Demo / Web on w1 stopped: its restore was interrupted.", PAGE)]
+
+  async def test_a_stop_over_an_interrupted_automatic_backup_leaves_it_stopped(
+          self, manager, worker_host, container):
+    place(container, replace(deployed(container), operation=Operation(
+        "b9", "backup_preserve", "executing", VERIFIED, baseline=Baseline("d0", "running", "d0", ("id-x",)))))
+    worker_host.run(container, "exited d0")
+    await manager.stop_container(container.id)
+    record = worker_record(container)
+    assert (record.settled.runtime_goal, record.settled.result, worker_host.runtime(container)) == ("stopped", "succeeded", None)
+
+  @pytest.mark.parametrize("operation", ["stop", "delete"])
+  async def test_it_cancels_the_containers_backups_still_running_and_no_others(
+          self, manager, worker_host, container, application, operation):
+    from services.db.models import Backup, Worker
+    other = Container.create(application=application, worker=Worker.create(hostname="w2", subdomain="blue"))
+    volume = Volume.create(application=application, name="data", path="/data")
+    manual = add_backups("s1", VERIFIED, False, ["k1"], [volume], container)
+    automatic = add_backups("s1", VERIFIED, True, ["k2"], [volume], container)
+    done = add_backups("s1", VERIFIED, False, ["k3"], [volume], container)
+    settle_backups(done, "succeeded")
+    kept = add_backups("s1", VERIFIED, False, ["k4"], [volume], other)
+    await getattr(manager, f"{operation}_container")(container.id)
+    assert {row.id: row.status for row in Backup.select()} == {
+        **dict.fromkeys(manual + automatic, "cancelled"), **dict.fromkeys(done, "succeeded"), **dict.fromkeys(kept, "running")}
+
+  @pytest.mark.parametrize("operation, force", [("stop", False), ("delete", False), ("delete", True)])
+  async def test_one_refused_at_its_start_or_forced_without_a_record_still_cancels_its_running_backups(
+          self, manager, worker_host, container, application, operation, force):
+    from services.db.models import Backup
+    place(container, deployed(container))
+    running = add_backups("s1", VERIFIED, True, ["k1"], [Volume.create(application=application, name="data", path="/data")],
+                          container)
+    worker_host.reachable = False
+    if force:
+      await manager.delete_container(container.id, force=True)
+    else:
+      with pytest.raises(TaskFailed):
+        await getattr(manager, f"{operation}_container")(container.id)
+      assert events(container)[-1] == (operation, "rejected", {"refusal": "unreachable"})
+    assert [row.status for row in Backup.select().where(Backup.id.in_(running))] == ["cancelled"]
 
 
 class TestRequestsWhileRecovering:
   @pytest.fixture
   async def recovering(self, manager, worker_host, container):
     place(container, unsettled(container))
-    await manager.recover_container(container.id, "d9", final=False)
+    await Containers().read(container)
     return container
 
   @pytest.fixture
@@ -826,29 +1050,28 @@ class TestRequestsWhileRecovering:
     from services.db.models import Worker
     return Container.create(application=application, worker=Worker.create(hostname="w2", subdomain="blue"))
 
-  async def test_deploy_and_stop_are_refused_before_queueing_and_delete_is_admitted(self, manager, recovering):
-    with pytest.raises(Conflict, match="^Deploy refused: an earlier operation on it is still being recovered.$"):
+  async def test_deploy_is_refused_before_queueing_and_stop_and_delete_are_admitted(self, manager, recovering):
+    with pytest.raises(Conflict, match="^Deploy refused: its last action was cut off and it is being stopped.$"):
       manager.request_deploy(recovering.id)
-    with pytest.raises(Conflict, match="^Stop refused: an earlier operation on it is still being recovered.$"):
-      manager.request_stop(recovering.id)
     assert (manager.task_queue.snapshot()["queued"], intent(recovering)) == ([], None)
+    assert manager.request_stop(recovering.id)
     assert manager.request_delete(recovering.id)
 
   async def test_an_unreadable_record_refuses_them_with_its_reason(self, manager, worker_host, container):
     place(container, "not a record\n")
     await Containers().read(container)
-    with pytest.raises(Conflict, match="^Deploy refused: its record on the worker can't be read.$"):
+    with pytest.raises(Conflict, match="^Deploy refused: its state on its worker can't be read.$"):
       manager.request_deploy(container.id)
 
   async def test_once_the_recovery_settles_a_deploy_is_admitted(self, manager, worker_host, recovering):
-    await manager.recover_container(recovering.id, "d9", final=True)
+    await manager.recover_container(recovering.id, "d9")
     assert manager.request_deploy(recovering.id)
 
-  async def test_deploy_all_and_stop_all_are_refused_whole(self, manager, recovering, other):
-    for request in (manager.request_deploy_all, manager.request_stop_all):
-      with pytest.raises(Conflict, match="^A container of this application can't take this request: an earlier operation"):
-        request(recovering.application_id)
+  async def test_deploy_all_is_refused_whole_and_stop_all_is_admitted(self, manager, recovering, other):
+    with pytest.raises(Conflict, match="^A container of this application can't take this request: its last action was cut off"):
+      manager.request_deploy_all(recovering.application_id)
     assert manager.task_queue.snapshot()["queued"] == []
+    assert len(manager.request_stop_all(recovering.application_id)) == 2
 
 
 class TestReset:
@@ -873,13 +1096,13 @@ class TestReset:
     await manager.reset_container(container.id, "restored")
     record = worker_record(container)
     assert (record.authority, record.applied, record.settled.reason) == (
-        authority(container), None, "its record is from before a platform restore")
+        authority(container), None, "Sage's settings were restored from a backup")
     assert worker_host.runtime(container) is None
 
   async def test_a_runtime_without_a_record_is_stopped(self, manager, worker_host, container):
     worker_host.run(container, "running d5")
     await manager.reset_container(container.id, "no_record")
-    assert worker_host.runtime(container) is None and worker_record(container).settled.reason == "it ran without a record"
+    assert worker_host.runtime(container) is None and worker_record(container).settled.reason == "it was running without Sage having started it"
 
   async def test_a_runtime_checked_again_that_agrees_with_its_record_is_left_running(self, manager, worker_host, container):
     place(container, deployed(container))
@@ -905,14 +1128,6 @@ class TestReset:
 ORPHAN = "0f0f0f0f0f0f0f0f"
 
 
-@pytest.fixture
-def monotonic(monkeypatch):
-  import services.manager.containers as module
-  clock = SimpleNamespace(now=1000.0)
-  monkeypatch.setattr(module, "monotonic", lambda: clock.now)
-  return clock
-
-
 def orphan_placement(worker_host, record=None, running=True, labelled=None):
   """What a container this Sage has no row for left on the worker."""
   orphan = SimpleNamespace(id=ORPHAN)
@@ -931,7 +1146,7 @@ class TestOrphanCleanup:
                                                            settled=Settled("d1", "running", "succeeded", VERIFIED)))
     await manager.cleanup_orphan("w1", ORPHAN)
     assert not directory.exists() and worker_host.runtime(SimpleNamespace(id=ORPHAN)) is None
-    assert notices() == [("warning", "Removed a container Sage no longer has from worker w1.", f"{MANAGER}/workers/w1")]
+    assert notices() == [("warning", "Removed a leftover container from worker w1.", f"{MANAGER}/workers/w1")]
 
   async def test_a_cleanup_asks_for_traefiks_networks_so_its_network_goes(self, manager, worker_host, container):
     orphan_placement(worker_host, running=False)
@@ -942,12 +1157,12 @@ class TestOrphanCleanup:
     directory = orphan_placement(worker_host, running=False)
     await manager.cleanup_orphan("w1", ORPHAN)
     assert not directory.exists()
-    assert notices() == [("warning", "Removed a container Sage no longer has from worker w1.", f"{MANAGER}/workers/w1")]
+    assert notices() == [("warning", "Removed a leftover container from worker w1.", f"{MANAGER}/workers/w1")]
 
   async def test_a_cleanup_with_nothing_left_stops_nothing_and_sends_no_notice(self, manager, worker_host, container, notices):
     worker_host.flag("down-fails")
     await manager.cleanup_orphan("w1", ORPHAN)
-    assert notices() == [] and manager.orphans == {}
+    assert notices() == []
 
   async def test_a_cleanup_asked_for_on_a_report_from_before_a_delete_finds_nothing_and_says_nothing(
           self, manager, worker_host, container, notices):
@@ -971,22 +1186,21 @@ class TestOrphanCleanup:
     await manager.cleanup_orphan("w1", ORPHAN)
     assert directory.exists() and worker_host.runtime(SimpleNamespace(id=ORPHAN)) == "running d1"
 
-  @pytest.mark.parametrize("record, bound", [
-      (TargetRecord(Authority("0" * 16, "0" * 16, ORPHAN), operation=Operation("d9", "deploy", "executing", VERIFIED, 905,
-                                                                               input_hash="a" * 64)), 905),
-      ("not a record\n", 905)], ids=["unsettled", "unreadable"])
-  async def test_old_work_on_an_orphan_is_waited_out_from_when_it_was_seen(
-          self, manager, worker_host, container, monotonic, record, bound):
-    if not isinstance(record, str):
-      record = replace(record, authority=authority(SimpleNamespace(id=ORPHAN)))
-    directory = orphan_placement(worker_host, record)
+  @pytest.mark.parametrize("found", ["unsettled", "unreadable"])
+  async def test_old_work_on_an_orphan_is_stopped_and_the_orphan_removed_at_once(self, manager, worker_host, container, found):
+    directory = orphan_placement(worker_host, "not a record\n" if found == "unreadable" else TargetRecord(
+        authority(SimpleNamespace(id=ORPHAN)), operation=Operation("d9", "deploy", "executing", VERIFIED, input_hash="a" * 64)))
+    worker_host.leave_unit(ORPHAN)
     await manager.cleanup_orphan("w1", ORPHAN)
-    monotonic.now += bound - 1
-    await manager.cleanup_orphan("w1", ORPHAN)
-    assert directory.exists() and manager.orphans[("w1", ORPHAN)][2] == bound
-    monotonic.now += 1
-    await manager.cleanup_orphan("w1", ORPHAN)
-    assert not directory.exists() and manager.orphans == {}
+    assert not directory.exists() and worker_host.units() == [] and worker_host.runtime(SimpleNamespace(id=ORPHAN)) is None
+
+  async def test_an_orphan_whose_old_work_cannot_be_stopped_is_left_as_it_is(self, manager, worker_host, container):
+    directory = orphan_placement(worker_host)
+    worker_host.leave_unit(ORPHAN)
+    worker_host.flag("units-stay")
+    with pytest.raises(TaskFailed):
+      await manager.cleanup_orphan("w1", ORPHAN)
+    assert directory.exists() and worker_host.runtime(SimpleNamespace(id=ORPHAN)) == "running d1"
 
   async def test_an_orphan_that_cannot_be_stopped_is_a_failure_and_stays(self, manager, worker_host, container):
     directory = orphan_placement(worker_host)
@@ -1049,8 +1263,8 @@ class TestRequests:
     manager.deploy_container = holds
     manager.request_deploy(container.id)
     manager.task_queue.dispatch_tick()
-    with pytest.raises(Conflict, match="already has an operation in progress"):
-      manager.request_stop(container.id)
+    with pytest.raises(Conflict, match="is busy with another action"):
+      manager.request_deploy(container.id)
     release.set()
     await manager.run()
 
@@ -1089,10 +1303,19 @@ class TestRequestsForAll:
     assert {deploy.image for deploy in given.values()} == {"nginx"}
 
   def test_a_request_for_all_replaces_a_containers_request_still_waiting(self, manager, application, containers):
-    manager.request_stop(containers[1].id)
+    manager.request_deploy(containers[1].id)
     assert len(manager.request_deploy_all(application.id)) == 2
     assert sorted((tuple(entry["key"]), entry["name"]) for entry in manager.task_queue.snapshot()["queued"]) == sorted(
         (("lifecycle", container.id), "deploy") for container in containers)
+    assert len(manager.request_stop_all(application.id)) == 2
+    assert sorted((tuple(entry["key"]), entry["name"]) for entry in manager.task_queue.snapshot()["queued"]) == sorted(
+        (("stop", container.id), "stop") for container in containers)
+
+  def test_deploy_all_is_refused_whole_while_a_container_is_being_stopped(self, manager, application, containers):
+    manager.request_stop(containers[1].id)
+    with pytest.raises(Conflict, match="^A container of this application can't take this request: it is being stopped.$"):
+      manager.request_deploy_all(application.id)
+    assert [entry["name"] for entry in manager.task_queue.snapshot()["queued"]] == ["stop"]
 
   async def test_a_request_for_all_is_refused_whole_while_a_containers_operation_runs(self, manager, application, containers):
     release = asyncio.Event()
@@ -1104,9 +1327,55 @@ class TestRequestsForAll:
     manager.request_deploy(containers[1].id)
     manager.task_queue.dispatch_tick()
     await asyncio.sleep(0)
-    for request in (manager.request_deploy_all, manager.request_stop_all):
-      with pytest.raises(Conflict, match="^A container of this application can't take this request: it already has an operation"):
-        request(application.id)
+    with pytest.raises(Conflict, match="^A container of this application can't take this request: it is busy with another action"):
+      manager.request_deploy_all(application.id)
+    assert manager.task_queue.snapshot()["queued"] == []
+    release.set()
+    await manager.run()
+
+  @pytest.mark.parametrize("bulk, blocker, refusal", [("request_deploy_all", "request_stop", "it is being stopped"),
+                                                      ("request_stop_all", "request_delete", "it is being deleted")])
+  @pytest.mark.parametrize("gap", ["after_the_check", "before_the_queue"])
+  def test_a_request_for_all_crossed_by_one_that_outranks_it_is_refused_whole_and_queues_nothing(
+          self, manager, application, containers, bulk, blocker, refusal, gap):
+    waiting = manager.request_deploy(containers[0].id)
+    crossed, check, add_tasks = [], manager.application_containers, manager.add_tasks
+
+    def checked(*arguments):
+      found = check(*arguments)
+      crossed.append(getattr(manager, blocker)(containers[1].id))
+      return found
+
+    def queued(*requests):
+      crossed.append(getattr(manager, blocker)(containers[1].id))
+      return add_tasks(*requests)
+
+    if gap == "after_the_check":
+      manager.application_containers = checked
+    else:
+      manager.add_tasks = queued
+    with pytest.raises(Conflict, match=f"^A container of this application can't take this request: {refusal}.$"):
+      getattr(manager, bulk)(application.id)
+    assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [waiting, *crossed]
+
+  async def test_a_request_for_all_is_refused_whole_when_a_containers_waiting_request_starts_before_it_is_queued(
+          self, manager, application, containers):
+    release = asyncio.Event()
+
+    async def holds(container_id, deploy):
+      await release.wait()
+
+    manager.deploy_container = holds
+    manager.request_deploy(containers[1].id)
+    add_tasks = manager.add_tasks
+
+    def starting(*requests):
+      manager.task_queue.dispatch_tick()
+      return add_tasks(*requests)
+
+    manager.add_tasks = starting
+    with pytest.raises(Conflict, match="^A container of this application can't take this request: it is busy with another action.$"):
+      manager.request_deploy_all(application.id)
     assert manager.task_queue.snapshot()["queued"] == []
     release.set()
     await manager.run()
@@ -1114,7 +1383,7 @@ class TestRequestsForAll:
   def test_stop_all_stops_each_container(self, manager, application, containers):
     assert len(manager.request_stop_all(application.id)) == 2
     assert {tuple(entry["key"]) for entry in manager.task_queue.snapshot()["queued"]} == {
-        ("lifecycle", container.id) for container in containers}
+        ("stop", container.id) for container in containers}
 
   @pytest.mark.parametrize("request_name", ["request_deploy_all", "request_stop_all"])
   def test_an_application_without_containers_is_refused(self, manager, application, request_name):
@@ -1122,35 +1391,96 @@ class TestRequestsForAll:
       getattr(manager, request_name)(application.id)
 
 
-class TestCancel:
-  def test_a_queued_request_is_cancelled_by_its_operation(self, manager, container):
-    task = manager.request_deploy(container.id)
-    with pytest.raises(LookupError, match="no queued stop"):
-      manager.request_cancel(container.id, "stop")
-    assert manager.request_cancel(container.id, "deploy") == task
-    assert manager.task_queue.snapshot()["queued"] == []
+class TestStopPrecedence:
+  async def test_a_stop_clears_the_containers_queued_requests_and_cancels_its_running_one_then_runs(
+          self, manager, container):
+    release, ran = asyncio.Event(), []
 
-  def test_a_queued_delete_is_cancelled(self, manager, container):
-    task = manager.request_delete(container.id)
-    assert manager.request_cancel(container.id, "delete") == task
-    assert manager.task_queue.snapshot()["queued"] == []
+    async def holds(container_id, deploy):
+      try:
+        await release.wait()
+      except asyncio.CancelledError:
+        ran.append("deploy cancelled")
+        raise
 
-  async def test_a_started_operation_is_not_cancelled(self, manager, container):
+    async def stops(container_id):
+      ran.append("stop")
+
+    manager.deploy_container, manager.stop_container = holds, stops
+    manager.request_deploy(container.id)
+    manager.task_queue.dispatch_tick()
+    await asyncio.sleep(0)
+    manager.request_deploy(container.id, resume=True)
+    stop = manager.request_stop(container.id)
+    assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [stop]
+    await manager.run()
+    await manager.run()
+    assert ran == ["deploy cancelled", "stop"]
+
+  @pytest.mark.parametrize("slot", ["recover", "reset", "read_record"])
+  async def test_a_stop_cancels_sages_own_correction_running_on_it(self, manager, container, slot):
+    release, ran = asyncio.Event(), []
+
+    async def corrects(container_id):
+      try:
+        await release.wait()
+      except asyncio.CancelledError:
+        ran.append(f"{slot} cancelled")
+        raise
+
+    async def stops(container_id):
+      ran.append("stop")
+
+    manager.stop_container = stops
+    manager.add_task(task=corrects, key=(slot, container.id), scopes={placement_scope(container.worker_id, container.id)},
+                     executor="main", params={"container_id": container.id})
+    manager.task_queue.dispatch_tick()
+    await asyncio.sleep(0)
+    manager.request_stop(container.id)
+    await manager.run()
+    await manager.run()
+    assert ran == [f"{slot} cancelled", "stop"]
+
+  @pytest.mark.parametrize("name, force", [("stop", False), ("delete", False), ("delete", True)])
+  async def test_it_removes_the_containers_waiting_tasks_it_outranks_and_leaves_one_shared_with_other_containers(
+          self, manager, container, name, force):
     release = asyncio.Event()
 
-    async def holds(container_id):
+    async def holds(**_):
       await release.wait()
 
-    manager.stop_container = holds
-    manager.request_stop(container.id)
+    async def ends(container_id, force=False):
+      pass
+
+    manager.stop_container = manager.delete_container = ends
+    scope = placement_scope(container.worker_id, container.id)
+    manager.add_task(task=holds, key=("recover", container.id), scopes={scope}, executor="main")
     manager.task_queue.dispatch_tick()
-    with pytest.raises(Conflict, match="The stop of this container has already started"):
-      manager.request_cancel(container.id, "stop")
+    await asyncio.sleep(0)
+    shared = manager.add_task(
+        task=holds, key=("attach_traefik_networks", container.worker_id), scopes={
+            stack_scope(container.worker_id), scope, placement_scope(container.worker_id, "other")}, executor="main")
+    outranked = [("deploy", ("lifecycle", container.id)), ("backup_stopped", ("maintenance", container.id, "backup", "v1")),
+                 ("restore_stopped", ("maintenance", container.id, "restore", "v1")),
+                 ("backup_preserve", ("backup_preserve", container.id, "v1", "slot")), ("reset", ("reset", container.id)),
+                 ("read_record", ("read_record", container.id)), *([("stop", ("stop", container.id))] if name == "delete" else []),
+                 *([("delete", ("delete", container.id))] if force else [])]
+    for task_name, key in outranked:
+      manager.add_task(task=holds, key=key, name=task_name, scopes={scope}, executor="main")
+    added = manager.request_stop(container.id) if name == "stop" else manager.request_delete(container.id, force=force)
+    assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [shared.task_id, added]
     release.set()
     await manager.run()
+    await manager.run()
+    assert manager.task_queue.snapshot() == {"running": [], "queued": []}
 
-  def test_nothing_queued_is_nothing_to_cancel(self, manager, container):
-    with pytest.raises(LookupError, match="no queued deploy"):
-      manager.request_cancel(container.id, "deploy")
-    with pytest.raises(ValueError):
-      manager.request_cancel(container.id, "backup")
+  @pytest.mark.parametrize("name", ["deploy", "backup_stopped", "restore_stopped"])
+  def test_every_other_request_is_refused_while_it_is_being_stopped_and_a_stop_joins_it(self, manager, container, name):
+    async def body(container_id):
+      pass
+
+    stop = manager.request_stop(container.id)
+    with pytest.raises(Conflict, match=f"^{NAMES[name]} refused: it is being stopped.$"):
+      manager.lifecycle_request(container, name, body, {})
+    assert manager.request_stop(container.id) == stop
+    assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [stop]

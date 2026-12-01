@@ -80,6 +80,7 @@ const backup = (id: string, fields: Partial<Backup> = {}) =>
     worker_hostname: 'w1',
     automatic: true,
     status: 'succeeded',
+    deleting: false,
     reason: null,
     created_at: '2026-01-01T12:00:00',
     ...fields,
@@ -189,11 +190,36 @@ describe('each backup', () => {
     expect(toast.success).toHaveBeenCalledWith('Backup deleted')
   })
 
-  it('that is queued or being taken shows so, with no action', async () => {
-    const { wrapper } = await mountDialog([stopped], [backup('b5', { status: 'queued' })])
+  it('that is being taken shows so, with no action', async () => {
+    const { wrapper } = await mountDialog([stopped], [backup('b5', { status: 'running' })])
 
-    expect(row(wrapper, 'b5').text()).toContain('Queued')
+    expect(row(wrapper, 'b5').text()).toContain('In progress')
     expect(buttons(wrapper, 'b5')).toEqual([])
+  })
+})
+
+describe('a backup being deleted', () => {
+  it('shows so, with no action', async () => {
+    const { wrapper } = await mountDialog([stopped], [backup('b4', { deleting: true })])
+
+    expect(row(wrapper, 'b4').text()).toContain('Deleting')
+    expect(buttons(wrapper, 'b4')).toEqual([])
+  })
+
+  it('shows so once its deletion is pushed, its open restore closed', async () => {
+    vi.mocked(deleteVolumeBackup).mockResolvedValue({ task_id: 't1' })
+    const { wrapper, followed } = await mountDialog()
+    await openRestore(wrapper, 'b7')
+
+    await button(wrapper, 'b7', 'Delete').trigger('click')
+    await flushPromises()
+    expect(toast.success).toHaveBeenCalledWith('Deleting the backup')
+    followed.push([backup('b7', { deleting: true })])
+    await flushPromises()
+
+    expect(row(wrapper, 'b7').text()).toContain('Deleting')
+    expect(row(wrapper, 'b7').find('[data-restore]').exists()).toBe(false)
+    expect(buttons(wrapper, 'b7')).toEqual([])
   })
 })
 
@@ -207,7 +233,7 @@ describe('a volume restore', () => {
     await flushPromises()
 
     expect(restoreVolumeBackup).toHaveBeenCalledWith('demo', 'web', 'data', 'b7', 'c1', 'data')
-    expect(toast.success).toHaveBeenCalledWith('Restore queued for volume data')
+    expect(toast.success).toHaveBeenCalledWith('Restoring volume data')
     expect(loadApplication).toHaveBeenCalledOnce()
     expect(wrapper.findComponent(dialog).props('open')).toBe(false)
   })
@@ -247,7 +273,7 @@ describe('a volume restore', () => {
 
   it('that is refused says why, and loads nothing', async () => {
     vi.mocked(restoreVolumeBackup).mockRejectedValue(
-      new Error('This container already has an operation in progress.')
+      new Error('This container is busy with another action.')
     )
     const { wrapper, loadApplication } = await mountDialog()
 
@@ -255,7 +281,7 @@ describe('a volume restore', () => {
     await button(wrapper, 'b7', 'Restore here').trigger('click')
     await flushPromises()
 
-    expect(toast.error).toHaveBeenCalledWith('This container already has an operation in progress.')
+    expect(toast.error).toHaveBeenCalledWith('This container is busy with another action.')
     expect(loadApplication).not.toHaveBeenCalled()
   })
 })

@@ -217,6 +217,20 @@ describe('the queue', () => {
 
     expect(tables(wrapper).slice(0, 2)).toEqual(['', 'b'])
   })
+
+  it('leaves out the quiet tasks, running or queued, from the lists and their counts', async () => {
+    const { wrapper, topics } = await mountPage()
+    const quiet = (id: string) => ({ ...running(id), quiet: true })
+
+    topics
+      .topic('tasks')
+      .push({ running: [quiet('a'), running('b')], queued: [running('c'), quiet('d')] })
+    await flushPromises()
+
+    expect(tables(wrapper).slice(0, 2)).toEqual(['b', 'c'])
+    expect(wrapper.text()).toContain('Running (1)')
+    expect(wrapper.text()).toContain('Queued (1)')
+  })
 })
 
 describe('the finished tasks', () => {

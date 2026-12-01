@@ -20,7 +20,7 @@ def get_release():
 
 @router.post("/release/refresh")
 def refresh_release():
-  return {"task_id": Manager().request_release_check(quiet=False)}
+  return {"task_id": Manager().request_release_check()}
 
 
 @router.get("/migrations")

@@ -7,11 +7,17 @@ import httpx
 import config
 from services.base import Base
 from services.tailscale import Tailscale
+from services.updates import Fact, UpdateSource
 from utils.common import dict_to_obj, get_env, utcnow
 from utils.errors import Conflict
-from utils.retry import retry
+from utils.retry import is_transient, retry
 
 logger = logging.getLogger(__name__)
+
+
+def cloudflare_scope() -> str:
+  """The queue's scope of the platform's tunnel and the manager's DNS record."""
+  return "cloudflare"
 
 
 def dns_record_matches(record: dict, desired: dict) -> bool:
@@ -63,10 +69,13 @@ class Cloudflare(Base):
     # The manager's only address; its DNS-only record points at the tailnet IP.
     self.manager_hostname = f"{get_env('TS_NAME')}.core.{self.domain}"
     self.http = httpx.Client(base_url=config.CLOUDFLARE_API_URL, timeout=15)
-    self.zone_id = None
+    self._zone_id = None
     # The account holding the zone, found with it.
-    self.account_id = None
-    self.tunnel_id = None
+    self._account_id = None
+    self._tunnel_id = None
+    # How `connect` last failed, as a settings section's state and message; read only while not connected.
+    self._failure: tuple[str, str] | None = None
+    self.changed = Fact(self.connection, UpdateSource.CLOUDFLARE)
     self.tunnel_name = f"sage-{self.domain}"
     # Each tunnel's health (healthy, degraded, down or inactive) by name, the platform's and the workers', as
     # `tunnels` last listed them, and when.
@@ -139,40 +148,61 @@ class Cloudflare(Base):
       raise ValueError(f"Cloudflare did not say which account holds the zone for {domain}.")
     return zones[0]
 
-  def connect(self):
-    """Verify the token, find the zone and its account, and make sure the platform's tunnel and
-    the manager's DNS record exist. Runs at startup and again on use if that failed; raises when
-    the API fails, leaving it unconnected so the next use retries."""
-    with self.lock:
-      if self.zone_id is not None:
-        return
+  def get_zone_id(self) -> str:
+    return self._found(self._zone_id, True)
 
-      if self.request("GET", "/user/tokens/verify")["result"]["status"] != "active":
-        raise ValueError("The Cloudflare API token is not active.")
-      zone = self.find_zone(self.domain)
+  def get_account_id(self, required: bool = True) -> str | None:
+    """The account holding the zone; without `required`, None while not found."""
+    return self._found(self._account_id, required)
 
-      # Set first: the record calls below go through connect() too.
-      self.zone_id = zone["id"]
-      self.account_id = zone["account"]["id"]
-      try:
-        # The platform's tunnel, which no worker's removal deletes.
-        self.tunnel_id = self.create_tunnel(self.tunnel_name)
-        self.create_dns_record(
-            name=self.manager_hostname,
-            content=Tailscale().ip(),
-            comment="sage-manager",
-            type="A",
-        )
-      except Exception:
-        self.zone_id = None
-        self.account_id = None
-        raise
+  def get_tunnel_id(self, required: bool = True) -> str | None:
+    """The platform's tunnel; without `required`, None while not found."""
+    return self._found(self._tunnel_id, required)
 
-      logger.info(f"Cloudflare connected for domain: {self.domain} with zone ID: {self.zone_id}")
+  def _found(self, id: str | None, required: bool) -> str | None:
+    """`id`, one that `connect` finds; raises while it has not found it if `required`."""
+    if id is None and required:
+      raise RuntimeError("Cloudflare is not connected yet.")
+    return id
 
-  def check_config(self, values: dict):
+  def connection(self) -> dict | None:
+    """Why Cloudflare is not connected, as a settings section's `state` (retrying or error) and `message`; None once
+    the zone, its account and the platform's tunnel are found."""
+    if None not in (self._zone_id, self._account_id, self._tunnel_id):
+      return None
+    state, reason = self._failure or ("retrying", "not tried yet")
+    return {"state": state, "message": f"Not connected to Cloudflare: {reason}"}
+
+  def connect(self) -> bool:
+    """Fills in what is missing and corrects what drifted, writing only on drift: the zone and its account, found once
+    (the token and the domain can't change while Sage runs), the platform's tunnel with its ingress, and the manager's
+    DNS record. Each id is kept once found, so after a failure the next run does only the rest. Whether an id that
+    other work reads changed."""
+    try:
+      found = False
+      if self._zone_id is None:
+        if self.request("GET", "/user/tokens/verify")["result"]["status"] != "active":
+          raise ValueError("The Cloudflare API token is not active.")
+        zone = self.find_zone(self.domain)
+        self._account_id, self._zone_id = zone["account"]["id"], zone["id"]
+        found = True
+      # The platform's tunnel, which no worker's removal deletes.
+      tunnel_id = self.create_tunnel(self.tunnel_name)
+      if tunnel_id != self._tunnel_id:
+        self._tunnel_id, found = tunnel_id, True
+      self.create_dns_record(name=self.manager_hostname, content=Tailscale().ip(), comment="sage-manager", type="A")
+    except Exception as error:
+      self._failure = ("retrying" if is_transient(error) else "error", str(error) or type(error).__name__)
+      raise
+    finally:
+      self.changed.check()
+    if found:
+      logger.info(f"Cloudflare connected for domain: {self.domain} with zone ID: {self._zone_id}, tunnel ID: {self._tunnel_id}")
+    return found
+
+  def check_config(self, values: dict) -> str:
     """Check a Cloudflare config against the API; raises with the reason. Every field is
-    mandatory."""
+    mandatory. The id of the account holding the zone."""
     missing = [field for field in ("api_token", "domain") if not values.get(field)]
     if missing:
       raise ValueError(f"Missing values for: {', '.join(missing)}.")
@@ -184,13 +214,14 @@ class Cloudflare(Base):
     zone = self.find_zone(values["domain"], token, **options)
     # Tunnel access for the zone's account
     self.request("GET", f"/accounts/{zone['account']['id']}/cfd_tunnel", token=token, params={"per_page": 1}, **options)
+    return zone["account"]["id"]
 
   def get_dns_records(self, name: str | None = None) -> list[dict]:
     """The zone's records at `name`, or all of them in one call (a page can hold 5,000,000)."""
-    self.connect()
     if name is None:
-      return self.list_all(f"/zones/{self.zone_id}/dns_records", per_page=5000)
-    return [record for record in self.list_all(f"/zones/{self.zone_id}/dns_records", name=name) if record["name"] == name]
+      return self.list_all(f"/zones/{self.get_zone_id()}/dns_records", per_page=5000)
+    return [record for record in self.list_all(f"/zones/{self.get_zone_id()}/dns_records", name=name)
+            if record["name"] == name]
 
   def sync_dns_records(self, records: dict[str, dict[str, str]], zone: list[dict] | None = None, **fields):
     """Make the zone's records with each comment exactly its set in `records` (comment to name to content), each with
@@ -205,29 +236,32 @@ class Cloudflare(Base):
           described = " and ".join(
               f"{'an' if record['type'][0] == 'A' else 'a'} {record['type']} record "
               + (f"(comment \"{record['comment']}\")" if record.get("comment") else "(no comment)") for record in blocked)
-          raise Conflict(f"{name} already has {described} that this Sage doesn't manage.")
+          raise Conflict(f"{name} already has {described}.")
     for comment, wanted in records.items():
       # Cloudflare matches a comment in any case, so the comparison is here.
       existing = [record for record in zone if record.get("comment") == comment]
       for record in existing:
         if record["name"] not in wanted:
-          self.request("DELETE", f"/zones/{self.zone_id}/dns_records/{record['id']}")
+          self.request("DELETE", f"/zones/{self.get_zone_id()}/dns_records/{record['id']}")
           logger.info(f"DNS record for {record['name']} ({comment}) deleted.")
       for name, content in wanted.items():
         self.create_dns_record(name, content, comment=comment, existing=existing, **fields)
 
+  def worker_records(self, hostname: str, subdomain: str | None = None, ip: str | None = None) -> dict[str, dict[str, str]]:
+    """The worker's A records by comment, name to IP: `*.<subdomain>.int.<domain>` to its IP; none without a subdomain."""
+    return {f"sage-worker-{hostname}": {f"*.{subdomain}.int.{self.domain}": ip} if subdomain else {}}
+
   def sync_worker_records(self, hostname: str, subdomain: str | None = None, ip: str | None = None):
     """Point the worker's `*.<subdomain>.int.<domain>` at its IP and delete its records at any other name; without a
     subdomain, delete them all."""
-    self.sync_dns_records(
-        {f"sage-worker-{hostname}": {f"*.{subdomain}.int.{self.domain}": ip} if subdomain else {}}, type="A")
+    self.sync_dns_records(self.worker_records(hostname, subdomain, ip), type="A")
 
   def delete_dns_records(self, name, type=None):
     """Delete every record at `name` (optionally filtered by type)."""
     deleted = 0
     for record in self.get_dns_records(name):
       if type is None or record["type"] == type:
-        self.request("DELETE", f"/zones/{self.zone_id}/dns_records/{record['id']}")
+        self.request("DELETE", f"/zones/{self.get_zone_id()}/dns_records/{record['id']}")
         deleted += 1
     if deleted:
       logger.info(f"Deleted {deleted} record(s) at {name}.")
@@ -251,69 +285,66 @@ class Cloudflare(Base):
 
     if existing_record:
       if not dns_record_matches(existing_record, record):
-        self.request("PUT", f"/zones/{self.zone_id}/dns_records/{existing_record['id']}", json=record)
+        self.request("PUT", f"/zones/{self.get_zone_id()}/dns_records/{existing_record['id']}", json=record)
         logger.info(f"DNS record for {name} updated.")
       else:
         logger.info(f"DNS record for {name} already exists.")
     else:
-      self.request("POST", f"/zones/{self.zone_id}/dns_records", json=record)
+      self.request("POST", f"/zones/{self.get_zone_id()}/dns_records", json=record)
       logger.info(f"DNS record for {name} created with content {content}.")
 
   def worker_tunnel_name(self, hostname: str) -> str:
     return f"sage-{self.domain}-{hostname}"
 
-  def find_tunnel(self, name, **options) -> dict | None:
-    """The tunnel of that name, or None. `options` (a `timeout`, `delays`) go to its call."""
-    tunnels = self.list_all(f"/accounts/{self.account_id}/cfd_tunnel", name=name, is_deleted="false", **options)
+  def find_tunnel(self, name, account_id: str | None = None, **options) -> dict | None:
+    """The tunnel of that name in the account (`account_id`, else the connected one), or None. `options` (a `timeout`,
+    `delays`) go to its call."""
+    tunnels = self.list_all(f"/accounts/{account_id or self.get_account_id()}/cfd_tunnel", name=name,
+                            is_deleted="false", **options)
     return next((t for t in tunnels if t["name"] == name), None)
 
   def tunnels(self, **options) -> dict[str, dict]:
     """The account's tunnels by name, each with its `id` and health (`status`: healthy, degraded, down or inactive), in
     one call (a page holds up to 1,000); their health is kept as `tunnel_health`, with when they were listed.
     `options` (a `timeout`, `delays`) go to its call."""
-    self.connect()
     tunnels = {tunnel["name"]: tunnel
-               for tunnel in self.list_all(f"/accounts/{self.account_id}/cfd_tunnel", per_page=1000, is_deleted="false",
+               for tunnel in self.list_all(f"/accounts/{self.get_account_id()}/cfd_tunnel", per_page=1000, is_deleted="false",
                                            **options)}
     with self.lock:
       self.tunnel_health, self.tunnels_listed_at = {name: tunnel.get("status") for name, tunnel in tunnels.items()}, utcnow()
     return tunnels
 
   def create_tunnel(self, name):
-    """The id of the tunnel of that name, created when missing, with the static ingress every tunnel carries."""
-    tunnel = self.find_tunnel(name)
-
+    """The id of the tunnel of that name, created when missing, with the static ingress every tunnel carries, put only
+    when its rules differ."""
+    tunnel, current = self.find_tunnel(name), []
+    tunnels = f"/accounts/{self.get_account_id()}/cfd_tunnel"
     if tunnel:
       logger.info(f"Tunnel {name} already exists with id: {tunnel['id']}.")
+      current = (self.request("GET", f"{tunnels}/{tunnel['id']}/configurations")["result"].get("config") or {}).get("ingress") or []
     else:
-      tunnel = self.request(
-          "POST", f"/accounts/{self.account_id}/cfd_tunnel",
-          json={"name": name, "config_src": "cloudflare"})["result"]
+      tunnel = self.request("POST", tunnels, json={"name": name, "config_src": "cloudflare"})["result"]
       logger.info(f"Tunnel {name} created successfully with id: {tunnel['id']}.")
 
-    # Push ingress rules to Cloudflare
-    self.request(
-        "PUT", f"/accounts/{self.account_id}/cfd_tunnel/{tunnel['id']}/configurations",
-        json={"config": {"ingress": [
-            {"hostname": f"*.{self.domain}", "service": "http://traefik:80"},
-            {"service": "http_status:404"},
-        ]}})
+    ingress = [{"hostname": f"*.{self.domain}", "service": "http://traefik:80"}, {"service": "http_status:404"}]
+    if len(current) != len(ingress) or not all(rule.get(key) == value for rule, wanted in zip(current, ingress)
+                                               for key, value in wanted.items()):
+      self.request("PUT", f"{tunnels}/{tunnel['id']}/configurations", json={"config": {"ingress": ingress}})
+      logger.info(f"Tunnel {name}'s ingress set.")
     return tunnel["id"]
 
   def delete_tunnel(self, name):
     """Delete the tunnel of that name, if there is one: its connections first, as a tunnel with any can't be."""
-    self.connect()
     tunnel = self.find_tunnel(name)
     if tunnel is None:
       logger.info(f"No tunnel {name} to delete.")
       return
-    self.request("DELETE", f"/accounts/{self.account_id}/cfd_tunnel/{tunnel['id']}/connections")
-    self.request("DELETE", f"/accounts/{self.account_id}/cfd_tunnel/{tunnel['id']}")
+    self.request("DELETE", f"/accounts/{self.get_account_id()}/cfd_tunnel/{tunnel['id']}/connections")
+    self.request("DELETE", f"/accounts/{self.get_account_id()}/cfd_tunnel/{tunnel['id']}")
     logger.info(f"Tunnel {name} deleted.")
 
   def get_tunnel_token(self, tunnel_id=None):
-    self.connect()
     if tunnel_id is None:
-      tunnel_id = self.tunnel_id
-    token = self.request("GET", f"/accounts/{self.account_id}/cfd_tunnel/{tunnel_id}/token")["result"]
+      tunnel_id = self.get_tunnel_id()
+    token = self.request("GET", f"/accounts/{self.get_account_id()}/cfd_tunnel/{tunnel_id}/token")["result"]
     return dict_to_obj({"id": tunnel_id, "token": token})

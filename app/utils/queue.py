@@ -21,6 +21,15 @@ def _is_ancestor_or_equal(a: str, b: str) -> bool:
   return b == a or b.startswith(a + ":")
 
 
+# A task named in a request's `refused_by` or `cancels`: its name and the start of its key, e.g.
+# `("deploy", ("lifecycle", container_id))`.
+Named = tuple[str, tuple[str, ...]]
+
+
+def _is_named(task: "QueuedTask", named: Named) -> bool:
+  return task.name == named[0] and task.key[:len(named[1])] == named[1]
+
+
 def _scope_conflict(a: str, b: str) -> bool:
   # Two scopes conflict when one covers the other: "worker:w1" conflicts with
   # "worker:w1:stack" and with itself; "worker:w1:stack" and
@@ -72,50 +81,62 @@ class QueuedTask:
   quiet: bool = False           # recorded and its lines kept only on failure (housekeeping)
   queued_at: datetime = field(default_factory=utcnow)
   started_at: datetime | None = None
-  lines: TaskLines | None = None  # from its start: where its lines go, and what tells this run apart
+  lines: TaskLines | None = None  # from its start: where its lines go
 
 
 class Outcome(Enum):
   ACCEPTED = "accepted"   # queued as a new task
   EXISTING = "existing"   # a pending or running task with its key does it
   BUSY = "busy"           # not queued (REVISE): a task with its key is running
+  BLOCKED = "blocked"     # not queued: a task with a key it is refused by is pending or running
+  WITHHELD = "withheld"   # not queued: another request added with it was busy or blocked
   REFUSED = "refused"     # not queued: the queue is stopping or restoring, or a restore while it is not running
 
 
 @dataclass(frozen=True)
 class Admission:
-  """What `admit` decides for a new task. Accepted: `task` is what to queue at the end, once the `superseded` are
-  removed. Existing: `task` is the pending or running one with its key, made visible when `reveal`. Busy: `task` is the
-  running one with its key. Refused: recorded as cancelled when `cancelled`."""
+  """What `admit` decides for a new task. Accepted: `task` is what to queue at the end, once the `superseded` (those
+  with its key, then those it cancels) are removed; `cancelling` are the running ones to cancel. Existing: `task` is the
+  pending or running one with its key. Busy: `task` is the running one with its key.
+  Blocked: `task` is the pending or running one `blocked_by` names. Refused: recorded as cancelled when `cancelled`."""
   outcome: Outcome
   task: QueuedTask | None = None
   superseded: tuple[QueuedTask, ...] = ()
-  reveal: bool = False
+  blocked_by: Named | None = None
+  cancelling: tuple[QueuedTask, ...] = ()
   cancelled: bool = False
 
 
 @dataclass(frozen=True)
 class Added:
-  """What add_task did with a request: the id of its task, of the task already doing it, or of the running task that
-  makes it busy; none when it was refused without a record."""
+  """What add_task did with a request: the id of its task, of the task already doing it, of the running task that
+  makes it busy, or of the task that blocks it with the entry of `refused_by` that names it (`blocked_by`); none when
+  it was refused without a record."""
   outcome: Outcome
   task_id: str | None = None
+  blocked_by: Named | None = None
 
 
 def admit(state: QueueState, running: list[QueuedTask], queue: list[QueuedTask], new: QueuedTask,
-          on_conflict: OnConflict) -> Admission:
+          on_conflict: OnConflict, refused_by: tuple[Named, ...] = (), cancels: tuple[Named, ...] = ()) -> Admission:
   """Whether `new` is queued, done by a task with its key, or refused. A task with another key on a conflicting scope
-  never stops it: it is queued and waits. A visible request makes the task that does it visible."""
+  never stops it: it is queued and waits, unless `refused_by` names it. Accepted, it supersedes the pending tasks
+  `cancels` names too, and cancels the running coroutine ones."""
   if state == QueueState.RESTORING:
     return Admission(Outcome.REFUSED)
   if state == QueueState.STOPPING:
     return Admission(Outcome.REFUSED, cancelled=True)
 
+  for named in refused_by:
+    blocking = next((task for task in (*running, *queue) if _is_named(task, named)), None)
+    if blocking is not None:
+      return Admission(Outcome.BLOCKED, blocking, blocked_by=named)
+
   if on_conflict == OnConflict.DEDUP:
     # A pending task starts later than a running one, so it is the one that does what was asked.
     existing = next((task for task in (*queue, *running) if task.key == new.key), None)
     if existing is not None:
-      return Admission(Outcome.EXISTING, existing, reveal=existing.quiet and not new.quiet)
+      return Admission(Outcome.EXISTING, existing)
 
   if on_conflict == OnConflict.REVISE:
     current = next((task for task in running if task.key == new.key), None)
@@ -125,9 +146,10 @@ def admit(state: QueueState, running: list[QueuedTask], queue: list[QueuedTask],
   superseded = ()
   if on_conflict in (OnConflict.REPLACE, OnConflict.REVISE):
     superseded = tuple(task for task in queue if task.key == new.key)
-    if not all(task.quiet for task in superseded):
-      new = replace(new, quiet=False)
-  return Admission(Outcome.ACCEPTED, new, superseded)
+  superseded += tuple(task for task in queue if task not in superseded and any(_is_named(task, named) for named in cancels))
+  cancelling = tuple(task for task in running if iscoroutinefunction(task.task)
+                     and any(_is_named(task, named) for named in cancels))
+  return Admission(Outcome.ACCEPTED, new, superseded, cancelling=cancelling)
 
 
 def next_to_start(state: QueueState, queue: list[QueuedTask], running: list[QueuedTask],
@@ -139,12 +161,12 @@ def next_to_start(state: QueueState, queue: list[QueuedTask], running: list[Queu
     return []
   if restore is not None and not queue and not running:
     return [restore]
-  held = [task.scopes for task in running]
+  taken = [task.scopes for task in running]
   starting = []
   for task in queue:
-    if not any(_scopes_conflict(task.scopes, scopes) for scopes in held):
+    if not any(_scopes_conflict(task.scopes, scopes) for scopes in taken):
       starting.append(task)
-    held.append(task.scopes)
+    taken.append(task.scopes)
   return starting
 
 
@@ -186,15 +208,13 @@ class TaskQueue:
     self._queue: list[QueuedTask] = []
     self._running: list[QueuedTask] = []
     self._restore: QueuedTask | None = None  # the restore until it starts
-    self._tasks: set[asyncio.Task] = set()
+    self._handles: dict[str, asyncio.Task] = {}  # each running task's coroutine, by task id
+    self._cancelling: set[str] = set()  # the running tasks a request cancelled
 
-  def add_task(self, task: Callable, key: tuple[str, ...], scopes: frozenset[str], executor: str,
-               name: str | None = None, params: dict | None = None, inputs: dict | None = None,
-               labels: dict[str, str] | None = None, task_id: str | None = None,
-               on_conflict: OnConflict = OnConflict.DEDUP, quiet: bool = False) -> Added:
+  def add_task(self, **request) -> Added:
     """Request a task: accepted (queued), existing (a pending or running task with the same key does it), busy (REVISE:
-    a task with the same key is running) or refused (the queue is stopping, recorded as cancelled; or restoring, with
-    no record).
+    a task with the same key is running), blocked (a task it is refused by is pending or running) or refused (the
+    queue is stopping, recorded as cancelled; or restoring, with no record).
 
     ### Parameters
     - task: the callable to run (sync or async).
@@ -214,35 +234,69 @@ class TaskQueue:
     - task_id: log-correlation id; generated here when omitted (scheduled work).
     - on_conflict: admission policy (see OnConflict).
     - quiet: record this task and keep its lines only when it fails, so
-      high-frequency housekeeping (e.g. metrics) does not flood the record. A
-      visible request with the same key makes it visible.
+      high-frequency housekeeping (e.g. metrics) does not flood the record.
+    - refused_by: tasks by name and the start of their key, e.g. `("delete", ("delete", container_id))`: while a task
+      one names is pending or running, the request is blocked, with that task's id, and leaves no trace.
+    - cancels: tasks by name and the start of their key, e.g. `("deploy", ("lifecycle", container_id))`: an accepted
+      request supersedes the pending tasks one names, after those with its key, recorded as cancelled, and cancels the
+      running ones, recorded as cancelled once they have ended; their scopes stay held until then, so what waits on
+      them starts after. A sync task is left to finish, since its thread can't be stopped. A task none names is left,
+      whatever its key or scopes.
     """
+    return self.add_tasks(request)[0]
+
+  def add_tasks(self, *requests: dict) -> list[Added]:
+    """Request several tasks together, each with `add_task`'s arguments, admitted all or none: each in turn against
+    the queue as the ones before it leave it, and when one is busy or blocked none is queued, nothing is superseded
+    or cancelled, and the others are withheld. Their answers, in order."""
+    entries = [self._prepare(**request) for request in requests]
+    handles, cancelled = [], []
+    with self._lock:
+      queue, admissions = list(self._queue), []
+      for new_task, on_conflict, refused_by, cancels in entries:
+        admission = admit(self._state, self._running, queue, new_task, on_conflict, refused_by, cancels)
+        if admission.outcome == Outcome.ACCEPTED:
+          queue = [task for task in queue if task not in admission.superseded] + [admission.task]
+        admissions.append(admission)
+      withheld = any(admission.outcome in (Outcome.BUSY, Outcome.BLOCKED) for admission in admissions)
+      if not withheld:
+        self._queue[:] = queue
+        for (new_task, *_), admission in zip(entries, admissions):
+          handles += [self._handles[task.task_id] for task in admission.cancelling]
+          self._cancelling.update(task.task_id for task in admission.cancelling)
+          cancelled += [new_task] if admission.cancelled else admission.superseded
+
+    # Behind the task's first step, queued when it was created under the lock, so it is cancelled inside run_task.
+    for handle in handles:
+      handle.get_loop().call_soon_threadsafe(handle.cancel)
+    # Persist cancellations outside the lock: _record does a DB write, which must
+    # stay off the critical section so the event loop never blocks on it.
+    self._record_cancelled(cancelled)
+    if not withheld and (cancelled or any(admission.outcome == Outcome.ACCEPTED for admission in admissions)):
+      self._emit()
+    answers = []
+    for (new_task, *_), admission in zip(entries, admissions):
+      if admission.outcome == Outcome.REFUSED:
+        answers.append(Added(Outcome.REFUSED, new_task.task_id if admission.cancelled else None))
+      elif withheld and admission.outcome not in (Outcome.BUSY, Outcome.BLOCKED):
+        answers.append(Added(Outcome.WITHHELD))
+      else:
+        answers.append(Added(admission.outcome, admission.task.task_id, admission.blocked_by))
+    return answers
+
+  def _prepare(self, task: Callable, key: tuple[str, ...], scopes: frozenset[str], executor: str,
+               name: str | None = None, params: dict | None = None, inputs: dict | None = None,
+               labels: dict[str, str] | None = None, task_id: str | None = None,
+               on_conflict: OnConflict = OnConflict.DEDUP, quiet: bool = False, refused_by: tuple[Named, ...] = (),
+               cancels: tuple[Named, ...] = ()) -> tuple[QueuedTask, OnConflict, tuple[Named, ...], tuple[Named, ...]]:
+    """The task `add_task`'s arguments ask for, validated, with its policy and the tasks it names."""
     key = tuple(key)
     new_task = QueuedTask(name=name or (key[0] if key else ""), key=key, scopes=frozenset(scopes), task=task,
                           executor=executor, params=params or {}, inputs=inputs or {}, labels=labels or {},
                           task_id=task_id or new_task_id(), quiet=quiet)
     self._validate(new_task)
-    with self._lock:
-      admission = admit(self._state, self._running, self._queue, new_task, on_conflict)
-      if admission.outcome == Outcome.ACCEPTED:
-        for superseded in admission.superseded:
-          self._queue.remove(superseded)
-        self._queue.append(admission.task)
-      elif admission.reveal:
-        for tasks in (self._queue, self._running):
-          tasks[:] = [replace(entry, quiet=False) if entry is admission.task else entry for entry in tasks]
-
-    # Persist cancellations outside the lock: _record does a DB write, which must
-    # stay off the critical section so the event loop never blocks on it.
-    cancelled = [new_task] if admission.cancelled else list(admission.superseded)
-    self._record_cancelled(cancelled)
-    if admission.reveal and admission.task.lines is not None:
-      admission.task.lines.release()
-    if admission.outcome == Outcome.ACCEPTED or cancelled or admission.reveal:
-      self._emit()
-    if admission.outcome == Outcome.REFUSED:
-      return Added(Outcome.REFUSED, new_task.task_id if admission.cancelled else None)
-    return Added(admission.outcome, admission.task.task_id)
+    return (new_task, on_conflict, tuple((named, tuple(prefix)) for named, prefix in refused_by),
+            tuple((named, tuple(prefix)) for named, prefix in cancels))
 
   def request_restore(self, task: Callable, name: str, executor: str, params: dict | None = None,
                       labels: dict[str, str] | None = None, task_id: str | None = None,
@@ -399,11 +453,10 @@ class TaskQueue:
           self._restore = None
         else:
           self._queue.remove(task)
-        task = replace(task, started_at=utcnow(), lines=TaskLines(quiet=task.quiet))
+        task = replace(task, started_at=utcnow(), lines=TaskLines(task.task_id, task.quiet))
         self._running.append(task)
-        handle = asyncio.create_task(self.run_task(task))
-        self._tasks.add(handle)
-        handle.add_done_callback(self._tasks.discard)
+        handle = self._handles[task.task_id] = asyncio.create_task(self.run_task(task))
+        handle.add_done_callback(lambda _, task_id=task.task_id: self._handles.pop(task_id, None))
     if starting:
       self._emit()
 
@@ -414,13 +467,18 @@ class TaskQueue:
       logger.exception("The queue's change hook failed.")
 
   def _record_cancelled(self, tasks: list[QueuedTask]):
-    """Log and persist already-removed pending tasks as cancelled. Call this
-    OUTSIDE the lock -- `_record` writes to the DB, which must not run inside the
-    critical section. Callers (admission, cancel, stop()) remove
-    the tasks from the queue under the lock, then hand them here."""
+    """Log and persist already-removed pending tasks as cancelled: a line in the log of the request that removed them,
+    and in each one's own log unless it is quiet. Call this OUTSIDE the lock -- `_record` writes to the DB, which must
+    not run inside the critical section. Callers (admission, cancel, stop()) remove the tasks from the queue under the
+    lock, then hand them here."""
     for task in tasks:
-      logger.info(f"{task.name}: cancelled")
+      logger.info(f"Cancelled {task.name} {task.task_id}.")
       if not task.quiet:
+        token = task_lines.set(TaskLines(task.task_id, quiet=False))
+        try:
+          logger.info(f"{task.name}: cancelled")
+        finally:
+          task_lines.reset(token)
         self._record(task, "cancelled")
 
   async def run_task(self, task: QueuedTask):
@@ -441,23 +499,26 @@ class TaskQueue:
     except TaskFailed:
       logger.error(f"{task.name}: failed")
     except asyncio.CancelledError:
-      # Loop shutdown mid-task. Records as failed
-      logger.warning(f"{task.name}: failed (interrupted by shutdown)")
-      raise
+      with self._lock:
+        asked = task.task_id in self._cancelling
+      if not asked:
+        logger.warning(f"{task.name}: failed (interrupted by shutdown)")
+        raise
+      logger.info(f"{task.name}: cancelled")
+      status = "cancelled"
     except Exception:
       logger.exception(f"{task.name}: failed")
     finally:
-      if status == "failed":
+      if status != "completed":
         task.lines.release()
       active_executor.reset(executor_token)
       task_lines.reset(lines_token)
       task_id.reset(token)
       with self._lock:
-        # A visible request may have replaced this run's entry; its lines are what this run alone has.
-        current = next(entry for entry in self._running if entry.lines is task.lines)
-        self._running.remove(current)
+        self._running.remove(task)
+        self._cancelling.discard(task.task_id)
       # Quiet housekeeping (metrics, observations) skips routine completion so
       # they don't flood the store; failures and cancellations always record.
-      if status == "failed" or not current.quiet:
-        self._record(current, status)
+      if status != "completed" or not task.quiet:
+        self._record(task, status)
       self._emit()

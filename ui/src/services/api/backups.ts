@@ -1,19 +1,13 @@
 import { request } from '@/lib/api'
 import { applicationPath, download } from './_common'
 
-// Where a backup is: waiting or being taken, taken (`succeeded`), or not taken for the row's `reason`.
-export type BackupState =
-  | 'queued'
-  | 'running'
-  | 'succeeded'
-  | 'failed'
-  | 'cancelled'
-  | 'interrupted'
+// Where a backup is: being taken, taken (`succeeded`), or not taken for the row's `reason`.
+export type BackupState = 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted'
 
 // A backup in the configured store (`storage_id`): the platform's, or a volume's (`application`), with the volume's id
 // and the name it had when it was taken, and the container and worker it was taken from. One per slot: the
-// schedule's (`automatic`) or a request's. A platform backup names the release and database version that took it,
-// and why it can't be restored, if it can't.
+// schedule's (`automatic`) or a request's, and whether it is being deleted. A platform backup names the release and
+// database version that took it, and why it can't be restored, if it can't.
 export interface Backup {
   id: string
   type: 'platform' | 'application'
@@ -27,6 +21,7 @@ export interface Backup {
   slot_at: string | null
   automatic: boolean
   status: BackupState
+  deleting: boolean
   reason: string | null
   created_at: string
   updated_at: string

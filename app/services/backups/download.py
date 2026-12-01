@@ -33,7 +33,7 @@ def download_link(backup: Backup) -> dict:
     raise Conflict("Only a completed backup can be downloaded.")
   session = S3().session()
   if backup.storage_id != session.identity:
-    raise Conflict("This backup is not in the configured store.")
+    raise Conflict("This backup is not in the S3 storage set in Settings.")
   if not session.key_exists(backup.s3_path, raw_path=True):
     raise LookupError("The backup file is no longer in S3.")
   url = session.create_presigned_download_url(backup.s3_path, expires_in=config.BROWSER_LINK_SECONDS, raw_path=True,

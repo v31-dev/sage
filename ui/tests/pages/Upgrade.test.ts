@@ -280,13 +280,13 @@ describe('preparing to stop', () => {
       .push({ running: [running('a', 'deploy'), running('b', 'backup')], queued: [] })
     await flushPromises()
 
-    expect(wrapper.text()).toContain('Waiting for 2 running task(s) to finish')
+    expect(wrapper.text()).toContain('Waiting for 2 action(s) under way to finish')
     expect(wrapper.text()).toContain('deploy')
     expect(wrapper.text()).toContain('backup')
     expect(wrapper.text()).not.toContain('Safe to stop.')
   })
 
-  it('is safe to stop once none is running, and says what the queued ones will do', async () => {
+  it('is safe to stop once none is running, and says what becomes of those not started yet', async () => {
     const { wrapper, topics } = await mountPage('paused')
     topics.topic('tasks').push({ running: [running('a')], queued: [] })
 
@@ -294,7 +294,9 @@ describe('preparing to stop', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('Safe to stop.')
-    expect(wrapper.text()).toContain('2 queued task(s) will be cancelled when Sage stops.')
+    expect(wrapper.text()).toContain(
+      '2 action(s) not started yet are dropped when Sage stops; deploys, stops and deletes among them are asked again when it starts.'
+    )
   })
 
   it('says nothing about tasks while Sage is running', async () => {

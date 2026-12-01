@@ -14,8 +14,9 @@ here and are not repeated. How the backend works (the queue's modes, each workfl
   Internet calls (Cloudflare, S3, ACME, GitHub) go direct.
 - `sync_file` creates every file with its mode under a temporary name in `config.WORKER_TMP_DIR` and renames it into
   place, so a reader never finds a partial file. Anything else temporary on a worker goes in that folder too: the
-  daily cleanup removes it whole. A file with a secret in it goes with `mode=0o600` (a script `0o700`; the default
-  is `0o644`): Tailscale SSH ignores the mode of a new directory, so the file's own mode is what keeps it private.
+  daily cleanup removes what it held when the cleanup started, so a late one never removes what was staged after. A
+  file with a secret in it goes with `mode=0o600` (a script `0o700`; the default is `0o644`): Tailscale SSH ignores
+  the mode of a new directory, so the file's own mode is what keeps it private.
 - Everything the manager serves is behind `RefuseOtherSites` (`utils/api.py`), the one owner of which origins may
   call: a new server or ASGI app goes behind it, and nothing behind it (Socket.IO included) checks origins again.
 - The manager's own temporary files go in `config.TMP_DIR`, never the system temp folder: the Manager empties it at
@@ -42,6 +43,8 @@ here and are not repeated. How the backend works (the queue's modes, each workfl
 
 - Services are singletons on the base in `services/base.py`, with thread-safe mutations. Do not introduce another
   service lifecycle pattern without a clear reason.
+- A service's lock guards its memory: it is never held across a provider call, a subprocess or other blocking I/O, so
+  a reader of that memory on the loop never waits on the network. Work that must not overlap itself runs as one task.
 - In-memory state derived from the DB or settings (setting values, the S3 client, notification config, the worker
   list) is refreshed wherever that data is replaced: a settings save, a restore.
 - A topic is computed again when one of its sources fires, and an owner fires a source only when what it holds
@@ -49,6 +52,9 @@ here and are not repeated. How the backend works (the queue's modes, each workfl
 - A Fact's callback runs under the Fact's lock: it publishes or requests work and never checks a Fact. An owner checks
   a Fact, enqueues or publishes only outside its own lock. So locks nest one way (a state Fact, the queue's facts, the
   queue's lock), and nothing runs under the queue's lock.
+- A Fact's callback that raises is logged and called again at the next check with the value then, so it moves its own
+  baseline (its `previous`, what it has recorded) only after the effects that baseline covers, and anything it repeats
+  on that call is safe to repeat.
 - `GET /api` is the `info` topic, and the pause banner and the restore overlay rely on it, so it reads memory only: no
   network, no database.
 - A Socket.IO topic is for a change the page did not make, so name that change before proposing one; a page's own
@@ -67,7 +73,9 @@ here and are not repeated. How the backend works (the queue's modes, each workfl
   refuses to run inside another; it re-fetches by id, merges the patch's explicit keys and writes the affected fields;
   it publishes only after its commit. It raises `ValueError` for an invalid value, `LookupError` for a missing row and
   `utils.errors.Conflict` for a duplicate or a refused delete, which `app/api.py` answers 400, 404 and 409 (a
-  `KeyError` or `IndexError` stays a 500).
+  `KeyError` or `IndexError` stays a 500). Their message, and every refusal a request returns (`REFUSALS` in
+  `services/manager/lifecycle.py`, the 503 while not running), is shown in the UI as it is, so it follows the UI text
+  and refusal rules in [ui/AGENTS.md](../ui/AGENTS.md).
 - A page's payload is built by its resource's `*_payload` function from the state a Manager reader decides; REST and
   the topics share those readers, and a missing resource is a `LookupError`.
 - Storage fields belong to `services/db/fields.py`, encryption to `services/db/encryption.py`, name and origin rules to
@@ -108,10 +116,12 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
 - Headline status and runtime knowledge are separate. When the worker is unreachable and no usable current
   observation remains, the headline is error, the runtime unknown or unreachable, and the last observation is kept,
   never taken as proof that the process stopped or still runs.
-- A Deploy whose worker is unavailable is refused without a stop, a restart or invalidating target proof. A Stop that
-  cannot reach its worker fails and needs an explicit retry; no deferred Stop intent is kept. A Deploy's, Stop's or
-  Delete's intent on the Container row (`Container.intent`) lasts until the request's outcome, success, failure or
-  refusal, and only a request a restart cut off is resumed; it is what was asked, never the container's status.
+- A Deploy whose worker is unavailable is refused without a stop, a restart or invalidating target proof. The intent
+  on the Container row (`Container.intent`) is what was asked: a Deploy's lasts until its outcome, success, failure
+  or refusal, and is resumed only when a restart cut it off; a Stop's or Delete's lasts until it succeeds, and the
+  minutely look asks it again once its worker reports, before any correction, with a notice on every failure.
+  While a Stop or Delete is pending the container is `stopping` or `deleting` and refuses every request it outranks
+  (a Delete outranks a Stop, a forced Delete a Delete); routing still follows the record and runtime alone.
 - Once a manual lifecycle action has started, its failure calls for a best-effort stop and headline error, which a
   running observation does not erase. An unexpected exit or absence after a committed deployment is error, with no
   automatic restart.
@@ -124,9 +134,14 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
   recreate them), restores the applied deployment rather than newer saved config, and reports its own failure apart
   when the runtime came back. Its intent and the prior runtime are persisted in the target record, so a restart
   restores them too; an incomplete automatic backup is not handled as an interrupted deploy.
-- Crash recovery uses the existing bounded worker command timeouts and normal reconciliation, with no PID tracking or
-  targeted cancellation. Recovery may repeat containment stops; a new remote mutation on the target waits until old
-  work has settled and the runtime is verified. A live task never releases its scope while its children still run.
+- A placement's runtime commands (Compose's `up`, `down`, `stop` and `start`, the backup and restore scripts) run as
+  transient systemd units named from `placement_unit` (the stack's: Workers): one whose connection is lost, or whose
+  task is cancelled, is stopped by its unit before its task ends, and one whose stop can't be confirmed may still run,
+  so its failure leaves the record recovering with nothing run beside it. Recovery, orphan cleanup, a Stop and a
+  Delete first stop the placement's leftover units, then go on at once, with no wait for old work; a leftover stop not
+  confirmed leaves the record recovering. Recovery may repeat containment stops; a new remote mutation on the target
+  waits until old work has settled and the runtime is verified. A live task never releases its scope while its
+  children still run.
 
 ### Workers
 
@@ -137,6 +152,11 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
 - Readiness needs a fresh coherent report and positive Traefik evidence; the startup grace never grants it alone.
 - A reboot succeeds only on a changed host boot id and a ready worker. A missed deadline stays a failed task; later
   proof of that reboot and readiness returns the worker online, with the failure kept and no automatic second reboot.
+- The stack's starts (its Compose `up` and restarts, at setup and in a repair) and a removal's cleanup run as transient
+  systemd units of `WORKER_UNIT`, stopped like a placement's when their connection is lost. Every task that writes the
+  stack (setup, its repair, Traefik's attachment, removal) first stops the worker's leftover ones, once the worker is
+  known to be this Sage's, and runs nothing else when that stop isn't confirmed. Only commands that would run beside
+  the next writer are units; the others are short and safe to repeat.
 - Disruptive infrastructure changes on a worker exclude that worker's hosted container work only; observations and
   other workers' work go on.
 - The one manual repair is a worker's resync: its forced setup, which then requests the forced copies of what else
@@ -153,7 +173,7 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
   `Domains`, and `syncing` comes from the queue. `Domain.container` owns a name's binding: use `Container.domains`,
   with no application-level domain collection. Domain changes and queue state tell the linked application's and
   worker's views.
-- An apply never holds its container's scope, and checks its workers and name again before any I/O. Its files follow
+- An apply never holds its container's scope, and checks its workers again before any I/O. Its files follow
   the container's `routable` at the apply, and unknown removes nothing. A file on a callers' worker is built from the
   networks the apply lists there itself, never from memory, and carries that worker's fingerprint, which covers the
   callers' subnets. It certifies only the fingerprints it applied; an edit during it queues another.
@@ -232,15 +252,24 @@ Stop](../docs/backend.md#pause-and-stop).
   subject share one, and a weaker background request and a stronger explicit one get different keys. Its scopes are
   the resources it locks, hierarchically, always including its subject's own; its name is what it does; its params
   are its arguments; its executor is its capacity. Admission compares keys, never scopes: a task with another key on a
-  conflicting scope defers a new one, never refuses it. A reader of the queue (a fact, a precondition, a payload) finds
-  a subject's requests by key and a resource's holders by scope, takes the kind of work from the name, and never reads
-  identity from params. Scope roots and every task's name (`TASK_NAMES`) are declared in
+  conflicting scope defers a new one, never refuses it, unless the request names that task in `refused_by`
+  (a container's other requests while its Delete is pending), and it removes a pending task or cancels a running
+  one only when it names that task in `cancels`; both name a task by its name and the start of its key, never by a
+  pattern or a scope, so a task several subjects share (Traefik's attachment) outlives a request on one of them, and
+  a new task is outranked only once a table names it. A reader of the queue (a fact, a precondition, a
+  payload) finds a subject's requests by key and a resource's holders by scope, takes the kind of work from the name,
+  and never reads identity from params. Scope roots and every task's name (`TASK_NAMES`) are declared in
   `services/manager/queue.py` and lanes in `utils/executor.py`, independently; the queue refuses a task outside them,
-  and a new task adds its name there. `common` is single-thread and low priority, so nothing urgent goes there.
+  and a new task adds its name there. A task that holds a scope runs on `main`; `common` (one thread) runs only scheduled housekeeping that holds none, and no task relies on a lane's size to keep it apart from another.
 - Only the dispatcher starts tasks, on the loop. A queued task cannot start while its scopes conflict with a running
   task or with a task queued before it, either way (a parent before its child, a child before its parent); tasks that
   do not conflict start together. Nothing relies on when a queued task starts or on the order of tasks that do not
   conflict: order comes from scopes, or from a body requesting its follow-up at its end.
+- A write that must hold while a task runs, and only if the queue takes its request (a container's intent), is the
+  task's first step, never a write before or after `add_task`.
+- A request admitted whole across several resources (Deploy all, Stop all, a volume's backup from every container)
+  adds their tasks in one `add_tasks` call, never an `add_task` loop: one refused withholds the rest, so nothing is
+  queued, superseded or cancelled. Independent requests (automatic backups, per-worker fan-outs) stay separate.
 - A DEDUP request that finds its task running is absorbed by it: right for a repeat of the same request, and for one
   that carries a change only with a periodic pass behind it; a change that must be seen after a running task uses
   REPLACE. A scope built from a binding that can change before the task runs (a Domain's worker, the store) is checked
@@ -253,7 +282,7 @@ Stop](../docs/backend.md#pause-and-stop).
   that changes it; a writer that holds a single side only removes.
 - `params` are JSON-safe ids and flags, recorded and shown; frozen execution objects (a deploy snapshot, an S3
   session) go in `inputs`, never recorded or pushed; `labels` name the subjects the way the UI does
-  (`{"Application": "shop / web"}`), taken when queued. `quiet=True` is for scheduled housekeeping only.
+  (`{"Application": "shop / web"}`), taken when queued. `quiet=True` is only for scheduled housekeeping that runs more often than every 5 minutes.
 - A task body takes ids and immutable request values, never ORM objects. It re-fetches identity and membership at
   execution without replacing a frozen snapshot with newer config. A row deleted before the task runs is a legitimate
   interleaving: `get_or_none`, then log and return quietly; so is an observation the request relied on that no longer
@@ -262,6 +291,9 @@ Stop](../docs/backend.md#pause-and-stop).
   second mutable registry; a refused pre-check is recorded as rejected, never as a failed lifecycle transition.
 - Task shape: one async task that `asyncio.gather`s its offloaded leaves, one `add_task` per entity, or sequential
   `await`s; a fan-out parent is async ([Choosing A Task Shape](../docs/backend.md#choosing-a-task-shape)).
+- A task's log is how a user follows what Sage does and sees which step went wrong: it says what the task found, what
+  it changed and what it skipped and why, step by step, without each command's low-level detail. The worker and
+  container events are their own history and are not repeated in it; an application's own lines are in its logs.
 - The queue's facts only publish: activity is shown and admitted on, never a trigger for work. Work is requested by a
   task body's end, a state Fact's callback (an observed change) or a scheduled pass.
 - Scheduler cadence lives in `app/scheduler.py`: cron jobs fire on wall-clock instants, and the `_AT_STARTUP` list

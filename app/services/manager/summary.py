@@ -1,5 +1,6 @@
 """The summary of the platform: what it holds, how it is now and what happened lately, for the home page and the daily
 message to the notification channels."""
+import logging
 from collections import Counter
 from datetime import timedelta
 
@@ -11,10 +12,11 @@ from services.settings import Settings
 from services.workers.decisions import STATUSES as WORKER_STATUSES
 from utils.common import utcnow
 from utils.executor import NOTIFICATIONS_EXECUTOR, submit_with_context
-from utils.queue import OnConflict
+
+logger = logging.getLogger(__name__)
 
 # A container's headlines while an operation on it is under way, which the daily message counts together.
-IN_PROGRESS = ("deploying", "stopping", "backup", "restoring", "recovering")
+IN_PROGRESS = ("deploying", "stopping", "deleting", "backup", "restoring", "recovering")
 
 
 def counts(values, vocabulary: tuple) -> dict:
@@ -59,7 +61,7 @@ class SummaryMixin:
     if not Settings().is_configured("notifications"):
       return None
     return self.add_task(task=self.send_summary_notification, key=("send_summary_notification",), scopes=set(),
-                         executor="common", on_conflict=OnConflict.REPLACE).task_id
+                         executor="common").task_id
 
   def send_summary_notification(self):
     """Sends the summary of the last 24 hours to the notification channels, with no notice of its own. It is an error
@@ -95,4 +97,5 @@ class SummaryMixin:
       severity = "warning"
     else:
       severity = "info"
+    logger.info(f"Summary sent to the notification channels ({severity}):\n" + "\n".join(lines))
     submit_with_context(NOTIFICATIONS_EXECUTOR, Notifications().dispatch, {"content": "\n".join(lines), "type": severity})

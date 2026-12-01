@@ -175,7 +175,7 @@ describe('a worker card', () => {
 
     expect(wrapper.text()).toContain('100.64.0.9')
     expect(badge.text()).toBe('stack down')
-    expect(badge.props('tooltip')).toBe('Part of its stack is down: vector')
+    expect(badge.props('tooltip')).toBe('Part of what runs your applications there is down: vector')
   })
 
   // The newest minute of a worker with 4 cores, 8000 MB of memory and 100 GB of disk.

@@ -97,7 +97,7 @@ describe('the Create Backup button', () => {
     await flushPromises()
 
     expect(createBackup).toHaveBeenCalledOnce()
-    expect(toast.success).toHaveBeenCalledWith('Backup initiated successfully')
+    expect(toast.success).toHaveBeenCalledWith('Creating a backup')
     expect(busy(wrapper)).toBe(true)
   })
 

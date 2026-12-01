@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -320,6 +320,78 @@ class TestNotify:
     notifications.notify("Demo / Web on w1 deployed.", "success", "/projects/demo/web")
     [(_, [pushed], _)] = hub.published
     assert [pushed] == list_notifications()
+
+
+class TestRepeats:
+  """An error or warning the same as one sent within the window is held back from every channel, its row included."""
+
+  FAILED = "Deploy of Demo / Web on w1 failed: the image could not be pulled"
+
+  @pytest.fixture
+  def sent(self, monkeypatch):
+    sent = []
+    monkeypatch.setattr(notification, "submit_with_context", lambda executor, func, *args: sent.append(args[0].content))
+    return sent
+
+  @pytest.fixture
+  def hub(self, register):
+    return register(Updates, Signals())
+
+  def stored(self):
+    return [(row.type, row.content, row.key) for row in Notification.select().order_by(Notification.id)]
+
+  @pytest.mark.parametrize("level", ["error", "warning"])
+  def test_a_repeat_within_the_window_is_only_logged(self, notifications, hub, sent, clock, caplog, level):
+    notifications.notify(self.FAILED, level, "/projects/demo/web", ("deploy", "c1"))
+    clock.advance(timedelta(minutes=14, seconds=59))
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="services.notification"):
+      notifications.notify(self.FAILED, level, "/projects/demo/web", ("deploy", "c1"))
+    assert (self.stored(), sent, len(hub.published)) == ([(level, self.FAILED, "deploy:c1")], [self.FAILED], 1)
+    assert caplog.messages == [f"{self.FAILED} (already sent in the last 15 minutes)"]
+
+  def test_the_window_runs_from_the_last_one_sent(self, notifications, hub, sent, clock):
+    for _ in range(4):
+      notifications.notify(self.FAILED, "error", key=("deploy", "c1"))
+      clock.advance(timedelta(minutes=5))
+    assert sent == [self.FAILED, self.FAILED]
+
+  @pytest.mark.parametrize("other", [
+      dict(message="Deploy of Demo / Web on w1 failed: the port is taken"),
+      dict(key=("deploy", "c2")),
+      dict(key=None),
+      dict(type="warning"),
+  ], ids=["another text", "another key", "no key", "another type"])
+  def test_a_notice_that_differs_in_its_text_key_or_type_is_sent(self, notifications, hub, sent, other):
+    notifications.notify(self.FAILED, "error", key=("deploy", "c1"))
+    notifications.notify(**{"message": self.FAILED, "type": "error", "key": ("deploy", "c1"), **other})
+    assert len(sent) == 2
+
+  def test_a_success_of_its_key_ends_the_window(self, notifications, hub, sent):
+    notifications.notify("Worker w1 is offline.", "error", "/workers/w1", ("connectivity", "w1"))
+    notifications.notify("Worker w1 is back online.", "success", "/workers/w1", ("connectivity", "w1"))
+    notifications.notify("Worker w1 is offline.", "error", "/workers/w1", ("connectivity", "w1"))
+    notifications.notify("Worker w1 is offline.", "error", "/workers/w1", ("connectivity", "w1"))
+    assert sent == ["Worker w1 is offline.", "Worker w1 is back online.", "Worker w1 is offline."]
+
+  def test_a_success_of_another_key_or_without_one_leaves_it(self, notifications, hub, sent):
+    notifications.notify(self.FAILED, "error", key=("deploy", "c1"))
+    notifications.notify("Demo / Web on w2 deployed.", "success", key=("deploy", "c2"))
+    notifications.notify("Manager started.", "success")
+    notifications.notify(self.FAILED, "error", key=("deploy", "c1"))
+    assert sent.count(self.FAILED) == 1
+
+  def test_a_notice_without_a_key_has_its_window_too_and_nothing_ends_it(self, notifications, hub, sent):
+    notifications.notify("The domains could not all be checked: w1 timed out", "error")
+    notifications.notify("Manager started.", "success")
+    notifications.notify("The domains could not all be checked: w1 timed out", "error")
+    assert len(sent) == 2
+
+  @pytest.mark.parametrize("level", ["info", "success"])
+  def test_info_and_success_are_always_sent(self, notifications, hub, sent, level):
+    for _ in range(3):
+      notifications.notify("Platform backup created.", level, key=("backup_platform",))
+    assert len(sent) == len(self.stored()) == 3
 
 
 class TestList:

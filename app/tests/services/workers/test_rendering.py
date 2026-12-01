@@ -159,7 +159,7 @@ class TestFirewall:
 class Worker:
   """A worker whose commands run in a local shell and whose synced files land under the test's directory."""
 
-  async def exec_command(self, hostname, command, timeout=300):
+  async def exec_command(self, hostname, command, timeout=300, listing=False):
     result = subprocess.run(["sh", "-c", command], capture_output=True, text=True, check=True)
     return result.returncode, result.stdout.splitlines()
 

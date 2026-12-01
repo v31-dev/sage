@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import NotificationsList from '@/components/NotificationsList.vue'
 import { watchFeed } from '@/lib/updates'
+import { formatDateStringAgo } from '@/lib/utils'
 import { fetchNotifications, type Notification } from '@/services/api'
 
 vi.mock('@/services/api', async importOriginal => ({
@@ -20,7 +21,15 @@ let loadNewest: () => Promise<Notification[]>
 
 function notification(id: number): Notification {
   const at = `2026-10-28T10:00:${String(id).padStart(2, '0')}`
-  return { id, type: 'info', content: `message ${id}.`, link: null, created_at: at, updated_at: at }
+  return {
+    id,
+    type: 'info',
+    content: `message ${id}.`,
+    link: null,
+    key: null,
+    created_at: at,
+    updated_at: at,
+  }
 }
 
 const rows = (...ids: number[]) => ids.map(notification)
@@ -223,5 +232,89 @@ describe('the marker for new notifications', () => {
     await flushPromises()
 
     expect(dot(wrapper).exists()).toBe(true)
+  })
+})
+
+describe('repeats', () => {
+  // Rows newest first, one for each letter of `letters`, the same notice for the same letter.
+  function notices(letters: string, fields: Partial<Notification> = {}, newestId = 100) {
+    return [...letters].map((letter, index) => ({
+      ...notification(newestId - index),
+      type: 'error' as const,
+      content: `Notice ${letter}.`,
+      key: `deploy:${letter}`,
+      ...fields,
+    }))
+  }
+
+  const entries = (wrapper: Awaited<ReturnType<typeof mountList>>) =>
+    [...wrapper.text().matchAll(/Notice ([A-Z])\.\s*(?:\((\d+)\))?/g)].map(([, letter, count]) =>
+      count ? `${letter}(${count})` : letter
+    )
+
+  it('shows each run of the same notice as one entry with how many it has', async () => {
+    const wrapper = await mountList()
+    push(notices('ABCDDDEEEFFDDGHII'))
+
+    await open(wrapper)
+
+    expect(entries(wrapper)).toEqual([
+      'A',
+      'B',
+      'C',
+      'D(3)',
+      'E(3)',
+      'F(2)',
+      'D(2)',
+      'G',
+      'H',
+      'I(2)',
+    ])
+  })
+
+  it('keeps the same text apart when its type or key differs', async () => {
+    const wrapper = await mountList()
+    push([
+      ...notices('A', {}, 100),
+      ...notices('A', { type: 'warning' }, 99),
+      ...notices('A', { key: 'deploy:other' }, 98),
+      ...notices('A', { key: null }, 97),
+    ])
+
+    await open(wrapper)
+
+    expect(entries(wrapper)).toEqual(['A', 'A', 'A', 'A'])
+  })
+
+  it('shows the newest time of the run', async () => {
+    const wrapper = await mountList()
+    push(notices('DD'))
+
+    await open(wrapper)
+
+    expect(wrapper.findAll('[data-slot="item"]')).toHaveLength(1)
+    expect(wrapper.text()).toContain(formatDateStringAgo(notification(100).created_at))
+  })
+
+  it('adds a pushed repeat of the newest notice to its entry', async () => {
+    const wrapper = await mountList()
+    push(notices('DE', {}, 100))
+
+    push(notices('D', {}, 101))
+    await open(wrapper)
+
+    expect(entries(wrapper)).toEqual(['D(2)', 'E'])
+  })
+
+  it('joins an older page that goes on with the last entry', async () => {
+    const wrapper = await mountList()
+    push(notices('AD', {}, 100))
+    fetchMore.mockResolvedValue(notices('DDE', {}, 98))
+    await open(wrapper)
+
+    await wrapper.get('button[class*="w-full"]').trigger('click')
+    await flushPromises()
+
+    expect(entries(wrapper)).toEqual(['A', 'D(3)', 'E'])
   })
 })

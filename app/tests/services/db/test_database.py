@@ -453,7 +453,8 @@ class TestPlatformCopies:
       Database().install(path, {})
     assert counts(database) == before
 
-  def test_safety_copies_go_once_past_their_retention_and_nothing_else_does(self, db, monkeypatch):
+  def test_safety_copies_go_once_past_their_retention_and_nothing_else_does(self, db, monkeypatch, caplog):
+    caplog.set_level("INFO")
     import os
     import time
     monkeypatch.setattr(config, "RETENTION_DAYS", 14)
@@ -468,6 +469,7 @@ class TestPlatformCopies:
     Database().remove_safety_copies()
     assert [path.name for path in ages if path.exists()] == [
         f"{name}.restore-20261110_000000", "notes.restore-20261001_000000", f"{name}.migration-1", "notes.migration-0"]
+    assert "Copies beside the database: 3 removed." in caplog.messages
 
   def test_an_install_that_fails_part_way_puts_the_live_database_back(self, live, tmp_path, monkeypatch):
     Database().snapshot(tmp_path / "snapshot.db")

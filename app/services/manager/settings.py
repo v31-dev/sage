@@ -10,7 +10,7 @@ from services.certs import Certs
 from services.cloudflare import Cloudflare
 from services.notification import CHANNELS, ChannelCheckFailed, Notifications
 from services.s3 import S3
-from services.settings import SETTING_DEFINITIONS, SettingCheck, Settings, section_status
+from services.settings import SETTING_DEFINITIONS, SettingCheck, Settings, section_status, settings_scope
 from services.tailscale import Tailscale
 from services.updates import Fact, UpdateFeed, Updates, UpdateSource
 from utils.common import get_env, utcnow
@@ -25,12 +25,12 @@ logger = logging.getLogger(__name__)
 SETTING_SECTIONS = ("tailscale", "cloudflare", "s3", "notifications")
 
 
-# While a task of one of these names is queued or running, its section shows as applying.
+# While a task with one of these keys is queued or running, its section shows as applying.
 APPLYING_TASKS = {
-    "tailscale": ("check_tailscale",),
-    "cloudflare": ("check_cloudflare", "renew_certificates"),
-    "s3": ("check_s3",),
-    "notifications": ("check_notifications",),
+    "tailscale": (("check_tailscale",),),
+    "cloudflare": (("check_cloudflare",), ("renew_certificates",)),
+    "s3": (("check_s3",),),
+    "notifications": (("check_notifications",),),
 }
 
 
@@ -47,7 +47,7 @@ TESTED = {
 
 def _is_applying(queued: dict, key: str) -> bool:
   """Whether a queued or running task (as in task_snapshot) makes the section apply."""
-  return queued["name"] in APPLYING_TASKS[key]
+  return tuple(queued["key"]) in APPLYING_TASKS[key]
 
 
 class SettingsMixin:
@@ -64,24 +64,25 @@ class SettingsMixin:
     elif key == "notifications":
       Notifications().install(saved.values, saved.revision)
     if self.section_configured(key):
-      self._request_check(key, quiet=False)
+      self._request_check(key)
 
   def request_settings_checks(self):
-    """Queues, quietly, the check of every configured section; scheduled every 5 minutes and at startup."""
+    """Queues the check of every configured section, on its own key, so the section does not show as applying;
+    scheduled every 5 minutes and at startup."""
     for key in SETTING_SECTIONS:
       if self.section_configured(key):
-        self._request_check(key, quiet=True)
+        self._request_check(key, scheduled=True)
 
-  def _request_check(self, key: str, quiet: bool):
-    self.add_task(task=self.check_setting, key=(f"check_{key}",), scopes={f"settings:{key}"}, executor="common",
-                  params={"key": key}, on_conflict=OnConflict.REPLACE, quiet=quiet)
+  def _request_check(self, key: str, scheduled: bool = False):
+    self.add_task(task=self.check_setting, key=(f"check_{key}", *(("scheduled",) if scheduled else ())),
+                  scopes={settings_scope(key)}, executor="main", params={"key": key}, on_conflict=OnConflict.REPLACE)
 
   def request_test(self, key: str, value: dict) -> str:
     """Queues the explicit Test of a section's candidate values, with its test effects, apart from the section's
     check: one per section, a Conflict while one is queued or running. The task's id."""
     if key not in SETTING_SECTIONS:
       raise KeyError(f"Unknown settings section: {key}")
-    added = self.add_task(task=self.run_test, key=(f"test_{key}",), scopes=set(), executor="common",
+    added = self.add_task(task=self.run_test, key=(f"test_{key}",), scopes=set(), executor="main",
                           params={"section": key, **TESTED.get(key, lambda value: {})(value)}, inputs={"value": value},
                           labels={"Section": key})
     if added.outcome == Outcome.EXISTING:
@@ -134,8 +135,7 @@ class SettingsMixin:
     """Env vars, so checked as configured: token, zone and account, and that the platform tunnel is in the account;
     its health is the one the tunnel listing knows (`list_tunnels`)."""
     cloudflare = Cloudflare()
-    cloudflare.check_config(cloudflare.config)
-    if cloudflare.find_tunnel(cloudflare.tunnel_name, timeout=config.SETTINGS_TEST_TIMEOUT_SECONDS,
+    if cloudflare.find_tunnel(cloudflare.tunnel_name, cloudflare.check_config(cloudflare.config), timeout=config.SETTINGS_TEST_TIMEOUT_SECONDS,
                               delays=config.SETTINGS_TEST_RETRY_DELAYS) is None:
       raise ValueError(f"The tunnel {cloudflare.tunnel_name} is not in the account.")
     return (f"API token, zone {cloudflare.domain} and account verified; tunnel "
@@ -173,6 +173,7 @@ class SettingsMixin:
     try:
       message = await run_in_executor_with_context(self.test_setting, key, snapshot.values, False)
       state = "ok"
+      logger.info(f"{key} check: {message}")
     except Exception as e:
       message, transient = self.describe_check_error(e)
       state = "retrying" if transient else "error"
@@ -182,10 +183,9 @@ class SettingsMixin:
       Updates().changed(UpdateSource.CHECKS)
 
   def applying_tasks(self) -> dict:
-    """Per section, the queued or running task that makes it apply, or None. A quiet task is
-    scheduled housekeeping and never does."""
+    """Per section, the queued or running task that makes it apply, or None."""
     snapshot = self.task_snapshot()
-    active = [task for task in (*snapshot["running"], *snapshot["queued"]) if not task["quiet"]]
+    active = [*snapshot["running"], *snapshot["queued"]]
     return {key: next((t for t in active if _is_applying(t, key)), None) for key in SETTING_SECTIONS}
 
   def applying_task_ids(self) -> tuple:
@@ -208,10 +208,11 @@ class SettingsMixin:
     for key, testing in zip(SETTING_SECTIONS, self.testing_sections()):
       applying = applying_tasks[key]
       status[key] = {**section_status(self.section_configured(key), applying and applying["task_id"], Settings().check(key),
-                                      certificates if key == "cloudflare" else None), "testing": testing}
+                                      certificates if key == "cloudflare" else None,
+                                      cloudflare.connection() if key == "cloudflare" else None), "testing": testing}
     status["cloudflare"]["details"] = {
-        "account_id": cloudflare.account_id,
-        "tunnel_id": cloudflare.tunnel_id,
+        "account_id": cloudflare.get_account_id(required=False),
+        "tunnel_id": cloudflare.get_tunnel_id(required=False),
         "tunnel_name": cloudflare.tunnel_name,
         "tunnel_status": cloudflare.tunnel_status,
         "certificates": certificates,

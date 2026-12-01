@@ -11,15 +11,15 @@ from services.containers.placement import networks_command
 from services.containers.state import container_reference
 from services.db.models import Application, Container, Domain, Project, Worker
 from services.domains.callers import domain_file
-from services.domains.config import (ROUTE_FIELDS, DomainConfig, domain_artifact_name, domain_artifact_owner, domain_scope, host_scope,
-                                     parse_route_listing, route_scope, routes_command)
+from services.domains.config import (ROUTE_FIELDS, DomainConfig, domain_artifact_name, domain_artifact_owner, domain_scope, parse_route_listing,
+                                     route_scope, routes_command)
 from services.domains.decisions import ApplyOutcome, RouteObservation, route_goal
 from services.domains.state import Domains, DomainState, domain_payload, domain_state
 from services.domains.updates import domain_changed
 from services.notification import Notifications
 from services.tailscale import Tailscale
 from services.updates import Fact
-from services.workers.decisions import parse_networks
+from services.workers.decisions import cloudflare_drift, parse_networks
 from services.workers.state import Workers, is_workable
 from utils.common import get_env, utcnow
 from utils.executor import run_in_executor_with_context
@@ -29,7 +29,7 @@ from utils.queue import OnConflict
 logger = logging.getLogger(__name__)
 
 # What a notice calls each part of a Domain's apply.
-APPLY_PARTS = {"route": "its route", "dns": "its DNS records"}
+APPLY_PARTS = {"route": "its routing", "dns": "its DNS records"}
 
 
 def capture(domain: Domain) -> DomainConfig:
@@ -73,27 +73,24 @@ class DomainsMixin:
     def changed(current):
       nonlocal previous
       affected = current ^ previous
-      previous = current
       for domain in Domain.select().where(Domain.id.in_(affected)):
         domain_changed(domain)
+      previous = current
 
     return [Fact(lambda: frozenset(self._applying_domains()), on_change=changed)]
 
   def request_domain_applies(self, domain_ids):
-    """Queues the apply of each of the domains as it is configured now, holding the domain, its full name, and its file
-    on each worker it has one on: its own and each with a container of an allowed application. A running apply is not
-    interrupted: the latest request waits for it."""
+    """Queues the apply of each of the domains as it is configured now, holding the domain and its file on each worker
+    it has one on: its own and each with a container of an allowed application. A running apply is not interrupted:
+    the latest request waits for it."""
     for domain in Domain.select().where(Domain.id.in_(list(domain_ids))):
       snapshot = capture(domain)
       scopes = {domain_scope(domain.id), *(route_scope(worker, domain.id) for worker in snapshot.workers)}
-      if snapshot.host is not None:
-        scopes.add(host_scope(snapshot.host))
-      self.add_task(task=self.apply_domain, key=("apply_domain", domain.id), scopes=scopes, executor="app",
-                    params={"domain_id": domain.id, "worker": snapshot.worker, "host": snapshot.host,
-                            "workers": list(snapshot.workers)},
-                    labels={"Domain": snapshot.host or domain.name}, on_conflict=OnConflict.REPLACE, quiet=True)
+      self.add_task(task=self.apply_domain, key=("apply_domain", domain.id), scopes=scopes, executor="main",
+                    params={"domain_id": domain.id, "worker": snapshot.worker, "workers": list(snapshot.workers)},
+                    labels={"Domain": snapshot.host or domain.name}, on_conflict=OnConflict.REPLACE)
 
-  async def apply_domain(self, domain_id: str, worker: str, host: str | None, workers: list[str]):
+  async def apply_domain(self, domain_id: str, worker: str, workers: list[str]):
     """Writes the domain's file on each of `workers` while its container can be routed to and removes it once it
     can't, leaving it alone while that is not known or a worker isn't reachable and set up: on its own worker its
     route with its callers there, on a caller's worker their passthrough, from the networks it lists there. Then makes
@@ -106,13 +103,17 @@ class DomainsMixin:
       logger.info(f"Domain {domain_id} was deleted before its apply; nothing to do.")
       return
     snapshot = capture(domain)
-    if (snapshot.worker, snapshot.host, list(snapshot.workers)) != (worker, host, list(workers)):
+    if (snapshot.worker, list(snapshot.workers)) != (worker, list(workers)):
+      logger.info("Its workers changed since it was queued: applied again as it is now.")
       self.request_domain_applies([domain_id])
       return
     fingerprint = snapshot.content_hash
     goal = route_goal(self.container_states([domain.container])[snapshot.container_id].routable)
     reachable = [hostname for hostname in workers if is_workable(hostname)] if goal is not None else []
     routed = goal is not None and len(reachable) == len(workers)
+    if reachable:
+      logger.info(f"Its container can be routed to: writing its files on {', '.join(reachable)}." if goal != "absent" else
+                  f"Its container can't be routed to: removing its files on {', '.join(reachable)}.")
     address = Tailscale().address(worker)
     path = f"{config.WORKER_HOME_DIR}/traefik/dynamic/{snapshot.filename}"
     phase, failure = "route", None
@@ -125,11 +126,12 @@ class DomainsMixin:
         networks = {}
         if any(caller[0] == hostname for caller in snapshot.callers):
           listed_at = utcnow()
-          _, listing = await Tailscale().exec_command(hostname, networks_command(), timeout=30)
+          _, listing = await Tailscale().exec_command(hostname, networks_command(), timeout=30, listing=True)
           networks = {network.container_id: network.subnets for network in parse_networks(listing)}
           Workers().record_networks(hostname, networks, listed_at)
         rendered = domain_file(snapshot, hostname, networks, address)
         if rendered is None:
+          logger.info(f"No file on {hostname} yet: {worker}'s address isn't known.")
           routed = False
           continue
         written, content = rendered
@@ -137,7 +139,6 @@ class DomainsMixin:
         Domains().record_route(domain, hostname, RouteObservation("present", written))
       phase = "dns"
       cloudflare = Cloudflare()
-      await run_in_executor_with_context(cloudflare.connect)
       tunnel = None
       if snapshot.type == "public":
         tunnel = await run_in_executor_with_context(cloudflare.find_tunnel, cloudflare.worker_tunnel_name(worker))
@@ -155,16 +156,19 @@ class DomainsMixin:
     if current is None:
       Domains().forget(domain_id)
     elif capture(current).content_hash != fingerprint:
+      logger.info("Its configuration changed during the apply: another is requested.")
       self.request_domain_applies([domain_id])
     self.request_discovery()
     if failure is not None:
-      Notifications().notify(f"Domain {snapshot.host or domain.name}: {APPLY_PARTS[phase]} could not be applied: {failure}", "error",
-                             "/domains")
+      Notifications().notify(f"Domain {snapshot.host or domain.name}: {APPLY_PARTS[phase]} could not be updated: {failure}", "error",
+                             "/domains", ("apply_domain", domain_id))
       raise TaskFailed()
     if not routed:
       logger.info(f"Domain {snapshot.host or domain.name}: DNS applied; its files wait for "
                   + ("its container's state to be known." if goal is None else
                      f"workers {', '.join(workers)} to be reachable and set up, and {worker}'s address."))
+    else:
+      logger.info("Applied: its files and DNS.")
 
   def domain_edited(self, domain_id: str):
     """After the domain's edit (its command): it is applied as it is configured now, the pass withdraws what the edit
@@ -184,23 +188,26 @@ class DomainsMixin:
   def request_domain_reconciliation(self):
     """Queues the pass over every Domain's artifacts. A request while one runs gets a pass of its own after it, so a
     change that pass did not see is not missed."""
-    self.add_task(task=self.reconcile_domains, key=("reconcile_domains",), scopes={domain_scope()}, executor="app",
-                  on_conflict=OnConflict.REPLACE, quiet=True)
+    self.add_task(task=self.reconcile_domains, key=("reconcile_domains",), scopes={domain_scope()}, executor="main",
+                  on_conflict=OnConflict.REPLACE)
 
   async def reconcile_domains(self):
     """Lists the Domains' files and the applications' networks on every worker reachable and set up, the zone and the
     tunnels; removes the files of Domains gone or with no reason to be on that worker, and the DNS records of Domains
     gone; holds what it saw of each Domain's files and DNS and of each worker's networks; then requests the apply of
-    each Domain in error, drifted or not applied, discovery's publication and Traefik's networks on every worker.
-    Holding every Domain, it never crosses an apply; it lists before it reads the rows, so a Domain created meanwhile
-    is never taken for one gone."""
-    hostnames = [worker.hostname for worker in Worker.select(Worker.hostname) if is_workable(worker.hostname)]
+    each Domain in error, drifted or not applied, discovery's publication and Traefik's networks on every worker, and
+    the convergence of each of those workers whose own tunnel or record in Cloudflare drifted. Holding every Domain, it
+    never crosses an apply; it lists before it reads the rows, so a Domain created meanwhile is never taken for one
+    gone."""
+    subdomains = {worker.hostname: worker.subdomain for worker in Worker.select(Worker.hostname, Worker.subdomain)
+                  if is_workable(worker.hostname)}
+    hostnames = list(subdomains)
     cloudflare, failures = Cloudflare(), []
     listed_at = utcnow()
     zone, tunnels, *listings = await asyncio.gather(
         run_in_executor_with_context(cloudflare.get_dns_records), run_in_executor_with_context(cloudflare.tunnels),
         *(Tailscale().exec_command(hostname, f"{routes_command(f'{config.WORKER_HOME_DIR}/traefik/dynamic')}; {networks_command()}",
-                                   timeout=30) for hostname in hostnames), return_exceptions=True)
+                                   timeout=30, listing=True) for hostname in hostnames), return_exceptions=True)
     for name, listed in (("the DNS zone", zone), ("the tunnels", tunnels)):
       if isinstance(listed, Exception):
         failures.append(f"{name} could not be listed: {listed}")
@@ -246,12 +253,26 @@ class DomainsMixin:
               for record in records)
         Domains().record_dns(domain, snapshot.content_hash, conforms)
     Domains().retain(configs.keys())
-    self.request_domain_applies(domain_id for domain_id, state in self.domain_states(domains.values()).items()
-                                if state.view.status == "error" or state.view.reason in ("drifted", "not_applied"))
+    due = {domain_id: "error" if state.view.status == "error" else state.view.reason.replace("_", " ")
+           for domain_id, state in self.domain_states(domains.values()).items()
+           if state.view.status == "error" or state.view.reason in ("drifted", "not_applied")}
+    if due:
+      logger.info("Applying again: " + ", ".join(f"{configs[domain_id].host or domains[domain_id].name} ({reason})"
+                                                 for domain_id, reason in due.items()) + ".")
+    self.request_domain_applies(due)
     self.request_discovery()
     self.request_traefik_networks()
+    if not isinstance(zone, Exception) and not isinstance(tunnels, Exception):
+      for hostname, subdomain in subdomains.items():
+        [(comment, wanted)] = cloudflare.worker_records(hostname, subdomain, Tailscale().address(hostname)).items()
+        if drifted := cloudflare_drift(cloudflare.worker_tunnel_name(hostname) in tunnels,
+                                       [record for record in zone if record.get("comment") == comment], wanted):
+          logger.warning(f"Worker {hostname}: Cloudflare no longer has its {' and '.join(drifted)} as its setup wrote them; "
+                         "setting it up again.")
+          self.request_convergence(hostname)
     if failures:
-      Notifications().notify("The domains could not all be checked: " + "; ".join(failures), "error", "/domains")
+      Notifications().notify("The domains could not all be checked: " + "; ".join(failures), "error", "/domains",
+                             ("reconcile_domains",))
       raise TaskFailed()
     logger.info(f"Domains reconciled on {len(routes)} worker(s).")
 

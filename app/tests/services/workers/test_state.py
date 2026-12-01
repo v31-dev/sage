@@ -124,7 +124,7 @@ class TestWorkerState:
     cloudflare = register(Cloudflare, Cloudflare())
     cloudflare.http.close()
     cloudflare.http = httpx.Client(base_url="https://cloudflare.test", transport=httpx.MockTransport(api.handle))
-    cloudflare.zone_id, cloudflare.account_id = "zone1", ACCOUNT
+    cloudflare._zone_id, cloudflare._account_id = "zone1", ACCOUNT
     assert worker_state("w1", "red", frozenset()).tunnel is None
     cloudflare.tunnels()
     cloudflare.http.close()

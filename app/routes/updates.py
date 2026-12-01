@@ -1,7 +1,6 @@
 import socketio
 
 import config
-from services.backups.payload import platform_backups, volume_backups
 from services.manager import Manager
 from services.releases import Releases
 from services.updates import Feed, Topic, UpdateFeed, Updates, UpdateSource, UpdateTopic
@@ -11,11 +10,13 @@ from services.updates import Feed, Topic, UpdateFeed, Updates, UpdateSource, Upd
 TOPICS = {
     UpdateTopic.INFO: Topic(lambda: Manager().info(), frozenset({
         UpdateSource.QUEUE_STATE, UpdateSource.RESTORING, UpdateSource.SETTINGS_APPLYING, UpdateSource.SETTINGS_TESTING,
-        UpdateSource.CHECKS, UpdateSource.CERTIFICATES, UpdateSource.TUNNELS, UpdateSource.LATEST_VERSION})),
+        UpdateSource.CHECKS, UpdateSource.CERTIFICATES, UpdateSource.TUNNELS, UpdateSource.CLOUDFLARE,
+        UpdateSource.LATEST_VERSION})),
     UpdateTopic.TASKS: Topic(lambda: Manager().task_snapshot(), frozenset({UpdateSource.TASKS})),
     UpdateTopic.BACKUP_STATUS: Topic(lambda: Manager().backup_status(), frozenset({UpdateSource.BACKUP_STATUS})),
-    UpdateTopic.BACKUPS: Topic(platform_backups, frozenset({UpdateSource.BACKUPS})),
-    UpdateTopic.VOLUME_BACKUPS: Topic(volume_backups, frozenset({UpdateSource.VOLUME_BACKUPS}), parameterised=True),
+    UpdateTopic.BACKUPS: Topic(lambda: Manager().platform_backup_list(), frozenset({UpdateSource.BACKUPS})),
+    UpdateTopic.VOLUME_BACKUPS: Topic(lambda volume_id: Manager().volume_backup_list(volume_id),
+                                      frozenset({UpdateSource.VOLUME_BACKUPS}), parameterised=True),
     UpdateTopic.RELEASE: Topic(lambda: Releases().latest(), frozenset({UpdateSource.RELEASE})),
     UpdateTopic.WORKERS: Topic(lambda: Manager().worker_list(), frozenset({UpdateSource.WORKER_LIST})),
     UpdateTopic.DOMAINS: Topic(lambda: Manager().domains_page(), frozenset({UpdateSource.DOMAINS})),

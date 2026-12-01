@@ -41,7 +41,7 @@ class Hosts:
   def address(self, hostname):
     return self.addresses.get(hostname)
 
-  async def exec_command(self, hostname, command, timeout=300):
+  async def exec_command(self, hostname, command, timeout=300, listing=False):
     self.commands.append((hostname, command))
     if self.fails and self.fails in command:
       raise Exception(f"Error executing command on {hostname}: exit code 1")
@@ -75,8 +75,7 @@ class Provider:
     self.domain, self.zone, self.tunnels, self.fails, self.calls = "example.test", {}, {}, None, []
     self.manager_hostname = "manager.core.example.test"
 
-  def connect(self):
-    pass
+  worker_records = Cloudflare.worker_records
 
   def worker_tunnel_name(self, hostname):
     return f"sage-{self.domain}-{hostname}"
@@ -99,9 +98,10 @@ class Manager(DomainsMixin, QueueMixin):
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=2)
     self.routable, self.ready, self.finished, self.discovered, self.traefik_networks = {}, {}, [], 0, []
+    self.converged = []
     self.started_at = utcnow()
     self.queue_facts = self.domains_queue_facts()
-    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"app": self.pool},
+    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool},
                                 record=lambda task, status: self.finished.append((task.name, status)),
                                 notify=self._queue_changed)
 
@@ -110,6 +110,9 @@ class Manager(DomainsMixin, QueueMixin):
 
   def request_traefik_networks(self, hostname=None):
     self.traefik_networks.append(hostname)
+
+  def request_convergence(self, hostname, force=False, changed=False):
+    self.converged.append(hostname)
 
   def container_states(self, containers):
     return {container.id: SimpleNamespace(routable=self.routable.get(container.id), view=ContainerView(
@@ -194,24 +197,23 @@ async def applied(manager, domain):
 
 
 class TestRequests:
-  def test_a_linked_public_domain_holds_itself_its_name_and_its_route_on_its_worker(self, manager, public):
+  def test_a_linked_public_domain_holds_itself_and_its_route_on_its_worker(self, manager, public):
     manager.request_domain_applies([public.id])
     assert queued(manager) == [(
-        ("apply_domain", public.id), sorted({f"domain:{public.id}", "domain:host:shop.example.test", f"worker:w1:routing:{public.id}"}),
-        {"domain_id": public.id, "worker": "w1", "host": "shop.example.test", "workers": ["w1"]}, {"Domain": "shop.example.test"},
-        True)]
+        ("apply_domain", public.id), sorted({f"domain:{public.id}", f"worker:w1:routing:{public.id}"}),
+        {"domain_id": public.id, "worker": "w1", "workers": ["w1"]}, {"Domain": "shop.example.test"}, False)]
 
   def test_an_internal_domains_name_is_under_its_workers_subdomain(self, manager, internal):
     manager.request_domain_applies([internal.id])
-    [(_, scopes, params, labels, _)] = queued(manager)
-    assert "domain:host:api.red.int.example.test" in scopes and params["host"] == "api.red.int.example.test"
+    [(_, _, _, labels, _)] = queued(manager)
+    assert labels == {"Domain": "api.red.int.example.test"}
 
   def test_the_latest_of_requests_waiting_is_the_one_kept(self, manager, public):
     manager.request_domain_applies([public.id])
     Domain.update(name="store").where(Domain.id == public.id).execute()
     manager.request_domain_applies([public.id])
-    [(_, scopes, params, _, _)] = queued(manager)
-    assert params["host"] == "store.example.test" and "domain:host:store.example.test" in scopes
+    [(_, _, _, labels, _)] = queued(manager)
+    assert labels == {"Domain": "store.example.test"}
 
   async def test_a_request_while_one_runs_waits_for_it_and_then_runs(self, manager, public, hosts):
     seen = []
@@ -234,18 +236,24 @@ class TestRequests:
 
 
 class TestApply:
-  async def test_a_routable_container_gets_its_route_and_its_name_points_at_its_workers_tunnel(self, manager, public, hosts, provider):
+  async def test_a_routable_container_gets_its_route_and_its_name_points_at_its_workers_tunnel(self, manager, public, hosts, provider,
+                                                                                               caplog):
+    caplog.set_level("INFO")
     view = (await applied(manager, public)).view
+    steps = ["Its container can be routed to: writing its files on w1.", "Applied: its files and DNS."]
+    assert [message for message in caplog.messages if message in steps] == steps
     assert hosts.route("w1", public) == fingerprint(public)
     assert provider.zone == {f"sage-domain-{public.id}": {"shop.example.test": "t1.cfargotunnel.com"}}
     assert provider.calls[0][1] == {"type": "CNAME", "proxied": True}
     assert (view.status, view.conforms) == ("synced", True)
     assert Domains().outcome(public.id) == ApplyOutcome(fingerprint(public), True)
 
-  async def test_a_stopped_container_loses_its_route_and_keeps_its_name(self, manager, public, hosts, provider):
+  async def test_a_stopped_container_loses_its_route_and_keeps_its_name(self, manager, public, hosts, provider, caplog):
+    caplog.set_level("INFO")
     await applied(manager, public)
     manager.routable[public.container_id] = False
     view = (await applied(manager, public)).view
+    assert "Its container can't be routed to: removing its files on w1." in caplog.messages
     assert hosts.route("w1", public) is None
     assert provider.zone == {f"sage-domain-{public.id}": {"shop.example.test": "t1.cfargotunnel.com"}}
     assert (view.status, view.conforms) == ("synced", True)
@@ -281,7 +289,7 @@ class TestApply:
     hosts.fails = f"domain-{public.id}.yml"
     view = (await applied(manager, public)).view
     [(level, content, link)] = notices()
-    assert (level, content.startswith("Domain shop.example.test: its route could not be applied: Error writing"), link) == (
+    assert (level, content.startswith("Domain shop.example.test: its routing could not be updated: Error writing"), link) == (
         "error", True, f"{MANAGER}/domains")
     assert provider.calls == []
     assert (view.status, view.reason) == ("error", "route")
@@ -297,7 +305,7 @@ class TestApply:
   async def test_a_dns_failure_after_the_route_keeps_what_the_route_did(self, manager, public, hosts, provider, notices):
     provider.fails = "rate limited"
     view = (await applied(manager, public)).view
-    assert notices() == [("error", "Domain shop.example.test: its DNS records could not be applied: rate limited", f"{MANAGER}/domains")]
+    assert notices() == [("error", "Domain shop.example.test: its DNS records could not be updated: rate limited", f"{MANAGER}/domains")]
     assert hosts.route("w1", public) == fingerprint(public)
     assert Domains().route(public.id, "w1") == RouteObservation("present", fingerprint(public))
     assert (view.status, view.reason, view.error) == ("error", "dns", "rate limited")
@@ -324,7 +332,8 @@ class TestApply:
     provider.fails = None
     assert (await applied(manager, public)).view.status == "synced"
 
-  async def test_an_edit_during_the_apply_is_applied_after_it_and_the_old_result_does_not_count(self, manager, public, hosts):
+  async def test_an_edit_during_the_apply_is_applied_after_it_and_the_old_result_does_not_count(self, manager, public, hosts, caplog):
+    caplog.set_level("INFO")
     hosts.during = lambda: Domain.update(port=9090).where(Domain.id == public.id).execute()
     first = fingerprint(public)
     manager.request_domain_applies([public.id])
@@ -336,8 +345,11 @@ class TestApply:
     await manager.run()
     assert hosts.route("w1", public) == fingerprint(public) != first
     assert state(manager, public).view.status == "synced"
+    assert caplog.messages.count("Its configuration changed during the apply: another is requested.") == 1
 
-  async def test_a_domain_moved_before_its_apply_ran_is_requested_again_with_its_new_worker(self, manager, public, hosts, application):
+  async def test_a_domain_moved_before_its_apply_ran_is_requested_again_with_its_new_worker(self, manager, public, hosts, application,
+                                                                                            caplog):
+    caplog.set_level("INFO")
     other = Container.create(application=application, worker="w2")
     manager.routable[other.id], manager.ready["w2"] = True, True
     manager.request_domain_applies([public.id])
@@ -345,6 +357,14 @@ class TestApply:
     await manager.run()
     assert hosts.route("w1", public) is None and hosts.route("w2", public) == fingerprint(public)
     assert [hostname for hostname, _ in hosts.commands] == ["w2"]
+    assert "Its workers changed since it was queued: applied again as it is now." in caplog.messages
+
+  async def test_a_domain_renamed_before_its_apply_ran_gets_its_new_name_from_that_apply(self, manager, public, hosts, provider):
+    manager.request_domain_applies([public.id])
+    Domain.update(name="store").where(Domain.id == public.id).execute()
+    await manager.run()
+    assert provider.zone == {f"sage-domain-{public.id}": {"store.example.test": "t1.cfargotunnel.com"}}
+    assert len(provider.calls) == 1 and hosts.route("w1", public) == fingerprint(Domain.get_by_id(public.id))
 
   async def test_a_domain_deleted_before_its_apply_ran_is_forgotten_and_nothing_is_touched(self, manager, public, hosts, provider):
     Domains().record_outcome(public, ApplyOutcome("f1", True))
@@ -393,9 +413,12 @@ class TestCallers:
     assert Workers().networks("w2") == {called.remote.id: ("172.31.0.0/16",)}
 
   async def test_a_remote_callers_file_waits_for_the_domains_worker_address_and_the_apply_is_not_a_success(
-          self, manager, called, hosts):
+          self, manager, called, hosts, caplog):
+    caplog.set_level("INFO")
     hosts.addresses.clear()
     state_after = await applied(manager, called.domain)
+    assert "No file on w2 yet: w1's address isn't known." in caplog.messages
+    assert "Applied: its files and DNS." not in caplog.messages
     assert self.file(hosts, "w2", called.domain) is None and self.file(hosts, "w1", called.domain) is not None
     assert state_after.view.status != "synced" and Domains().outcome(called.domain.id) is None
 
@@ -452,7 +475,7 @@ class TestPayloads:
     async def apply_domain(domain_id, worker, host):
       pass
 
-    manager.add_task(task=apply_domain, key=("apply_domain", public.id), scopes={f"domain:{public.id}"}, executor="app",
+    manager.add_task(task=apply_domain, key=("apply_domain", public.id), scopes={f"domain:{public.id}"}, executor="main",
                      params={"domain_id": internal.id, "worker": None, "host": None})
     assert state(manager, public).view.status == "syncing" and state(manager, internal).view.status != "syncing"
 

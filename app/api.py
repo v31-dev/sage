@@ -37,8 +37,8 @@ SOCKET_IO_PATH = "/api/socket.io"
 # While Sage is paused, restoring or stopping, only reads are served: GETs, and pause/resume themselves.
 _ALLOWED_WHILE_PAUSED = ("/api/settings/pause", "/api/settings/resume")
 _REFUSALS = {
-    "paused": "Sage is paused; resume it first.",
-    "restoring": "Sage is restoring a backup; wait for it to finish.",
+    "paused": "Sage is paused.",
+    "restoring": "Sage is restoring a backup.",
     "stopping": "Sage is stopping.",
 }
 

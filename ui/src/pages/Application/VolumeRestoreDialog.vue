@@ -40,7 +40,7 @@ import {
   deleteVolumeBackup,
   downloadVolumeBackup,
   fetchVolumeBackups,
-  refusesRequests,
+  refuses,
   restoreVolumeBackup,
   type Volume,
 } from '@/services/api'
@@ -49,8 +49,8 @@ import { formatDate } from '@/lib/utils'
 
 // The volume's backups, newest first, as the manager pushes them while the dialog is open: each taken one can be
 // downloaded, deleted or restored into a stopped container of the application, into this volume or another of the
-// application's, and another finished one deleted. One row's restore is open at a time; the page is loaded again
-// once a restore is queued.
+// application's, and another finished one deleted; one being deleted has no action. One row's restore is open at a
+// time; the page is loaded again once a restore is queued.
 const props = defineProps<{
   application: Application
   volume: Volume
@@ -76,13 +76,13 @@ const containerStopped = computed(
   () =>
     !!selectedContainer.value &&
     selectedContainer.value.view.headline === 'inactive' &&
-    !refusesRequests(selectedContainer.value)
+    !refuses(selectedContainer.value, 'restore_stopped')
 )
 const restoreDisabled = computed(
   () => !containerStopped.value || !selectedVolume.value || isRestoring.value
 )
 
-const finished = (backup: Backup) => backup.status !== 'queued' && backup.status !== 'running'
+const actionable = (backup: Backup) => backup.status !== 'running' && !backup.deleting
 
 const details = (backup: Backup) =>
   [
@@ -95,7 +95,11 @@ const details = (backup: Backup) =>
 
 function showBackups(next: Backup[]) {
   backups.value = next
-  if (!next.some(backup => backup.id === restoringId.value && backup.status === 'succeeded')) {
+  if (
+    !next.some(
+      backup => backup.id === restoringId.value && backup.status === 'succeeded' && !backup.deleting
+    )
+  ) {
     restoringId.value = ''
   }
 }
@@ -127,7 +131,7 @@ async function onConfirmDelete(backup: Backup) {
       props.volume.name,
       backup.id
     )
-    toast.success(task_id ? 'Backup deletion queued' : 'Backup deleted')
+    toast.success(task_id ? 'Deleting the backup' : 'Backup deleted')
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Failed to delete backup')
   }
@@ -146,7 +150,7 @@ async function onClickRestore(backup: Backup) {
       selectedContainer.value.id,
       selectedVolume.value
     )
-    toast.success(`Restore queued for volume ${selectedVolume.value}`)
+    toast.success(`Restoring volume ${selectedVolume.value}`)
     isOpen.value = false
     await props.loadApplication()
   } catch (err) {
@@ -218,7 +222,7 @@ onUnmounted(() => stop?.())
               <ItemDescription>{{ details(backup) }}</ItemDescription>
               <BackupState :backup="backup" />
             </ItemContent>
-            <ItemActions v-if="finished(backup)" class="gap-2">
+            <ItemActions v-if="actionable(backup)" class="gap-2">
               <template v-if="backup.status === 'succeeded'">
                 <Button size="sm" variant="outline" @click="onClickDownload(backup)">
                   <Download />Download

@@ -1,6 +1,7 @@
 """The configured store's backup catalog: a backup's archive deleted before its row is marked deleted, the Backup table
 made to mirror the store, and the backups and rows past the retention period removed, with the requests that queue them. Each holds the store's
-scope, or a part of it, by its identity, and does nothing to another store: one configured since is never touched."""
+scope, or a part of it, by its identity, and does nothing to another store: one configured since is never touched. Also
+the archives being deleted, and the backup lists and download links, which follow them."""
 import logging
 from datetime import timedelta
 from functools import partial
@@ -9,9 +10,13 @@ import config
 from services.applications.commands import delete_application, delete_volume
 from services.backups.catalog import UNFINISHED, CatalogPlan, CatalogRow, reconcile_catalog
 from services.backups.commands import apply_catalog, mark_deleted
+from services.backups.download import download_link
 from services.backups.keys import APPLICATIONS_PREFIX, PLATFORM_PREFIX, archive_scope, is_expired_backup_key, store_scope, taken_at
+from services.backups.payload import platform_backups, volume_backups
+from services.backups.updates import backups_changed
 from services.db.models import Backup, Container, Volume
 from services.notification import Notifications
+from services.updates import Fact
 from utils.common import utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed
@@ -23,6 +28,41 @@ logger = logging.getLogger(__name__)
 
 
 class BackupCatalogMixin:
+  def deleting_archives(self) -> frozenset[tuple[str, str]]:
+    """The store identity and key of each archive whose deletion is queued or running."""
+    snapshot = self.task_snapshot()
+    return frozenset((task["key"][1], task["key"][2]) for task in (*snapshot["running"], *snapshot["queued"])
+                     if task["name"] == "delete_archive")
+
+  def backup_catalog_queue_facts(self) -> list[Fact]:
+    """The archives being deleted: the lists that show one whose deletion is queued or ends are sent again."""
+    previous = frozenset()
+
+    def changed(current):
+      nonlocal previous
+      if affected := current ^ previous:
+        rows = Backup.select(Backup.storage_id, Backup.s3_path, Backup.source_volume_id).where(
+            Backup.s3_path.in_([s3_path for _, s3_path in affected]))
+        backups_changed(row.source_volume_id for row in rows if (row.storage_id, row.s3_path) in affected)
+      previous = current
+
+    return [Fact(self.deleting_archives, on_change=changed)]
+
+  def platform_backup_list(self) -> list[dict]:
+    return platform_backups(self.deleting_archives())
+
+  def volume_backup_list(self, volume_id: str) -> list[dict]:
+    return volume_backups(volume_id, self.deleting_archives())
+
+  def backup_download_link(self, backup_id: str) -> dict:
+    """A link that downloads the backup (`download_link`); refused while its archive is being deleted."""
+    backup = Backup.get_or_none((Backup.id == backup_id) & Backup.deleted_at.is_null())
+    if backup is None:
+      raise LookupError("Backup not found.")
+    if (backup.storage_id, backup.s3_path) in self.deleting_archives():
+      raise Conflict("A backup that is being deleted can't be downloaded.")
+    return download_link(backup)
+
   def request_backup_deletion(self, backup_id: str) -> str | None:
     """Queues deletion of a completed backup's archive, then marks its rows in that store deleted, the task's id; a
     backup that was not completed has no archive and is marked deleted at once, with None. Refused while it is being
@@ -36,7 +76,7 @@ class BackupCatalogMixin:
       mark_deleted([backup.id])
       return None
     return self.add_task(task=self.delete_archive, key=("delete_archive", backup.storage_id, backup.s3_path),
-                         scopes={archive_scope(backup.storage_id, backup.s3_path)}, executor="common",
+                         scopes={archive_scope(backup.storage_id, backup.s3_path)}, executor="main",
                          params={"s3_path": backup.s3_path, "storage_id": backup.storage_id},
                          labels={"Backup of": backup.source_volume_name if backup.type == "application" else "the platform"}).task_id
 
@@ -50,7 +90,8 @@ class BackupCatalogMixin:
     try:
       await session.delete_key(s3_path, filter=lambda key: key == s3_path, raw_path=True)
     except Exception as error:
-      Notifications().notify(f"The backup taken at {taken_at(s3_path)} could not be deleted from S3: {error}", "error", "/backups")
+      Notifications().notify(f"The backup taken at {taken_at(s3_path)} could not be deleted from S3: {error}", "error", "/backups",
+                             ("delete_archive", storage_id, s3_path))
       raise TaskFailed()
     mark_deleted(list(Backup.select(Backup.id).where((Backup.storage_id == storage_id) & (Backup.s3_path == s3_path)).scalars()))
     logger.info(f"Deleted the archive {s3_path}.")
@@ -86,7 +127,7 @@ class BackupCatalogMixin:
       return
     for volume in volumes:
       self.add_task(task=self.delete_volume_archives, key=("delete_volume_archives", session.identity, volume.id),
-                    scopes={store_scope(session.identity)}, executor="common",
+                    scopes={store_scope(session.identity)}, executor="main",
                     params={"volume_id": volume.id, "storage_id": session.identity}, labels={"Volume": volume.name})
 
   async def delete_volume_archives(self, volume_id: str, storage_id: str):
@@ -99,7 +140,8 @@ class BackupCatalogMixin:
     try:
       deleted = await session.delete_key(f"{APPLICATIONS_PREFIX}/{volume_id}")
     except Exception as error:
-      Notifications().notify(f"The backups of a deleted volume could not be removed from S3: {error}", "error", "/backups")
+      Notifications().notify(f"The backups of a deleted volume could not be removed from S3: {error}", "error", "/backups",
+                             ("delete_volume_archives", volume_id))
       raise TaskFailed()
     mark_deleted(list(Backup.select(Backup.id).where(
         (Backup.source_volume_id == volume_id) & (Backup.storage_id == storage_id)).scalars()))
@@ -112,7 +154,7 @@ class BackupCatalogMixin:
     if session is None:
       return None
     return self.add_task(task=self.discover_backups, key=("discover_backups",), scopes={store_scope(session.identity)},
-                         executor="common", params={"storage_id": session.identity}, on_conflict=OnConflict.REPLACE).task_id
+                         executor="main", params={"storage_id": session.identity}, on_conflict=OnConflict.REPLACE).task_id
 
   async def discover_backups(self, storage_id: str):
     """Lists the platform backups and volume archives in the store, then reads the rows, and makes the table mirror the
@@ -147,7 +189,7 @@ class BackupCatalogMixin:
     if session is None:
       return
     self.add_task(task=self.prune_backups, key=("prune_backups",), scopes={store_scope(session.identity)},
-                  executor="common", params={"storage_id": session.identity}, on_conflict=OnConflict.REPLACE, quiet=True)
+                  executor="main", params={"storage_id": session.identity})
 
   async def prune_backups(self, storage_id: str):
     """Deletes from the store the platform backups and volume archives older than `config.RETENTION_DAYS`, then the rows
@@ -167,6 +209,6 @@ class BackupCatalogMixin:
         Backup.s3_path.in_(deleted) | ((Backup.created_at < cutoff)
                                        & ((Backup.status != "succeeded") | Backup.deleted_at.is_null(False))))).scalars())))
     if failure is not None:
-      Notifications().notify(f"Old backups could not all be removed from S3: {failure}", "error", "/backups")
+      Notifications().notify(f"Old backups could not all be removed from S3: {failure}", "error", "/backups", ("prune_backups",))
       raise TaskFailed()
     logger.info(f"Removed {len(deleted)} backup(s) older than {config.RETENTION_DAYS} days from the store.")
