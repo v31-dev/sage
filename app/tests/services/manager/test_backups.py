@@ -201,10 +201,13 @@ async def never_deployed(container):
 
 async def take(body, container, volumes, store_id="s1"):
   """Runs the backup task `body` on the container's volumes as their request queues it: a manual one asked now, an
-  automatic one for the slot of now's minute."""
-  timing = ({"slot": utcnow().replace(second=0, microsecond=0).isoformat()} if body.__name__ == "backup_container_preserving"
-            else {"requested_at": utcnow().isoformat()})
-  await body(container_id=container.id, volume_ids=ids(volumes), storage_id=store_id, **timing)
+  automatic one, of its one volume, for the slot of now's minute."""
+  if body.__name__ == "backup_container_preserving":
+    [volume] = volumes
+    await body(container_id=container.id, volume_id=volume.id, storage_id=store_id,
+               slot=utcnow().replace(second=0, microsecond=0).isoformat())
+  else:
+    await body(container_id=container.id, volume_ids=ids(volumes), storage_id=store_id, requested_at=utcnow().isoformat())
 
 
 async def drain(manager):
@@ -362,7 +365,7 @@ class TestManualRequests:
     await self.held(container, stopped(container))
     for asked in ([volumes[0]], [volumes[0]], [volumes[1]]):
       manager.request_backup(container.application_id, ids(asked))
-    assert [volumes_of(task) for task in manager.task_queue.snapshot()["queued"]] == [[volumes[0].id], [volumes[1].id]]
+    assert [task["params"]["volume_ids"] for task in manager.task_queue.snapshot()["queued"]] == [[volumes[0].id], [volumes[1].id]]
     manager.request_stop(container.id)
     assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["stop"] and Backup.select().count() == 0
 
@@ -473,22 +476,22 @@ class TestAutomaticBackup:
       return await original(hostname, command, timeout)
 
     worker_host.exec_command = exec_command
-    await take(manager.backup_container_preserving, container, volumes)
-    assert [step for step in log if step] == ["ps", "stop", "archive", "archive", "start", "ps"]
+    await take(manager.backup_container_preserving, container, volumes[:1])
+    assert [step for step in log if step] == ["ps", "stop", "archive", "start", "ps"]
     record = worker_record(container)
     assert (record.operation.contract, record.operation.phase, record.operation.outcome) == ("backup_preserve", "settled", "succeeded")
     assert record.operation.baseline == Baseline("d0", "running", "d0", (f"id-{runtime_name(container.id)}",))
     assert (record.applied, record.settled) == (deployed(container).applied, deployed(container).settled)
-    assert worker_host.runtime(container) == "running d0" and len(rows()) == 2
+    assert worker_host.runtime(container) == "running d0" and len(rows()) == 1
     assert [transition for _, transition, _ in events(container)] == ["admitted", "succeeded"]
 
-  @pytest.mark.parametrize("lost, asked", [("archive", ["ps", "stop", "archive"]), ("start", ["ps", "stop", "archive", "archive", "start"])])
+  @pytest.mark.parametrize("lost, asked", [("archive", ["ps", "stop", "archive"]), ("start", ["ps", "stop", "archive", "start"])])
   async def test_a_command_that_may_still_run_leaves_it_recovering_with_nothing_run_beside_it(
           self, manager, worker_host, store, container, volumes, lost, asked):
     running(container, worker_host)
     log = steps(worker_host, lost=lost)
     with pytest.raises(TaskFailed):
-      await take(manager.backup_container_preserving, container, volumes)
+      await take(manager.backup_container_preserving, container, volumes[:1])
     assert [step for step in log if step] == asked
     record = worker_record(container)
     assert (record.operation.phase, record.operation.outcome) == ("recovering", "failed")
@@ -496,7 +499,7 @@ class TestAutomaticBackup:
 
   async def test_a_stopped_container_is_archived_and_left_stopped(self, manager, worker_host, container, volumes):
     place(container, stopped(container))
-    await take(manager.backup_container_preserving, container, volumes)
+    await take(manager.backup_container_preserving, container, volumes[:1])
     record = worker_record(container)
     assert record.operation.baseline == Baseline("s0", "stopped", None, ()) and record.operation.outcome == "succeeded"
     assert worker_host.runtime(container) is None and record.settled == stopped(container).settled
@@ -506,21 +509,20 @@ class TestAutomaticBackup:
     running(container, worker_host)
     worker_host.fail_upload(volumes[1].id)
     with pytest.raises(TaskFailed):
-      await take(manager.backup_container_preserving, container, volumes)
-    [(level, content, link)] = notices()
-    assert (level, content.startswith("Automatic backup of Demo / Web on w1 failed: volume logs"), link) == ("error", True, PAGE)
+      await take(manager.backup_container_preserving, container, volumes[1:])
+    [(name, status, reason)] = outcomes()
+    assert (name, status) == ("logs", "failed") and reason and rows() == []
+    assert notices() == [("error", f"Automatic backup of logs from Demo / Web on w1 failed: {reason}", PAGE)]
     record = worker_record(container)
-    assert (record.operation.phase, record.operation.outcome) == ("settled", "failed") and "volume logs" in record.operation.reason
+    assert (record.operation.phase, record.operation.outcome, record.operation.reason) == ("settled", "failed", reason)
     assert record.settled == deployed(container).settled and worker_host.runtime(container) == "running d0"
-    assert [name for _, _, name, _ in rows()] == ["data"]
-    assert [(name, status) for name, status, _ in outcomes()] == [("data", "succeeded"), ("logs", "failed")]
     assert events(container)[-1][:2] == ("backup_preserve", "failed")
 
   async def test_a_failed_stop_still_brings_the_runtime_back(self, manager, worker_host, container, volumes):
     running(container, worker_host)
     worker_host.flag("stop-fails")
     with pytest.raises(TaskFailed):
-      await take(manager.backup_container_preserving, container, volumes)
+      await take(manager.backup_container_preserving, container, volumes[:1])
     assert worker_record(container).operation.outcome == "failed" and worker_host.runtime(container) == "running d0"
     assert rows() == [] and {status for _, status, _ in outcomes()} == {"failed"}
 
@@ -539,10 +541,10 @@ class TestAutomaticBackup:
 
     manager._archive = archive
     with pytest.raises(TaskFailed):
-      await take(manager.backup_container_preserving, container, volumes)
+      await take(manager.backup_container_preserving, container, volumes[:1])
     settled = worker_record(container).settled
     assert (settled.runtime_goal, settled.result) == ("stopped", "failed") and "started again" in settled.reason
-    assert worker_host.runtime(container) is None and len(rows()) == 2
+    assert worker_host.runtime(container) is None and len(rows()) == 1
 
   @pytest.mark.parametrize("setup, refusal", [
       ("failed", "failed"), ("exited", "unexpected_runtime"), ("never deployed", "not_deployed"), ("unreachable", "unreachable"),
@@ -562,7 +564,7 @@ class TestAutomaticBackup:
       worker_host.reachable = False
     before = (worker_record(container), worker_host.runtime(container))
     with pytest.raises(TaskFailed):
-      await take(manager.backup_container_preserving, container, volumes, store_id)
+      await take(manager.backup_container_preserving, container, volumes[:1], store_id)
     worker_host.reachable = True
     assert (worker_record(container), worker_host.runtime(container)) == before and rows() == []
     expected = set() if setup == "another store" else {("failed", REFUSALS[refusal])}
@@ -578,10 +580,10 @@ class TestNoRetry:
     worker_host.unavailable(volumes[1].id, 1)
     log = steps(worker_host)
     with pytest.raises(TaskFailed):
-      await take(manager.backup_container_preserving, container, volumes)
-    assert [step for step in log if step] == ["ps", "stop", "archive", "archive", "start", "ps"]
-    [data, (_, status, reason)] = outcomes()
-    assert data == ("data", "succeeded", None) and status == "failed" and "exit code 75" in reason
+      await take(manager.backup_container_preserving, container, volumes[1:])
+    assert [step for step in log if step] == ["ps", "stop", "archive", "start", "ps"]
+    [(_, status, reason)] = outcomes()
+    assert status == "failed" and "exit code 75" in reason
     assert worker_host.runtime(container) == "running d0"
 
   async def test_a_manual_backups_archive_that_fails_transiently_fails_at_once(self, manager, worker_host, container, volumes):
@@ -668,8 +670,8 @@ class TestSettling:
       return await original(*args, **kwargs)
 
     manager.begin_lifecycle = begin
-    await take(getattr(manager, task), container, volumes)
-    assert seen == [[("data", "running", None), ("logs", "running", None)]]
+    await take(getattr(manager, task), container, volumes[:1])
+    assert seen == [[("data", "running", None)]]
 
   def test_a_block_that_fails_fails_the_backups_it_left_with_its_error(self, worker_host, container, volumes):
     backup_ids = add_backups("s1", utcnow(), False, ["base/k1", "base/k2"], volumes, container)
@@ -689,7 +691,7 @@ class TestEdges:
   @pytest.mark.parametrize("task", ["backup_container", "backup_container_preserving"])
   async def test_a_container_deleted_before_its_backup_runs_is_a_quiet_no_op(self, manager, worker_host, container, volumes, task):
     Container.delete().where(Container.id == container.id).execute()
-    await take(getattr(manager, task), container, volumes)
+    await take(getattr(manager, task), container, volumes[:1])
     assert outcomes() == []
 
   @pytest.mark.parametrize("task", ["backup_container", "backup_container_preserving"])
@@ -701,8 +703,8 @@ class TestEdges:
       return await original(*args, **kwargs)
 
     manager.begin_lifecycle = begin
-    await take(getattr(manager, task), container, volumes)
-    assert outcomes() == [("data", "cancelled", "its container was deleted"), ("logs", "cancelled", "its container was deleted")]
+    await take(getattr(manager, task), container, volumes[:1])
+    assert outcomes() == [("data", "cancelled", "its container was deleted")]
 
   async def test_an_automatic_backup_whose_end_is_not_recorded_fails_with_the_runtime_back(
           self, manager, worker_host, container, volumes, monkeypatch):
@@ -718,15 +720,15 @@ class TestEdges:
 
     monkeypatch.setattr(Containers(), "write", write)
     with pytest.raises(TaskFailed):
-      await take(manager.backup_container_preserving, container, volumes)
+      await take(manager.backup_container_preserving, container, volumes[:1])
     assert worker_record(container).operation.phase == "executing" and worker_host.runtime(container) == "running d0"
     assert events(container)[-1] == ("backup_preserve", "failed", {"error": "its end could not be recorded on the worker: "
                                                                             "Syncing file to w1 timed out"})
 
 
-def volumes_of(task):
-  """The volumes a queued backup task takes, by id."""
-  return task["params"].get("volume_ids")
+def volume_of(task):
+  """The volume a queued automatic backup takes, by id."""
+  return task["params"].get("volume_id")
 
 
 class TestAutomaticRequests:
@@ -735,7 +737,7 @@ class TestAutomaticRequests:
     return datetime(2026, 1, 1, 3, 0, 20)
 
   def queued(self, manager):
-    return [(tuple(task["key"]), task["name"], volumes_of(task), task["quiet"]) for task in manager.task_queue.snapshot()["queued"]]
+    return [(tuple(task["key"]), task["name"], volume_of(task), task["quiet"]) for task in manager.task_queue.snapshot()["queued"]]
 
   def test_each_container_of_an_application_with_volumes_scheduled_gets_its_own_automatic_backup(
           self, manager, container, volumes, at):
@@ -743,10 +745,17 @@ class TestAutomaticRequests:
     Volume.update(backup_cron="0 4 * * *").where(Volume.id == volumes[1].id).execute()
     manager.request_automatic_backups(at)
     slot = "2026-01-01T03:00:00"
-    assert self.queued(manager) == [(("backup_preserve", container.id, volumes[0].id, slot), "backup_preserve", [volumes[0].id], False)]
+    assert self.queued(manager) == [(("backup_preserve", container.id, volumes[0].id, slot), "backup_preserve", volumes[0].id, False)]
     [task] = manager.task_queue.snapshot()["queued"]
     assert task["scopes"] == sorted({f"worker:{container.worker_id}:container:{container.id}", f"backup:store:s1:write:{container.id}"})
-    assert task["params"] == {"container_id": container.id, "volume_ids": [volumes[0].id], "slot": slot, "storage_id": "s1"}
+    assert task["params"] == {"container_id": container.id, "volume_id": volumes[0].id, "slot": slot, "storage_id": "s1"}
+
+  def test_volumes_on_the_same_schedule_get_an_automatic_backup_each(self, manager, container, volumes, at):
+    Volume.update(backup_cron="0 3 * * *").execute()
+    manager.request_automatic_backups(at)
+    slot = "2026-01-01T03:00:00"
+    assert self.queued(manager) == [(("backup_preserve", container.id, volume.id, slot), "backup_preserve", volume.id, False)
+                                    for volume in volumes]
 
   def test_every_slot_is_queued_and_a_repeat_of_one_waiting_is_absorbed_with_nothing_recorded(self, manager, container, volumes, at):
     Volume.update(backup_cron="* * * * *").where(Volume.id == volumes[0].id).execute()
@@ -754,9 +763,10 @@ class TestAutomaticRequests:
     manager.request_deploy(container.id)
     for minute in (0, 1, 1, 2):
       manager.request_automatic_backups(at + timedelta(minutes=minute))
-    assert [(task["name"], volumes_of(task), task["params"].get("slot")) for task in manager.task_queue.snapshot()["queued"]] == [
-        ("deploy", None, None), ("backup_preserve", [volumes[0].id], "2026-01-01T03:00:00"),
-        ("backup_preserve", sorted(ids(volumes)), "2026-01-01T03:01:00"), ("backup_preserve", [volumes[0].id], "2026-01-01T03:02:00")]
+    assert [(task["name"], volume_of(task), task["params"].get("slot")) for task in manager.task_queue.snapshot()["queued"]] == [
+        ("deploy", None, None), ("backup_preserve", volumes[0].id, "2026-01-01T03:00:00"),
+        ("backup_preserve", volumes[0].id, "2026-01-01T03:01:00"), ("backup_preserve", volumes[1].id, "2026-01-01T03:01:00"),
+        ("backup_preserve", volumes[0].id, "2026-01-01T03:02:00")]
     assert Backup.select().count() == 0
 
   @pytest.mark.parametrize("intent", ["stop", "delete"])
@@ -817,13 +827,13 @@ class TestAutomaticRequests:
     Volume.update(backup_cron="not a cron").where(Volume.id == volumes[0].id).execute()
     Volume.update(backup_cron="0 3 * * *").where(Volume.id == volumes[1].id).execute()
     manager.request_automatic_backups(at)
-    assert [ids for _, _, ids, _ in self.queued(manager)] == [[volumes[1].id]]
+    assert [volume for _, _, volume, _ in self.queued(manager)] == [volumes[1].id]
     assert "invalid backup schedule" in caplog.text
 
   async def test_a_user_request_during_a_running_automatic_backup_waits_for_it_and_is_not_refused(
           self, manager, worker_host, container, volumes, at):
     running(container, worker_host)
-    Volume.update(backup_cron="0 3 * * *").execute()
+    Volume.update(backup_cron="0 3 * * *").where(Volume.id == volumes[0].id).execute()
     release = asyncio.Event()
     original = manager._archive
 
@@ -845,38 +855,40 @@ class TestAutomaticRequests:
         break
       manager.task_queue.dispatch_tick()
       await asyncio.sleep(0.01)
-    assert worker_record(container).settled.runtime_goal == "stopped" and len(rows()) == 2
+    assert worker_record(container).settled.runtime_goal == "stopped" and len(rows()) == 1
 
 
 class TestSlot:
   @pytest.mark.parametrize("automatic, status, deleted", [
       (False, "succeeded", False), (False, "failed", False), (True, "interrupted", False), (True, "cancelled", False),
       (True, "succeeded", True)])
-  async def test_a_volume_whose_slot_any_backup_within_five_minutes_holds_is_skipped_and_the_others_taken(
+  async def test_a_volume_whose_slot_any_backup_within_five_minutes_holds_is_skipped_and_one_held_further_off_taken(
           self, manager, worker_host, container, volumes, automatic, status, deleted, caplog):
     caplog.set_level("INFO")
     place(container, stopped(container))
     for volume, minutes in zip(volumes, (4, 6)):
       [held] = add_backups("s1", utcnow() - timedelta(minutes=minutes), automatic, [f"base/{volume.name}"], [volume], container)
       Backup.update(status=status, deleted_at=utcnow() if deleted else None).where(Backup.id == held).execute()
-    await take(manager.backup_container_preserving, container, volumes)
+    for volume in volumes:
+      await take(manager.backup_container_preserving, container, [volume])
     slot = utcnow().replace(second=0, microsecond=0)
     assert [(row.source_volume_name, row.status) for row in Backup.select().where(Backup.slot_at == slot)] == [("logs", "succeeded")]
     assert [row.status for row in Backup.select().where(Backup.source_volume_id == volumes[0].id)] == [status]
-    assert [message for message in caplog.messages if message.startswith("Due for the slot") or message == "Automatic backup done."] == [
-        f"Due for the slot {slot.isoformat()}: logs.", "Automatic backup done."]
+    assert [message for message in caplog.messages if "for the slot" in message or message == "Automatic backup done."] == [
+        f"Volume data is already backed up for the slot {slot.isoformat()}; nothing to do.",
+        f"Volume logs is due for the slot {slot.isoformat()}.", "Automatic backup done."]
 
-  async def test_one_whose_volumes_all_hold_their_slot_does_nothing(self, manager, worker_host, container, volumes):
+  async def test_one_whose_slot_is_held_does_nothing(self, manager, worker_host, container, volumes):
     place(container, stopped(container))
-    settle_backups(add_backups("s1", utcnow(), True, ["base/k1", "base/k2"], volumes, container), "failed")
-    await take(manager.backup_container_preserving, container, volumes)
-    assert Backup.select().count() == 2 and events(container) == []
+    settle_backups(add_backups("s1", utcnow(), True, ["base/k1"], volumes[:1], container), "failed")
+    await take(manager.backup_container_preserving, container, volumes[:1])
+    assert Backup.select().count() == 1 and events(container) == []
 
   async def test_a_backup_in_another_store_does_not_hold_the_slot(self, manager, worker_host, container, volumes):
     place(container, stopped(container))
-    settle_backups(add_backups("s0", utcnow(), True, ["base/k1", "base/k2"], volumes, container), "succeeded")
-    await take(manager.backup_container_preserving, container, volumes)
-    assert Backup.select().where((Backup.storage_id == "s1") & (Backup.status == "succeeded")).count() == 2
+    settle_backups(add_backups("s0", utcnow(), True, ["base/k1"], volumes[:1], container), "succeeded")
+    await take(manager.backup_container_preserving, container, volumes[:1])
+    assert Backup.select().where((Backup.storage_id == "s1") & (Backup.status == "succeeded")).count() == 1
 
 
 class TestInterruptedAutomaticBackup:
