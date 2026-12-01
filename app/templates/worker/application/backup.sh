@@ -48,6 +48,18 @@ cat <<'__SAGE_UPLOAD_URL__' > "$UPLOAD_CONFIG_PATH"
 url = "${UPLOAD_URL}"
 __SAGE_UPLOAD_URL__
 
+# The volume's backup command, blank for none, runs in the running container first and writes into the volume. It is
+# the shell's input, so it needs no quoting.
+cat <<'__SAGE_BACKUP_COMMAND__' > "$TMP_DIR/command"
+${BACKUP_COMMAND}
+__SAGE_BACKUP_COMMAND__
+if grep -q '[^[:space:]]' "$TMP_DIR/command"; then
+  docker exec -i -e "${COMMAND_MARKER}" "${RUNTIME_NAME}" sh -s < "$TMP_DIR/command" || {
+    echo "The backup command failed with exit code $?" >&2
+    exit 1
+  }
+fi
+
 tar -C "$PLACEMENT_DIR/volumes" -czf "$ARCHIVE_PATH" "$VOLUME_ID"
 
 openssl enc -aes-256-cbc -pbkdf2 -salt \

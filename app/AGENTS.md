@@ -128,8 +128,14 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
 - Docker health is an independent runtime fact: it changes neither the headline nor routing. Keep the deployment
   command's `--wait` readiness check.
 - An interrupted volume restore leaves error and its details, and an explicit Deploy is allowed once old work has
-  settled; no restore-before-deploy interlock.
-- A manual backup needs the container stopped. An automatic backup keeps the runtime it found: it pauses with
+  settled; no restore-before-deploy interlock. A restore into a volume with a backup command is in place instead:
+  it never acts on the runtime or writes the record, runs the volume's restore command after the files are back, and
+  its failure leaves the container as it was.
+- A manual backup of a volume without a backup command needs the container stopped. One of a volume with a backup
+  command needs it running: it runs the command in the container (marked, so the placement's leftover stop kills one
+  its client left running), archives the volume, and never acts on the runtime or writes the container's record; its
+  failure leaves the container running. Its automatic backup does the same, and skips a container meant to be
+  stopped with nothing recorded. Any other automatic backup keeps the runtime it found: it pauses with
   `docker compose stop` and resumes with `start`, so the same Docker containers come back (never `down`/`up`, which
   recreate them), restores the applied deployment rather than newer saved config, and reports its own failure apart
   when the runtime came back. Its intent and the prior runtime are persisted in the target record, so a restart

@@ -31,6 +31,21 @@ def stop_units_command(prefix: str) -> str:
   return f"systemctl stop '{prefix}-*'; ! systemctl is-active -q '{prefix}-*'"
 
 
+# In the environment of a volume's command run in its container, so a command its client left running can be found:
+# Docker does not stop an exec'd process when its client ends.
+COMMAND_MARKER = "SAGE_VOLUME_COMMAND=1"
+
+
+def stop_leftovers_command(container_id: str) -> str:
+  """Stops the placement's units, then kills the processes in its container that carry `COMMAND_MARKER`, read from
+  the host by their host process ids; fails while a unit is still active or such a process is still there."""
+  commands = (f"for pid in $(docker top {runtime_name(container_id)} -eo pid 2>/dev/null | tail -n +2); do "
+              f"tr '\\0' '\\n' < /proc/$pid/environ 2>/dev/null | grep -qx '{COMMAND_MARKER}' && echo $pid; done")
+  return (f"{stop_units_command(placement_unit(container_id))} && {{ commands() {{ {commands}; }}; "
+          "commands | xargs -r kill -KILL; for try in 1 2 3 4 5; do [ -z \"$(commands)\" ] && break; sleep 1; done; "
+          "[ -z \"$(commands)\" ]; }")
+
+
 def placements_dir(home: str) -> str:
   return f"{home}/containers"
 

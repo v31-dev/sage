@@ -8,7 +8,8 @@ HEADLINES = ("active", "inactive", "deploying", "stopping", "deleting", "backup"
 CONFIG = ("current", "dirty", "not_deployed", "unknown")
 KNOWLEDGE = ("unobserved", "known", "stale", "unreachable")
 PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "deleting", "force_delete": "deleting", "backup_stopped": "backup",
-            "backup_preserve": "backup", "restore_stopped": "restoring"}
+            "backup_live": "backup", "backup_live_automatic": "backup", "backup_preserve": "backup", "restore_stopped": "restoring",
+            "restore_live": "restoring"}
 RUNNING = ("running", "paused", "restarting")
 
 
@@ -85,23 +86,38 @@ def inherited_failure(contract: str, interrupted: Operation | None) -> str | Non
   return None
 
 
+def stopped_by_intent(target: TargetRead, expected: Authority) -> bool:
+  """Whether the read of the container's record says it is meant to be stopped: no record, or this Sage's current one
+  whose last intentional outcome stopped it, or that has none, with no operation unsettled."""
+  if target.kind == "absent":
+    return True
+  record = target.record
+  if target.kind != "present" or record.authority != expected:
+    return False
+  return ((record.settled is None or record.settled.runtime_goal == "stopped")
+          and (record.operation is None or record.operation.phase == "settled"))
+
+
 def maintenance_refusal(contract: str, settled: Settled | None, applied: Applied | None,
                         reading: RuntimeReading | None) -> str | None:
   """Why a backup or a volume restore may not begin on a container, from its last intentional outcome under this
   Sage's current authority and its runtime (None when not known): a manual backup needs it stopped by an outcome that
-  succeeded, and a restore too, though one never deployed can receive data before its first Deploy; an automatic
+  succeeded, and a restore too, though one never deployed can receive data before its first Deploy; a backup by its
+  volumes' commands needs it running by an outcome that succeeded, running the deployment it applied; an automatic
   backup keeps the runtime it finds, so it needs that outcome to have succeeded and the runtime to agree with it,
-  running the deployment it applied."""
+  running the deployment it applied; so does a restore in place, which never deployed can receive data too."""
   running = reading is not None and reading.state in RUNNING
-  if contract == "restore_stopped" and settled is None:
+  if contract in ("restore_stopped", "restore_live") and settled is None:
     return "running" if running else None
   if settled is None:
     return "not_deployed"
-  if contract != "backup_preserve" and (settled.runtime_goal != "stopped" or running):
+  if contract == "backup_live" and (settled.runtime_goal != "running" or not running):
+    return "not_running"
+  if contract in ("backup_stopped", "restore_stopped") and (settled.runtime_goal != "stopped" or running):
     return "running"
   if settled.result != "succeeded":
     return "failed"
-  if contract != "backup_preserve":
+  if contract in ("backup_stopped", "restore_stopped"):
     return None
   if settled.runtime_goal == "running":
     agrees = running and applied is not None and reading.deployment_id == applied.deployment_id

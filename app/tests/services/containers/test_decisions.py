@@ -5,7 +5,7 @@ from datetime import datetime
 import pytest
 
 from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING, ContainerFacts, Correction, Runtime, RuntimeReading, correction,
-                                           decide_container, inherited_failure, lifecycle_refusal, maintenance_refusal, routable)
+                                           decide_container, inherited_failure, lifecycle_refusal, maintenance_refusal, routable, stopped_by_intent)
 from services.containers.record import CONTRACTS, PHASES, READS, Applied, Authority, Operation, Settled, TargetRead, TargetRecord
 
 AT = datetime(2026, 1, 1, 12)
@@ -17,7 +17,8 @@ RUNNING_OK = Settled("d1", "running", "succeeded", AT)
 STOPPED_OK = Settled("s1", "stopped", "succeeded", AT)
 FAILED = Settled("d2", "stopped", "failed", AT, "pull: timeout")
 PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "deleting", "force_delete": "deleting", "backup_stopped": "backup",
-            "backup_preserve": "backup", "restore_stopped": "restoring"}
+            "backup_live": "backup", "backup_live_automatic": "backup", "backup_preserve": "backup", "restore_stopped": "restoring",
+            "restore_live": "restoring"}
 REASONS = {None, "authority", "restored", "invalid_record", "interrupted", "backup_interrupted", "failed", "unreachable", "unexpected_running",
            "unexpected_exit", "unexpected_deployment"}
 
@@ -363,11 +364,31 @@ MAINTENANCE = {
                                                      "unexpected_runtime"),
     "an automatic backup whose runtime is not known": ("backup_preserve", STOPPED_OK, APPLIED, None, "unexpected_runtime"),
     "an automatic backup of one never deployed": ("backup_preserve", None, None, RuntimeReading("absent"), "not_deployed"),
+    "a backup by commands of one running its deployment": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("running", "d1"), None),
+    "a backup by commands of one stopped": ("backup_live", STOPPED_OK, APPLIED, RuntimeReading("absent"), "not_running"),
+    "a backup by commands of one that exited": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("exited", "d1"), "not_running"),
+    "a backup by commands of one stopped that runs": ("backup_live", STOPPED_OK, APPLIED, RuntimeReading("running", "d1"),
+                                                      "not_running"),
+    "a backup by commands after a deploy that failed": ("backup_live", Settled("d1", "running", "failed", AT), APPLIED,
+                                                        RuntimeReading("running", "d1"), "failed"),
+    "a backup by commands of one running another deployment": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("running", "d0"),
+                                                               "unexpected_runtime"),
+    "a backup by commands whose runtime is not known": ("backup_live", RUNNING_OK, APPLIED, None, "not_running"),
+    "a backup by commands of one never deployed": ("backup_live", None, None, RuntimeReading("running", "d1"), "not_deployed"),
     "a restore into a stopped container": ("restore_stopped", STOPPED_OK, APPLIED, RuntimeReading("absent"), None),
     "a restore into one never deployed": ("restore_stopped", None, None, RuntimeReading("absent"), None),
     "a restore after a failure that left it stopped": ("restore_stopped", FAILED, APPLIED, RuntimeReading("exited"), "failed"),
     "a restore into a running container": ("restore_stopped", RUNNING_OK, APPLIED, RuntimeReading("running", "d1"), "running"),
     "a restore into one never deployed that runs": ("restore_stopped", None, None, RuntimeReading("running", "d1"), "running"),
+    "a restore in place into a running container": ("restore_live", RUNNING_OK, APPLIED, RuntimeReading("running", "d1"), None),
+    "a restore in place into a stopped container": ("restore_live", STOPPED_OK, APPLIED, RuntimeReading("absent"), None),
+    "a restore in place into one never deployed": ("restore_live", None, None, RuntimeReading("absent"), None),
+    "a restore in place into one never deployed that runs": ("restore_live", None, None, RuntimeReading("running", "d1"), "running"),
+    "a restore in place after a failure": ("restore_live", FAILED, APPLIED, RuntimeReading("exited"), "failed"),
+    "a restore in place into one that exited": ("restore_live", RUNNING_OK, APPLIED, RuntimeReading("exited", "d1"),
+                                                "unexpected_runtime"),
+    "a restore in place into one running another deployment": ("restore_live", RUNNING_OK, APPLIED,
+                                                               RuntimeReading("running", "d0"), "unexpected_runtime"),
 }
 
 
@@ -379,18 +400,24 @@ def test_the_backup_refusal_table(contract, settled, applied, reading, expected)
 def test_every_combination_gets_the_backup_refusal_its_rules_give():
   readings = [None, *(RuntimeReading(state, deployment) for state in ("absent", "exited", "created", *RUNNING) for deployment in (None, "d0", "d1"))]
   for contract, settled, applied, reading in itertools.product(
-          ("backup_stopped", "backup_preserve", "restore_stopped"), (None, RUNNING_OK, STOPPED_OK, FAILED, Settled("d1", "running", "failed", AT)),
+          ("backup_stopped", "backup_live", "backup_preserve", "restore_stopped", "restore_live"),
+          (None, RUNNING_OK, STOPPED_OK, FAILED, Settled("d1", "running", "failed", AT)),
           (None, APPLIED), readings):
     result = maintenance_refusal(contract, settled, applied, reading)
     running = reading is not None and reading.state in RUNNING
     facts = (contract, settled, applied, reading)
-    if contract == "restore_stopped" and settled is None:
+    if contract in ("restore_stopped", "restore_live") and settled is None:
       assert result == ("running" if running else None), facts
     elif settled is None:
       assert result == "not_deployed", facts
-    elif contract != "backup_preserve" and (settled.runtime_goal == "running" or running):
+    elif contract == "backup_live" and (settled.runtime_goal == "stopped" or not running):
+      assert result == "not_running", facts
+    elif contract == "backup_live":
+      kept = applied is not None and reading.deployment_id == applied.deployment_id
+      assert result == ("failed" if settled.result == "failed" else None if kept else "unexpected_runtime"), facts
+    elif contract not in ("backup_preserve", "restore_live") and (settled.runtime_goal == "running" or running):
       assert result == "running", facts
-    elif contract != "backup_preserve":
+    elif contract not in ("backup_preserve", "restore_live"):
       assert result == ("failed" if settled.result == "failed" else None), facts
     elif settled.result == "failed":
       assert result == "failed", facts
@@ -398,6 +425,27 @@ def test_every_combination_gets_the_backup_refusal_its_rules_give():
       kept = (running and applied is not None and reading.deployment_id == applied.deployment_id if settled.runtime_goal == "running"
               else reading is not None and not running)
       assert result == (None if kept else "unexpected_runtime"), facts
+
+
+INTERRUPTED = Operation("d3", "deploy", "executing", AT)
+STOPPED_BY_INTENT = {
+    "no record": (TargetRead("absent"), True),
+    "stopped by an outcome that succeeded": (present(applied=APPLIED, settled=STOPPED_OK), True),
+    "stopped by a failure": (present(applied=APPLIED, settled=FAILED), True),
+    "a record with no outcome yet": (present(), True),
+    "running by its last outcome": (present(applied=APPLIED, settled=RUNNING_OK), False),
+    "stopped with an operation unsettled": (present(applied=APPLIED, settled=STOPPED_OK, operation=INTERRUPTED), False),
+    "stopped by a record of before a restore": (TargetRead("present", record(authority=RESTORED, settled=STOPPED_OK)), False),
+    "stopped by another Sage's record": (TargetRead("present", record(authority=FOREIGN, settled=STOPPED_OK)), False),
+    "a record that can't be read": (TargetRead("invalid"), False),
+    "a worker that can't be asked": (TargetRead("unreachable", record(settled=STOPPED_OK)), False),
+    "a record never read": (TargetRead("unobserved"), False),
+}
+
+
+@pytest.mark.parametrize("target, expected", STOPPED_BY_INTENT.values(), ids=STOPPED_BY_INTENT.keys())
+def test_a_container_is_meant_to_be_stopped_only_by_its_own_current_record_or_none(target, expected):
+  assert stopped_by_intent(target, OURS) is expected
 
 
 class TestInheritedFailure:

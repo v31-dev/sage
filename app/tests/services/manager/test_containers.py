@@ -38,7 +38,8 @@ VERIFIED = datetime(2026, 1, 1, 12, 0, 1)
 
 DOCKER = """#!/bin/sh
 # The worker's Docker: one runtime file per Compose project under $FAKE_DOCKER, and flags there that make it fail. A
-# runtime's Docker container is `id-<project>` until it is recreated (`replaced`).
+# runtime's Docker container is `id-<project>` until it is recreated (`replaced`). A command exec'd in a running one
+# runs here with the environment it is given; the host process ids of a container's processes are in `processes-<name>`.
 state="$FAKE_DOCKER"
 for last; do :; done
 case "$1 $2 $4" in
@@ -71,6 +72,15 @@ case "$1 $2 $4" in
   inspect*)
     [ -e "$state/runtime-$last" ] || { echo; echo "Error: No such object: $last" >&2; exit 1; }
     cat "$state/runtime-$last"
+    ;;
+  exec*)
+    grep -qs '^running|' "$state/runtime-$5" || { echo "Error response from daemon: container $5 is not running"; exit 1; }
+    exec env "$4" sh -s
+    ;;
+  top*)
+    grep -qs '^running|' "$state/runtime-$2" || exit 1
+    echo PID
+    cat "$state/processes-$2" 2>/dev/null
     ;;
 esac
 exit 0
@@ -157,6 +167,8 @@ class Worker:
     content = Path(src).read_text()
     for key, value in (keys or {}).items():
       content = content.replace("${" + key + "}", str(value))
+    if formatter:
+      content = formatter(content)
     Path(dst).parent.mkdir(parents=True, exist_ok=True)
     Path(dst).write_text(content)
     Path(dst).chmod(mode)

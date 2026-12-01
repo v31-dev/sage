@@ -178,6 +178,27 @@ class TestVolume:
       create_volume(application.id, name, path, schedule)
     assert not Volume.select().exists()
 
+  def test_its_commands_are_stored_trimmed_with_their_lines(self, application):
+    volume = create_volume(application.id, "dump", "/dump", None, " pg_dump -f /dump/db.sql\nsync \n", " psql -f /dump/db.sql ")
+    assert (stored(volume).backup_command, stored(volume).restore_command) == ("pg_dump -f /dump/db.sql\nsync",
+                                                                               "psql -f /dump/db.sql")
+
+  @pytest.mark.parametrize("backup_command", [None, "", "  "])
+  def test_a_restore_command_without_a_backup_command_is_refused(self, application, backup_command):
+    with pytest.raises(ValueError, match="A restore command needs a backup command."):
+      create_volume(application.id, "dump", "/dump", None, backup_command, "psql -f /dump/db.sql")
+    assert not Volume.select().exists()
+
+  def test_a_patch_that_leaves_a_restore_command_without_a_backup_command_is_refused_whole(self, application):
+    volume = create_volume(application.id, "dump", "/dump", None, "pg_dump -f /dump/db.sql", "psql -f /dump/db.sql")
+
+    with pytest.raises(ValueError, match="A restore command needs a backup command."):
+      patch_volume(volume.id, {"name": "dumps", "backup_command": " "})
+    assert (stored(volume).name, stored(volume).backup_command) == ("dump", "pg_dump -f /dump/db.sql")
+
+    patch_volume(volume.id, {"backup_command": None, "restore_command": ""})
+    assert (stored(volume).backup_command, stored(volume).restore_command) == (None, "")
+
   def test_a_second_volume_with_the_same_name_is_refused_on_create_and_on_rename(self, application):
     create_volume(application.id, "data", "/data")
     other = create_volume(application.id, "logs", "/logs")

@@ -94,5 +94,22 @@ if [ ! -d "$TMP_DIR/unpacked/$ARCHIVED_VOLUME_ID" ]; then
   exit 1
 fi
 
-rm -rf "$VOLUME_DIR"
-mv "$TMP_DIR/unpacked/$ARCHIVED_VOLUME_ID" "$VOLUME_DIR"
+# The folder stays, so a running container's bind mount sees the files put back.
+SOURCE_DIR="$TMP_DIR/unpacked/$ARCHIVED_VOLUME_ID"
+mkdir -p "$VOLUME_DIR"
+find "$VOLUME_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+find "$SOURCE_DIR" -mindepth 1 -maxdepth 1 -exec mv -t "$VOLUME_DIR" {} +
+chown --reference="$SOURCE_DIR" "$VOLUME_DIR"
+chmod --reference="$SOURCE_DIR" "$VOLUME_DIR"
+
+# The volume's restore command, blank for none, then runs in the running container and reads the files put back. It is
+# the shell's input, so it needs no quoting.
+cat <<'__SAGE_RESTORE_COMMAND__' > "$TMP_DIR/command"
+${RESTORE_COMMAND}
+__SAGE_RESTORE_COMMAND__
+if grep -q '[^[:space:]]' "$TMP_DIR/command"; then
+  docker exec -i -e "${COMMAND_MARKER}" "${RUNTIME_NAME}" sh -s < "$TMP_DIR/command" || {
+    echo "The restore command failed with exit code $?" >&2
+    exit 1
+  }
+fi

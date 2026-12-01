@@ -10,7 +10,7 @@ import config
 from services.db import encryption
 from services.db.database import Database
 from services.db.migration_log import migration_runs
-from services.db.models import Volume
+from services.db.models import ContainerEvent, Volume
 from services.db.models import db as database
 
 T = "2026-01-01 00:00:00"
@@ -32,6 +32,8 @@ ROWS = [
     application(3, "web"), application(4, "db"),
     volume("v1", "files", "0 3 * * *", 3), volume("v2", "cache", None, 3), volume("v3", "data", "*/30 * * * 1-5", 4),
     volume("v4", "assets", "15 */6 * * *", 3),
+    f"INSERT INTO container_event VALUES (7, '{T}', '{T}', 'c1', 'o1', 'succeeded', NULL, 't1', 'o1:succeeded', NULL, "
+    "'backup_preserve', 'shop-db', 'w1')",
 ]
 
 
@@ -51,10 +53,17 @@ def migrated(data_dir, monkeypatch, caplog):
   database.close()
 
 
-def test_every_volume_comes_through_with_no_schedule(migrated):
-  assert [(row.id, row.name, row.path, row.application_id, row.backup_schedule) for row in Volume.select().order_by(Volume.id)] == [
-      ("v1", "files", "/files", 3, None), ("v2", "cache", "/cache", 3, None), ("v3", "data", "/data", 4, None),
-      ("v4", "assets", "/assets", 3, None)]
+def test_every_volume_comes_through_with_no_schedule_and_no_commands(migrated):
+  assert [(row.id, row.name, row.path, row.application_id, row.backup_schedule, row.backup_command, row.restore_command)
+          for row in Volume.select().order_by(Volume.id)] == [
+      ("v1", "files", "/files", 3, None, None, None), ("v2", "cache", "/cache", 3, None, None, None),
+      ("v3", "data", "/data", 4, None, None, None), ("v4", "assets", "/assets", 3, None, None, None)]
+
+
+def test_the_containers_history_comes_through_and_takes_a_backup_of_a_running_container(migrated):
+  assert [(row.id, row.subject_id, row.action, row.transition, row.dedupe_key, row.application_name) for row in ContainerEvent.select()] == [
+      (7, "c1", "backup_preserve", "succeeded", "o1:succeeded", "shop-db")]
+  ContainerEvent.create(subject_id="c1", transition="admitted", action="backup_live", application_name="shop-db", worker_hostname="w1")
 
 
 def test_each_cleared_schedule_is_an_action_to_choose_one_again_by_application_and_volume(migrated):

@@ -33,15 +33,18 @@ def archive(volume, storage_id="s1"):
 
 class TestVolumes:
   def test_a_volume_is_created_for_the_application_and_answered_with_its_payload(self, client, application):
-    response = client.post(f"{URL}/", json={"name": "data", "path": "/data", "backup_schedule": {"every": "day", "hour": 3, "minute": 0}})
+    response = client.post(f"{URL}/", json={"name": "data", "path": "/data", "backup_schedule": {"every": "day", "hour": 3, "minute": 0},
+                                            "backup_command": "pg_dump -f /data/db.sql", "restore_command": "psql -f /data/db.sql"})
     volume = Volume.get(Volume.application == application.id)
     assert response.json() == jsonable_encoder(volume_payload(volume))
-    assert (volume.name, volume.path, volume.backup_schedule) == ("data", "/data", {"every": "day", "hour": 3, "minute": 0})
+    assert (volume.name, volume.path, volume.backup_schedule, volume.backup_command, volume.restore_command) == (
+        "data", "/data", {"every": "day", "hour": 3, "minute": 0}, "pg_dump -f /data/db.sql", "psql -f /data/db.sql")
 
   def test_what_the_command_refuses_is_its_status(self, client, volume):
     assert client.post("/api/projects/demo/applications/missing/volumes/", json={"name": "x", "path": "/x"}).status_code == 404
     assert client.post(f"{URL}/", json={"name": "data", "path": "/other"}).status_code == 409
     assert client.post(f"{URL}/", json={"name": "logs", "path": "/logs", "backup_schedule": {"every": "minute"}}).status_code == 400
+    assert client.post(f"{URL}/", json={"name": "logs", "path": "/logs", "restore_command": "psql"}).status_code == 400
     assert Volume.select().count() == 1
 
   def test_an_edit_is_written_and_answered_with_its_payload(self, client, volume):

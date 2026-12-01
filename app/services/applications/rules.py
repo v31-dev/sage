@@ -48,6 +48,16 @@ def validate_volume_path(path: str | None) -> str:
   return path
 
 
+def backs_up_live(backup_command: str | None) -> bool:
+  """Whether a volume with this backup command is backed up while its container runs, by the command."""
+  return bool(backup_command)
+
+
+def validate_volume_commands(backup_command: str | None, restore_command: str | None):
+  if restore_command and not backs_up_live(backup_command):
+    raise ValueError("A restore command needs a backup command.")
+
+
 def validate_backup_schedule(value) -> dict | None:
   """The schedule with its kind and then its fields in `BACKUP_SCHEDULES`' order, or None for no scheduled backup."""
   if value is None:
