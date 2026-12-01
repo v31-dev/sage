@@ -102,7 +102,10 @@ npm run format
 npm run build
 npm run dev
 npm test
+npm run typecheck:tests
 ```
+
+A UI change passes `format:check`, `build`, `typecheck:tests` and `npm test` before hand-over, as CI runs them: `build` type-checks `src/` only, and Vitest doesn't type-check.
 
 Local dev stack (`docker-compose.yml` is dev-only; deploying the image is in the README):
 

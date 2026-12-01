@@ -238,7 +238,7 @@ describe('the domain dialog', () => {
     expect(wrapper.find('#domain-callers').exists()).toBe(false)
     await save(wrapper, 'Save')
 
-    expect(vi.mocked(updateDomain).mock.calls[0][1]).not.toHaveProperty('callers')
+    expect(vi.mocked(updateDomain).mock.calls[0]![1]).not.toHaveProperty('callers')
   })
 
   it('retains the entered origins when the backend rejects them', async () => {
