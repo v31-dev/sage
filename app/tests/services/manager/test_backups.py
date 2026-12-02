@@ -1522,3 +1522,88 @@ class TestRestoreRequests:
   def test_a_backup_not_listed_is_not_found(self, manager, container, volumes):
     with pytest.raises(LookupError):
       manager.request_restore(container.id, "missing", volumes[0].id)
+
+
+class TestEarlierWorkStoppedFirst:
+  WRITERS = ["deploy", "reset", "backup_stopped", "backup_preserve", "restore_stopped"]
+
+  async def writer(self, manager, worker_host, container, volumes, contract):
+    """The container set up as the task of `contract` admits it, and that task's call."""
+    if contract in ("deploy", "backup_preserve"):
+      running(container, worker_host)
+    else:
+      place(container, stopped(container))
+    if contract == "deploy":
+      return lambda: manager.deploy_container(container.id, capture_deploy_config(container.application_id))
+    if contract == "reset":
+      worker_host.run(container, "running d0")
+      return lambda: manager.reset_container(container.id, "unexpected_running")
+    if contract == "restore_stopped":
+      await take(manager.backup_container, container, volumes[:1])
+      backup = Backup.get()
+      return lambda: manager.restore_container(container.id, backup.id, volumes[0].id, "s1")
+    body = manager.backup_container if contract == "backup_stopped" else manager.backup_container_preserving
+    return lambda: take(body, container, volumes[:1])
+
+  @staticmethod
+  def commands(worker_host):
+    log, original = [], worker_host.exec_command
+
+    async def exec_command(hostname, command, timeout=300, unit=None, listing=False):
+      log.append(command)
+      return await original(hostname, command, timeout, unit, listing)
+
+    worker_host.exec_command = exec_command
+    return log
+
+  @staticmethod
+  def acts(command) -> bool:
+    """Whether the command changes the runtime or the volumes."""
+    return (command.startswith("docker compose") and not command.endswith(" ps -q")) or command.endswith(("/backup.sh", "/restore.sh"))
+
+  @pytest.mark.parametrize("contract", WRITERS)
+  async def test_it_stops_what_earlier_work_left_running_before_it_acts(
+          self, manager, worker_host, store, container, volumes, contract):
+    run = await self.writer(manager, worker_host, container, volumes, contract)
+    worker_host.leave_unit(container.id)
+    log = self.commands(worker_host)
+    await run()
+    assert worker_host.units() == []
+    first_stop = next(index for index, command in enumerate(log) if command.startswith("systemctl stop"))
+    assert first_stop < next(index for index, command in enumerate(log) if self.acts(command))
+
+  @pytest.mark.parametrize("contract", WRITERS)
+  async def test_one_whose_earlier_work_cannot_be_stopped_runs_nothing_and_is_left_recovering(
+          self, manager, worker_host, store, container, volumes, contract):
+    run = await self.writer(manager, worker_host, container, volumes, contract)
+    before = worker_host.runtime(container)
+    worker_host.leave_unit(container.id)
+    worker_host.flag("units-stay")
+    log = self.commands(worker_host)
+    with pytest.raises(TaskFailed):
+      await run()
+    record = worker_record(container)
+    assert (record.operation.contract, record.operation.phase) == (contract, "recovering")
+    assert not any(self.acts(command) for command in log) and worker_host.runtime(container) == before
+
+  async def test_a_deploy_after_a_live_restore_that_may_still_run_stops_it_first(
+          self, manager, worker_host, store, container, dump):
+    from services.containers.targets import Containers
+    running(container, worker_host)
+    await take(manager.backup_container_live, container, [dump])
+    await Containers().read(container)
+    worker_host.loses = "/restore.sh"
+    manager.request_restore(container.id, Backup.get().id, dump.id)
+    await drain(manager)
+    assert events(container)[-1][:2] == ("restore_live", "failed")
+    assert worker_record(container).operation.phase == "settled"
+    worker_host.loses = None
+    # The fake worker ends a unit with its connection; this one stands for the restore that kept running.
+    worker_host.leave_unit(container.id)
+    await Containers().read(container)
+    log = self.commands(worker_host)
+    manager.request_deploy(container.id)
+    await drain(manager)
+    assert worker_host.units() == [] and worker_record(container).settled.result == "succeeded"
+    first_stop = next(index for index, command in enumerate(log) if command.startswith("systemctl stop"))
+    assert first_stop < next(index for index, command in enumerate(log) if self.acts(command))

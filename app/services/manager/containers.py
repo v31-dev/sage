@@ -306,8 +306,8 @@ class ContainersMixin:
                            ("recover", container.id))
 
   async def reset_container(self, container_id: str, cause: str):
-    """Stops a container whose runtime contradicts its record, once its record and its runtime, read again now, still
-    call for it, and records the cause as its failure."""
+    """Stops what earlier work on a container whose runtime contradicts its record left running and the container,
+    once its record and its runtime, read again now, still call for it, and records the cause as its failure."""
     container = Container.get_or_none(Container.id == container_id)
     if container is None:
       logger.info(f"Container {container_id} was deleted before its reset; nothing to do.")
@@ -328,6 +328,7 @@ class ContainersMixin:
                            dedupe_key=f"{operation.id}:admitted")
     try:
       await Containers().write(container, record)
+      await self.stop_leftovers(container.worker_id, container.id)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
       now = utcnow()
       await Containers().write(container, replace(
@@ -482,7 +483,8 @@ class ContainersMixin:
         {"force": force}, resume=resume)))
 
   async def deploy_container(self, container_id: str, deploy: DeployConfig):
-    """Stops the container, writes the deployment's files, starts it and verifies it runs this deployment."""
+    """Stops what earlier work on the container left running and the container, writes the deployment's files, starts
+    it and verifies it runs this deployment."""
     begun = await self.begin_lifecycle(container_id, "deploy", deployment_hash(deploy))
     if begun is None:
       return
@@ -491,6 +493,7 @@ class ContainersMixin:
     directory = placement_dir(home, container.id)
     try:
       await Containers().write(container, record)
+      await self.stop_leftovers(container.worker_id, container.id)
       await self.stop_runtime(container.worker_id, container.id)
 
       files = render_placement(deploy, record.authority, operation.id, host, home)

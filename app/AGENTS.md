@@ -142,12 +142,14 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
   restores them too; an incomplete automatic backup is not handled as an interrupted deploy.
 - A placement's runtime commands (Compose's `up`, `down`, `stop` and `start`, the backup and restore scripts) run as
   transient systemd units named from `placement_unit` (the stack's: Workers): one whose connection is lost, or whose
-  task is cancelled, is stopped by its unit before its task ends, and one whose stop can't be confirmed may still run,
-  so its failure leaves the record recovering with nothing run beside it. Recovery, orphan cleanup, a Stop and a
-  Delete first stop the placement's leftover units, then go on at once, with no wait for old work; a leftover stop not
-  confirmed leaves the record recovering. Recovery may repeat containment stops; a new remote mutation on the target
-  waits until old work has settled and the runtime is verified. A live task never releases its scope while its
-  children still run.
+  task is cancelled, is stopped by its unit before its task ends, and one whose stop can't be confirmed may still run.
+  Every task that writes a placement (Deploy, Stop, Delete, a reset, recovery, orphan cleanup, every backup and
+  restore) first stops its leftover units and marked volume commands, then goes on at once, with no wait for old
+  work; a leftover stop not confirmed fails the task with nothing else run, leaving the record recovering where the
+  task writes one. A failed command that may still run leaves the record recovering the same way; a live backup or
+  restore writes none, and the next writer stops what it left. Recovery may repeat containment stops; a new remote
+  mutation on the target waits until old work has settled and the runtime is verified. A live task never releases its
+  scope while its children still run.
 
 ### Workers
 

@@ -157,7 +157,7 @@ class BackupsMixin:
     requested for, then commits it stopped and succeeded; nothing when the container or its volumes are gone. Refused
     while it runs, after a failed action, or once the configured store is another; an archive that fails fails it.
     Its backups are cancelled when the container is deleted before it begins; a volume given a backup command since
-    the request is left out."""
+    the request is left out. What earlier work left running in it is stopped first."""
     container = Container.get_or_none(Container.id == container_id)
     volumes = [volume for volume in Volume.select().where(
         (Volume.application == container.application_id) & Volume.id.in_(volume_ids)).order_by(Volume.name)
@@ -180,6 +180,7 @@ class BackupsMixin:
       operation = record.operation
       try:
         await Containers().write(container, record)
+        await self.stop_leftovers(container.worker_id, container.id)
         failures = await self._archive(container, session, list(Backup.select().where(Backup.id.in_(backup_ids))))
         if failures:
           raise Exception("; ".join(f"volume {name}: {reason}" for name, reason in failures.items()))
@@ -279,7 +280,7 @@ class BackupsMixin:
     the task and keeps the container's last outcome; a runtime that can't be brought back is stopped and settled failed.
     Refused, failing the task with a notice, when its last action failed, its runtime disagrees with it, its worker
     can't be reached or the configured store is another. Its backup is cancelled when the container is deleted
-    before it begins."""
+    before it begins. What earlier work left running in it is stopped first."""
     container = Container.get_or_none(Container.id == container_id)
     slot_at = datetime.fromisoformat(slot)
     volume = (Volume.get_or_none((Volume.id == volume_id) & (Volume.application == container.application_id))
@@ -311,6 +312,7 @@ class BackupsMixin:
       operation, host = record.operation, container.worker_id
       try:
         await Containers().write(container, record)
+        await self.stop_leftovers(host, container.id)
         if operation.baseline.runtime == "running":
           await self.quiesce_runtime(host, container.id)
         failure = next(iter((await self._archive(container, session, list(Backup.select().where(Backup.id.in_(backup_ids))))).values()), None)
@@ -345,7 +347,8 @@ class BackupsMixin:
     """Replaces the container's copy of the volume with the backup, read from the store it was requested for, and
     commits the container stopped and succeeded. Refused while it runs or after a failed action, once the configured
     store is another, or when the selected backup or the volume is gone; a failed restore leaves it stopped and in
-    error, the volume possibly part replaced, and a Deploy or Stop allowed."""
+    error, the volume possibly part replaced, and a Deploy or Stop allowed. What earlier work left running in it is
+    stopped first."""
     session = configured_session(storage_id)
     backup = Backup.get_or_none((Backup.id == backup_id) & Backup.deleted_at.is_null() & (Backup.status == "succeeded"))
     begun = await self.begin_lifecycle(container_id, "restore_stopped",
@@ -356,6 +359,7 @@ class BackupsMixin:
     operation = record.operation
     try:
       await Containers().write(container, record)
+      await self.stop_leftovers(container.worker_id, container.id)
       volume = Volume.get_by_id(volume_id)
       await self._restore_files(container, session, backup, volume)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
