@@ -109,7 +109,10 @@ commands of other tasks on it.
    on its resource once the scope is released, is a second writer while it may still run. Sort each remote call's
    errors into "never started", "ended" and "may still run", say whether the code can tell them apart, and follow
    each to its retry and to the record it settles. Read the command or script such a call runs to its end: what it
-   does last (a removal, a rename, a start) is the worst effect a second writer meets.
+   does last (a removal, a rename, a start) is the worst effect a second writer meets. Where a resource's rule has
+   its writers stop what earlier work left running before they act (a containment stop), check that every writer
+   the inventory lists for that resource runs it before its first write, and list each one that doesn't: a task that
+   leaves no record when its command may still run relies on the next writer's stop.
 3. **Deadlock.** The wait graph over scopes, the queue lock, Fact locks, service locks, lanes, the event loop and
    SQLite: for each lock, what runs under it and on which threads. Name the edges the engine makes impossible (the
    code) and those a rule forbids (the rule), and the call sites that keep or break each: a Fact callback that checks

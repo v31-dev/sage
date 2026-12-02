@@ -351,16 +351,37 @@ def per_item(values):
   return any(isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp)) for value in values for node in ast.walk(value))
 
 
-def task_bodies(resolve, function, value):
+def task_bodies(resolve, function, value, seen=frozenset()):
   if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name) and value.value.id == "self":
     return resolve(function, "self", value.attr, function.owner)
   if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Call) and isinstance(value.value.func, ast.Name):
     return resolve(function, "class", value.attr, value.value.func.id)
+  if isinstance(value, ast.IfExp):
+    return task_bodies(resolve, function, value.body, seen) + task_bodies(resolve, function, value.orelse, seen)
+  if isinstance(value, ast.Name) and value.id not in seen:
+    # A local the function binds, `name, task = (..., self.a) if ... else (..., self.b)`: what each branch gives it.
+    held = []
+    for node in own_nodes(function):
+      for target in node.targets if isinstance(node, ast.Assign) else ():
+        if isinstance(target, ast.Name) and target.id == value.id:
+          held.append(node.value)
+        elif isinstance(target, ast.Tuple):
+          position = next((index for index, item in enumerate(target.elts)
+                           if isinstance(item, ast.Name) and item.id == value.id), None)
+          options = [node.value] if position is not None else []
+          while options:
+            option = options.pop()
+            if isinstance(option, ast.IfExp):
+              options += [option.body, option.orelse]
+            elif isinstance(option, ast.Tuple) and len(option.elts) == len(target.elts):
+              held.append(option.elts[position])
+    if held:
+      return [body for assigned in held for body in task_bodies(resolve, function, assigned, seen | {value.id})]
   if isinstance(value, ast.Name):
     return resolve(function, "function", value.id, None)
   if isinstance(value, ast.Call):
     # A body wrapped by a call, `task=settling(self.backup)`: the bodies it is given.
-    return [body for argument in value.args for body in task_bodies(resolve, function, argument)]
+    return [body for argument in value.args for body in task_bodies(resolve, function, argument, seen)]
   return []
 
 
