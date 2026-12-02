@@ -101,7 +101,7 @@ describe('Deploy', () => {
       true,
     ],
     ['every container taking it', [stopped('c1'), stopped('c2')], false],
-    ['an automatic backup running', [stopped('c1', { live: 'backup_preserve' })], false],
+    ['an automatic backup running', [stopped('c1', { live: 'backup_automatic' })], false],
     [
       'one container recovering and one taking it',
       [
@@ -231,11 +231,11 @@ describe('Stop', () => {
       'Cancel',
       false,
     ],
-    ['an automatic backup runs', container({ live: 'backup_preserve' }), 'Cancel', false],
+    ['an automatic backup runs', container({ live: 'backup_automatic' }), 'Cancel', false],
     ['stopped with nothing on it', stopped('c1'), 'Stop', true],
     [
       'stopped with a backup waiting',
-      stopped('c1', { queued: [{ operation: 'backup_stopped', task_id: 't1' }] }),
+      stopped('c1', { queued: [{ operation: 'backup', task_id: 't1' }] }),
       'Cancel',
       false,
     ],
@@ -371,10 +371,7 @@ describe('a volume backup', () => {
   it.each([
     ['no containers', []],
     ['a container running', [stopped('c1'), container({ id: 'c2' })]],
-    [
-      'a stopped container with its own operation running',
-      [stopped('c1', { live: 'restore_stopped' })],
-    ],
+    ['a stopped container with its own operation running', [stopped('c1', { live: 'restore' })]],
   ])('is disabled with %s', (_name, containers) => {
     const { wrapper } = mountButton(VolumeBackupButton, {
       application: application(containers),

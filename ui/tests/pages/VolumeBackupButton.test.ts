@@ -50,7 +50,7 @@ describe('the Backup button of a volume', () => {
       'with a backup command, an automatic backup running',
       false,
       dump,
-      [container({ live: 'backup_live_automatic' })],
+      [container({ live: 'backup_automatic' })],
     ],
     ['with a backup command, no containers', true, dump, []],
   ])('%s: disabled %s', (_name, expected, volume, containers) => {

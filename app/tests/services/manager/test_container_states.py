@@ -631,22 +631,22 @@ class TestQueuedRequests:
 
     container = containers[0]
     manager.request_deploy(container.id)
-    manager.add_task(task=automatic, key=("backup_preserve", container.id), scopes={f"worker:w1:container:{container.id}"},
+    manager.add_task(task=automatic, key=("backup_automatic", container.id), scopes={f"worker:w1:container:{container.id}"},
                      executor="main", params={"container_id": container.id})
     manager.add_task(task=automatic, key=("record_read", container.id), scopes=set(), executor="main",
                      params={"container_id": container.id})
     queued = manager.container_states([container])[container.id].queued
-    assert [request.operation for request in queued] == ["deploy", "backup_preserve"]
+    assert [request.operation for request in queued] == ["deploy", "backup_automatic"]
 
   def test_a_request_counts_for_the_container_its_key_names_whatever_its_params_say(self, manager, containers):
     async def automatic(container_id):
       pass
 
     first, second = containers
-    manager.add_task(task=automatic, key=("backup_preserve", first.id), scopes={f"worker:w1:container:{first.id}"},
+    manager.add_task(task=automatic, key=("backup_automatic", first.id), scopes={f"worker:w1:container:{first.id}"},
                      executor="main", params={"container_id": second.id})
     states = manager.container_states(containers)
-    assert ([request.operation for request in states[first.id].queued], states[second.id].queued) == (["backup_preserve"], ())
+    assert ([request.operation for request in states[first.id].queued], states[second.id].queued) == (["backup_automatic"], ())
 
   async def test_a_request_that_starts_leaves_the_queued_ones_and_is_the_live_operation(self, manager, containers):
     release = asyncio.Event()

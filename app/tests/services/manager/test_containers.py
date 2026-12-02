@@ -1472,9 +1472,9 @@ class TestStopPrecedence:
     shared = manager.add_task(
         task=holds, key=("attach_traefik_networks", container.worker_id), scopes={
             stack_scope(container.worker_id), scope, placement_scope(container.worker_id, "other")}, executor="main")
-    outranked = [("deploy", ("lifecycle", container.id)), ("backup_stopped", ("maintenance", container.id, "backup", "v1")),
-                 ("restore_stopped", ("maintenance", container.id, "restore", "v1")),
-                 ("backup_preserve", ("backup_preserve", container.id, "v1", "slot")), ("reset", ("reset", container.id)),
+    outranked = [("deploy", ("lifecycle", container.id)), ("backup", ("maintenance", container.id, "backup", "v1")),
+                 ("restore", ("maintenance", container.id, "restore", "v1")),
+                 ("backup_automatic", ("backup_automatic", container.id, "v1", "slot")), ("reset", ("reset", container.id)),
                  ("read_record", ("read_record", container.id)), *([("stop", ("stop", container.id))] if name == "delete" else []),
                  *([("delete", ("delete", container.id))] if force else [])]
     for task_name, key in outranked:
@@ -1486,7 +1486,7 @@ class TestStopPrecedence:
     await manager.run()
     assert manager.task_queue.snapshot() == {"running": [], "queued": []}
 
-  @pytest.mark.parametrize("name", ["deploy", "backup_stopped", "restore_stopped"])
+  @pytest.mark.parametrize("name", ["deploy", "backup", "restore"])
   def test_every_other_request_is_refused_while_it_is_being_stopped_and_a_stop_joins_it(self, manager, container, name):
     async def body(container_id):
       pass

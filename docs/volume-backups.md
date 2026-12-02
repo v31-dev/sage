@@ -15,6 +15,11 @@ A volume is backed up in one of two ways, decided by whether it has a **backup c
 | Restore | Needs the container stopped (or never deployed) | Container running or stopped; running when the volume has a restore command |
 | Fits | Any image: Sage archives the folder on the worker | Images with a shell and the dump tool, for a server that can dump while it runs |
 
+A backup or restore takes the volume's commands as they are when it starts. An edit of them made while it waits
+applies to it. One made once it has started fails that volume's backup, unless the volume is already being archived,
+and the other volumes of the same backup carry on; it fails a restore unless the files are already being put back.
+Deleting the volume while it is restored fails the restore too. Run it again after the edit.
+
 ## Without a backup command
 
 Sage archives the volume's folder on the worker, so the image needs nothing. The container must not write while the

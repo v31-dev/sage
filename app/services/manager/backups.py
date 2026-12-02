@@ -64,7 +64,8 @@ class BackupsMixin:
     """Queues a backup of the volumes from each of the application's containers into the configured store, each in
     its container's maintenance slot under its volumes, so that only a request for the same volumes replaces a waiting
     one, all or none; refused unless every one of them is stopped, or for volumes with a backup command, running. Its
-    task records its backups as it starts. The ids of the tasks queued."""
+    task records its backups as it starts, of the kind the volumes are then (`backup_volumes`). The ids of the tasks
+    queued."""
     session = S3().session()
     volumes = list(Volume.select().where((Volume.application == application_id) & Volume.id.in_(volume_ids))
                    .order_by(Volume.name))
@@ -73,15 +74,14 @@ class BackupsMixin:
     live = {backs_up_live(volume.backup_command) for volume in volumes}
     if len(live) > 1:
       raise ValueError("Volumes with a backup command and volumes without one can't be backed up together.")
-    name, task = ("backup_live", self.backup_container_live) if live == {True} else ("backup_stopped", self.backup_container)
-    containers = self.application_containers(application_id, name)
-    refusal = self._request_refusal(name, containers)
+    containers = self.application_containers(application_id, "backup")
+    refusal = self._request_refusal("backup_live" if live == {True} else "backup_stopped", containers)
     if refusal is not None:
       raise Conflict(f"A container of this application can't be backed up: {REFUSALS[refusal]}.")
     asked = [volume.id for volume in volumes]
     params = {"volume_ids": asked, "storage_id": session.identity, "requested_at": utcnow().isoformat()}
     return self.admitted_task_ids(self.add_tasks(*(
-        self.lifecycle_request(container, name, task, {}, params,
+        self.lifecycle_request(container, "backup", self.backup_volumes, {}, params,
                                (archive_write_scope(session.identity, container.id),),
                                {"Volumes": ", ".join(volume.name for volume in volumes)}, intent=("backup", *sorted(asked)),
                                checked=True)
@@ -90,9 +90,8 @@ class BackupsMixin:
   def request_automatic_backups(self, now: datetime, since_start: bool = False):
     """Queues, for each container of an application, an automatic backup of each of its volumes whose schedule has a
     slot at `now`'s minute, or with `since_start` each schedule's most recent slot before the Manager started, into the
-    configured store; nothing without a store or while the queue is not running. A volume with a backup command is
-    backed up by it while the container runs, any other with the runtime kept. Each volume's slot is a request of its
-    own, so every slot is queued, a repeat of one waiting is absorbed, and its task skips a slot already taken. It is on
+    configured store; nothing without a store or while the queue is not running. Its task picks the volume's kind as
+    it starts (`backup_automatic`). Each volume's slot is a request of its own, so every slot is queued, a repeat of one waiting is absorbed, and its task skips a slot already taken. It is on
     the container's scope: a user request waits behind a running one and is never refused or replaced by it."""
     if self.task_state() != "running":
       return
@@ -108,25 +107,22 @@ class BackupsMixin:
         slot = minute
       else:
         continue
-      name, task, asked = (("backup_live_automatic", self.backup_container_live, {"volume_ids": [volume.id]})
-                           if backs_up_live(volume.backup_command) else
-                           ("backup_preserve", self.backup_container_preserving, {"volume_id": volume.id}))
       for container in (Container.select(Container, Application, Project).join(Application).join(Project)
                         .where(Container.application == volume.application_id)):
         if container.intent in BLOCKING:
           continue
         self.add_task(
-            task=task, key=(name, container.id, volume.id, slot.isoformat()),
+            task=self.backup_automatic, key=("backup_automatic", container.id, volume.id, slot.isoformat()),
             scopes={placement_scope(container.worker_id, container.id), archive_write_scope(session.identity, container.id)},
-            executor="main", params={"container_id": container.id, **asked, "slot": slot.isoformat(),
+            executor="main", params={"container_id": container.id, "volume_id": volume.id, "slot": slot.isoformat(),
                                      "storage_id": session.identity},
-            labels={**self.container_labels(container), "Volume": volume.name}, **precedence(name, container))
+            labels={**self.container_labels(container), "Volume": volume.name}, **precedence("backup_automatic", container))
 
   def request_restore(self, container_id: str, backup_id: str, volume_id: str) -> str:
     """Queues the restore of a backup of one of the application's volumes into the container's copy of `volume_id`,
     any volume of that application, in the container's maintenance slot; refused unless the backup is completed, in the
-    configured store and not being deleted, and the container is as the volume's restore needs (`_restore_rule`). The
-    task's id."""
+    configured store and not being deleted, and the container is as the volume's restore needs (`_restore_rule`). Its
+    task restores as the volume's kind is then (`restore_volume`). The task's id."""
     session = S3().session()
     container = self.lifecycle_container(container_id)
     backup = Backup.get_or_none((Backup.id == backup_id) & Backup.deleted_at.is_null())
@@ -144,35 +140,54 @@ class BackupsMixin:
     refusal = self._request_refusal(self._restore_rule(volume), [container])
     if refusal is not None:
       raise Conflict(f"This container can't receive a restore: {REFUSALS[refusal]}.")
-    name, task = (("restore_live", self.restore_container_live) if backs_up_live(volume.backup_command) else
-                  ("restore_stopped", self.restore_container))
     return self.admitted_task_id(self.add_task(**self.lifecycle_request(
-        container, name, task, {},
+        container, "restore", self.restore_volume, {},
         {"backup_id": backup.id, "volume_id": volume.id, "storage_id": session.identity},
         (archive_scope(session.identity, backup.s3_path),), {"Volume": volume.name, "Backup of": backup.source_volume_name},
         intent=("restore", volume.id))))
 
-  async def backup_container(self, container_id: str, volume_ids: list[str], storage_id: str, requested_at: str):
-    """Records the backups of a stopped container's volumes still configured, takes them into the store it was
-    requested for, then commits it stopped and succeeded; nothing when the container or its volumes are gone. Refused
-    while it runs, after a failed action, or once the configured store is another; an archive that fails fails it.
-    Its backups are cancelled when the container is deleted before it begins; a volume given a backup command since
-    the request is left out. What earlier work left running in it is stopped first."""
+  async def backup_volumes(self, container_id: str, volume_ids: list[str], storage_id: str, requested_at: str):
+    """A manual backup of the container's volumes still configured, of the kind they are as it starts: by their backup
+    commands while it runs (`backup_container_live`), else with it stopped (`backup_container`); refused when they
+    are of both kinds then. Nothing when the container or its volumes are gone."""
     container = Container.get_or_none(Container.id == container_id)
-    volumes = [volume for volume in Volume.select().where(
-        (Volume.application == container.application_id) & Volume.id.in_(volume_ids)).order_by(Volume.name)
-        if not backs_up_live(volume.backup_command)] if container is not None else []
+    volumes = list(Volume.select().where((Volume.application == container.application_id) & Volume.id.in_(volume_ids))
+                   .order_by(Volume.name)) if container is not None else []
     if not volumes:
-      logger.info(f"The volumes of container {container_id} were deleted or given a backup command before their "
-                  "backup; nothing to do.")
+      logger.info(f"The volumes of container {container_id} were deleted before their backup; nothing to do.")
       return
+    if any(backs_up_live(volume.backup_command) for volume in volumes):
+      await self.backup_container_live(container, volumes, storage_id, requested_at=requested_at)
+    else:
+      await self.backup_container(container, volumes, storage_id, requested_at)
+
+  async def backup_automatic(self, container_id: str, volume_id: str, slot: str, storage_id: str):
+    """An automatic backup of the container's volume for its `slot`, of the kind the volume is as it starts: by its
+    backup command while the container runs (`backup_container_live`), else with the runtime kept
+    (`backup_container_preserving`). Nothing when the volume or the container is gone."""
+    container = Container.get_or_none(Container.id == container_id)
+    volume = (Volume.get_or_none((Volume.id == volume_id) & (Volume.application == container.application_id))
+              if container is not None else None)
+    if volume is None:
+      logger.info(f"Volume {volume_id} of container {container_id} was deleted before its backup; nothing to do.")
+      return
+    if backs_up_live(volume.backup_command):
+      await self.backup_container_live(container, [volume], storage_id, slot=slot)
+    else:
+      await self.backup_container_preserving(container, volume, slot, storage_id)
+
+  async def backup_container(self, container: Container, volumes: list[Volume], storage_id: str, requested_at: str):
+    """Records the backups of the volumes of a stopped container, takes them into the store it was requested for, then
+    commits it stopped and succeeded. Refused while it runs, after a failed action, or once the configured store is
+    another; an archive that fails fails it. Its backups are cancelled when the container is deleted before it begins.
+    What earlier work left running in it is stopped first."""
     session, now = configured_session(storage_id), utcnow()
     backup_ids = add_backups(storage_id, datetime.fromisoformat(requested_at), False, [
         session.get_full_path(volume_archive_key(volume.id, container.id, archive_name(now))) for volume in volumes],
         volumes, container) if session is not None else []
     with failing(backup_ids):
-      begun = await self.begin_lifecycle(container_id, "backup_stopped", prepare=self._backup_check(
-          "backup_stopped", session, [volume.id for volume in volumes]))
+      begun = await self.begin_lifecycle(container.id, "backup_stopped", prepare=self._backup_check(
+          "backup_stopped", session, volumes))
       if begun is None:
         settle_backups(backup_ids, "cancelled", "its container was deleted")
         return
@@ -181,7 +196,7 @@ class BackupsMixin:
       try:
         await Containers().write(container, record)
         await self.stop_leftovers(container.worker_id, container.id)
-        failures = await self._archive(container, session, list(Backup.select().where(Backup.id.in_(backup_ids))))
+        failures = await self._archive(container, session, list(Backup.select().where(Backup.id.in_(backup_ids))), volumes)
         if failures:
           raise Exception("; ".join(f"volume {name}: {reason}" for name, reason in failures.items()))
         verified_at = await self.stop_runtime(container.worker_id, container.id)
@@ -197,28 +212,20 @@ class BackupsMixin:
     Notifications().notify(f"Backup of {', '.join(volume.name for volume in volumes)} from {name} created.", "success", page,
                            ("backup_stopped", container.id))
 
-  async def backup_container_live(self, container_id: str, volume_ids: list[str], storage_id: str,
+  async def backup_container_live(self, container: Container, volumes: list[Volume], storage_id: str,
                                   requested_at: str | None = None, slot: str | None = None):
-    """Records the backups of a running container's volumes that still have a backup command, then for each runs its
-    command in the container and takes the volume into the store it was requested for; nothing when the container or
-    those volumes are gone. It never acts on the runtime: it begins no operation on the worker, leaves the container's
+    """Records the backups of the volumes of a running container, then for each runs its backup command in the
+    container and takes the volume into the store it was requested for; refused when one of them has no command. It
+    never acts on the runtime: it begins no operation on the worker, leaves the container's
     record as it is, and its failure leaves the container running. What earlier work left running in it is stopped
     first, and again after a failure, since a command can outlive its client. Refused unless the container runs the
     deployment its last action, which succeeded, applied, or once the configured store is another. Its backups are
     cancelled when the container is deleted before it begins. An automatic one names its `slot` and backs up its one
     volume when the slot is not taken yet (`slot_due`), and does nothing, recording nothing, while the container is
     meant to be stopped (`stopped_by_intent`); it tells only of a failure, a refusal included."""
-    container = Container.get_or_none(Container.id == container_id)
-    volumes = [volume for volume in Volume.select().where(
-        (Volume.application == container.application_id) & Volume.id.in_(volume_ids)).order_by(Volume.name)
-        if backs_up_live(volume.backup_command)] if container is not None else []
-    if not volumes:
-      logger.info(f"The volumes of container {container_id} were deleted or lost their backup command before their "
-                  "backup; nothing to do.")
-      return
     names, contract = ", ".join(volume.name for volume in volumes), "backup_live_automatic" if slot else "backup_live"
     if slot is not None:
-      if self._slot_taken(container_id, volumes[0].id, storage_id, datetime.fromisoformat(slot)):
+      if self._slot_taken(container.id, volumes[0].id, storage_id, datetime.fromisoformat(slot)):
         logger.info(f"Volume {names} is already backed up for the slot {slot}; nothing to do.")
         return
       instance = Instance.get()
@@ -232,8 +239,8 @@ class BackupsMixin:
         volumes, container) if session is not None else []
     with failing(backup_ids):
       try:
-        begun = await self.begin_lifecycle(container_id, contract, prepare=self._backup_check(
-            "backup_live", session, [volume.id for volume in volumes]))
+        begun = await self.begin_lifecycle(container.id, contract, prepare=self._backup_check(
+            "backup_live", session, volumes))
       except Rejected as rejected:
         if slot is not None:
           name, page = self.container_notice(container)
@@ -247,7 +254,7 @@ class BackupsMixin:
       operation, failure = record.operation, None
       try:
         await self.stop_leftovers(container.worker_id, container.id)
-        failures = await self._archive(container, session, list(Backup.select().where(Backup.id.in_(backup_ids))), live=True)
+        failures = await self._archive(container, session, list(Backup.select().where(Backup.id.in_(backup_ids))), volumes)
         if failures:
           failure = "; ".join(f"volume {name}: {reason}" for name, reason in failures.items())
       except Exception as error:
@@ -272,23 +279,17 @@ class BackupsMixin:
     name, page = self.container_notice(container)
     Notifications().notify(f"Backup of {names} from {name} created.", "success", page, (contract, container.id))
 
-  async def backup_container_preserving(self, container_id: str, volume_id: str, slot: str, storage_id: str):
+  async def backup_container_preserving(self, container: Container, volume: Volume, slot: str, storage_id: str):
     """Archives the container's volume when its `slot` is not taken yet in the store it was requested for (`slot_due`),
     recording its backup first, and keeps its runtime: whether it ran, and then the deployment and Docker containers it
     ran, are recorded before it is stopped as it is, and it is brought back to that after the archive, whatever it did.
-    Nothing when the volume or the container is gone, or the slot is taken. A failed archive with the runtime back fails
+    Nothing when the slot is taken. A failed archive with the runtime back fails
     the task and keeps the container's last outcome; a runtime that can't be brought back is stopped and settled failed.
     Refused, failing the task with a notice, when its last action failed, its runtime disagrees with it, its worker
     can't be reached or the configured store is another. Its backup is cancelled when the container is deleted
     before it begins. What earlier work left running in it is stopped first."""
-    container = Container.get_or_none(Container.id == container_id)
     slot_at = datetime.fromisoformat(slot)
-    volume = (Volume.get_or_none((Volume.id == volume_id) & (Volume.application == container.application_id))
-              if container is not None else None)
-    if volume is None:
-      logger.info(f"Volume {volume_id} of container {container_id} was deleted before its backup; nothing to do.")
-      return
-    if self._slot_taken(container_id, volume.id, storage_id, slot_at):
+    if self._slot_taken(container.id, volume.id, storage_id, slot_at):
       logger.info(f"Volume {volume.name} is already backed up for the slot {slot}; nothing to do.")
       return
     logger.info(f"Volume {volume.name} is due for the slot {slot}.")
@@ -298,8 +299,8 @@ class BackupsMixin:
         [volume], container) if session is not None else []
     with failing(backup_ids):
       try:
-        begun = await self.begin_lifecycle(container_id, "backup_preserve", prepare=self._backup_check(
-            "backup_preserve", session, [volume.id]))
+        begun = await self.begin_lifecycle(container.id, "backup_preserve", prepare=self._backup_check(
+            "backup_preserve", session, [volume]))
       except Rejected as rejected:
         name, page = self.container_notice(container)
         Notifications().notify(f"Automatic backup of {volume.name} from {name} failed: {rejected}", "error", page,
@@ -315,7 +316,8 @@ class BackupsMixin:
         await self.stop_leftovers(host, container.id)
         if operation.baseline.runtime == "running":
           await self.quiesce_runtime(host, container.id)
-        failure = next(iter((await self._archive(container, session, list(Backup.select().where(Backup.id.in_(backup_ids))))).values()), None)
+        failure = next(iter((await self._archive(
+            container, session, list(Backup.select().where(Backup.id.in_(backup_ids))), [volume])).values()), None)
       except Exception as error:
         if still_running(error):
           await self.fail_lifecycle(container, record, error)
@@ -343,7 +345,14 @@ class BackupsMixin:
     await mark(container, "Backed up")
     logger.info("Automatic backup done.")
 
-  async def restore_container(self, container_id: str, backup_id: str, volume_id: str, storage_id: str):
+  async def restore_volume(self, container_id: str, backup_id: str, volume_id: str, storage_id: str):
+    """A restore of the backup into the container's copy of the volume, of the kind the volume is as it starts: in
+    place with a backup command (`restore_container_live`), else into the stopped container (`restore_container`)."""
+    volume = Volume.get_or_none(Volume.id == volume_id)
+    body = self.restore_container_live if volume is not None and backs_up_live(volume.backup_command) else self.restore_container
+    await body(container_id, backup_id, volume, storage_id)
+
+  async def restore_container(self, container_id: str, backup_id: str, volume: Volume | None, storage_id: str):
     """Replaces the container's copy of the volume with the backup, read from the store it was requested for, and
     commits the container stopped and succeeded. Refused while it runs or after a failed action, once the configured
     store is another, or when the selected backup or the volume is gone; a failed restore leaves it stopped and in
@@ -352,7 +361,7 @@ class BackupsMixin:
     session = configured_session(storage_id)
     backup = Backup.get_or_none((Backup.id == backup_id) & Backup.deleted_at.is_null() & (Backup.status == "succeeded"))
     begun = await self.begin_lifecycle(container_id, "restore_stopped",
-                                       prepare=self._restore_check("restore_stopped", session, backup, volume_id))
+                                       prepare=self._restore_check("restore_stopped", session, backup, volume))
     if begun is None:
       return
     container, record = begun
@@ -360,7 +369,6 @@ class BackupsMixin:
     try:
       await Containers().write(container, record)
       await self.stop_leftovers(container.worker_id, container.id)
-      volume = Volume.get_by_id(volume_id)
       await self._restore_files(container, session, backup, volume)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
       now = utcnow()
@@ -376,29 +384,25 @@ class BackupsMixin:
     Notifications().notify(f"Volume {volume.name} of {name} restored from the backup of {backup.source_volume_name} taken at "
                            f"{taken_at(backup.s3_path)}.", "success", page, ("restore_stopped", container.id))
 
-  async def restore_container_live(self, container_id: str, backup_id: str, volume_id: str, storage_id: str):
+  async def restore_container_live(self, container_id: str, backup_id: str, volume: Volume, storage_id: str):
     """Puts the backup, read from the store it was requested for, in place of the files of the container's copy of a
     volume with a backup command, whether the container runs or not, then runs the volume's restore command in it. It never acts on the runtime: it begins no
     operation on the worker, leaves the container's record as it is, and its failure leaves the container as it was.
     What earlier work left running in it is stopped first, and again after a failure. Refused unless the container is
     as the volume's restore needs (`_restore_rule`), once the configured store is another, or when the selected backup
-    or the volume is gone; nothing when the volume no longer has a backup command."""
+    or the volume is gone."""
     session = configured_session(storage_id)
     backup = Backup.get_or_none((Backup.id == backup_id) & Backup.deleted_at.is_null() & (Backup.status == "succeeded"))
-    volume = Volume.get_or_none(Volume.id == volume_id)
-    if volume is not None and not backs_up_live(volume.backup_command):
-      logger.info(f"Volume {volume.name} lost its backup command before its restore; nothing to do.")
-      return
     begun = await self.begin_lifecycle(container_id, "restore_live",
-                                       prepare=self._restore_check("restore_live", session, backup, volume_id))
+                                       prepare=self._restore_check("restore_live", session, backup, volume))
     if begun is None:
       return
     container, record = begun
-    operation, failure, volume = record.operation, None, Volume.get_by_id(volume_id)
+    operation, failure = record.operation, None
     name, page = self.container_notice(container)
     try:
       await self.stop_leftovers(container.worker_id, container.id)
-      await self._restore_files(container, session, backup, volume, live=True)
+      await self._restore_files(container, session, backup, volume)
     except Exception as error:
       failure = str(error) or type(error).__name__
     if failure is not None:
@@ -427,17 +431,18 @@ class BackupsMixin:
       return "restore_stopped"
     return "backup_live" if volume.restore_command else "restore_live"
 
-  def _restore_check(self, contract: str, session: S3Session | None, backup: Backup | None, volume_id: str):
+  def _restore_check(self, contract: str, session: S3Session | None, backup: Backup | None, volume: Volume | None):
     """The pre-check of a restore, for `begin_lifecycle`: the store it was requested for is the configured one, the
-    backup is this application's, the volume is configured, and the container is as the volume's restore needs
-    (`_restore_rule`; into a stopped container for `restore_stopped`), its runtime read now."""
+    backup is this application's, the volume, as the task read it as it started, is still configured, and the
+    container is as that volume's restore needs (`_restore_rule`; into a stopped container for `restore_stopped`), its
+    runtime read now."""
     async def prepare(container: Container, kept) -> None:
       if session is None or (backup is not None and backup.storage_id != session.identity):
         raise Refused("store_changed")
       if backup is None or backup.application_id != container.application_id or backup.source_volume_id is None:
         raise Refused("no_backup")
-      volume = Volume.get_or_none((Volume.id == volume_id) & (Volume.application == container.application_id))
-      if volume is None:
+      if volume is None or not Volume.select().where(
+              (Volume.id == volume.id) & (Volume.application == container.application_id)).exists():
         raise Refused("no_volumes")
       reading, _ = await self.inspect_runtime(container.worker_id, container.id)
       settled, applied = (kept.settled, kept.applied) if kept is not None else (None, None)
@@ -447,9 +452,15 @@ class BackupsMixin:
         raise Refused(refusal)
     return prepare
 
-  async def _restore_files(self, container: Container, session: S3Session, backup: Backup, volume: Volume, live: bool = False):
-    """Puts the backup's files in place of those of the container's copy of the volume, with `restore.sh`, `live` then
-    running the volume's restore command in the container."""
+  async def _restore_files(self, container: Container, session: S3Session, backup: Backup, volume: Volume):
+    """Puts the backup's files in place of those of the container's copy of the volume, with `restore.sh`, then runs
+    the restore command `volume` has, as the task read it as it started, in the container. Raises before any of it
+    when the volume is gone or its commands are no longer the ones read then."""
+    current = Volume.get_or_none((Volume.id == volume.id) & (Volume.application == container.application_id))
+    if current is None:
+      raise Exception("its volume was deleted during the restore")
+    if (current.backup_command, current.restore_command) != (volume.backup_command, volume.restore_command):
+      raise Exception("the volume's commands were changed during the restore")
     logger.info(f"Restoring volume {volume.name} from the backup of {backup.source_volume_name} taken at "
                 f"{taken_at(backup.s3_path)}.")
     run = f"{config.WORKER_TMP_DIR}/restore-{new_id()}"
@@ -461,7 +472,7 @@ class BackupsMixin:
         "RUNTIME_NAME": runtime_name(container.id), "COMMAND_MARKER": COMMAND_MARKER,
     }, mode=0o700,
         # After the keys are filled, so a placeholder in the command is never filled.
-        formatter=lambda text: text.replace("${RESTORE_COMMAND}", (volume.restore_command or "") if live else ""))
+        formatter=lambda text: text.replace("${RESTORE_COMMAND}", volume.restore_command or ""))
     await Tailscale().exec_command(container.worker_id, script, timeout=config.BACKUP_TIMEOUT_SECONDS,
                                    unit=placement_unit(container.id))
 
@@ -490,14 +501,18 @@ class BackupsMixin:
         return refusal
     return None
 
-  def _backup_check(self, contract: str, session: S3Session | None, volume_ids: list[str]):
-    """The pre-check of a backup, for `_begin`: the store it was requested for is the configured one, one of its
-    volumes is configured, and the container is as `maintenance_refusal` needs it, its runtime read now; an automatic
-    backup's baseline is what it found."""
+  def _backup_check(self, contract: str, session: S3Session | None, volumes: list[Volume]):
+    """The pre-check of a backup, for `begin_lifecycle`: the store it was requested for is the configured one, its
+    volumes, as the task read them as it started, are all of one kind and one of them is still configured, and the
+    container is as `maintenance_refusal` needs it, its runtime read now; an automatic backup's baseline is what it
+    found."""
     async def prepare(container: Container, kept) -> Baseline | None:
       if session is None:
         raise Refused("store_changed")
-      if not Volume.select().where((Volume.application == container.application_id) & Volume.id.in_(volume_ids)).exists():
+      if len({backs_up_live(volume.backup_command) for volume in volumes}) > 1:
+        raise Refused("mixed_volumes")
+      if not Volume.select().where((Volume.application == container.application_id)
+                                   & Volume.id.in_([volume.id for volume in volumes])).exists():
         raise Refused("no_volumes")
       settled, applied = (kept.settled, kept.applied) if kept is not None else (None, None)
       reading, _ = await self.inspect_runtime(container.worker_id, container.id)
@@ -512,17 +527,24 @@ class BackupsMixin:
                       await self.runtime_ids(container.worker_id, container.id))
     return prepare
 
-  async def _archive(self, container: Container, session: S3Session, backups: list[Backup], live: bool = False) -> dict[str, str]:
-    """Takes each of the backups from the container's placement into the store at its key, `live` running its volume's
-    backup command in the container first, and settles it: succeeded once uploaded, failed with its error, cancelled
-    when its volume is no longer configured. The error of each volume that failed, by its name; a backup whose command
-    may still run raises once the backups left are settled failed."""
-    failures, waiting = {}, {backup.source_volume_id: backup for backup in backups}
-    pending = [(volume, waiting.pop(volume.id)) for volume in Volume.select().where(
-        (Volume.application == container.application_id) & Volume.id.in_(list(waiting))).order_by(Volume.name)]
-    if waiting:
-      settle_backups([backup.id for backup in waiting.values()], "cancelled", "its volume was deleted")
+  async def _archive(self, container: Container, session: S3Session, backups: list[Backup],
+                     volumes: list[Volume]) -> dict[str, str]:
+    """Takes each of the backups from the container's placement into the store at its key, running first in the
+    container the backup command its volume has in `volumes`, as the task read them as it started, and settles it:
+    succeeded once uploaded, failed with its error, cancelled when its volume is no longer configured, failed when its
+    backup command is no longer the one read then. The error of each volume that failed, by its name; a backup whose
+    command may still run raises once the backups left are settled failed."""
+    failures, started = {}, {volume.id: volume for volume in volumes}
+    pending = sorted(((started[backup.source_volume_id], backup) for backup in backups), key=lambda pair: pair[0].name)
     for index, (volume, backup) in enumerate(pending):
+      current = Volume.get_or_none((Volume.id == volume.id) & (Volume.application == container.application_id))
+      if current is None:
+        settle_backups([backup.id], "cancelled", "its volume was deleted")
+        continue
+      if current.backup_command != volume.backup_command:
+        failures[volume.name] = "its backup command was changed during the backup"
+        settle_backups([backup.id], "failed", failures[volume.name])
+        continue
       key, name = backup.s3_path, backup.s3_path.rsplit("/", 1)[-1].removesuffix(VOLUME_ARCHIVE_SUFFIX)
       run = f"{config.WORKER_TMP_DIR}/backup-{new_id()}"
       script = f"{run}/backup.sh"
@@ -534,7 +556,7 @@ class BackupsMixin:
             "RUNTIME_NAME": runtime_name(container.id), "COMMAND_MARKER": COMMAND_MARKER,
         }, mode=0o700,
             # After the keys are filled, so a placeholder in the command is never filled.
-            formatter=lambda text: text.replace("${BACKUP_COMMAND}", (volume.backup_command or "") if live else ""))
+            formatter=lambda text: text.replace("${BACKUP_COMMAND}", volume.backup_command or ""))
         await Tailscale().exec_command(container.worker_id, script, timeout=config.BACKUP_TIMEOUT_SECONDS,
                                        unit=placement_unit(container.id))
       except Exception as error:

@@ -27,13 +27,12 @@ from values.names import qualified_name
 
 logger = logging.getLogger(__name__)
 
-# Each request's slot, the start of its key, and its admission: a Deploy, and a manual backup (of a stopped container,
-# or of a running one by its volumes' commands) or volume restore (into a stopped container, or in place), each in a
-# slot of its own, where the latest waiting request wins and none is taken while one runs; a Stop and a Delete, which
-# one asked meanwhile joins. A forced Delete's key adds "force".
-REQUESTS = {"deploy": ("lifecycle", OnConflict.REVISE), "backup_stopped": ("maintenance", OnConflict.REVISE),
-            "backup_live": ("maintenance", OnConflict.REVISE), "restore_stopped": ("maintenance", OnConflict.REVISE),
-            "restore_live": ("maintenance", OnConflict.REVISE), "stop": ("stop", OnConflict.DEDUP),
+# Each request's slot, the start of its key, and its admission: a Deploy, and a manual backup or volume restore, of
+# whichever kind its volumes are as its task starts, each in a slot of its own, where the latest waiting request wins
+# and none is taken while one runs; a Stop and a Delete, which one asked meanwhile joins. A forced Delete's key adds
+# "force".
+REQUESTS = {"deploy": ("lifecycle", OnConflict.REVISE), "backup": ("maintenance", OnConflict.REVISE),
+            "restore": ("maintenance", OnConflict.REVISE), "stop": ("stop", OnConflict.DEDUP),
             "delete": ("delete", OnConflict.DEDUP), "force_delete": ("delete", OnConflict.DEDUP)}
 # The intent each request leaves on the container from its task's start until it reaches its outcome, so a restart
 # resumes it; a resumed Delete is never forced.
@@ -51,19 +50,15 @@ class Precedence:
 
 
 # Every task that works on the container, which a Stop takes over.
-_STOPPED = ("deploy", "backup_stopped", "backup_live", "restore_stopped", "restore_live", "backup_preserve",
-            "backup_live_automatic", "recover", "reset", "read_record")
+_STOPPED = ("deploy", "backup", "restore", "backup_automatic", "recover", "reset", "read_record")
 _OUTRANKED = Precedence(refused_by=("stop", "delete", "force_delete"))
 # By task name: a Stop or a Delete outranks every other request on the container, a Delete outranks a Stop, and a
 # forced Delete a Delete. A task named nowhere here is never refused or superseded by them.
 PRECEDENCE = {
     "deploy": _OUTRANKED,
-    "backup_stopped": _OUTRANKED,
-    "backup_live": _OUTRANKED,
-    "restore_stopped": _OUTRANKED,
-    "restore_live": _OUTRANKED,
-    "backup_preserve": _OUTRANKED,
-    "backup_live_automatic": _OUTRANKED,
+    "backup": _OUTRANKED,
+    "restore": _OUTRANKED,
+    "backup_automatic": _OUTRANKED,
     "stop": Precedence(refused_by=("delete", "force_delete"), cancels=_STOPPED),
     "delete": Precedence(refused_by=("force_delete",), cancels=(*_STOPPED, "stop")),
     "force_delete": Precedence(cancels=(*_STOPPED, "stop", "delete")),
@@ -96,12 +91,14 @@ REFUSALS = {
     "unexpected_runtime": "it is not as its last action left it",
     "no_volumes": "none of these volumes exists any more",
     "no_backup": "the backup no longer exists",
+    "mixed_volumes": "some of these volumes have a backup command and others don't",
 }
 
 
-# What people call each operation on a container, in log lines and markers.
-NAMES = {"deploy": "Deploy", "stop": "Stop", "delete": "Delete", "force_delete": "Delete", "backup_stopped": "Backup",
-         "backup_live": "Backup", "backup_preserve": "Automatic backup", "backup_live_automatic": "Automatic backup",
+# What people call each request and operation on a container, in log lines and markers.
+NAMES = {"deploy": "Deploy", "stop": "Stop", "delete": "Delete", "force_delete": "Delete", "backup": "Backup",
+         "backup_stopped": "Backup", "backup_live": "Backup", "backup_automatic": "Automatic backup",
+         "backup_preserve": "Automatic backup", "backup_live_automatic": "Automatic backup", "restore": "Restore",
          "restore_stopped": "Restore", "restore_live": "Restore", "reset": "Reset"}
 
 

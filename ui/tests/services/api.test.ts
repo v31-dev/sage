@@ -43,12 +43,10 @@ describe('the requests a container refuses', () => {
   it.each([
     ['nothing runs or waits', container(null), false, false],
     ['a request waits its turn', container(null, ['deploy']), false, false],
-    ['an automatic backup runs', container('backup_preserve'), false, false],
-    ['an automatic backup by commands runs', container('backup_live_automatic'), false, false],
-    ['a backup by commands runs', container('backup_live', [], 'backup'), false, true],
-    ['a restore in place runs', container('restore_live', [], 'restoring'), false, true],
+    ['an automatic backup runs', container('backup_automatic'), false, false],
+    ['a backup runs', container('backup', [], 'backup'), false, true],
     ['one of its own operations runs', container('deploy', [], 'deploying'), false, true],
-    ['a restore runs', container('restore_stopped', [], 'restoring'), false, true],
+    ['a restore runs', container('restore', [], 'restoring'), false, true],
     ['Sage recovers it', container(null, [], 'recovering'), false, true],
     ['a Stop runs', container('stop', [], 'stopping'), false, true],
     [
@@ -70,13 +68,7 @@ describe('the requests a container refuses', () => {
     ['a failed Delete waits to be asked again', container(null, [], 'deleting'), true, true],
   ])('when %s: a Stop %s, the others %s', (_name, value, stop, others) => {
     expect(api.refuses(value, 'stop')).toBe(stop)
-    for (const request of [
-      'deploy',
-      'backup_stopped',
-      'backup_live',
-      'restore_stopped',
-      'restore_live',
-    ] as const) {
+    for (const request of ['deploy', 'backup', 'restore'] as const) {
       expect(api.refuses(value, request)).toBe(others)
     }
   })
@@ -87,12 +79,12 @@ describe('a restore into a volume', () => {
     ({ backup_command, restore_command }) as api.Volume
 
   it.each([
-    ['without a backup command', 'restore_stopped', ['inactive'], volume(null, null)],
-    ['with a backup command', 'restore_live', ['active', 'inactive'], volume('pg_dump', null)],
-    ['with a restore command', 'restore_live', ['active'], volume('pg_dump', 'psql')],
-  ])('%s is the request %s into a container that is %j', (_name, request, headlines, value) => {
-    expect(api.restoreRule(value)).toEqual({ request, headlines })
-    expect(api.backsUpLive(value)).toBe(request === 'restore_live')
+    ['without a backup command', ['inactive'], false, volume(null, null)],
+    ['with a backup command', ['active', 'inactive'], true, volume('pg_dump', null)],
+    ['with a restore command', ['active'], true, volume('pg_dump', 'psql')],
+  ])('%s goes into a container that is %j', (_name, headlines, live, value) => {
+    expect(api.restoreRule(value)).toEqual(headlines)
+    expect(api.backsUpLive(value)).toBe(live)
   })
 })
 

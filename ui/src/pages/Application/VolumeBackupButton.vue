@@ -24,14 +24,12 @@ const props = defineProps<{
 const isRequesting = ref(false)
 
 const disabled = computed(() => {
-  const [headline, request] = backsUpLive(props.volume)
-    ? (['active', 'backup_live'] as const)
-    : (['inactive', 'backup_stopped'] as const)
+  const headline = backsUpLive(props.volume) ? 'active' : 'inactive'
   return (
     isRequesting.value ||
     props.application.containers.length === 0 ||
     props.application.containers.some(
-      container => container.view.headline !== headline || refuses(container, request)
+      container => container.view.headline !== headline || refuses(container, 'backup')
     )
   )
 })

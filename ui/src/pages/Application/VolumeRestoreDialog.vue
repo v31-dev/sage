@@ -82,11 +82,11 @@ const containerReady = computed(
   () =>
     !!selectedContainer.value &&
     !!rule.value &&
-    rule.value.headlines.includes(selectedContainer.value.view.headline) &&
-    !refuses(selectedContainer.value, rule.value.request)
+    rule.value.includes(selectedContainer.value.view.headline) &&
+    !refuses(selectedContainer.value, 'restore')
 )
 const needed = computed(() => {
-  const headlines = rule.value?.headlines ?? []
+  const headlines = rule.value ?? []
   if (headlines.length > 1) return 'running or stopped'
   return headlines[0] === 'active' ? 'running' : 'stopped'
 })

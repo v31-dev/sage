@@ -330,7 +330,7 @@ describe('a volume restore', () => {
   })
 
   it('into a volume with a restore command goes into a running container while an automatic backup runs', async () => {
-    const backingUp = container({ id: 'c2', live: 'backup_live_automatic' })
+    const backingUp = container({ id: 'c2', live: 'backup_automatic' })
     vi.mocked(restoreVolumeBackup).mockResolvedValue({ task_id: 't1' })
     const { wrapper } = await mountDialog([backingUp], [backup('b7')], loaded)
 

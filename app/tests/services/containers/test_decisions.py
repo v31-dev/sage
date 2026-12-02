@@ -16,9 +16,8 @@ APPLIED = Applied("d1", "h1", AT)
 RUNNING_OK = Settled("d1", "running", "succeeded", AT)
 STOPPED_OK = Settled("s1", "stopped", "succeeded", AT)
 FAILED = Settled("d2", "stopped", "failed", AT, "pull: timeout")
-PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "deleting", "force_delete": "deleting", "backup_stopped": "backup",
-            "backup_live": "backup", "backup_live_automatic": "backup", "backup_preserve": "backup", "restore_stopped": "restoring",
-            "restore_live": "restoring"}
+PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "deleting", "force_delete": "deleting", "backup": "backup",
+            "backup_automatic": "backup", "restore": "restoring"}
 REASONS = {None, "authority", "restored", "invalid_record", "interrupted", "backup_interrupted", "failed", "unreachable", "unexpected_running",
            "unexpected_exit", "unexpected_deployment"}
 
@@ -161,8 +160,8 @@ def expected_config(target, desired):
 def test_every_combination_of_facts_keeps_the_invariants():
   seen_headlines, seen_reasons = set(), set()
   for target, runtime, live, intent, queued in itertools.product(
-          every_target(), every_runtime(), (None, *CONTRACTS), (None, "deploy", "stop", "delete"),
-          ((), ("deploy",), ("backup_stopped",), ("stop",), ("delete",), ("force_delete",))):
+          every_target(), every_runtime(), (None, *sorted({*CONTRACTS, *PROGRESS})), (None, "deploy", "stop", "delete"),
+          ((), ("deploy",), ("backup",), ("stop",), ("delete",), ("force_delete",))):
     view = decide(target, runtime, live, intent=intent, queued=queued)
     seen_headlines.add(view.headline)
     seen_reasons.add(view.reason)

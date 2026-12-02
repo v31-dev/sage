@@ -7,9 +7,8 @@ from services.containers.record import Applied, Authority, Operation, Settled, T
 HEADLINES = ("active", "inactive", "deploying", "stopping", "deleting", "backup", "restoring", "recovering", "error", "checking")
 CONFIG = ("current", "dirty", "not_deployed", "unknown")
 KNOWLEDGE = ("unobserved", "known", "stale", "unreachable")
-PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "deleting", "force_delete": "deleting", "backup_stopped": "backup",
-            "backup_live": "backup", "backup_live_automatic": "backup", "backup_preserve": "backup", "restore_stopped": "restoring",
-            "restore_live": "restoring"}
+PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "deleting", "force_delete": "deleting", "backup": "backup",
+            "backup_automatic": "backup", "restore": "restoring"}
 RUNNING = ("running", "paused", "restarting")
 
 
