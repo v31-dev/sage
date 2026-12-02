@@ -1,0 +1,158 @@
+# Backing up volumes
+
+A volume's backup is an encrypted archive of everything in it, uploaded to the S3 store set in Settings. Each
+container of the application has its own copy of the volume, so a backup makes one archive per container. A backup
+runs from the volume's **Backup** button, or on the volume's schedule (in UTC). The volume's **Restore** dialog lists
+its backups and puts one back.
+
+A volume is backed up in one of two ways, decided by whether it has a **backup command**.
+
+| | Without a backup command | With a backup command |
+| --- | --- | --- |
+| What is archived | The volume's files as they are | What the command wrote into the volume |
+| Backup button | Needs the container stopped | Needs the container running |
+| Scheduled backup | Stops a running container while the volume is archived and uploaded, then starts it again | Runs the command while the container keeps running; skipped while the container is meant to be stopped |
+| Restore | Needs the container stopped (or never deployed) | Container running or stopped; running when the volume has a restore command |
+| Fits | Any image: Sage archives the folder on the worker | Images with a shell and the dump tool, for a server that can dump while it runs |
+
+## Without a backup command
+
+Sage archives the volume's folder on the worker, so the image needs nothing. The container must not write while the
+archive is made: the Backup button needs it stopped, and a scheduled backup of a running container stops it, archives
+and uploads the volume, then starts the same container again, running the deployment it ran before. The downtime
+lasts as long as the archive and the upload; a stopped container is archived as it is and stays stopped.
+
+This is the right backup for an application that keeps its data in files or an embedded database: SQLite apps such as
+Pocket ID, Vaultwarden, Uptime Kuma or Gitea on SQLite, and Redis. Give the data volume a schedule and no commands.
+Such an application can only take its data back while stopped, which is what a restore of this kind does.
+
+A restore needs the container stopped, or never deployed, so a new container can receive the data before its first
+Deploy. It replaces the volume's files with the backup's; deploy the container afterwards.
+
+## With a backup command
+
+The command runs inside the running container before each backup of the volume, and Sage archives what it leaves in
+the volume. The container keeps running throughout. A database server uses this with a **dump volume**: a volume of
+its own, say `/dump`, into which the command writes a dump of the database.
+
+Keep the database's data volume apart, without a command and without a schedule: its files change under a running
+server, so an archive of them is not a usable backup, and a restore into it would replace them while the server runs.
+
+What a command can rely on:
+
+- It is a shell script, run with `sh` in the container as the image's user. Several lines are allowed. Its exit code
+  is that of its last line, so start a script of several lines with `set -e`, and prefer a tool's own output option
+  (`-f`, `--archive=`) over a pipe, whose failure `sh` doesn't report.
+- It sees the container's environment variables, such as `$POSTGRES_USER`.
+- It writes into the volume's path inside the container. Whatever is in the volume when it ends is archived, so it
+  should replace the previous dump rather than add to it.
+- The command, the archive and the upload together have 15 minutes. A command that fails or runs out of time fails
+  that backup: nothing is uploaded, and the container keeps running.
+- Its output appears in the backup's log, and its last lines show with a failure, so it should not print secrets.
+
+A Backup button press needs every container of the application running, and a backup by the schedule skips a container
+that was stopped on purpose or never deployed. A container that should be running but isn't fails its scheduled
+backup, with a notification.
+
+### Restore command
+
+A restore into a volume with a backup command puts the backup's files in place of the volume's while the container
+runs or is stopped. Its optional **restore command** then runs in the running container to load them, for example by
+reading the dump back into the database. With a restore command, the container must be running; without one, the
+files are only put back.
+
+The restore command has the backup command's environment; the download, putting the files back and the command
+together have 15 minutes. When it fails, the files are already back
+and the container is left as it was; the failure is reported with a notification. Applications that use the database
+keep their connections during a restore and see its tables replaced, so stop them first if a half-restored database
+would harm them.
+
+## Examples
+
+Each example uses a dump volume at `/dump` beside the database's data volume. Replace the variables with the ones your
+container sets.
+
+### PostgreSQL
+
+The official image trusts connections over its local socket inside the container, so no password is needed. `--clean
+--if-exists` makes the dump drop each object before creating it, so it loads into a database that already has them.
+
+Backup command:
+
+```sh
+pg_dump --clean --if-exists -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /dump/db.sql
+```
+
+Restore command:
+
+```sh
+psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /dump/db.sql
+```
+
+`POSTGRES_USER` defaults to `postgres` and `POSTGRES_DB` to the user's name; set both in the application's
+environment, or write the names in the commands. The data volume is `/var/lib/postgresql/data`, or
+`/var/lib/postgresql` from version 18.
+
+### MySQL
+
+`--single-transaction` takes a consistent dump of InnoDB tables without locking them. The dump drops and recreates
+each table as it loads.
+
+Backup command:
+
+```sh
+mysqldump --single-transaction --all-databases -uroot -p"$MYSQL_ROOT_PASSWORD" --result-file=/dump/all-databases.sql
+```
+
+Restore command:
+
+```sh
+mysql -uroot -p"$MYSQL_ROOT_PASSWORD" < /dump/all-databases.sql
+```
+
+### MariaDB
+
+The same, with MariaDB's names for the tools and its image's root password variable.
+
+Backup command:
+
+```sh
+mariadb-dump --single-transaction --all-databases -uroot -p"$MARIADB_ROOT_PASSWORD" --result-file=/dump/all-databases.sql
+```
+
+Restore command:
+
+```sh
+mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" < /dump/all-databases.sql
+```
+
+### MongoDB
+
+Without `MONGO_INITDB_ROOT_USERNAME` the server asks for no login, and the `--username`, `--password` and
+`--authenticationDatabase` options can go. `--drop` replaces each collection as it is restored.
+
+Backup command:
+
+```sh
+mongodump --username "$MONGO_INITDB_ROOT_USERNAME" --password "$MONGO_INITDB_ROOT_PASSWORD" \
+  --authenticationDatabase admin --archive=/dump/db.archive
+```
+
+Restore command:
+
+```sh
+mongorestore --username "$MONGO_INITDB_ROOT_USERNAME" --password "$MONGO_INITDB_ROOT_PASSWORD" \
+  --authenticationDatabase admin --drop --archive=/dump/db.archive
+```
+
+## When a command doesn't fit
+
+- **The image has no shell.** Distroless images, such as Pocket ID's official one, can't run a command at all.
+- **The image lacks the tool.** Many SQLite apps ship without the `sqlite3` program, so their database can't be
+  dumped from inside the container.
+- **The data can only be put back while the application is stopped.** An embedded database (SQLite, Redis) is read
+  by the running application, and a restore command runs with the container running. Pocket ID's import, for one,
+  asks for the instance to be stopped.
+
+For these, back up the data volume without a command: the container pauses for the length of the backup, and a
+restore puts the files back while it is stopped.

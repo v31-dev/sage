@@ -255,6 +255,8 @@ with its volumes' data; see [Platform Backup And Restore](docs/architecture.md#p
 Each backup can also be downloaded
 from the Backups page (platform) or a volume's Restore dialog (volume): a link that works
 for a minute, straight from S3. The files are encrypted; Settings → S3 shows how to open one.
+[Backing up volumes](docs/volume-backups.md) explains when a volume's backup stops its container and when a backup
+command keeps it running, with example commands for databases.
 
 To change `TS_NAME` or the Cloudflare details, edit the env and restart:
 Sage brings the workers in line on start. A new `TS_NAME` renames the manager's tailnet
