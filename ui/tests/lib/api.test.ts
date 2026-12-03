@@ -93,6 +93,16 @@ describe('what it sends', () => {
     })
   })
 
+  it('sends a list as its key repeated, and an empty list not at all', async () => {
+    await request('GET', '/things', { query: { name: ['a', 'b c'], other: [] } })
+
+    const [, query] = lastCall().url.split('?')
+    expect([...new URLSearchParams(query)]).toEqual([
+      ['name', 'a'],
+      ['name', 'b c'],
+    ])
+  })
+
   it('adds no question mark when there is no query to send', async () => {
     await request('GET', '/things', { query: { a: null } })
 

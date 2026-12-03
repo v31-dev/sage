@@ -1,5 +1,6 @@
 from services.applications.rules import (apply_type, validate_backup_schedule, validate_image, validate_repo, validate_response_headers,
                                          validate_volume_commands, validate_volume_path)
+from services.applications.transfer import application_export, project_export, read_file
 from services.applications.updates import application_changed, container_changed, hosts_changed
 from services.backups.catalog import UNFINISHED
 from services.db.models import Application, Backup, Container, Project, Volume, Worker
@@ -12,6 +13,8 @@ APPLICATION_FIELDS = ("label", "description", "type", "image", "repo", "path", "
                       "response_headers")
 TYPE_FIELDS = {"type", "image", "repo", "path", "args", "build_secrets"}
 VOLUME_FIELDS = ("name", "path", "backup_schedule", "backup_command", "restore_command")
+# What an application in an export file sets besides its name, label, description, response headers and volumes.
+IMPORTED_FIELDS = ("type", "image", "repo", "path", "env", "args", "build_secrets", "command")
 
 
 def _count_applications(project_name: str):
@@ -22,6 +25,24 @@ def _count_applications(project_name: str):
 def _count_containers(application_id: int):
   Application.update(container_count=Container.select().where(Container.application == application_id).count()).where(
       Application.id == application_id).execute()
+
+
+def _checked_type(config: dict):
+  """Clears in `config` what the other type uses and checks the image or repository left."""
+  apply_type(config)
+  validate_image(config["image"])
+  validate_repo(config["repo"])
+
+
+def _volume_values(name: str | None, path: str | None, backup_schedule: dict | None = None,
+                   backup_command: str | None = None, restore_command: str | None = None) -> dict:
+  """A new volume's values, trimmed and checked."""
+  name, path, backup_command, restore_command = trim(name), trim(path), trim(backup_command), trim(restore_command)
+  if name is None:
+    raise ValueError("name is required.")
+  validate_volume_commands(backup_command, restore_command)
+  return {"name": name, "path": validate_volume_path(path), "backup_schedule": validate_backup_schedule(backup_schedule),
+          "backup_command": backup_command, "restore_command": restore_command}
 
 
 def create_project(label: str, description: str | None = None) -> Project:
@@ -70,9 +91,7 @@ def patch_application(application_id: int, fields: dict) -> set[str]:
     application = get(Application, Application.id == application_id)
     config = merged(application, fields, APPLICATION_FIELDS)
     if TYPE_FIELDS & set(fields):
-      apply_type(config)
-      validate_image(config["image"])
-      validate_repo(config["repo"])
+      _checked_type(config)
     if "response_headers" in fields:
       config["response_headers"] = validate_response_headers(config["response_headers"])
     changed = save_changes(application, config)
@@ -93,17 +112,12 @@ def delete_application(application_id: int):
 
 def create_volume(application_id: int, name: str, path: str, backup_schedule: dict | None = None,
                   backup_command: str | None = None, restore_command: str | None = None) -> Volume:
-  name, path, backup_command, restore_command = trim(name), trim(path), trim(backup_command), trim(restore_command)
-  if name is None:
-    raise ValueError("name is required.")
-  validate_volume_commands(backup_command, restore_command)
+  values = _volume_values(name, path, backup_schedule, backup_command, restore_command)
   with write():
     application = get(Application, Application.id == application_id)
-    if application.volumes.where(Volume.name == name).exists():
-      raise Conflict(f"A volume named '{name}' already exists in this application.")
-    volume = Volume.create(application=application, name=name, path=validate_volume_path(path),
-                           backup_schedule=validate_backup_schedule(backup_schedule), backup_command=backup_command,
-                           restore_command=restore_command)
+    if application.volumes.where(Volume.name == values["name"]).exists():
+      raise Conflict(f"A volume named '{values['name']}' already exists in this application.")
+    volume = Volume.create(application=application, **values)
   application_changed(application)
   return volume
 
@@ -135,6 +149,80 @@ def delete_volume(volume_id: str):
       raise Conflict("A volume can be deleted only while every container of its application is stopped.")
     volume.delete_instance()
   application_changed(volume.application)
+
+
+def _import_application(project: Project, name: str, label: str | None, description: str | None,
+                        content: dict) -> Application:
+  """The application and its volumes from what an export file holds of it, every value checked; a ValueError names
+  the application."""
+  try:
+    if not label:
+      raise ValueError("label is required.")
+    config = {field: trim(content[field]) for field in IMPORTED_FIELDS}
+    _checked_type(config)
+    application = Application.create(project=project, name=name, label=label, description=description,
+                                     response_headers=validate_response_headers(content["response_headers"]), **config)
+    names = set()
+    for volume in content["volumes"]:
+      values = _volume_values(**volume)
+      if values["name"] in names:
+        raise ValueError(f"two volumes are named '{values['name']}'.")
+      names.add(values["name"])
+      Volume.create(application=application, **values)
+  except ValueError as error:
+    raise ValueError(f"Application '{name}' in the file: {error}") from error
+  return application
+
+
+def import_project(label: str, data) -> Project:
+  """A new project named from `label`, with the description, configuration, applications and volumes of an export file
+  of a project; its applications keep their names."""
+  content = read_file(data, "project")
+  label = trim(label)
+  name = derive_name(label)
+  names = [application["name"] for application in content["applications"]]
+  if repeated := sorted({application for application in names if names.count(application) > 1}):
+    raise ValueError(f"More than one application in the file is named {', '.join(repeated)}.")
+  with write():
+    if Project.select().where(Project.name == name).exists():
+      raise Conflict(f"A project named '{name}' already exists.")
+    project = Project.create(name=name, label=label, description=trim(content["description"]), env=trim(content["env"]))
+    applications = [_import_application(project, application["name"], trim(application["label"]),
+                                        trim(application["description"]), application)
+                    for application in content["applications"]]
+    _count_applications(name)
+  for application in applications:
+    application_changed(application)
+  return Project.get_by_id(name)
+
+
+def import_application(project_name: str, label: str, data) -> Application:
+  """A new application of the project, named from `label`, with the description, configuration and volumes of an
+  export file of an application."""
+  content = read_file(data, "application")
+  label = trim(label)
+  name = derive_name(label)
+  with write():
+    project = get(Project, Project.name == project_name)
+    if project.applications.where(Application.name == name).exists():
+      raise Conflict(f"An application named '{name}' already exists in this project.")
+    application = _import_application(project, name, label, trim(content["description"]), content)
+    _count_applications(project_name)
+  application_changed(application)
+  return application
+
+
+def clone_project(project_name: str, label: str, application_names: list[str]) -> Project:
+  """A new project named from `label`, imported from the project's export with the applications named, or all of
+  them when none is."""
+  if not isinstance(application_names, list) or not all(isinstance(name, str) for name in application_names):
+    raise ValueError("applications must be a list of application names.")
+  return import_project(label, project_export(project_name, application_names))
+
+
+def clone_application(project_name: str, application_name: str, target_name: str, label: str) -> Application:
+  """A new application of the project `target_name`, named from `label`, imported from the application's export."""
+  return import_application(target_name, label, application_export(project_name, application_name))
 
 
 def attach_container(application_id: int, worker_hostname: str) -> Container:

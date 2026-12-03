@@ -18,7 +18,8 @@ HOST = "worker-1"
 
 class FakeProcess:
   """What `create_process` returns: `lines` come out of `stdout` one by one, then it waits for
-  `gate` (when given) before it ends, or raises `error`."""
+  `gate` (when given) before it ends, or raises `error`. A `status` of None is a channel closed
+  before the worker said how the command ended."""
 
   def __init__(self, lines=(), status=0, gate=None, error=None):
     self.lines = list(lines)
@@ -37,7 +38,7 @@ class FakeProcess:
       raise self.error
 
   async def wait(self):
-    return SimpleNamespace(exit_status=self.status)
+    return SimpleNamespace(exit_status=self.status, returncode=self.status)
 
   def close(self):
     self.closed = True
@@ -68,7 +69,7 @@ def tailscale(monkeypatch):
   service = Tailscale()
   service.evicted = []
 
-  async def evict(hostname):
+  async def evict(hostname, conn=None):
     service.evicted.append(hostname)
 
   monkeypatch.setattr(service, "_evict", evict)
@@ -301,6 +302,41 @@ async def test_a_tracked_command_whose_worker_answers_nothing_is_stopped_too(tai
     await tailscale.exec_command(HOST, "docker compose up", timeout=0.05, unit="sage-run-c1")
 
   assert getattr(raised.value, "running", False) is running
+
+
+async def test_a_tracked_command_whose_channel_closes_without_an_exit_status_is_stopped_and_fails_transiently(tailscale):
+  closed = FakeConn(FakeProcess(["started\n"], status=None))
+  stopping = FakeConn(FakeProcess())
+  use(tailscale, closed, stopping)
+
+  with pytest.raises(CommandError, match="its connection closed before it ended") as raised:
+    await tailscale.exec_command(HOST, "docker compose up", unit="sage-run-c1")
+
+  [(stop, _)] = stopping.calls
+  assert f"systemctl stop {unit_of(closed.calls[0][0])}.service;" in stop
+  assert (raised.value.transient, raised.value.running) == (True, False)
+  assert tailscale.evicted == []
+
+
+@pytest.mark.parametrize("stop", [FakeProcess(status=1), OSError("no route")], ids=["still active", "unreachable"])
+async def test_a_tracked_command_whose_channel_closes_without_an_exit_status_and_whose_stop_is_not_confirmed_may_still_run(
+        tailscale, stop):
+  use(tailscale, FakeConn(FakeProcess(status=None)), FakeConn(stop))
+
+  with pytest.raises(CommandError, match="It may still be running") as raised:
+    await tailscale.exec_command(HOST, "docker compose up", unit="sage-run-c1")
+
+  assert (raised.value.transient, raised.value.running) == (False, True)
+
+
+async def test_a_command_without_a_unit_whose_channel_closes_without_an_exit_status_fails_transiently(tailscale):
+  conn = FakeConn(FakeProcess(status=None), FakeProcess())
+  use(tailscale, conn, conn)
+
+  with pytest.raises(CommandError, match="its connection closed before it ended") as raised:
+    await tailscale.exec_command(HOST, "docker ps")
+
+  assert raised.value.transient and len(conn.calls) == 1 and tailscale.evicted == []
 
 
 async def cancelled_while_running(tailscale, conn, unit):
@@ -742,6 +778,33 @@ class TestEvict:
     await pool._evict("w1")
 
     assert pool._conns == {}
+
+  async def test_a_failed_connection_the_pool_has_replaced_is_closed_and_the_replacement_kept(self, pool):
+    failed, replacement = ClosableConnection(), ClosableConnection()
+    pool._conns = {"w1": replacement}
+
+    await pool._evict("w1", failed)
+
+    assert (failed.closed, failed.waited) == (True, True)
+    assert pool._conns == {"w1": replacement} and not replacement.closed
+
+  async def test_a_failed_connection_still_pooled_is_dropped(self, pool):
+    failed = ClosableConnection()
+    pool._conns = {"w1": failed}
+
+    await pool._evict("w1", failed)
+
+    assert pool._conns == {} and failed.closed
+
+  async def test_a_command_lost_on_a_connection_the_pool_has_replaced_leaves_the_replacement_pooled(self, pool):
+    lost, replacement = FakeConn(FakeProcess(error=asyncssh.ConnectionLost("gone"))), ClosableConnection()
+    use(pool, lost)
+    pool._conns = {HOST: replacement}
+
+    with pytest.raises(CommandError, match="gone"):
+      await pool.exec_command(HOST, "docker ps")
+
+    assert pool._conns == {HOST: replacement} and not replacement.closed
 
 
 class TestForget:

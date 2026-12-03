@@ -450,6 +450,44 @@ A restore puts a backup's configuration in place of the current one:
 - A worker that isn't in the restored configuration is left as it is: unmanaged, with its stack and containers still
   running, until it is cleaned up by hand.
 
+## Project And Application Export, Import And Clone
+
+A project, with the applications chosen, or one application exports to a JSON file
+(`services/applications/transfer.py`; `GET /projects/{project}/export?applications=…`, every application when none
+is named, and `GET /projects/{project}/applications/{application}/export`). The file holds the configuration a
+landscape needs to run it: a project's label, description and variables, and each application's settings, variables,
+build arguments and secrets, start command, response headers and volumes (path, backup schedule and commands). The
+applications in a project keep their names. `sage` is the release that wrote it. A file is read only in the shape the
+running release writes: a file from a release whose shape differs fails its import with the reason, and is corrected
+by hand.
+
+Variables, build arguments and build secrets keep their keys with empty values (`keys_only` in
+`values/key_values.py`): every `KEY=value` line becomes `KEY=`, an inline comment going with its value, while comment
+and blank lines stay as they are. The other fields are exported as written, a command included. Containers, Domains,
+the applications allowed to call a Domain, backups and volume data are not in the file. The file is not encrypted.
+
+An import creates a project (`POST /projects/import`) or an application of a project
+(`POST /projects/{project}/applications/import`) from a file, with `label` and `file`. The new project or application
+is named from its label and takes the file's description; the applications in a project keep the names in the file. The file is checked
+against the fields `transfer.py` writes (`FIELDS`): exactly those at each level, each of its type, and the kind the
+route takes. Every value then goes through the rules a create or an edit applies, and a refusal names the application
+it is about. A refused import writes nothing. What is imported has no containers, so nothing runs until containers
+are added, and its variables have no values until they are filled in.
+
+A clone is an export imported under a new label, in one request: `POST /projects/{project}/clone` with `label` and
+`applications` (every application when none is named), and `POST /projects/{project}/applications/{application}/clone`
+with `label` and `project`, the project it goes into (its own when none is named). It is what an import of that export
+gives: the source's description, variables with their keys and no values, volumes without their data, and no
+containers or Domains.
+
+In the UI, Export is in the … menu of a project's card, which lists its applications to choose from, all chosen at
+first, and of an application's page. The browser saves the file as `<project>.json` or
+`<project>-<application>.json`. Import project is in the … menu beside New Project, and Import application in a
+project's … menu: the dialog takes the file and a label, prefilled with the file's, and nothing else; the browser
+only checks that the file is JSON. Clone is in the … menu of a project's card, with its applications to choose from as for
+Export, and of an application's page, with the project it goes into; its label starts as the source's. The page stays
+where it is after an import or a clone.
+
 ## Metrics And Logs Storage
 
 Metrics and logs are intentionally sharded:

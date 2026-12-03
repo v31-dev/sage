@@ -8,6 +8,7 @@ import {
   levelClass,
   localTimeToUTC,
   parseDate,
+  saveJson,
   startDownload,
   toLocalTime,
 } from '@/lib/utils'
@@ -201,6 +202,36 @@ describe('startDownload', () => {
     startDownload('https://s3.example.test/x')
 
     expect(document.body.innerHTML).toBe(before)
+  })
+})
+
+describe('saveJson', () => {
+  it('clicks a link that downloads the data as indented JSON under the name, then frees it', async () => {
+    const clicked: HTMLAnchorElement[] = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement
+    ) {
+      clicked.push(this)
+    })
+    const blobs: Blob[] = []
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(blob => {
+      blobs.push(blob as Blob)
+      return 'blob:manager.test/1'
+    })
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    vi.useFakeTimers()
+
+    saveJson('demo.json', { a: [1] })
+
+    expect(clicked.map(link => [link.href, link.download])).toEqual([
+      ['blob:manager.test/1', 'demo.json'],
+    ])
+    expect(blobs[0]!.type).toBe('application/json')
+    expect(await blobs[0]!.text()).toBe('{\n  "a": [\n    1\n  ]\n}')
+    expect(revoke).not.toHaveBeenCalled()
+    vi.runAllTimers()
+    expect(revoke).toHaveBeenCalledWith('blob:manager.test/1')
+    vi.useRealTimers()
   })
 })
 

@@ -1,5 +1,7 @@
 import re
 
+KEY = r"[A-Za-z_][A-Za-z0-9_]*"
+
 
 def strip_env_comment(line: str) -> str:
   """Strip comment-only lines and unquoted whitespace-prefixed comments, preserving hashes in values."""
@@ -44,6 +46,22 @@ def parse_multiline_kv(config, fn, strip_quotes=False):
   return results
 
 
+def keys_only(config: str | None) -> str | None:
+  """The text with every value left out (`KEY=`), an inline comment going with its value; comment and blank lines kept
+  as they are, and any other line dropped."""
+  if config is None:
+    return None
+  lines = []
+  for line in config.splitlines():
+    if not line.strip() or line.lstrip().startswith("#"):
+      lines.append(line)
+    else:
+      key, separator, _ = line.partition("=")
+      if separator and re.fullmatch(KEY, key):
+        lines.append(f"{key}=")
+  return "\n".join(lines)
+
+
 def validate_multiline_kv(config: str | None, field_name: str = "config"):
   if config is None:
     return
@@ -59,7 +77,7 @@ def validate_multiline_kv(config: str | None, field_name: str = "config"):
           f"{field_name} must contain lines in KEY=value format, invalid line {line_number}: {line!r}"
       )
     key, _, value = line.partition("=")
-    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+    if not re.fullmatch(KEY, key):
       raise ValueError(
           f"{field_name} must contain lines in KEY=value format, invalid line {line_number}: {line!r}"
       )

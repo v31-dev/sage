@@ -100,3 +100,15 @@ export function startDownload(url: string) {
   link.rel = 'noopener'
   link.click()
 }
+
+// Saves `data` in the browser's downloads as a JSON file named `name`.
+export function saveJson(name: string, data: unknown) {
+  const url = URL.createObjectURL(
+    new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+  )
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url))
+}

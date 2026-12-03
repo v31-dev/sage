@@ -1,6 +1,6 @@
 import pytest
 
-from values.key_values import parse_multiline_kv, strip_env_comment, validate_multiline_kv
+from values.key_values import keys_only, parse_multiline_kv, strip_env_comment, validate_multiline_kv
 
 
 def pairs(config, **kwargs):
@@ -150,3 +150,27 @@ class TestValidateMultilineKv:
   def test_the_error_names_the_field(self):
     with pytest.raises(ValueError, match="application.env must contain"):
       validate_multiline_kv("oops", "application.env")
+
+
+class TestKeysOnly:
+  @pytest.mark.parametrize("config, kept", [
+      ("A=1\nB=secret", "A=\nB="),
+      ('PASSWORD="a # b" # note', "PASSWORD="),
+      ("PASSWORD=abc #def", "PASSWORD="),
+      ("URL=postgres://u:p@db/x?a=b", "URL="),
+      ("EMPTY=", "EMPTY="),
+      ("# the database\nDB=x\n\n  # indented\nKEY=y", "# the database\nDB=\n\n  # indented\nKEY="),
+      ("A=1\r\nB=2\r\n", "A=\nB="),
+      ("A=1\nnot a pair\n secret=x\nKEY NAME=y\nB=2", "A=\nB="),
+      ("", ""),
+  ])
+  def test_leaves_out_every_value_and_keeps_the_comment_lines(self, config, kept):
+    assert keys_only(config) == kept
+
+  def test_what_it_keeps_is_valid_and_reads_as_empty_values(self):
+    kept = keys_only("# c\nA=1 # one\nB='x'\n")
+    validate_multiline_kv(kept)
+    assert pairs(kept) == [("A", ""), ("B", "")]
+
+  def test_nothing_stays_nothing(self):
+    assert keys_only(None) is None

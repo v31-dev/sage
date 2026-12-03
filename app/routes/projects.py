@@ -1,8 +1,11 @@
-from fastapi import APIRouter, Body
+from typing import Annotated
+
+from fastapi import APIRouter, Body, Query
 
 from routes.applications import router as applications_router
 from services.applications import commands
 from services.applications.payload import project_payload
+from services.applications.transfer import project_export
 from services.manager import Manager
 
 router = APIRouter()
@@ -18,6 +21,19 @@ def create_project(data: dict = Body(...)):
   return project_payload(commands.create_project(data.get("label"), data.get("description")))
 
 
+@router.post("/import")
+def import_project(data: dict = Body(...)):
+  """A new project from an export file (`file`), named from `label`."""
+  return project_payload(commands.import_project(data.get("label"), data.get("file")))
+
+
+@router.post("/{project}/clone")
+def clone_project(project: str, data: dict = Body(...)):
+  """A new project named from `label`, a copy of this one with the applications named (`applications`), or all of
+  them when none is."""
+  return project_payload(commands.clone_project(project, data.get("label"), data.get("applications") or []))
+
+
 @router.get("/{project}")
 def get_project(project: str):
   return Manager().project_page(project)
@@ -26,6 +42,12 @@ def get_project(project: str):
 @router.put("/{project}")
 def update_project(project: str, data: dict = Body(...)):
   return project_payload(commands.patch_project(project, data))
+
+
+@router.get("/{project}/export")
+def export_project(project: str, applications: Annotated[list[str], Query()] = []):
+  """The project's export file, with the applications named, or all of them when none is."""
+  return project_export(project, applications)
 
 
 @router.delete("/{project}", status_code=204)

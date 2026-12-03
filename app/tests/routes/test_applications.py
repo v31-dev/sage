@@ -60,6 +60,28 @@ class TestApplication:
     manager.answers["request_application_deletion"] = Conflict("An application with containers can't be deleted.")
     assert client.delete(f"{URL}/web").status_code == 409
 
+  def test_an_imported_one_is_named_from_its_label_and_answered_with_its_page(self, client, application, manager):
+    manager.answers["application_page"] = lambda project, name: {"page": f"{project}/{name}"}
+    exported = client.get(f"{URL}/web/export").json()
+    response = client.post(f"{URL}/import", json={"label": "Web Copy", "file": exported})
+    assert response.json() == {"page": "demo/webcopy"}
+    assert client.post(f"{URL}/import", json={"label": "Web", "file": exported}).status_code == 409
+    assert client.post("/api/projects/missing/applications/import", json={"label": "W", "file": exported}).status_code == 404
+
+  def test_a_copy_goes_into_its_project_or_the_one_named_and_is_answered_with_its_page(self, client, application,
+                                                                                       manager):
+    manager.answers["application_page"] = lambda project, name: {"page": f"{project}/{name}"}
+    Project.create(name="other", label="Other")
+    assert client.post(f"{URL}/web/clone", json={"label": "Web 2"}).json() == {"page": "demo/web2"}
+    assert client.post(f"{URL}/web/clone", json={"label": "Web", "project": "other"}).json() == {"page": "other/web"}
+    assert client.post(f"{URL}/web/clone", json={"label": "Web"}).status_code == 409
+    assert client.post(f"{URL}/web/clone", json={"label": "W", "project": "missing"}).status_code == 404
+
+  def test_its_export_is_the_application_alone_and_an_unknown_one_a_404(self, client, application):
+    exported = client.get(f"{URL}/web/export").json()
+    assert (exported["kind"], exported["application"]["name"]) == ("application", "web")
+    assert client.get(f"{URL}/missing/export").status_code == 404
+
 
 class TestAllContainers:
   @pytest.mark.parametrize("action, request_name", [("deploy", "request_deploy_all"), ("stop", "request_stop_all")])

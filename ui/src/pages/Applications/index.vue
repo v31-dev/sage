@@ -17,6 +17,7 @@ import { Spinner } from '@/components/ui/spinner'
 
 import { createProject, fetchProjects, type ProjectPage } from '@/services/api'
 import ProjectCard from './ProjectCard.vue'
+import ProjectsMenu from './ProjectsMenu.vue'
 
 const projects = ref<ProjectPage[]>([])
 const isLoading = ref(true)
@@ -91,7 +92,7 @@ async function handleCreateProject() {
 
       <!-- Content -->
       <div v-else class="space-y-6">
-        <div class="flex justify-end">
+        <div class="flex items-center justify-end gap-1">
           <Dialog v-model:open="isDialogOpen">
             <DialogTrigger asChild>
               <Button size="sm" @click="openDialog" class="gap-2">
@@ -134,6 +135,7 @@ async function handleCreateProject() {
               </DialogFooter>
             </DialogContent>
           </Dialog>
+          <ProjectsMenu :loadProjects="loadProjects" />
         </div>
 
         <ProjectCard

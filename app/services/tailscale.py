@@ -110,9 +110,13 @@ class Tailscale(Base):
       self._conns[hostname] = conn
       return conn
 
-  async def _evict(self, hostname):
-    """Drop a pooled connection (after an error) and wait for it to close."""
-    conn = self._conns.pop(hostname, None)
+  async def _evict(self, hostname, conn=None):
+    """Drop a pooled connection (after an error) and wait for it to close: `conn`, taken out of the pool only while it
+    is the one pooled, or else the worker's pooled one."""
+    if conn is None:
+      conn = self._conns.pop(hostname, None)
+    elif self._conns.get(hostname) is conn:
+      del self._conns[hostname]
     if conn is None:
       return
     with contextlib.suppress(Exception):
@@ -299,7 +303,8 @@ class Tailscale(Base):
     after the channel opened may have started the command: its unit is stopped over a fresh connection before the
     start is retried once under the same name, and a stop that can't be confirmed makes the error `running`; a command
     without a unit is short and safe to repeat, and is retried once. A channel the worker refuses is a transient
-    failure, with the connection kept. Once this returns the command is running and is never retried."""
+    failure, with the connection kept. Once this returns the command is running and is never retried. The connection
+    and the process."""
     for attempt in range(2):
       try:
         conn = await self._get_conn(hostname)
@@ -307,7 +312,7 @@ class Tailscale(Base):
         raise CommandError(f"Error connecting to {hostname}: {e}", transient=True)
       try:
         # stderr is merged into stdout so a failed command's output is captured
-        return await conn.create_process(command, stderr=asyncssh.STDOUT, errors="replace")
+        return conn, await conn.create_process(command, stderr=asyncssh.STDOUT, errors="replace")
       except asyncssh.ChannelOpenError as e:
         if not conn.is_closed():
           raise CommandError(f"Error executing command on {hostname}: {e}", transient=True)
@@ -316,7 +321,7 @@ class Tailscale(Base):
         error, opened = e, True
       except asyncssh.Error as e:
         raise CommandError(f"Error executing command on {hostname}: {e}", transient=True)
-      await self._evict(hostname)
+      await self._evict(hostname, conn)
       lost = f"Error executing command on {hostname}: {error}"
       logger.warning(f"The connection to {hostname} was lost as the command started: {error}")
       if opened and unit is not None:
@@ -342,6 +347,9 @@ class Tailscale(Base):
     manager does afterwards would stop it. The manager also gives up on a worker that answers
     nothing, a little after the deadline.
 
+    A command whose channel closes before it reports how it ended (another task closed the shared connection, or the
+    worker dropped the channel) is one whose connection was lost, with nothing evicted.
+
     With `unit`, a name prefix, the command runs as a transient systemd unit of that prefix, which stops it whole: once
     its connection is lost or its worker answers nothing, the unit is stopped over a fresh connection before this
     raises, or, when its start was cut off, before the start is retried (`_start_command`), and a stop that can't be
@@ -359,10 +367,11 @@ class Tailscale(Base):
       # A unit has no HOME of its own, where Docker keeps its credentials.
       wrapped = (f"systemd-run --quiet --wait --pipe --collect --unit={name} -E HOME "
                  f"-p TimeoutStopSec={config.COMMAND_KILL_AFTER_SECONDS} {wrapped}")
-    process = await self._start_command(hostname, wrapped, name)
+    conn, process = await self._start_command(hostname, wrapped, name)
 
     output_lines = []
     started = time.monotonic()
+    lost = cause = None
     try:
       async with asyncio.timeout(timeout + config.COMMAND_WAIT_GRACE_SECONDS):
         async for chunk in process.stdout:
@@ -374,16 +383,10 @@ class Tailscale(Base):
               logger.info(f"[{hostname}] {line}")
         result = await process.wait()
     except (TimeoutError, OSError, asyncssh.Error) as e:
-      await self._evict(hostname)  # the worker is not answering or the connection is likely dead; do not reuse it
+      await self._evict(hostname, conn)  # the worker is not answering or the connection is likely dead; do not reuse it
       lost = (Exception(f"Command on {hostname} timed out after {timeout}s: {command}") if isinstance(e, TimeoutError)
               else CommandError(f"Error executing command on {hostname}: {e}", transient=True))
-      if name is not None:
-        try:
-          await self._stop_unit(hostname, name)
-        except Exception as stop_error:
-          raise CommandError(f"{lost} It may still be running: it could not be stopped ({stop_error}).",
-                             running=True) from e
-      raise lost from e
+      cause = e
     except asyncio.CancelledError:
       if name is not None:
         try:
@@ -393,6 +396,17 @@ class Tailscale(Base):
       raise
     finally:
       process.close()
+
+    if lost is None and result.returncode is None:
+      lost = CommandError(f"Error executing command on {hostname}: its connection closed before it ended", transient=True)
+    if lost is not None:
+      if name is not None:
+        try:
+          await self._stop_unit(hostname, name)
+        except Exception as stop_error:
+          raise CommandError(f"{lost} It may still be running: it could not be stopped ({stop_error}).",
+                             running=True) from cause
+      raise lost from cause
 
     status = result.exit_status
     # `timeout` exits 124 at the deadline, or 137 when it had to kill the command
@@ -466,7 +480,7 @@ class Tailscale(Base):
       except asyncio.TimeoutError:
         raise Exception(f"Writing {dst} on {hostname} timed out after {timeout}s.")
       except LOST as e:
-        await self._evict(hostname)
+        await self._evict(hostname, conn)
         if attempt == 1:
           raise CommandError(f"Error writing {dst} on {hostname}: {e}", transient=True)
       except asyncssh.Error as e:

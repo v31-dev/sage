@@ -1,7 +1,7 @@
 from fastapi.encoders import jsonable_encoder
 
 from services.applications.payload import project_payload
-from services.db.models import Project
+from services.db.models import Application, Project
 
 URL = "/api/projects"
 
@@ -58,3 +58,38 @@ class TestDelete:
   def test_a_project_with_applications_is_refused_and_stays(self, client, application):
     assert client.delete(f"{URL}/demo").status_code == 409
     assert Project.select().count() == 1
+
+
+class TestExport:
+  def test_the_applications_named_in_the_query_are_exported_or_all_when_none_is(self, client, application):
+    Application.create(project=application.project, name="api", label="Api")
+
+    def names(response):
+      return [item["name"] for item in response.json()["project"]["applications"]]
+    assert names(client.get(f"{URL}/demo/export")) == ["api", "web"]
+    assert names(client.get(f"{URL}/demo/export?applications=web")) == ["web"]
+    assert names(client.get(f"{URL}/demo/export?applications=web&applications=api")) == ["api", "web"]
+
+  def test_an_unknown_project_or_application_is_a_404(self, client, application):
+    assert client.get(f"{URL}/missing/export").status_code == 404
+    assert client.get(f"{URL}/demo/export?applications=missing").status_code == 404
+
+
+class TestImport:
+  def test_an_export_comes_back_as_a_new_project_answered_with_its_payload(self, client, application):
+    exported = client.get(f"{URL}/demo/export").json()
+    response = client.post(f"{URL}/import", json={"label": "Demo Copy", "file": exported})
+    assert (response.status_code, response.json()["name"], response.json()["application_count"]) == (200, "democopy", 1)
+
+  def test_a_refused_file_is_a_400_and_a_name_taken_a_409(self, client, application):
+    exported = client.get(f"{URL}/demo/export").json()
+    assert client.post(f"{URL}/import", json={"label": "Copy", "file": {"kind": "project"}}).status_code == 400
+    assert client.post(f"{URL}/import", json={"label": "Demo", "file": exported}).status_code == 409
+
+
+class TestClone:
+  def test_a_copy_is_answered_with_its_payload_and_a_name_taken_is_a_409(self, client, application):
+    response = client.post(f"{URL}/demo/clone", json={"label": "Demo Copy", "applications": ["web"]})
+    assert (response.status_code, response.json()["name"], response.json()["application_count"]) == (200, "democopy", 1)
+    assert client.post(f"{URL}/demo/clone", json={"label": "Demo"}).status_code == 409
+    assert client.post(f"{URL}/missing/clone", json={"label": "Other"}).status_code == 404

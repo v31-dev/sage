@@ -3,7 +3,7 @@ export interface APIError extends Error {
   status: number
 }
 
-export type Query = Record<string, string | number | boolean | null | undefined>
+export type Query = Record<string, string | number | boolean | string[] | null | undefined>
 
 const API_ROOT = '/api'
 
@@ -19,8 +19,8 @@ function getLoadDelay() {
 export const LOAD_DELAY = getLoadDelay()
 
 /**
- * Call the manager's API at `path` (under /api): wait `LOAD_DELAY`, send `query` (leaving out empty values) and `body`
- * (as JSON), and return the JSON of the answer. A failed answer throws an `APIError` with the manager's `detail` as its
+ * Call the manager's API at `path` (under /api): wait `LOAD_DELAY`, send `query` (leaving out empty values, a list as
+ * its key repeated) and `body` (as JSON), and return the JSON of the answer. A failed answer throws an `APIError` with the manager's `detail` as its
  * message, and the status and response.
  */
 export async function request<T>(
@@ -31,7 +31,8 @@ export async function request<T>(
   await new Promise(resolve => setTimeout(resolve, LOAD_DELAY))
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(query)) {
-    if (value !== null && value !== undefined && value !== '') params.set(key, String(value))
+    if (Array.isArray(value)) value.forEach(item => params.append(key, item))
+    else if (value !== null && value !== undefined && value !== '') params.set(key, String(value))
   }
   const search = params.toString()
   const response = await fetch(
