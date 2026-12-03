@@ -146,7 +146,7 @@ describe('the requests waiting their turn', () => {
     const wrapper = mountStatus({
       queued: [
         { operation: 'deploy', task_id: 't1' },
-        { operation: 'backup_preserve', task_id: 't2' },
+        { operation: 'backup_automatic', task_id: 't2' },
       ],
     })
     const rows = wrapper.findAll('[data-queued]')

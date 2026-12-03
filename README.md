@@ -255,6 +255,8 @@ with its volumes' data; see [Platform Backup And Restore](docs/architecture.md#p
 Each backup can also be downloaded
 from the Backups page (platform) or a volume's Restore dialog (volume): a link that works
 for a minute, straight from S3. The files are encrypted; Settings → S3 shows how to open one.
+[Backing up volumes](docs/volume-backups.md) explains when a volume's backup stops its container and when a backup
+command keeps it running, with example commands for databases.
 
 To change `TS_NAME` or the Cloudflare details, edit the env and restart:
 Sage brings the workers in line on start. A new `TS_NAME` renames the manager's tailnet
@@ -274,6 +276,9 @@ so the previous version still runs on it, and Settings → Upgrade → Migration
 version: going back means restoring the backup, or putting back the copy of the database Sage
 took before migrating, `data.db.migration-<version>` in the data folder, kept 90 days.
 
+To take Sage out of a landscape, follow [Removing Sage](docs/removing-sage.md): what to delete in Sage, and in what
+order, and what is left in Cloudflare, the tailnet and S3 for you to delete.
+
 The repo's [`docker-compose.yml`](docker-compose.yml) and [`sample.env`](sample.env) are
 for local development; see [docs/development.md](docs/development.md).
 
@@ -285,3 +290,4 @@ for local development; see [docs/development.md](docs/development.md).
 - [docs/frontend.md](docs/frontend.md)
 - [docs/development.md](docs/development.md)
 - [docs/profiling.md](docs/profiling.md)
+- [docs/removing-sage.md](docs/removing-sage.md)

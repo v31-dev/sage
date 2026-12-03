@@ -35,7 +35,8 @@ def application_summary(application: Application, active_count: int) -> dict:
 
 
 def volume_payload(volume: Volume) -> dict:
-  return {"id": volume.id, "name": volume.name, "path": volume.path, "backup_cron": volume.backup_cron,
+  return {"id": volume.id, "name": volume.name, "path": volume.path, "backup_schedule": volume.backup_schedule,
+          "backup_command": volume.backup_command, "restore_command": volume.restore_command,
           "created_at": volume.created_at, "updated_at": volume.updated_at}
 
 

@@ -128,20 +128,28 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
 - Docker health is an independent runtime fact: it changes neither the headline nor routing. Keep the deployment
   command's `--wait` readiness check.
 - An interrupted volume restore leaves error and its details, and an explicit Deploy is allowed once old work has
-  settled; no restore-before-deploy interlock.
-- A manual backup needs the container stopped. An automatic backup keeps the runtime it found: it pauses with
+  settled; no restore-before-deploy interlock. A restore into a volume with a backup command is in place instead:
+  it never acts on the runtime or writes the record, runs the volume's restore command after the files are back, and
+  its failure leaves the container as it was.
+- A manual backup of a volume without a backup command needs the container stopped. One of a volume with a backup
+  command needs it running: it runs the command in the container (marked, so the placement's leftover stop kills one
+  its client left running), archives the volume, and never acts on the runtime or writes the container's record; its
+  failure leaves the container running. Its automatic backup does the same, and skips a container meant to be
+  stopped with nothing recorded. Any other automatic backup keeps the runtime it found: it pauses with
   `docker compose stop` and resumes with `start`, so the same Docker containers come back (never `down`/`up`, which
   recreate them), restores the applied deployment rather than newer saved config, and reports its own failure apart
   when the runtime came back. Its intent and the prior runtime are persisted in the target record, so a restart
   restores them too; an incomplete automatic backup is not handled as an interrupted deploy.
 - A placement's runtime commands (Compose's `up`, `down`, `stop` and `start`, the backup and restore scripts) run as
   transient systemd units named from `placement_unit` (the stack's: Workers): one whose connection is lost, or whose
-  task is cancelled, is stopped by its unit before its task ends, and one whose stop can't be confirmed may still run,
-  so its failure leaves the record recovering with nothing run beside it. Recovery, orphan cleanup, a Stop and a
-  Delete first stop the placement's leftover units, then go on at once, with no wait for old work; a leftover stop not
-  confirmed leaves the record recovering. Recovery may repeat containment stops; a new remote mutation on the target
-  waits until old work has settled and the runtime is verified. A live task never releases its scope while its
-  children still run.
+  task is cancelled, is stopped by its unit before its task ends, and one whose stop can't be confirmed may still run.
+  Every task that writes a placement (Deploy, Stop, Delete, a reset, recovery, orphan cleanup, every backup and
+  restore) first stops its leftover units and marked volume commands, then goes on at once, with no wait for old
+  work; a leftover stop not confirmed fails the task with nothing else run, leaving the record recovering where the
+  task writes one. A failed command that may still run leaves the record recovering the same way; a live backup or
+  restore writes none, and the next writer stops what it left. Recovery may repeat containment stops; a new remote
+  mutation on the target waits until old work has settled and the runtime is verified. A live task never releases its
+  scope while its children still run.
 
 ### Workers
 
@@ -334,7 +342,7 @@ How an install moves between versions: [Migrations](../docs/development.md#migra
   the database's schema and rows, the side SQLite files, the files Sage keeps on workers and what it keeps in the store
   and in Cloudflare. A user upgrades from any supported version to any later one by running the newer image.
 - The database's version is `PRAGMA user_version`: the number of the last migration step applied. The steps are one
-  ordered list (`services/db/migrations.py`); step N takes version N-1's schema to N's. Versions are schema versions,
+  ordered list (`STEPS` in `services/db/migrations/`); step N takes version N-1's schema to N's. Versions are schema versions,
   not releases: a release ships no step or several.
 - The baseline is 0.1.3: a database at version 0 must have exactly 0.1.3's schema, compared by columns and indexes.
   An empty database is a fresh install, created from the models at the latest version. Any other database at
@@ -349,8 +357,10 @@ How an install moves between versions: [Migrations](../docs/development.md#migra
   still runs on it. Before a boot's steps, the runner copies `data.db` to `data.db.migration-<its version>`, replacing
   one of that name, and a copy it can't write stops the boot; the daily cleanup removes copies past
   `MIGRATION_COPY_RETENTION_DAYS`. A restore takes none.
-- A step is SQL against its own version's schema and never uses the models, which are the latest. It may name the
-  version it converts from, the one place a comment or a name refers to an earlier version.
+- A step is SQL against its own version's schema and never uses the models, which are the latest. It is a module of
+  its own, it and its function named by the schema version it converts from (`from_schema_<n>`, a side file's with
+  its kind first), since a release can ship several; its docstring may name the release it converts from, the one place a comment refers to an earlier
+  version.
 - A pull request adds at most one step, its schema version: a further schema change in the same PR edits that step
   in place, and a later PR adds its own. A local database that already ran an earlier draft of the step is handled
   case by case for the change at hand.
@@ -358,8 +368,9 @@ How an install moves between versions: [Migrations](../docs/development.md#migra
   nothing, and the installs it ran on already hold that result. A step that succeeded with a wrong result is corrected
   by a new step.
 - Each side SQLite file kind (`logs/<application>.db`, `logs/requests.db`, `logs/tasks.db`, the metrics shards)
-  carries its own `user_version`, baseline and step list in its package's `migrations.py` (`services/logs/`,
-  `services/metrics/`; `data.db`'s is `services/db/migrations.py`), under the same rules, and every existing file
+  carries its own `user_version`, baseline and step list in its package's `migrations/`, a module each, with the
+  kind first where the package keeps several (`services/logs/`, `services/metrics/`; `data.db`'s is `services/db/migrations/`), under the same
+  rules, and every existing file
   is migrated at boot before serving. Its files are disposable: one that doesn't fit (version 0 without the baseline,
   or a later version) is recreated empty, and a step may be `RECREATE` where its rows can't follow cleanly. One whose
   migration fails, or that isn't a sound database, is recreated empty too, so a side file never stops the boot:
@@ -400,5 +411,8 @@ How an install moves between versions: [Migrations](../docs/development.md#migra
   ([Vector Config](../docs/development.md#vector-config)).
 - Migrations are tested from a 0.1.3 database with rows in every table: through every step it equals a fresh database
   built from the models, and the rows come through, so a model change without its step fails. A pre-baseline database,
-  a newer version and a failing step are each refused with the database left unchanged. Each side file kind gets the
-  same tests.
+  a newer version and a failing step are each refused with the database left unchanged. Each later version is
+  tested from its frozen schema, never one built by the steps: `schema_<n>.sql` beside the step tests (a side kind's
+  with its kind first), saved from the models before the change that adds step n. Step n's test starts from it,
+  every frozen schema goes through the later steps to the models' schema, and a step without the frozen schema it
+  converts from fails. Each side file kind gets the same tests.

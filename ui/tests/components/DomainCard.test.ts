@@ -2,7 +2,12 @@ import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import DomainCard from '@/components/DomainCard.vue'
-import { deleteDomain, type Domain, type WorkerListItem } from '@/services/api'
+import {
+  deleteDomain,
+  type Domain,
+  type WorkerCertificate,
+  type WorkerListItem,
+} from '@/services/api'
 import { useAppStore } from '@/stores/app'
 
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -32,7 +37,7 @@ const domain = (overrides: Partial<Domain> = {}): Domain => ({
   ...overrides,
 })
 
-const certificate = { covered: true, synced: true, expiry: null, error: null }
+const certificate: WorkerCertificate = { covered: true, synced: true, expiry: null, error: null }
 
 function worker(status: string, worker = certificate): WorkerListItem {
   return {

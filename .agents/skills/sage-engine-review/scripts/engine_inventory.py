@@ -2,10 +2,11 @@
 
 Usage, from the repository root:
   python3 -I .agents/skills/sage-engine-review/scripts/engine_inventory.py app [section ...]
-Sections: enqueues, effects, locks, readers, facts, decisions (all when none is named).
+Sections: enqueues, effects, writers, locks, readers, facts, decisions (all when none is named).
 
-Calls are resolved by name: `self.<method>` inside the Manager's mixins (any mixin's method), `<Class>().<method>`,
-plain and module functions, and a function handed to an offload helper. A list of the tasks that reach a line can
+Calls are resolved by name: `self.<method>` inside the Manager's mixins (any mixin's method), `<Class>().<method>`, a
+method on a variable that holds a provider, plain and module functions, a local bound to methods (each branch of a
+conditional), and a function handed to an offload helper. A list of the tasks that reach a line can
 therefore name more than really do: read the source behind a line before citing it, and complete what a name cannot
 show (a scope held in a variable, a writer reached through a value passed in).
 """
@@ -22,10 +23,15 @@ PROVIDER_VARIABLES = {"cloudflare": "Cloudflare", "session": "S3Session"}
 # The offload helpers, with the position of the function they run.
 OFFLOADS = {"run_in_executor_with_context": 0, "submit_with_context": 1}
 ENQUEUES = ("add_task", "add_restore", "request_restore")
+# A function that returns `dict(task=..., key=..., ...)` builds an `add_task`'s arguments for its callers to spread
+# into one, so that `dict` is an enqueue too, and the function a wrapper when its task is a parameter.
+BUILT = ("task", "key")
 QUEUE_READS = {"task_snapshot", "has_task", "cancel_tasks", "is_busy"}
 # The last name of a call that requests work, checks a Fact or publishes (besides any `request_*`).
 SIGNALS = {"add_task", "add_restore", "check", "changed", "publish", "notify"}
-SECTIONS = ("enqueues", "effects", "locks", "readers", "facts", "decisions")
+SECTIONS = ("enqueues", "effects", "writers", "locks", "readers", "facts", "decisions")
+# The calls that change a collection in place: a write of the service memory that holds it.
+MUTATORS = {"pop", "popitem", "update", "clear", "setdefault", "append", "extend", "insert", "add", "discard", "remove"}
 # The libraries whose calls leave the manager (HTTP, SSH, S3, DNS, a child process).
 CLIENTS = {"httpx", "requests", "boto3", "asyncssh", "acme", "dns", "socket", "subprocess"}
 SUBPROCESSES = {"create_subprocess_exec", "create_subprocess_shell"}
@@ -62,9 +68,11 @@ class Function:
     self.parameters = [arg.arg for arg in node.args.args]
     self.calls = []           # (kind, name, class, call node, argument node or None)
     self.remote = []          # (provider, method, line, summary)
-    self.enqueues = []        # (line, keywords)
+    self.enqueues = []        # (line, keywords, spread): the named arguments, and those spread from another value
     self.locks = []           # (line, lock or transaction, names called)
+    self.async_locks = set()  # the lines of the locks entered with `async with`: asyncio locks, which never block the loop
     self.entered = []         # (line, function name, text, names called): a `with` on a plain function's call
+    self.writes = {}          # service memory written: attribute → "=" replaced whole or "[]" changed by item
     self.queue_reads, self.params_read = set(), set()
     self.fact_checks, self.facts, self.comparisons = [], [], []
     self.compared, self.read_off = set(), []  # owner methods compared; (line, attribute, text) compared off a value
@@ -94,12 +102,40 @@ def provider_of(value, assigned):
   return None
 
 
-def scan(function, classes, async_methods):
+def scan(function, classes, async_methods, services):
   source, nodes = function.module.source, list(own_nodes(function))
   assigned = {node.targets[0].id: provider_of(node.value, {}) for node in nodes
               if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
               and provider_of(node.value, {})}
+  # A local bound to methods, `body = self.a if ... else self.b`, and called: a call of each.
+  bound = defaultdict(list)
+  for node in nodes:
+    if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+      options = [node.value]
+      while options:
+        option = options.pop()
+        if isinstance(option, ast.IfExp):
+          options += [option.body, option.orelse]
+        elif isinstance(option, ast.Attribute):
+          bound[node.targets[0].id].append(option)
   awaited = {id(node.value) for node in nodes if isinstance(node, ast.Await)}
+  if function.owner in services and function.node.name != "__init__":
+    for node in nodes:
+      targets = node.targets if isinstance(node, (ast.Assign, ast.Delete)) else [node.target] if isinstance(
+          node, (ast.AugAssign, ast.AnnAssign)) else []
+      if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in MUTATORS:
+        targets = [ast.Subscript(value=node.func.value, slice=ast.Constant(None), ctx=ast.Load())]
+      while targets:
+        target = targets.pop()
+        if isinstance(target, ast.Tuple):
+          targets += target.elts
+        held = target
+        while isinstance(held, ast.Subscript):
+          held = held.value
+        whole = held is target
+        if (isinstance(held, ast.Attribute) and isinstance(held.value, ast.Name) and held.value.id == "self"
+                and held.attr != "lock"):
+          function.writes[held.attr] = "=" if whole or function.writes.get(held.attr) == "=" else "[]"
   for node in nodes:
     if isinstance(node, ast.Call):
       func = node.func
@@ -114,6 +150,8 @@ def scan(function, classes, async_methods):
             function.calls.append(("self", reference.attr, function.owner, node, argument))
           elif isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in classes:
             function.calls.append(("class", reference.attr, value.func.id, node, argument))
+          elif isinstance(value, ast.Name) and provider_of(value, assigned):
+            function.calls.append(("class", reference.attr, provider_of(value, assigned), node, argument))
           elif isinstance(value, ast.Name):
             function.calls.append(("function", reference.attr, None, node, argument))
           provider = provider_of(value, assigned)
@@ -122,16 +160,27 @@ def scan(function, classes, async_methods):
             arguments = node.args[OFFLOADS[name] + 1:] if argument is not None else node.args
             summary = ", ".join(segment(source, item, 70) for item in arguments[:2])
             function.remote.append((provider, reference.attr, node.lineno, summary))
+        elif isinstance(reference, ast.Name) and reference.id in bound:
+          for option in bound[reference.id]:
+            if isinstance(option.value, ast.Name) and option.value.id == "self":
+              function.calls.append(("self", option.attr, function.owner, node, argument))
+            elif isinstance(option.value, ast.Call) and isinstance(option.value.func, ast.Name) and option.value.func.id in classes:
+              function.calls.append(("class", option.attr, option.value.func.id, node, argument))
         elif isinstance(reference, ast.Name):
           function.calls.append(("function", reference.id, None, node, argument))
-      if name in ENQUEUES and node.keywords and not any(keyword.arg is None for keyword in node.keywords):
-        function.enqueues.append((node.lineno, {keyword.arg: keyword.value for keyword in node.keywords}))
+      named = {keyword.arg: keyword.value for keyword in node.keywords if keyword.arg is not None}
+      if name in ENQUEUES and named:
+        function.enqueues.append((node.lineno, named, [keyword.value for keyword in node.keywords if keyword.arg is None]))
       if name in QUEUE_READS:
         function.queue_reads.add(name)
       if name == "check" and isinstance(func, ast.Attribute) and not node.args and not node.keywords:
         function.fact_checks.append((node.lineno, segment(source, func.value, 50)))
       if name == "Fact":
         function.facts.append((node.lineno, node))
+    elif (isinstance(node, ast.Return) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)
+          and node.value.func.id == "dict" and all(any(keyword.arg == built for keyword in node.value.keywords) for built in BUILT)):
+      function.enqueues.append((node.lineno, {keyword.arg: keyword.value for keyword in node.value.keywords if keyword.arg},
+                                [keyword.value for keyword in node.value.keywords if keyword.arg is None]))
     elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Subscript):
       inner = node.value
       if isinstance(inner.slice, ast.Constant) and inner.slice.value == "params" and isinstance(node.slice, ast.Constant):
@@ -142,6 +191,8 @@ def scan(function, classes, async_methods):
       expressions = [segment(source, item.context_expr) for item in node.items]
       if any("lock" in text.lower() or "atomic(" in text for text in expressions):
         function.locks.append((node.lineno, segment(source, node.items[0].context_expr, 40), called))
+        if isinstance(node, ast.AsyncWith):
+          function.async_locks.add(node.lineno)
       for item in node.items:
         if isinstance(item.context_expr, ast.Call) and isinstance(item.context_expr.func, ast.Name):
           function.entered.append((node.lineno, item.context_expr.func.id, segment(source, item.context_expr, 40), called))
@@ -164,6 +215,8 @@ def collect(root):
   modules = [Module(root, path) for path in sorted(root.rglob("*.py"))
              if not any(part in ("tests", "site-packages") or part.startswith(".") for part in path.relative_to(root).parts)]
   classes = {node.name for module in modules for node in module.tree.body if isinstance(node, ast.ClassDef)}
+  services = {node.name for module in modules for node in module.tree.body if isinstance(node, ast.ClassDef)
+              and any(isinstance(base, ast.Name) and base.id == "Base" for base in node.bases)}
   async_methods = {(node.name, item.name) for module in modules if module.provider for node in module.tree.body
                    if isinstance(node, ast.ClassDef) and node.name in PROVIDERS
                    for item in node.body if isinstance(item, ast.AsyncFunctionDef)}
@@ -181,7 +234,7 @@ def collect(root):
   for module in modules:
     visit(module, module.tree.body)
   for function in functions:
-    scan(function, classes, async_methods)
+    scan(function, classes, async_methods, services)
   # A `with` on a context manager that opens a transaction holds that transaction, as `with db.atomic()` does.
   transactions = {function.node.name for function in functions if function.parent is None and function.owner is None
                   and any(lock for _, lock, _ in function.locks if "atomic(" in lock)
@@ -343,16 +396,37 @@ def per_item(values):
   return any(isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp)) for value in values for node in ast.walk(value))
 
 
-def task_bodies(resolve, function, value):
+def task_bodies(resolve, function, value, seen=frozenset()):
   if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name) and value.value.id == "self":
     return resolve(function, "self", value.attr, function.owner)
   if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Call) and isinstance(value.value.func, ast.Name):
     return resolve(function, "class", value.attr, value.value.func.id)
+  if isinstance(value, ast.IfExp):
+    return task_bodies(resolve, function, value.body, seen) + task_bodies(resolve, function, value.orelse, seen)
+  if isinstance(value, ast.Name) and value.id not in seen:
+    # A local the function binds, `name, task = (..., self.a) if ... else (..., self.b)`: what each branch gives it.
+    held = []
+    for node in own_nodes(function):
+      for target in node.targets if isinstance(node, ast.Assign) else ():
+        if isinstance(target, ast.Name) and target.id == value.id:
+          held.append(node.value)
+        elif isinstance(target, ast.Tuple):
+          position = next((index for index, item in enumerate(target.elts)
+                           if isinstance(item, ast.Name) and item.id == value.id), None)
+          options = [node.value] if position is not None else []
+          while options:
+            option = options.pop()
+            if isinstance(option, ast.IfExp):
+              options += [option.body, option.orelse]
+            elif isinstance(option, ast.Tuple) and len(option.elts) == len(target.elts):
+              held.append(option.elts[position])
+    if held:
+      return [body for assigned in held for body in task_bodies(resolve, function, assigned, seen | {value.id})]
   if isinstance(value, ast.Name):
     return resolve(function, "function", value.id, None)
   if isinstance(value, ast.Call):
     # A body wrapped by a call, `task=settling(self.backup)`: the bodies it is given.
-    return [body for argument in value.args for body in task_bodies(resolve, function, argument)]
+    return [body for argument in value.args for body in task_bodies(resolve, function, argument, seen)]
   return []
 
 
@@ -387,7 +461,7 @@ def main():
   # argument its callers pass for it is the body.
   tasks, rows, wrappers, entries = defaultdict(list), [], {}, []
   for function in functions:
-    for line, keywords in function.enqueues:
+    for line, keywords, spread in function.enqueues:
       site = f"{function.module.path}:{line}"
       scopes, policy = text(function, keywords, "scopes", "—"), text(function, keywords, "on_conflict", "DEDUP")
       task = keywords.get("task")
@@ -400,6 +474,7 @@ def main():
                   f"  {policy.replace('OnConflict.', '')}  lane={text(function, keywords, 'executor')}"
                   f"  quiet={text(function, keywords, 'quiet', 'False')}  task={text(function, keywords, 'task')}"
                   f"  params={text(function, keywords, 'params', '—')}  inputs={text(function, keywords, 'inputs', '—')}"
+                  f"{'  spread=' + ', '.join('**' + segment(function.module.source, value, 80) for value in spread) if spread else ''}"
                   f"{'  writes=' + ', '.join(writes) if writes else ''}")
       if isinstance(task, ast.Name) and task.id in function.parameters:
         wrappers[function] = (task.id, keywords, site)
@@ -478,14 +553,33 @@ def main():
         print(f"    ← no task: reached from {name}")
     print()
 
+  if "writers" in wanted:
+    writers = sorted((function for function in functions if function.writes), key=lambda f: f.where)
+    print(f"## writers ({len(writers)}): each method of a service that writes its memory (= replaced whole, [] changed"
+          " by item; async: the write can follow an await) with the tasks that reach it (inline calls followed up to a"
+          " task body)")
+    for function in writers:
+      found, roots = reaching(function)
+      written = ", ".join(f"{attribute}{kind}" for attribute, kind in sorted(function.writes.items()))
+      print(f"{function.where}  {function.name}{'  async' if isinstance(function.node, ast.AsyncFunctionDef) else ''}"
+            f"  {written}")
+      for body, sites in sorted(found.items(), key=lambda item: item[0].name):
+        for site, scopes, policy in sites:
+          print(f"    ← task {body.name}  scopes={scopes}  {policy.replace('OnConflict.', '')}  ({site})")
+      for name in sorted(roots):
+        print(f"    ← no task: reached from {name}")
+    print()
+
   if "locks" in wanted:
     locks = sorted(((function, lock) for function in functions for lock in function.locks),
                    key=lambda item: (item[0].module.path, item[1][0]))
     print(f"## locks ({len(locks)}): each block that holds a lock or a database transaction and what it calls"
-          " (* requests work, checks or publishes; ! held across a call out of the manager)")
+          " (* requests work, checks or publishes; ! held across a call out of the manager; ~ an asyncio lock held"
+          " across one, which its other awaiters wait on, never the loop)")
     for function, (line, lock, called, *across) in locks:
+      mark = "~" if line in function.async_locks else "!"
       print(f"{function.module.path}:{line}  {function.name}  with {lock}: {marked(called)}"
-            f"{'  ! across ' + ', '.join(across[0]) if across else ''}")
+            f"{f'  {mark} across ' + ', '.join(across[0]) if across else ''}")
     print()
 
   if "readers" in wanted:

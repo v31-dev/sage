@@ -24,12 +24,24 @@ import { Field, FieldGroup, FieldLabel, FieldSet, FieldError } from '@/component
 import { Spinner } from '@/components/ui/spinner'
 import { Label } from '@/components/ui/label'
 
-import { type Volume, type Application, deleteVolume, updateVolume } from '@/services/api'
+import {
+  type Volume,
+  type Application,
+  type BackupSchedule,
+  backsUpLive,
+  deleteVolume,
+  updateVolume,
+} from '@/services/api'
 import SectionTitle from '@/components/SectionTitle.vue'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import IconButton from '@/components/IconButton.vue'
 import VolumeBackupButton from './VolumeBackupButton.vue'
 import VolumeRestoreDialog from './VolumeRestoreDialog.vue'
+import BackupScheduleField, {
+  describeBackupSchedule,
+  localBackupSchedule,
+} from './BackupScheduleField.vue'
+import VolumeCommandFields from './VolumeCommandFields.vue'
 
 interface Props {
   application: Application
@@ -49,7 +61,9 @@ const isEditVolumeDialogOpen = ref(false)
 const volume = ref({
   name: '',
   path: '',
-  backup_cron: '',
+  backup_schedule: null as BackupSchedule | null,
+  backup_command: '',
+  restore_command: '',
 })
 const editVolumeErrorMessage = ref('')
 const isClickedEditVolumeConfirm = ref(false)
@@ -58,7 +72,9 @@ function openEditVolumeDialog() {
   editVolumeErrorMessage.value = ''
   volume.value.name = props.volume.name
   volume.value.path = props.volume.path
-  volume.value.backup_cron = props.volume.backup_cron || ''
+  volume.value.backup_schedule = props.volume.backup_schedule
+  volume.value.backup_command = props.volume.backup_command ?? ''
+  volume.value.restore_command = props.volume.restore_command ?? ''
   isEditVolumeDialogOpen.value = true
 }
 
@@ -77,12 +93,11 @@ async function onClickEditVolumeConfirm() {
 
   try {
     isClickedEditVolumeConfirm.value = true
-    await updateVolume(
-      props.application.project.name,
-      props.application.name,
-      props.volume.name,
-      volume.value
-    )
+    await updateVolume(props.application.project.name, props.application.name, props.volume.name, {
+      ...volume.value,
+      backup_command: volume.value.backup_command || null,
+      restore_command: volume.value.restore_command || null,
+    })
     isEditVolumeDialogOpen.value = false
     await props.loadApplication()
     toast.success('Volume updated successfully')
@@ -133,7 +148,23 @@ async function onClickConfirmDelete() {
       <div>
         <Label>Backup Schedule</Label>
         <p class="text-sm text-muted-foreground">
-          {{ props.volume.backup_cron ? props.volume.backup_cron : 'N/A' }}
+          {{ describeBackupSchedule(props.volume.backup_schedule) }}
+        </p>
+        <p
+          v-if="localBackupSchedule(props.volume.backup_schedule)"
+          class="text-xs text-muted-foreground"
+        >
+          {{ localBackupSchedule(props.volume.backup_schedule) }}
+        </p>
+      </div>
+      <div>
+        <Label>Backup</Label>
+        <p class="text-sm text-muted-foreground" data-backup-kind>
+          {{
+            backsUpLive(props.volume)
+              ? 'Backed up while the container runs, by its command'
+              : 'Backed up with the container stopped; a scheduled backup pauses it'
+          }}
         </p>
       </div>
       <p v-if="deleteDisabled" class="text-sm text-muted-foreground">
@@ -170,21 +201,22 @@ async function onClickConfirmDelete() {
             <Input id="edit-volume-name" v-model="volume.name" placeholder="e.g. data" />
           </Field>
           <Field>
-            <FieldLabel for="edit-volume-type"> Type </FieldLabel>
+            <FieldLabel for="edit-volume-path"> Path </FieldLabel>
             <Input
               id="edit-volume-path"
               v-model="volume.path"
               placeholder="e.g. /var/lib/postgresql"
             />
           </Field>
-          <Field>
-            <FieldLabel for="edit-volume-backup-cron"> Backup Schedule (optional) </FieldLabel>
-            <Input
-              id="edit-volume-backup-cron"
-              v-model="volume.backup_cron"
-              placeholder="e.g. 0 3 * * *"
-            />
-          </Field>
+          <BackupScheduleField
+            :id="`edit-volume-backup-${props.volume.id}`"
+            v-model="volume.backup_schedule"
+          />
+          <VolumeCommandFields
+            :id="`edit-volume-${props.volume.id}`"
+            v-model:backup-command="volume.backup_command"
+            v-model:restore-command="volume.restore_command"
+          />
           <Field>
             <FieldError v-if="editVolumeErrorMessage">{{ editVolumeErrorMessage }}</FieldError>
           </Field>

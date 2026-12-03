@@ -7,8 +7,8 @@ from services.containers.record import Applied, Authority, Operation, Settled, T
 HEADLINES = ("active", "inactive", "deploying", "stopping", "deleting", "backup", "restoring", "recovering", "error", "checking")
 CONFIG = ("current", "dirty", "not_deployed", "unknown")
 KNOWLEDGE = ("unobserved", "known", "stale", "unreachable")
-PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "deleting", "force_delete": "deleting", "backup_stopped": "backup",
-            "backup_preserve": "backup", "restore_stopped": "restoring"}
+PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "deleting", "force_delete": "deleting", "backup": "backup",
+            "backup_automatic": "backup", "restore": "restoring"}
 RUNNING = ("running", "paused", "restarting")
 
 
@@ -56,6 +56,62 @@ class ContainerView:
 
 # The operations that never wait for old work: they stop what it left running and take its record over.
 TAKE_OVER = ("stop", "delete")
+# The intent each request leaves on the container from its task's start until it reaches its outcome, so a restart
+# resumes it; a resumed Delete is never forced.
+INTENTS = {"deploy": "deploy", "stop": "stop", "delete": "delete", "force_delete": "delete"}
+# The intents of the requests that outrank the container's others, and the refusal of a request while one is pending.
+BLOCKING = {"stop": "being_stopped", "delete": "being_deleted"}
+# The container's own operations, each in its slot: while one runs, every request but a Stop is refused (behind an
+# automatic backup a request waits its turn).
+BUSY = ("deploy", "backup", "restore")
+
+
+@dataclass(frozen=True)
+class Precedence:
+  """How a request on a container stands to the container's other tasks, by task name: the pending or running ones
+  that refuse it, and those it supersedes, removed while pending and cancelled while running."""
+  refused_by: tuple[str, ...] = ()
+  cancels: tuple[str, ...] = ()
+
+
+# Every task that works on the container, which a Stop takes over.
+_STOPPED = ("deploy", "backup", "restore", "backup_automatic", "recover", "reset", "read_record")
+_OUTRANKED = Precedence(refused_by=("stop", "delete", "force_delete"))
+# By task name: a Stop or a Delete outranks every other request on the container, a Delete outranks a Stop, and a
+# forced Delete a Delete. A task named nowhere here is never refused or superseded by them.
+PRECEDENCE = {
+    "deploy": _OUTRANKED,
+    "backup": _OUTRANKED,
+    "restore": _OUTRANKED,
+    "backup_automatic": _OUTRANKED,
+    "stop": Precedence(refused_by=("delete", "force_delete"), cancels=_STOPPED),
+    "delete": Precedence(refused_by=("force_delete",), cancels=(*_STOPPED, "stop")),
+    "force_delete": Precedence(cancels=(*_STOPPED, "stop", "delete")),
+}
+
+
+def outranked(name: str, intent: str | None, asked: tuple[str | None, ...] = ()) -> str | None:
+  """The refusal (one of `BLOCKING`'s) of the request `name` on the container by a request that outranks it
+  (`PRECEDENCE`): one queued or running on it (`asked`, by task name), or its intent, a Stop or a Delete not done yet.
+  None when none does."""
+  for blocker in PRECEDENCE[name].refused_by:
+    if intent == INTENTS[blocker] or blocker in asked:
+      return BLOCKING[INTENTS[blocker]]
+  return None
+
+
+def container_refusal(name: str, intent: str | None, live: str | None, queued: tuple[str, ...],
+                      view: ContainerView) -> str | None:
+  """Why the container refuses the request `name`, other than a Delete, given its intent, the task running on it, the
+  requests queued on it and its decided view: a request that outranks it (`outranked`); and for all but a Stop, which
+  takes old work over, one of its own operations runs (`busy`) or it is recovering (the view's reason). None when it
+  takes one."""
+  refusal = outranked(name, intent, (live, *queued))
+  if refusal is not None or name == "stop":
+    return refusal
+  if live in BUSY:
+    return "busy"
+  return view.reason if view.headline == "recovering" else None
 
 
 def lifecycle_refusal(target: TargetRead, expected: Authority, contract: str) -> str | None:
@@ -85,23 +141,38 @@ def inherited_failure(contract: str, interrupted: Operation | None) -> str | Non
   return None
 
 
+def stopped_by_intent(target: TargetRead, expected: Authority) -> bool:
+  """Whether the read of the container's record says it is meant to be stopped: no record, or this Sage's current one
+  whose last intentional outcome stopped it, or that has none, with no operation unsettled."""
+  if target.kind == "absent":
+    return True
+  record = target.record
+  if target.kind != "present" or record.authority != expected:
+    return False
+  return ((record.settled is None or record.settled.runtime_goal == "stopped")
+          and (record.operation is None or record.operation.phase == "settled"))
+
+
 def maintenance_refusal(contract: str, settled: Settled | None, applied: Applied | None,
                         reading: RuntimeReading | None) -> str | None:
   """Why a backup or a volume restore may not begin on a container, from its last intentional outcome under this
   Sage's current authority and its runtime (None when not known): a manual backup needs it stopped by an outcome that
-  succeeded, and a restore too, though one never deployed can receive data before its first Deploy; an automatic
+  succeeded, and a restore too, though one never deployed can receive data before its first Deploy; a backup by its
+  volumes' commands needs it running by an outcome that succeeded, running the deployment it applied; an automatic
   backup keeps the runtime it finds, so it needs that outcome to have succeeded and the runtime to agree with it,
-  running the deployment it applied."""
+  running the deployment it applied; so does a restore in place, which never deployed can receive data too."""
   running = reading is not None and reading.state in RUNNING
-  if contract == "restore_stopped" and settled is None:
+  if contract in ("restore_stopped", "restore_live") and settled is None:
     return "running" if running else None
   if settled is None:
     return "not_deployed"
-  if contract != "backup_preserve" and (settled.runtime_goal != "stopped" or running):
+  if contract == "backup_live" and (settled.runtime_goal != "running" or not running):
+    return "not_running"
+  if contract in ("backup_stopped", "restore_stopped") and (settled.runtime_goal != "stopped" or running):
     return "running"
   if settled.result != "succeeded":
     return "failed"
-  if contract != "backup_preserve":
+  if contract in ("backup_stopped", "restore_stopped"):
     return None
   if settled.runtime_goal == "running":
     agrees = running and applied is not None and reading.deployment_id == applied.deployment_id

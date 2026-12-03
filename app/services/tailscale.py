@@ -120,9 +120,20 @@ class Tailscale(Base):
       await asyncio.wait_for(conn.wait_closed(), config.SSH_CLOSE_WAIT_SECONDS)
 
   async def forget(self, hostname):
-    """Close the pooled connection of a worker that is no longer managed, and drop its lock."""
+    """Close the pooled connection of a worker that is no longer managed, and drop its lock and what was observed of
+    it."""
     await self._evict(hostname)
     self._conn_locks.pop(hostname, None)
+    with self.lock:
+      for held in (self._ssh, self._addresses, self._misses):
+        held.pop(hostname, None)
+
+  async def retain(self, hostnames: list[str]):
+    """Forgets (`forget`) every worker held here that is not among `hostnames`, the workers now configured."""
+    with self.lock:
+      gone = (set(self._ssh) | set(self._addresses) | set(self._misses) | set(self._conns)) - set(hostnames)
+    for hostname in sorted(gone):
+      await self.forget(hostname)
 
   async def close(self):
     """Close every pooled connection and wait for them to close, so none is left to be torn down
@@ -197,7 +208,9 @@ class Tailscale(Base):
     workers, every one is unknown, and what was found before and the misses stay as they were. One worker's answer
     shows the manager is in the tailnet, whatever the coordination server, so the others' misses are their own. An
     observation that fails is a miss of the manager's own node: everything stays as it was, and once
-    OFFLINE_AFTER_MISSED_CHECKS in a row have failed the manager is cut off; the failure is raised."""
+    OFFLINE_AFTER_MISSED_CHECKS in a row have failed the manager is cut off; the failure is raised. Only the workers
+    it was given are written, so another's answer found meanwhile (`observe_worker`) stays; a worker's entries go with
+    `forget` or `retain`."""
     try:
       addresses = {peer.hostname: peer.ip for peer in await run_in_executor_with_context(self.peers) if peer.hostname in hostnames}
       listed = [hostname for hostname in hostnames if hostname in addresses]
@@ -210,18 +223,22 @@ class Tailscale(Base):
     if cut_off:
       logger.warning("The manager is not connected to the tailnet; nothing is known of the workers.")
     with self.lock:
-      self._addresses, self._connected, self._failures = addresses, not cut_off, 0
+      self._connected, self._failures = not cut_off, 0
+      for hostname in hostnames:
+        if hostname in addresses:
+          self._addresses[hostname] = addresses[hostname]
+        else:
+          self._addresses.pop(hostname, None)
       if cut_off:
         return
-      states, misses = {}, {}
       for hostname in hostnames:
         if hostname not in answers:
-          states[hostname] = "unreachable"
+          self._ssh[hostname] = "unreachable"
+          self._misses.pop(hostname, None)
           continue
         was = {"reachable": True, "unreachable": False}.get(self._ssh.get(hostname))
-        online, misses[hostname] = next_online(was, answers[hostname], self._misses.get(hostname, 0))
-        states[hostname] = {True: "reachable", False: "unreachable", None: "unobserved"}[online]
-      self._ssh, self._misses = states, misses
+        online, self._misses[hostname] = next_online(was, answers[hostname], self._misses.get(hostname, 0))
+        self._ssh[hostname] = {True: "reachable", False: "unreachable", None: "unobserved"}[online]
 
   async def observe_worker(self, hostname: str):
     """Asks one worker's SSH server now, as a workflow on it needs before it goes on: reachable when it answered, with its
@@ -272,10 +289,17 @@ class Tailscale(Base):
     query = query.strip().lower()
     return next((peer for peer in self.peers() if query in (peer.hostname, peer.ip)), None)
 
-  async def _start_command(self, hostname, command):
-    """Open a channel on a pooled connection and start `command` on it. A pooled connection found lost is evicted and
-    the open retried once on a fresh one; that is safe because nothing has run yet. A channel the worker refuses is
-    a transient failure, with the connection kept. Once this returns the command is running and is never retried."""
+  async def _stop_unit(self, hostname, name):
+    """Stops the unit `name` on the worker; raises unless it is confirmed stopped."""
+    await self.exec_command(hostname, f"systemctl stop {name}.service; ! systemctl is-active -q {name}.service", timeout=30)
+
+  async def _start_command(self, hostname, command, unit=None):
+    """Open a channel on a pooled connection and start `command` on it, as the unit `unit` when given. A connection
+    lost while the channel opens is evicted and the start retried once on a fresh one: nothing has run yet. One lost
+    after the channel opened may have started the command: its unit is stopped over a fresh connection before the
+    start is retried once under the same name, and a stop that can't be confirmed makes the error `running`; a command
+    without a unit is short and safe to repeat, and is retried once. A channel the worker refuses is a transient
+    failure, with the connection kept. Once this returns the command is running and is never retried."""
     for attempt in range(2):
       try:
         conn = await self._get_conn(hostname)
@@ -284,12 +308,27 @@ class Tailscale(Base):
       try:
         # stderr is merged into stdout so a failed command's output is captured
         return await conn.create_process(command, stderr=asyncssh.STDOUT, errors="replace")
-      except LOST as e:
-        await self._evict(hostname)
-        if attempt == 1:
+      except asyncssh.ChannelOpenError as e:
+        if not conn.is_closed():
           raise CommandError(f"Error executing command on {hostname}: {e}", transient=True)
+        error, opened = e, False
+      except LOST as e:
+        error, opened = e, True
       except asyncssh.Error as e:
         raise CommandError(f"Error executing command on {hostname}: {e}", transient=True)
+      await self._evict(hostname)
+      lost = f"Error executing command on {hostname}: {error}"
+      logger.warning(f"The connection to {hostname} was lost as the command started: {error}")
+      if opened and unit is not None:
+        try:
+          await self._stop_unit(hostname, unit)
+        except Exception as stop_error:
+          raise CommandError(f"{lost} It may still be running: it could not be stopped ({stop_error}).",
+                             running=True) from error
+        logger.info(f"Stopped {unit}, which may have started.")
+      if attempt == 1:
+        raise CommandError(lost, transient=True)
+      logger.info("Starting the command again on a new connection.")
 
   async def exec_command(self, hostname, command, timeout=300, unit=None, listing=False):
     """
@@ -305,7 +344,8 @@ class Tailscale(Base):
 
     With `unit`, a name prefix, the command runs as a transient systemd unit of that prefix, which stops it whole: once
     its connection is lost or its worker answers nothing, the unit is stopped over a fresh connection before this
-    raises, and a stop that can't be confirmed makes the error `running`. Cancelled, it stops the unit over the same
+    raises, or, when its start was cut off, before the start is retried (`_start_command`), and a stop that can't be
+    confirmed makes the error `running`. Cancelled, it stops the unit over the same
     connection before the cancellation goes on; a stop that fails is logged, and the unit is left to its placement's
     next cleanup of leftover units.
     """
@@ -319,7 +359,7 @@ class Tailscale(Base):
       # A unit has no HOME of its own, where Docker keeps its credentials.
       wrapped = (f"systemd-run --quiet --wait --pipe --collect --unit={name} -E HOME "
                  f"-p TimeoutStopSec={config.COMMAND_KILL_AFTER_SECONDS} {wrapped}")
-    process = await self._start_command(hostname, wrapped)
+    process = await self._start_command(hostname, wrapped, name)
 
     output_lines = []
     started = time.monotonic()
@@ -339,8 +379,7 @@ class Tailscale(Base):
               else CommandError(f"Error executing command on {hostname}: {e}", transient=True))
       if name is not None:
         try:
-          await self.exec_command(hostname, f"systemctl stop {name}.service; ! systemctl is-active -q {name}.service",
-                                  timeout=30)
+          await self._stop_unit(hostname, name)
         except Exception as stop_error:
           raise CommandError(f"{lost} It may still be running: it could not be stopped ({stop_error}).",
                              running=True) from e
@@ -348,8 +387,7 @@ class Tailscale(Base):
     except asyncio.CancelledError:
       if name is not None:
         try:
-          await self.exec_command(hostname, f"systemctl stop {name}.service; ! systemctl is-active -q {name}.service",
-                                  timeout=30)
+          await self._stop_unit(hostname, name)
         except Exception as stop_error:
           logger.warning(f"The cancelled command on {hostname} may still be running in {name}: {stop_error}")
       raise

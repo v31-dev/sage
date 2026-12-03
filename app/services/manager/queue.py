@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 SCOPES = frozenset({"worker", "domain", "certificate", "backup", "discovery", "settings", "metrics", "cloudflare"})
 # Every task's name: a task of another name is refused, and the history's filter offers each.
 TASK_NAMES = frozenset({
-    *REQUESTS, "backup_preserve", "recover", "reset", "read_record", "list_records", "observe_containers", "cleanup_orphan",
+    *REQUESTS, "backup_automatic", "recover", "reset", "read_record", "list_records", "observe_containers", "cleanup_orphan",
     "apply_domain", "reconcile_domains", "publish_discovery", "publish_discovery_dns",
     "observe_workers", "converge_worker", "repair_worker_stack", "sync_traefik_networks", "attach_traefik_networks",
     "cleanup_worker_tmp", "add_worker", "remove_worker", "reboot_worker", "refresh_worker_paths", "list_tunnels",

@@ -254,7 +254,7 @@ An install moves from any supported version to any later one by running the newe
 migrates what the older version left. The rules are in [app/AGENTS.md](../app/AGENTS.md#migrations).
 
 **Database.** `PRAGMA user_version` is the number of the last step applied, and the steps are one ordered list in
-`app/services/db/migrations.py`, run by the runner every SQLite file shares (`app/services/db/migrator.py`). A database at version 0 is the baseline, 0.1.3, and must have exactly its schema; an
+`app/services/db/migrations/`, a module each beside the baseline's, run by the runner every SQLite file shares (`app/services/db/migrator.py`). A database at version 0 is the baseline, 0.1.3, and must have exactly its schema; an
 older one is refused, and running 0.1.3 on it once brings it to the baseline. A database at a version above the
 latest is refused too, so going back to an earlier release after an upgrade means restoring the backup taken before
 it, or putting back the copy below. At boot every pending step runs in order, then the schema is checked against the
@@ -266,9 +266,27 @@ the daily cleanup removes those older than `config.MIGRATION_COPY_RETENTION_DAYS
 none: its backup in the store is the copy.
 
 To change the schema, add the next step: SQL that takes the previous version's schema to the new one and carries the
-rows across, written without the models (they describe only the latest version). A release can ship no step or
+rows across, written without the models (they describe only the latest version). A step is a module whose name, and
+its function's, is the schema version it converts from, `from_schema_<n>`, listed last in `STEPS` in the package's
+`__init__.py`; its docstring says which release that is, if one has shipped it. A release can ship no step or
 several. The migration test builds a 0.1.3 database with rows in every table, runs every step and requires the result
 to equal a fresh database from the models, so a model change without its step fails the suite.
+
+Each later version is tested from a frozen copy of its schema, so a wrong order of steps that ends at the same schema
+still fails: `app/tests/services/db/migrations/schemas/schema_<n>.sql` is version n as a fresh install of it creates
+it, with a first line naming its release. Before changing the models for step n, save the schema it converts from,
+from `app/`:
+
+```bash
+python -c "from services.db.database import MODELS; from services.db.migrator import models_schema; print(models_schema(MODELS), end='')" \
+  > tests/services/db/migrations/schemas/schema_<n>.sql
+```
+
+Step n's test starts from that file, every frozen schema goes through the later steps to the models' schema, and a
+step without the frozen schema it converts from fails the suite. A side file kind's go in
+`app/tests/services/<package>/migrations/schemas/`, named with its kind first where the package keeps several
+(`tasks_schema_<n>.sql`): the statements of a file the current version creates fresh
+(`SELECT sql FROM sqlite_master WHERE sql IS NOT NULL`), without the tables a full-text index makes for itself.
 
 **During development.** A pull request adds at most one step, its schema version, whatever release it ships in: while
 the PR is open, each further schema change goes into that step, edited in place, since no install has run it yet. A
@@ -284,8 +302,8 @@ the last step. Fixing a step in place is right only while its result stays the s
 ran on hold that result. A step that succeeded with a wrong result is corrected by a new step.
 
 **Side files.** Each kind of side SQLite file (`logs/<application>.db`, `logs/requests.db`, `logs/tasks.db`, the
-metrics shards) carries its own `user_version`, with its baseline and steps in its package's `migrations.py`
-(`services/logs/`, `services/metrics/`), under
+metrics shards) carries its own `user_version`, with its baseline and steps in its package's `migrations/`, a
+module each, named with the kind first where the package keeps several, such as `tasks_from_schema_0` (`services/logs/`, `services/metrics/`), under
 the same rules; `Logs` and `Metrics` migrate every existing file when they start, before Sage serves. They hold history
 only, so a file that doesn't fit (version 0 without the baseline, or a later version) is recreated empty, and a step
 can be `migrator.RECREATE`, which starts the file empty at the latest version, where a change can't carry the rows

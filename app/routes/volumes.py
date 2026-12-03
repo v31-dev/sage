@@ -12,7 +12,8 @@ router = APIRouter()
 @router.post("/")
 def create_volume(project: str, application: str, data: dict = Body(...)):
   return volume_payload(commands.create_volume(find_application(project, application).id, data.get("name"),
-                                               data.get("path"), data.get("backup_cron")))
+                                               data.get("path"), data.get("backup_schedule"), data.get("backup_command"),
+                                               data.get("restore_command")))
 
 
 @router.put("/{volume}")

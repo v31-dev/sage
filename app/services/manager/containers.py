@@ -33,7 +33,7 @@ from utils.common import OPAQUE_ID, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
 
-from .lifecycle import INTENTS, NAMES, REQUESTS, mark
+from .lifecycle import NAMES, REQUESTS, Refused, mark
 
 logger = logging.getLogger(__name__)
 
@@ -306,8 +306,8 @@ class ContainersMixin:
                            ("recover", container.id))
 
   async def reset_container(self, container_id: str, cause: str):
-    """Stops a container whose runtime contradicts its record, once its record and its runtime, read again now, still
-    call for it, and records the cause as its failure."""
+    """Stops what earlier work on a container whose runtime contradicts its record left running and the container,
+    once its record and its runtime, read again now, still call for it, and records the cause as its failure."""
     container = Container.get_or_none(Container.id == container_id)
     if container is None:
       logger.info(f"Container {container_id} was deleted before its reset; nothing to do.")
@@ -328,6 +328,7 @@ class ContainersMixin:
                            dedupe_key=f"{operation.id}:admitted")
     try:
       await Containers().write(container, record)
+      await self.stop_leftovers(container.worker_id, container.id)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
       now = utcnow()
       await Containers().write(container, replace(
@@ -482,8 +483,16 @@ class ContainersMixin:
         {"force": force}, resume=resume)))
 
   async def deploy_container(self, container_id: str, deploy: DeployConfig):
-    """Stops the container, writes the deployment's files, starts it and verifies it runs this deployment."""
-    begun = await self.begin_lifecycle(container_id, "deploy", deployment_hash(deploy))
+    """Stops what earlier work on the container left running and the container, writes the deployment's files, starts
+    it and verifies it runs this deployment. Refused when a volume of its input was deleted since its request."""
+    volume_ids = [volume_id for volume_id, _ in deploy.volumes]
+
+    async def prepare(container: Container, kept) -> None:
+      if Volume.select().where((Volume.application == container.application_id)
+                               & Volume.id.in_(volume_ids)).count() != len(volume_ids):
+        raise Refused("volume_deleted")
+
+    begun = await self.begin_lifecycle(container_id, "deploy", deployment_hash(deploy), prepare=prepare)
     if begun is None:
       return
     container, record = begun
@@ -491,6 +500,7 @@ class ContainersMixin:
     directory = placement_dir(home, container.id)
     try:
       await Containers().write(container, record)
+      await self.stop_leftovers(container.worker_id, container.id)
       await self.stop_runtime(container.worker_id, container.id)
 
       files = render_placement(deploy, record.authority, operation.id, host, home)

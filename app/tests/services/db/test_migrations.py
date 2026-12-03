@@ -2,6 +2,7 @@ import contextlib
 import json
 import logging
 import sqlite3
+from pathlib import Path
 
 import pytest
 from peewee import SqliteDatabase
@@ -16,6 +17,7 @@ from services.metrics import shards
 
 BASELINE = 'CREATE TABLE "note" ("id" INTEGER NOT NULL PRIMARY KEY, "text" TEXT NOT NULL);'
 LATEST = 'CREATE TABLE "note" ("id" INTEGER NOT NULL PRIMARY KEY, "body" TEXT NOT NULL);'
+TESTS = Path(__file__).parents[1]
 
 
 def renamed(db):
@@ -216,7 +218,8 @@ SIDE_FILES = {
         lambda path: applications.application_schema(
             open_db(path)).db,
         ("INSERT INTO containerlogs (hostname, ts, stream, message) VALUES ('w1', '2026-01-01T00:00:00Z', 'stdout', 'hello')",
-         )),
+         ),
+        str(TESTS / "logs" / "migrations" / "schemas" / "application_schema_{}.sql")),
     "the requests": (
         (log_migrations.REQUESTS_BASELINE,
          log_migrations.REQUESTS_STEPS),
@@ -224,27 +227,30 @@ SIDE_FILES = {
             open_db(path)).db,
         ("INSERT INTO requests (ts, worker, host, method, path, status, duration_ms, router, service, client, size) "
          "VALUES ('t', 'w1', 'shop.test', 'GET', '/', 200, 1.5, 'r', 's', 'c', 10)",
-         )),
+         ),
+        str(TESTS / "logs" / "migrations" / "schemas" / "requests_schema_{}.sql")),
     "the task lines": (
         (log_migrations.TASKS_BASELINE,
          log_migrations.TASKS_STEPS),
         lambda path: tasks.task_lines_schema(
             open_db(path)).db,
         ("INSERT INTO tasklogs (task_id, sub_task_id, ts, level, logger, message) VALUES ('t1', '', 't', 'INFO', 'l', 'hi')",
-         )),
+         ),
+        str(TESTS / "logs" / "migrations" / "schemas" / "tasks_schema_{}.sql")),
     "a host's metrics": (
         (metrics_migrations.BASELINE,
          metrics_migrations.STEPS),
         lambda path: shards.open_shard(
             str(path))["db"],
         ("INSERT INTO workermeta (id, cpu_cores, mem_total_mb, disk_total_gb) VALUES (1, 2, 2048, 20.0)",
-         )),
+         ),
+        str(TESTS / "metrics" / "migrations" / "schemas" / "schema_{}.sql")),
 }
 
 
 @pytest.mark.parametrize("kind", SIDE_FILES)
 def test_a_baseline_side_file_through_every_step_equals_a_new_one_and_keeps_its_rows(tmp_path, kind):
-  (baseline, steps), opened, rows = SIDE_FILES[kind]
+  (baseline, steps), opened, rows, _ = SIDE_FILES[kind]
   fresh = opened(tmp_path / "new.db")
   wanted = describe(fresh.execute_sql), fresh.execute_sql("PRAGMA user_version").fetchone()[0]
   fresh.close()
@@ -261,6 +267,31 @@ def test_a_baseline_side_file_through_every_step_equals_a_new_one_and_keeps_its_
   (table,) = [name for name in describe(migrated.execute_sql) if name in rows[0]]
   assert migrated.execute_sql(f'SELECT count(*) FROM "{table}"').fetchone()[0] == 1
   migrated.close()
+
+
+@pytest.mark.parametrize("kind", SIDE_FILES)
+def test_each_versions_schema_of_a_side_file_through_the_later_steps_equals_a_new_one(tmp_path, caplog, kind):
+  (_, steps), opened, _, frozen = SIDE_FILES[kind]
+  fresh = opened(tmp_path / "new.db")
+  wanted = describe(fresh.execute_sql), len(steps)
+  fresh.close()
+  for version in range(1, len(steps)):
+    caplog.clear()
+    with contextlib.closing(sqlite3.connect(tmp_path / f"{version}.db")) as old:
+      old.executescript(Path(frozen.format(version)).read_text() + f"PRAGMA user_version = {version};")
+
+    migrated = opened(tmp_path / f"{version}.db")
+
+    assert (describe(migrated.execute_sql), migrated.execute_sql("PRAGMA user_version").fetchone()[0]) == wanted
+    assert RECREATE in steps[version:] or not [record for record in caplog.records if "Recreating" in record.getMessage()]
+    migrated.close()
+
+
+@pytest.mark.parametrize("kind", SIDE_FILES)
+def test_every_version_a_side_files_step_converts_from_has_its_schema_and_no_other(kind):
+  (_, steps), _, _, frozen = SIDE_FILES[kind]
+  assert sorted(Path(frozen).parent.glob(Path(frozen).name.format("*"))) == sorted(
+      Path(frozen.format(version)) for version in range(1, len(steps)))
 
 
 class TestTheBootPass:

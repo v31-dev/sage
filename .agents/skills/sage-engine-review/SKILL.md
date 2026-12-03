@@ -60,12 +60,18 @@ From the repository root, `python3 -I .agents/skills/sage-engine-review/scripts/
 the source:
 
 - **enqueues:** each `add_task` with its key, name, scopes (what a variable in them holds), policy, lane, quiet flag,
-  task body, params and inputs, and each call of a wrapper that enqueues the task it is given, with that call; with
-  `writes=`, the commands its request function (and the wrapper) calls, which write rows around the `add_task`;
+  task body, params and inputs, and what it spreads from another value (`spread=`), and each call of a wrapper
+  that enqueues the task it is given, with that call (a function that returns an `add_task`'s arguments as
+  `dict(task=..., key=...)` for its callers to spread is one); with `writes=`, the commands its request function (and
+  the wrapper) calls, which write rows around the `add_task`;
 - **effects:** each remote call (SSH, Cloudflare, S3) by enclosing function, with every task body that reaches it
   through inline calls and that task's scopes and policy, or the root it is reached from when no task is;
+- **writers:** each method of a service (a `Base` subclass) that writes its memory, whether it replaces an attribute
+  whole (`=`) or changes it by item (`[]`) and whether it is async (the write can follow an await), with every task
+  body that reaches it and that task's scopes and policy, or the root it is reached from when no task is;
 - **locks:** each block that holds a lock or a database transaction and what it calls, marking a request, a Fact
-  check or a publication, and a block of a class held across a call out of the manager (`!`);
+  check or a publication, and a block of a class held across a call out of the manager (`!`, or `~` for an asyncio
+  lock, which its other awaiters wait on but never blocks the loop);
 - **readers:** what reads the queue and the params it reads, and each cancel with the queued tasks its scope can
   match, by the builders of their scopes: one with a scope per item has several subjects, and each shows the rows its
   request wrote;
@@ -90,7 +96,8 @@ commands of other tasks on it.
 1. **Kinds and the map.** Each piece of state the code keeps lives where its kind says: configuration and accepted
    intent in the database, records on their target, observations in their owner's memory, history and telemetry in
    their stores. Each resource a task writes has its row in the map, with its scope, its builder and every writer the
-   inventory finds; each writer outside the queue is in the writers without a scope, with what keeps it apart; each
+   inventory finds; each writer outside the queue, a task writing an owner's memory its scopes don't cover included
+   (the writers list), is in the writers without a scope, with what keeps it apart; each
    scope names a resource. Each task that holds a scope runs on `main`, and nothing relies on a lane's size to keep two
    tasks apart. Check both ways: a resource, writer or scope the code has and the map lacks, and a row the code no
    longer bears out. A row that declares an exception (a scope with no builder, a writer kept apart by something
@@ -106,8 +113,13 @@ commands of other tasks on it.
    started it (a dropped connection leaves it running until its worker-side timeout): a retry of it, or the next task
    on its resource once the scope is released, is a second writer while it may still run. Sort each remote call's
    errors into "never started", "ended" and "may still run", say whether the code can tell them apart, and follow
-   each to its retry and to the record it settles. Read the command or script such a call runs to its end: what it
-   does last (a removal, a rename, a start) is the worst effect a second writer meets.
+   each to its retry and to the record it settles. For each retry inside a provider, name the request that starts the
+   effect and whether a failure after it was sent, its reply lost, is retried as never started. Read the command or
+   script such a call runs to its end: what it
+   does last (a removal, a rename, a start) is the worst effect a second writer meets. Where a resource's rule has
+   its writers stop what earlier work left running before they act (a containment stop), check that every writer
+   the inventory lists for that resource runs it before its first write, and list each one that doesn't: a task that
+   leaves no record when its command may still run relies on the next writer's stop.
 3. **Deadlock.** The wait graph over scopes, the queue lock, Fact locks, service locks, lanes, the event loop and
    SQLite: for each lock, what runs under it and on which threads. Name the edges the engine makes impossible (the
    code) and those a rule forbids (the rule), and the call sites that keep or break each: a Fact callback that checks
@@ -121,8 +133,9 @@ commands of other tasks on it.
    task uses REPLACE. Order between tasks comes from scopes or from a body's follow-up request; nothing relies on when
    a task starts or on the order of tasks that do not conflict, and nothing starts a task ahead of earlier conflicting
    work. An owner's memory that tasks sharing no scope write (one replacing it whole with what it gathered across an
-   await) is traced for lost updates against every writer of it, inline helpers in other tasks and routes included,
-   not only its own repeats; a Fact callback is traced for the requests lost when it raises after `last` is set. A
+   await) is traced for lost updates against every writer of it the writers list shows, inline helpers in other tasks
+   and routes included, not only its own repeats; a Fact callback is traced for the requests lost when it raises
+   after `last` is set. A
    request function that writes rows before its `add_task` leaves a moment with neither; a body that reads the queue
    and then those rows is traced across it. A row a request writes for its task (an intent, a row recorded queued) is
    settled on every way that task can end: run to its outcome, refused, cancelled, superseded by a REVISE or REPLACE
@@ -217,5 +230,4 @@ commands of other tasks on it.
   procedure or the script under `## Skill changes`; it is made only on the user's go-ahead, after the review. A rule
   goes to the AGENTS file that owns it, with the user's approval. Hard-code no task names, scope roots, counts or
   answers to past findings.
-- Keep `.agents/skills/sage-engine-review/` and `.claude/skills/sage-engine-review/` identical (SKILL.md and the
-  script), validate the frontmatter and links, run the script, and report what changed and why.
+- Validate the frontmatter and links, run the script, and report what changed and why.

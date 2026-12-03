@@ -31,6 +31,7 @@ const summary: HomeSummary = {
     checking: 1,
     deploying: 1,
     stopping: 0,
+    deleting: 0,
     backup: 0,
     restoring: 0,
     recovering: 0,

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 import config
+from services.applications.commands import delete_volume
 from services.applications.deploy_input import capture_deploy_config
 from services.backups.commands import add_backups, settle_backups
 from services.containers import commands
@@ -38,7 +39,8 @@ VERIFIED = datetime(2026, 1, 1, 12, 0, 1)
 
 DOCKER = """#!/bin/sh
 # The worker's Docker: one runtime file per Compose project under $FAKE_DOCKER, and flags there that make it fail. A
-# runtime's Docker container is `id-<project>` until it is recreated (`replaced`).
+# runtime's Docker container is `id-<project>` until it is recreated (`replaced`). A command exec'd in a running one
+# runs here with the environment it is given; the host process ids of a container's processes are in `processes-<name>`.
 state="$FAKE_DOCKER"
 for last; do :; done
 case "$1 $2 $4" in
@@ -71,6 +73,15 @@ case "$1 $2 $4" in
   inspect*)
     [ -e "$state/runtime-$last" ] || { echo; echo "Error: No such object: $last" >&2; exit 1; }
     cat "$state/runtime-$last"
+    ;;
+  exec*)
+    grep -qs '^running|' "$state/runtime-$5" || { echo "Error response from daemon: container $5 is not running"; exit 1; }
+    exec env "$4" sh -s
+    ;;
+  top*)
+    grep -qs '^running|' "$state/runtime-$2" || exit 1
+    echo PID
+    cat "$state/processes-$2" 2>/dev/null
     ;;
 esac
 exit 0
@@ -157,6 +168,8 @@ class Worker:
     content = Path(src).read_text()
     for key, value in (keys or {}).items():
       content = content.replace("${" + key + "}", str(value))
+    if formatter:
+      content = formatter(content)
     Path(dst).parent.mkdir(parents=True, exist_ok=True)
     Path(dst).write_text(content)
     Path(dst).chmod(mode)
@@ -469,6 +482,32 @@ class TestRefusals:
     assert Path(record_path(config.WORKER_HOME_DIR, container.id)).read_text() == before
     assert events(container) == [("deploy", "rejected", {"refusal": refusal})]
 
+  async def test_a_deploy_whose_volume_was_deleted_after_its_request_is_refused_untouched(
+          self, manager, worker_host, container, application):
+    volume = Volume.create(application=application, name="data", path="/data")
+    requested = capture_deploy_config(application.id)
+    delete_volume(volume.id)
+    with pytest.raises(TaskFailed, match="a volume it was requested with was deleted"):
+      await manager.deploy_container(container.id, requested)
+    assert (worker_record(container), worker_host.runtime(container)) == (None, None)
+    assert events(container) == [("deploy", "rejected", {"refusal": "volume_deleted"})]
+
+  async def test_a_volume_deleted_between_a_deploys_request_and_its_start_refuses_it_and_clears_its_intent(
+          self, manager, worker_host, container, application):
+    volume = Volume.create(application=application, name="data", path="/data")
+    manager.request_deploy(container.id)
+    delete_volume(volume.id)
+    await manager.run()
+    assert (intent(container), worker_record(container)) == (None, None)
+    assert events(container) == [("deploy", "rejected", {"refusal": "volume_deleted"})]
+
+  def test_a_container_being_deployed_refuses_its_volumes_deletion(self, container, application):
+    volume = Volume.create(application=application, name="data", path="/data")
+    commands.record_intent(container.id, "deploy")
+    with pytest.raises(Conflict, match="every container of its application is stopped"):
+      delete_volume(volume.id)
+    assert Volume.get_or_none(Volume.id == volume.id) is not None
+
   async def test_a_record_from_before_a_restore_does_not_refuse_and_gives_nothing_to_the_new_authority(
           self, manager, worker_host, container):
     place(container, replace(deployed(container), authority=authority(container, generation="9999999999999999")))
@@ -715,7 +754,7 @@ class TestDeleteRequests:
   def test_the_queue_itself_refuses_a_request_while_it_is_being_deleted(self, manager, container, monkeypatch, resume):
     delete = manager.request_delete(container.id)
     monkeypatch.setattr(manager, "request_refusal", lambda container, name: None)
-    with pytest.raises(Conflict, match="^This container is being deleted.$"):
+    with pytest.raises(Conflict, match="^This container can't take this request: it is being deleted.$"):
       manager.request_deploy(container.id, resume=resume)
     assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [delete]
     assert intent(container) is None
@@ -745,14 +784,14 @@ class TestDeleteRequests:
 
   def test_a_delete_asked_while_a_forced_one_waits_is_refused(self, manager, container):
     forced = manager.request_delete(container.id, force=True)
-    with pytest.raises(Conflict, match="^This container is being deleted.$"):
+    with pytest.raises(Conflict, match="^This container can't take this request: it is being deleted.$"):
       manager.request_delete(container.id)
     assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [forced]
 
   @pytest.mark.parametrize("force", [False, True])
   def test_a_stop_asked_again_while_a_delete_waits_is_refused_by_it_in_the_queue(self, manager, container, force):
     delete = manager.request_delete(container.id, force=force)
-    with pytest.raises(Conflict, match="^This container is being deleted.$"):
+    with pytest.raises(Conflict, match="^This container can't take this request: it is being deleted.$"):
       manager.request_stop(container.id, resume=True)
     assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [delete]
 
@@ -1460,9 +1499,9 @@ class TestStopPrecedence:
     shared = manager.add_task(
         task=holds, key=("attach_traefik_networks", container.worker_id), scopes={
             stack_scope(container.worker_id), scope, placement_scope(container.worker_id, "other")}, executor="main")
-    outranked = [("deploy", ("lifecycle", container.id)), ("backup_stopped", ("maintenance", container.id, "backup", "v1")),
-                 ("restore_stopped", ("maintenance", container.id, "restore", "v1")),
-                 ("backup_preserve", ("backup_preserve", container.id, "v1", "slot")), ("reset", ("reset", container.id)),
+    outranked = [("deploy", ("lifecycle", container.id)), ("backup", ("maintenance", container.id, "backup", "v1")),
+                 ("restore", ("maintenance", container.id, "restore", "v1")),
+                 ("backup_automatic", ("backup_automatic", container.id, "v1", "slot")), ("reset", ("reset", container.id)),
                  ("read_record", ("read_record", container.id)), *([("stop", ("stop", container.id))] if name == "delete" else []),
                  *([("delete", ("delete", container.id))] if force else [])]
     for task_name, key in outranked:
@@ -1474,7 +1513,7 @@ class TestStopPrecedence:
     await manager.run()
     assert manager.task_queue.snapshot() == {"running": [], "queued": []}
 
-  @pytest.mark.parametrize("name", ["deploy", "backup_stopped", "restore_stopped"])
+  @pytest.mark.parametrize("name", ["deploy", "backup", "restore"])
   def test_every_other_request_is_refused_while_it_is_being_stopped_and_a_stop_joins_it(self, manager, container, name):
     async def body(container_id):
       pass

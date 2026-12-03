@@ -43,9 +43,10 @@ describe('the requests a container refuses', () => {
   it.each([
     ['nothing runs or waits', container(null), false, false],
     ['a request waits its turn', container(null, ['deploy']), false, false],
-    ['an automatic backup runs', container('backup_preserve'), false, false],
+    ['an automatic backup runs', container('backup_automatic'), false, false],
+    ['a backup runs', container('backup', [], 'backup'), false, true],
     ['one of its own operations runs', container('deploy', [], 'deploying'), false, true],
-    ['a restore runs', container('restore_stopped', [], 'restoring'), false, true],
+    ['a restore runs', container('restore', [], 'restoring'), false, true],
     ['Sage recovers it', container(null, [], 'recovering'), false, true],
     ['a Stop runs', container('stop', [], 'stopping'), false, true],
     [
@@ -67,9 +68,23 @@ describe('the requests a container refuses', () => {
     ['a failed Delete waits to be asked again', container(null, [], 'deleting'), true, true],
   ])('when %s: a Stop %s, the others %s', (_name, value, stop, others) => {
     expect(api.refuses(value, 'stop')).toBe(stop)
-    for (const request of ['deploy', 'backup_stopped', 'restore_stopped'] as const) {
+    for (const request of ['deploy', 'backup', 'restore'] as const) {
       expect(api.refuses(value, request)).toBe(others)
     }
+  })
+})
+
+describe('a restore into a volume', () => {
+  const volume = (backup_command: string | null, restore_command: string | null) =>
+    ({ backup_command, restore_command }) as api.Volume
+
+  it.each([
+    ['without a backup command', ['inactive'], false, volume(null, null)],
+    ['with a backup command', ['active', 'inactive'], true, volume('pg_dump', null)],
+    ['with a restore command', ['active'], true, volume('pg_dump', 'psql')],
+  ])('%s goes into a container that is %j', (_name, headlines, live, value) => {
+    expect(api.restoreRule(value)).toEqual(headlines)
+    expect(api.backsUpLive(value)).toBe(live)
   })
 })
 
@@ -214,11 +229,11 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
   ],
   [
     'updateVolume',
-    () => api.updateVolume('demo', 'web', 'data', { backup_cron: '' }),
+    () => api.updateVolume('demo', 'web', 'data', { backup_schedule: null }),
     'PUT',
     `${APP}/volumes/data`,
     {},
-    { backup_cron: '' },
+    { backup_schedule: null },
   ],
   [
     'deleteVolume',
@@ -455,9 +470,18 @@ describe('every call', () => {
     const calls = Object.entries(api)
       .filter(([, value]) => typeof value === 'function')
       .map(([name]) => name)
-      // The downloads are tested below; `refuses` above and a `matches` function (tests/services/api/) call
-      // nothing.
-      .filter(name => !['downloadBackup', 'downloadVolumeBackup', 'refuses'].includes(name))
+      // The downloads are tested below; `refuses`, `backsUpLive` and `restoreRule` above and a `matches` function
+      // (tests/services/api/) call nothing.
+      .filter(
+        name =>
+          ![
+            'downloadBackup',
+            'downloadVolumeBackup',
+            'refuses',
+            'backsUpLive',
+            'restoreRule',
+          ].includes(name)
+      )
       .filter(name => !name.startsWith('matches'))
     expect(calls.filter(name => !named.has(name))).toEqual([])
   })

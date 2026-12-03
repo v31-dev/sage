@@ -1,7 +1,11 @@
-import pytest
+from datetime import datetime
+from itertools import islice
 
-from services.applications.rules import (MAX_RESPONSE_HEADERS, apply_type, response_headers, validate_backup_cron, validate_image, validate_repo,
-                                         validate_response_headers, validate_volume_path)
+import pytest
+from croniter import croniter
+
+from services.applications.rules import (MAX_RESPONSE_HEADERS, apply_type, backup_schedule_cron, response_headers, validate_backup_schedule,
+                                         validate_image, validate_repo, validate_response_headers, validate_volume_path)
 from values.headers import APPLICATION_OWN_HEADERS, SECURITY_HEADERS
 
 
@@ -73,25 +77,53 @@ def test_a_relative_path_or_one_with_a_colon_quote_or_line_break_is_refused(path
     validate_volume_path(path)
 
 
-@pytest.mark.parametrize("expression", [None, "", "   "])
-def test_a_blank_backup_cron_means_no_scheduled_backup(expression):
-  assert validate_backup_cron(expression) is None
+class TestBackupSchedule:
+  def test_no_schedule_means_no_scheduled_backup(self):
+    assert validate_backup_schedule(None) is None
 
+  @pytest.mark.parametrize("value, kept", [
+      ({"minute": 15, "interval": 6, "every": "hours"}, ["every", "interval", "minute"]),
+      ({"minute": 0, "hour": 3, "every": "day"}, ["every", "hour", "minute"]),
+      ({"minute": 0, "hour": 3, "weekday": 7, "every": "week"}, ["every", "weekday", "hour", "minute"]),
+      ({"minute": 30, "hour": 23, "day": 28, "every": "month"}, ["every", "day", "hour", "minute"]),
+  ])
+  def test_a_schedule_of_each_kind_is_kept_with_its_fields_in_order(self, value, kept):
+    schedule = validate_backup_schedule(value)
+    assert schedule == value and list(schedule) == kept
 
-@pytest.mark.parametrize("expression", ["0 3 * * *", "*/15 * * * 1-5"])
-def test_a_five_part_cron_is_kept(expression):
-  assert validate_backup_cron(expression) == expression
+  @pytest.mark.parametrize("value, message", [
+      ("0 3 * * *", "every few hours, every day"),
+      ({"every": "minutes", "interval": 5, "minute": 0}, "every few hours, every day"),
+      ({"hour": 3, "minute": 0}, "every few hours, every day"),
+      ({"every": "day", "hour": 3, "minute": 0, "weekday": 1}, "Unknown fields: weekday"),
+      ({"every": "hours", "interval": 5, "minute": 0}, "every 1, 2, 3, 4, 6, 8 or 12 hours"),
+      ({"every": "hours", "interval": 24, "minute": 0}, "every 1, 2, 3, 4, 6, 8 or 12 hours"),
+      ({"every": "hours", "minute": 0}, "every 1, 2, 3, 4, 6, 8 or 12 hours"),
+      ({"every": "hours", "interval": True, "minute": 0}, "every 1, 2, 3, 4, 6, 8 or 12 hours"),
+      ({"every": "day", "hour": "3", "minute": 0}, "hour must be from 0 to 23"),
+      ({"every": "day", "hour": 3.0, "minute": 0}, "hour must be from 0 to 23"),
+      ({"every": "day", "hour": 24, "minute": 0}, "hour must be from 0 to 23"),
+      ({"every": "day", "hour": 3, "minute": 60}, "minute must be from 0 to 59"),
+      ({"every": "week", "weekday": 0, "hour": 3, "minute": 0}, "from 1 \\(Monday\\) to 7 \\(Sunday\\)"),
+      ({"every": "month", "day": 29, "hour": 3, "minute": 0}, "day of the month must be from 1 to 28"),
+  ])
+  def test_any_other_value_is_refused(self, value, message):
+    with pytest.raises(ValueError, match=message):
+      validate_backup_schedule(value)
 
-
-@pytest.mark.parametrize("expression, message", [
-    ("0 3 * *", "5-part"),
-    ("0 0 3 * * *", "5-part"),
-    (5, "5-part"),
-    ("61 * * * *", "Invalid backup_cron"),
-])
-def test_any_other_backup_cron_is_refused(expression, message):
-  with pytest.raises(ValueError, match=message):
-    validate_backup_cron(expression)
+  @pytest.mark.parametrize("schedule, cron, runs", [
+      ({"every": "hours", "interval": 1, "minute": 5}, "5 * * * *", ["2026-01-05 10:05", "2026-01-05 11:05"]),
+      ({"every": "hours", "interval": 6, "minute": 15}, "15 */6 * * *", ["2026-01-05 12:15", "2026-01-05 18:15", "2026-01-06 00:15"]),
+      ({"every": "day", "hour": 3, "minute": 0}, "0 3 * * *", ["2026-01-06 03:00", "2026-01-07 03:00"]),
+      ({"every": "week", "weekday": 1, "hour": 3, "minute": 0}, "0 3 * * 1", ["2026-01-12 03:00", "2026-01-19 03:00"]),
+      ({"every": "week", "weekday": 7, "hour": 3, "minute": 0}, "0 3 * * 0", ["2026-01-11 03:00", "2026-01-18 03:00"]),
+      ({"every": "month", "day": 28, "hour": 3, "minute": 0}, "0 3 28 * *", ["2026-01-28 03:00", "2026-02-28 03:00"]),
+  ])
+  def test_a_schedule_runs_at_the_times_it_names_in_utc(self, schedule, cron, runs):
+    # 2026-01-05 is a Monday.
+    assert backup_schedule_cron(schedule) == cron
+    following = croniter(backup_schedule_cron(schedule), datetime(2026, 1, 5, 9, 30))
+    assert [run.strftime("%Y-%m-%d %H:%M") for run in islice(following.all_next(datetime), len(runs))] == runs
 
 
 class TestResponseHeaders:

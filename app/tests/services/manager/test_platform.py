@@ -418,6 +418,8 @@ class TestRestore:
     Notification.create(content="Added w2.")
     Containers()._reads["c"] = TargetRead("absent")
     Workers().record_setup("w1", "succeeded")
+    for hostname, address in (("w1", "100.64.0.8"), ("w2", "100.64.0.9")):
+      Tailscale()._ssh[hostname], Tailscale()._addresses[hostname] = "reachable", address
     container = SimpleNamespace(worker_id="w1", application=SimpleNamespace(name="web", project=SimpleNamespace(name="demo")))
     Domains().record_outcome(SimpleNamespace(id="d1", container=container), ApplyOutcome("f", True))
     return row
@@ -436,6 +438,8 @@ class TestRestore:
     assert Notification.select().count() == 0 and Instance.get().state_generation != generation
     assert Settings().get("s3") == STORE_B and stores.installed[-1] == STORE_B
     assert (Containers().target("c"), Workers().setup("w1"), Domains().outcome("d1")) == (TargetRead("unobserved"), None, None)
+    assert (Tailscale().ssh("w2"), Tailscale().address("w2")) == ("unobserved", None)
+    assert (Tailscale().ssh("w1"), Tailscale().address("w1")) == ("reachable", "100.64.0.8")
     assert (manager.setup_failures, manager.stack_repairs, manager.removal_failures) == ({}, {}, {})
     assert manager.task_state() == "running" and manager.task_queue.snapshot()["queued"] == []
     assert manager.requested == STARTUP and manager.fetched == [True]

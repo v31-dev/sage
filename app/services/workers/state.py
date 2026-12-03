@@ -63,6 +63,12 @@ class Workers(Base):
       else:
         self._setups[hostname] = (outcome, address)
 
+  def ssh_observed(self, hostname: str, ssh: str):
+    """Drops the worker's setup outcome once its SSH server stops answering (`unreachable`), since it is set up again
+    when it returns; any other answer keeps it."""
+    if ssh == "unreachable":
+      self.record_setup(hostname, None)
+
   def certificates(self, hostname: str) -> dict[str, str] | None:
     with self.lock:
       return self._certificates.get(hostname)

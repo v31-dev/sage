@@ -1,5 +1,5 @@
-from services.applications.rules import (apply_type, validate_backup_cron, validate_image, validate_repo, validate_response_headers,
-                                         validate_volume_path)
+from services.applications.rules import (apply_type, validate_backup_schedule, validate_image, validate_repo, validate_response_headers,
+                                         validate_volume_commands, validate_volume_path)
 from services.applications.updates import application_changed, container_changed, hosts_changed
 from services.backups.catalog import UNFINISHED
 from services.db.models import Application, Backup, Container, Project, Volume, Worker
@@ -11,7 +11,7 @@ PROJECT_FIELDS = ("label", "description", "env")
 APPLICATION_FIELDS = ("label", "description", "type", "image", "repo", "path", "env", "args", "build_secrets", "command",
                       "response_headers")
 TYPE_FIELDS = {"type", "image", "repo", "path", "args", "build_secrets"}
-VOLUME_FIELDS = ("name", "path", "backup_cron")
+VOLUME_FIELDS = ("name", "path", "backup_schedule", "backup_command", "restore_command")
 
 
 def _count_applications(project_name: str):
@@ -91,16 +91,19 @@ def delete_application(application_id: int):
   application_changed(application)
 
 
-def create_volume(application_id: int, name: str, path: str, backup_cron: str | None = None) -> Volume:
-  name, path, backup_cron = trim(name), trim(path), trim(backup_cron)
+def create_volume(application_id: int, name: str, path: str, backup_schedule: dict | None = None,
+                  backup_command: str | None = None, restore_command: str | None = None) -> Volume:
+  name, path, backup_command, restore_command = trim(name), trim(path), trim(backup_command), trim(restore_command)
   if name is None:
     raise ValueError("name is required.")
+  validate_volume_commands(backup_command, restore_command)
   with write():
     application = get(Application, Application.id == application_id)
     if application.volumes.where(Volume.name == name).exists():
       raise Conflict(f"A volume named '{name}' already exists in this application.")
     volume = Volume.create(application=application, name=name, path=validate_volume_path(path),
-                           backup_cron=validate_backup_cron(backup_cron))
+                           backup_schedule=validate_backup_schedule(backup_schedule), backup_command=backup_command,
+                           restore_command=restore_command)
   application_changed(application)
   return volume
 
@@ -110,7 +113,8 @@ def patch_volume(volume_id: str, fields: dict) -> Volume:
     volume = get(Volume, Volume.id == volume_id)
     config = merged(volume, fields, VOLUME_FIELDS)
     validate_volume_path(config["path"])
-    config["backup_cron"] = validate_backup_cron(config["backup_cron"])
+    config["backup_schedule"] = validate_backup_schedule(config["backup_schedule"])
+    validate_volume_commands(config["backup_command"], config["restore_command"])
     if config["name"] != volume.name and Volume.select().where(
             (Volume.application == volume.application_id) & (Volume.name == config["name"])).exists():
       raise Conflict(f"A volume named '{config['name']}' already exists in this application.")
@@ -121,11 +125,14 @@ def patch_volume(volume_id: str, fields: dict) -> Volume:
 
 
 def delete_volume(volume_id: str):
-  """Deletes the volume; refused while one of its backups is running."""
+  """Deletes the volume; refused while one of its backups is running, or while a container of its application is being
+  deployed (its intent), whose Deploy checks its volumes once that intent is recorded."""
   with write():
     volume = get(Volume, Volume.id == volume_id)
     if Backup.select().where((Backup.source_volume_id == volume_id) & Backup.status.in_(UNFINISHED)).exists():
       raise Conflict("A volume with a backup being taken can't be deleted.")
+    if Container.select().where((Container.application == volume.application_id) & (Container.intent == "deploy")).exists():
+      raise Conflict("A volume can be deleted only while every container of its application is stopped.")
     volume.delete_instance()
   application_changed(volume.application)
 

@@ -120,7 +120,9 @@ class Volume(BaseModel):
   id = CharField(primary_key=True, default=new_id)
   name = AlphaNumericField()
   path = CharField()
-  backup_cron = CharField(null=True)
+  backup_schedule = JSONField(null=True)
+  backup_command = CharField(null=True)
+  restore_command = CharField(null=True)
   application = ForeignKeyField(Application, backref="volumes", on_delete="CASCADE")
 
   class Meta:
@@ -147,7 +149,8 @@ class BaseEvent(BaseModel):
 
 class ContainerEvent(BaseEvent):
   container = ForeignKeyField(Container, backref="events", null=True, on_delete="SET NULL")
-  action = ChoiceField(("deploy", "stop", "delete", "backup_stopped", "backup_preserve", "restore_stopped", "reset"))
+  action = ChoiceField(("deploy", "stop", "delete", "backup_stopped", "backup_live", "backup_preserve",
+                        "backup_live_automatic", "restore_stopped", "restore_live", "reset"))
   application_name = CharField()
   worker_hostname = CharField()
 

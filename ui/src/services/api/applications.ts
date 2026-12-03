@@ -75,19 +75,35 @@ export type ContainerOperation =
   | 'stop'
   | 'delete'
   | 'force_delete'
-  | 'backup_stopped'
-  | 'backup_preserve'
-  | 'restore_stopped'
+  | 'backup'
+  | 'backup_automatic'
+  | 'restore'
 
-// What people call each operation on a container, and the reset of one Sage stopped.
-export const OPERATION_LABELS: Record<ContainerOperation | 'reset', string> = {
+// The kinds of backup and restore a container's history names, and the reset of one Sage stopped.
+type HistoryAction =
+  | 'backup_stopped'
+  | 'backup_live'
+  | 'backup_preserve'
+  | 'backup_live_automatic'
+  | 'restore_stopped'
+  | 'restore_live'
+  | 'reset'
+
+// What people call each operation on a container and each action of its history.
+export const OPERATION_LABELS: Record<ContainerOperation | HistoryAction, string> = {
   deploy: 'Deploy',
   stop: 'Stop',
   delete: 'Delete',
   force_delete: 'Delete',
+  backup: 'Backup',
+  backup_automatic: 'Automatic backup',
+  restore: 'Restore',
   backup_stopped: 'Backup',
+  backup_live: 'Backup',
   backup_preserve: 'Automatic backup',
+  backup_live_automatic: 'Automatic backup',
   restore_stopped: 'Restore',
+  restore_live: 'Restore',
   reset: 'Reset',
 }
 
@@ -160,26 +176,46 @@ function pending(container: Container, operation: 'stop' | 'delete'): boolean {
 }
 
 // Whether the container refuses its `request` now, as the manager does: a Stop while it is being deleted; a Deploy,
-// backup or restore while it is being stopped or deleted, while one of its own operations runs (an automatic backup
-// running leaves a request to wait its turn behind it) or while Sage recovers it.
+// backup or restore while it is being stopped or deleted, while one of its own operations other than an automatic
+// backup runs, or while Sage recovers it.
 export function refuses(
   container: Container,
-  request: 'deploy' | 'stop' | 'backup_stopped' | 'restore_stopped'
+  request: 'deploy' | 'stop' | 'backup' | 'restore'
 ): boolean {
   if (pending(container, 'delete')) return true
   if (request === 'stop') return false
   return (
     pending(container, 'stop') ||
-    (container.live !== null && container.live !== 'backup_preserve') ||
+    (container.live !== null && container.live !== 'backup_automatic') ||
     container.view.headline === 'recovering'
   )
 }
+
+// Whether the volume is backed up while its containers run, by its backup command, as the manager decides it.
+export const backsUpLive = (volume: Volume): boolean => !!volume.backup_command
+
+// The headlines a container may have for a restore into the volume, as the manager takes it: stopped for a volume
+// without a backup command; running or stopped for one with it, and running only with a restore command.
+export function restoreRule(volume: Volume): readonly ContainerHeadline[] {
+  if (!backsUpLive(volume)) return ['inactive']
+  return volume.restore_command ? ['active'] : ['active', 'inactive']
+}
+
+// When a volume is backed up, in UTC: every few hours at a minute, or daily, weekly (1 = Monday … 7 = Sunday) or
+// monthly at a time.
+export type BackupSchedule =
+  | { every: 'hours'; interval: number; minute: number }
+  | { every: 'day'; hour: number; minute: number }
+  | { every: 'week'; weekday: number; hour: number; minute: number }
+  | { every: 'month'; day: number; hour: number; minute: number }
 
 export interface Volume {
   id: string
   name: string
   path: string
-  backup_cron: string | null
+  backup_schedule: BackupSchedule | null
+  backup_command: string | null
+  restore_command: string | null
   created_at: string
   updated_at: string
 }

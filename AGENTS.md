@@ -49,7 +49,7 @@ After compaction, reread the relevant `docs/` page before continuing.
 | `app/routes/` | API route handlers |
 | `app/services/` | Singleton service layer |
 | `app/services/manager/` | Manager singleton (mixins): the operation orchestrator |
-| `app/services/db/` | Peewee models, storage fields, encryption, DB bootstrap and the migration runner (`migrator.py`); `data.db`'s baseline and steps in `migrations.py`, as each package owning SQLite files keeps its own |
+| `app/services/db/` | Peewee models, storage fields, encryption, DB bootstrap and the migration runner (`migrator.py`); `data.db`'s baseline and steps in `migrations/`, a module each, as each package owning SQLite files keeps its own |
 | `app/services/applications/` | Project, Application, Volume and container-placement commands, their value rules, deploy input capture, lookups, the application and project payloads and update publication |
 | `app/services/domains/` | Domain commands, routing config, artifact names and route listing, host and origin derivation, a Domain's callers (its file on each worker, their fingerprints and the aliases), the pure apply-status decision, discovery's services, files and fingerprint, and update publication |
 | `app/services/workers/` | Worker row commands (add with a subdomain, subdomain change, removal), the `Workers` owner of setup outcomes and applied certificates, the worker state and payload, infrastructure rendering and its fingerprint, and the pure worker status and reboot decisions |
@@ -102,7 +102,10 @@ npm run format
 npm run build
 npm run dev
 npm test
+npm run typecheck:tests
 ```
+
+A UI change passes `format:check`, `build`, `typecheck:tests` and `npm test` before hand-over, as CI runs them: `build` type-checks `src/` only, and Vitest doesn't type-check.
 
 Local dev stack (`docker-compose.yml` is dev-only; deploying the image is in the README):
 
@@ -112,7 +115,7 @@ docker compose up --build --watch
 
 ## Release Notes
 
-Skills live in `.agents/skills/`, each with an identical copy in `.claude/skills/`, where Claude Code finds them; edit both together.
+Skills live in `.agents/skills/`; each has a relative symlink at `.claude/skills/<name>`, where Claude Code finds them, added with the skill.
 
 How to write release notes is in [.agents/skills/release-notes/SKILL.md](.agents/skills/release-notes/SKILL.md).
 

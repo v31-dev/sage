@@ -162,21 +162,42 @@ class TestApplication:
 
 
 class TestVolume:
-  def test_it_is_created_trimmed_with_a_blank_cron_as_none(self, application, signals):
-    volume = create_volume(application.id, " data ", " /data ", "  ")
-    assert (stored(volume).name, stored(volume).path, stored(volume).backup_cron) == ("data", "/data", None)
+  def test_it_is_created_trimmed_without_a_schedule(self, application, signals):
+    volume = create_volume(application.id, " data ", " /data ")
+    assert (stored(volume).name, stored(volume).path, stored(volume).backup_schedule) == ("data", "/data", None)
     assert signals == [(UpdateSource.APPLICATION, "demo/web")]
 
-  @pytest.mark.parametrize("name, path, cron, error, message", [
+  @pytest.mark.parametrize("name, path, schedule, error, message", [
       ("data", "data", None, ValueError, "Invalid volume path"),
-      ("data", "/data", "0 3 * *", ValueError, "5-part"),
+      ("data", "/data", {"every": "day", "hour": 24, "minute": 0}, ValueError, "hour must be from 0 to 23"),
       (None, "/data", None, ValueError, "name is required."),
       ("Data", "/data", None, ValueError, "Invalid name"),
   ])
-  def test_an_invalid_volume_is_refused(self, application, name, path, cron, error, message):
+  def test_an_invalid_volume_is_refused(self, application, name, path, schedule, error, message):
     with pytest.raises(error, match=message):
-      create_volume(application.id, name, path, cron)
+      create_volume(application.id, name, path, schedule)
     assert not Volume.select().exists()
+
+  def test_its_commands_are_stored_trimmed_with_their_lines(self, application):
+    volume = create_volume(application.id, "dump", "/dump", None, " pg_dump -f /dump/db.sql\nsync \n", " psql -f /dump/db.sql ")
+    assert (stored(volume).backup_command, stored(volume).restore_command) == ("pg_dump -f /dump/db.sql\nsync",
+                                                                               "psql -f /dump/db.sql")
+
+  @pytest.mark.parametrize("backup_command", [None, "", "  "])
+  def test_a_restore_command_without_a_backup_command_is_refused(self, application, backup_command):
+    with pytest.raises(ValueError, match="A restore command needs a backup command."):
+      create_volume(application.id, "dump", "/dump", None, backup_command, "psql -f /dump/db.sql")
+    assert not Volume.select().exists()
+
+  def test_a_patch_that_leaves_a_restore_command_without_a_backup_command_is_refused_whole(self, application):
+    volume = create_volume(application.id, "dump", "/dump", None, "pg_dump -f /dump/db.sql", "psql -f /dump/db.sql")
+
+    with pytest.raises(ValueError, match="A restore command needs a backup command."):
+      patch_volume(volume.id, {"name": "dumps", "backup_command": " "})
+    assert (stored(volume).name, stored(volume).backup_command) == ("dump", "pg_dump -f /dump/db.sql")
+
+    patch_volume(volume.id, {"backup_command": None, "restore_command": ""})
+    assert (stored(volume).backup_command, stored(volume).restore_command) == (None, "")
 
   def test_a_second_volume_with_the_same_name_is_refused_on_create_and_on_rename(self, application):
     create_volume(application.id, "data", "/data")
@@ -200,12 +221,12 @@ class TestVolume:
     assert Volume.select().exists() is refused
 
   def test_a_rename_keeps_its_identity(self, application):
-    volume = create_volume(application.id, "data", "/data", "0 3 * * *")
+    volume = create_volume(application.id, "data", "/data", {"every": "day", "hour": 3, "minute": 0})
 
-    patch_volume(volume.id, {"name": "files", "backup_cron": ""})
+    patch_volume(volume.id, {"name": "files", "backup_schedule": None})
 
     renamed = stored(volume)
-    assert (renamed.id, renamed.name, renamed.path, renamed.backup_cron) == (volume.id, "files", "/data", None)
+    assert (renamed.id, renamed.name, renamed.path, renamed.backup_schedule) == (volume.id, "files", "/data", None)
 
   def test_its_response_headers_are_stored_as_their_changes_and_kept_by_a_patch_of_another_field(self, application):
     commands.patch_application(application.id, {"response_headers": {"referrer-policy": "same-origin", "Permissions-Policy": None,
@@ -235,13 +256,21 @@ class TestVolume:
       commands.patch_application(application.id, {"label": "Changed", "response_headers": {"X-Bad Name": "v"}})
     assert (stored(application).label, stored(application).response_headers) == ("Web", None)
 
-  def test_a_patch_that_changes_nothing_says_nothing(self, application, signals):
+  def test_a_patched_schedule_is_checked_and_stored_with_its_fields_in_order(self, application):
     volume = create_volume(application.id, "data", "/data")
+    with pytest.raises(ValueError, match="every 1, 2, 3, 4, 6, 8 or 12 hours"):
+      patch_volume(volume.id, {"backup_schedule": {"every": "hours", "interval": 5, "minute": 0}})
+    assert stored(volume).backup_schedule is None
+    patch_volume(volume.id, {"backup_schedule": {"minute": 0, "hour": 3, "weekday": 7, "every": "week"}})
+    assert list(stored(volume).backup_schedule.items()) == [("every", "week"), ("weekday", 7), ("hour", 3), ("minute", 0)]
+
+  def test_a_patch_that_changes_nothing_says_nothing(self, application, signals):
+    volume = create_volume(application.id, "data", "/data", {"minute": 15, "interval": 6, "every": "hours"})
     signals.clear()
 
-    patch_volume(volume.id, {"name": "data", "path": " /data ", "backup_cron": ""})
+    patch_volume(volume.id, {"name": "data", "path": " /data ", "backup_schedule": {"every": "hours", "minute": 15, "interval": 6}})
 
-    assert signals == []
+    assert signals == [] and list(stored(volume).backup_schedule) == ["every", "interval", "minute"]
 
   def test_deleting_it_tells_its_application(self, application, signals):
     volume = create_volume(application.id, "data", "/data")

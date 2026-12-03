@@ -6,9 +6,10 @@ from datetime import datetime, timedelta
 
 import config
 from services.containers import commands
-from services.containers.decisions import RUNNING, TAKE_OVER, RuntimeReading, inherited_failure, lifecycle_refusal
+from services.containers.decisions import (BLOCKING, INTENTS, PRECEDENCE, RUNNING, TAKE_OVER, RuntimeReading, container_refusal, inherited_failure,
+                                           lifecycle_refusal)
 from services.containers.placement import (LABEL_CONTAINER, LABEL_DEPLOYMENT, LABEL_GENERATION, LABEL_INSTANCE, labels_authority, placement_scope,
-                                           placement_unit, runtime_name, stop_units_command)
+                                           placement_unit, runtime_name, stop_leftovers_command, stop_units_command)
 from services.containers.record import Authority, Baseline, Operation, Settled, TargetRecord
 from services.containers.targets import Containers
 from services.db.models import Application, Container, Instance, Project
@@ -27,41 +28,13 @@ from values.names import qualified_name
 
 logger = logging.getLogger(__name__)
 
-# Each request's slot, the start of its key, and its admission: a Deploy, and a manual backup or volume restore, each in
-# a slot of its own, where the latest waiting request wins and none is taken while one runs; a Stop and a Delete,
-# which one asked meanwhile joins. A forced Delete's key adds "force".
-REQUESTS = {"deploy": ("lifecycle", OnConflict.REVISE), "backup_stopped": ("maintenance", OnConflict.REVISE),
-            "restore_stopped": ("maintenance", OnConflict.REVISE), "stop": ("stop", OnConflict.DEDUP),
+# Each request's slot, the start of its key, and its admission: a Deploy, and a manual backup or volume restore, of
+# whichever kind its volumes are as its task starts, each in a slot of its own, where the latest waiting request wins
+# and none is taken while one runs; a Stop and a Delete, which one asked meanwhile joins. A forced Delete's key adds
+# "force".
+REQUESTS = {"deploy": ("lifecycle", OnConflict.REVISE), "backup": ("maintenance", OnConflict.REVISE),
+            "restore": ("maintenance", OnConflict.REVISE), "stop": ("stop", OnConflict.DEDUP),
             "delete": ("delete", OnConflict.DEDUP), "force_delete": ("delete", OnConflict.DEDUP)}
-# The intent each request leaves on the container from its task's start until it reaches its outcome, so a restart
-# resumes it; a resumed Delete is never forced.
-INTENTS = {"deploy": "deploy", "stop": "stop", "delete": "delete", "force_delete": "delete"}
-# The intents of the requests that outrank the container's others, and what the container is while one is pending.
-BLOCKING = {"stop": "being stopped", "delete": "being deleted"}
-
-
-@dataclass(frozen=True)
-class Precedence:
-  """How a request on a container stands to the container's other tasks, by task name: the pending or running ones
-  that refuse it, and those it supersedes, removed while pending and cancelled while running."""
-  refused_by: tuple[str, ...] = ()
-  cancels: tuple[str, ...] = ()
-
-
-# Every task that works on the container, which a Stop takes over.
-_STOPPED = ("deploy", "backup_stopped", "restore_stopped", "backup_preserve", "recover", "reset", "read_record")
-_OUTRANKED = Precedence(refused_by=("stop", "delete", "force_delete"))
-# By task name: a Stop or a Delete outranks every other request on the container, a Delete outranks a Stop, and a
-# forced Delete a Delete. A task named nowhere here is never refused or superseded by them.
-PRECEDENCE = {
-    "deploy": _OUTRANKED,
-    "backup_stopped": _OUTRANKED,
-    "restore_stopped": _OUTRANKED,
-    "backup_preserve": _OUTRANKED,
-    "stop": Precedence(refused_by=("delete", "force_delete"), cancels=_STOPPED),
-    "delete": Precedence(refused_by=("force_delete",), cancels=(*_STOPPED, "stop")),
-    "force_delete": Precedence(cancels=(*_STOPPED, "stop", "delete")),
-}
 
 
 def precedence(name: str, container: Container) -> dict:
@@ -84,16 +57,25 @@ REFUSALS = {
     "not_deployed": "it was never deployed",
     "running": "it is running",
     "not_stopped": "it is not stopped",
+    "not_running": "it is not running",
+    "not_settled": "it is neither running nor stopped",
     "failed": "its last action failed",
     "unexpected_runtime": "it is not as its last action left it",
     "no_volumes": "none of these volumes exists any more",
     "no_backup": "the backup no longer exists",
+    "mixed_volumes": "some of these volumes have a backup command and others don't",
+    "being_stopped": "it is being stopped",
+    "being_deleted": "it is being deleted",
+    "busy": "it is busy with another action",
+    "volume_deleted": "a volume it was requested with was deleted",
 }
 
 
-# What people call each operation on a container, in log lines and markers.
-NAMES = {"deploy": "Deploy", "stop": "Stop", "delete": "Delete", "force_delete": "Delete", "backup_stopped": "Backup",
-         "backup_preserve": "Automatic backup", "restore_stopped": "Restore", "reset": "Reset"}
+# What people call each request and operation on a container, in log lines and markers.
+NAMES = {"deploy": "Deploy", "stop": "Stop", "delete": "Delete", "force_delete": "Delete", "backup": "Backup",
+         "backup_stopped": "Backup", "backup_live": "Backup", "backup_automatic": "Automatic backup",
+         "backup_preserve": "Automatic backup", "backup_live_automatic": "Automatic backup", "restore": "Restore",
+         "restore_stopped": "Restore", "restore_live": "Restore", "reset": "Reset"}
 
 
 class Refused(Exception):
@@ -147,19 +129,12 @@ class LifecycleMixin:
     return containers
 
   def request_refusal(self, container: Container, name: str) -> str | None:
-    """Why the container refuses the request `name`, other than a Delete, now, in words: a request that outranks it
-    is queued or running (`PRECEDENCE`), or is its intent, a Stop or Delete not done yet; and for all but a Stop, which takes old work over, one of its own operations
-    runs (behind an automatic backup a request waits its turn) or Sage recovers it. None when it takes one, replacing
-    a request of its own still waiting."""
-    for blocker in PRECEDENCE[name].refused_by:
-      if container.intent == INTENTS[blocker] or self.has_task((REQUESTS[blocker][0], container.id)):
-        return f"it is {BLOCKING[INTENTS[blocker]]}"
-    if name == "stop":
-      return None
-    if any(self.has_task((slot, container.id), running_only=True) for slot in ("lifecycle", "maintenance")):
-      return "it is busy with another action"
-    view = self.container_states([container])[container.id].view
-    return REFUSALS[view.reason] if view.headline == "recovering" else None
+    """Why the container refuses the request `name`, other than a Delete, now, in words (`container_refusal`, from
+    its state read once). None when it takes one, replacing a request of its own still waiting."""
+    state = self.container_states([container])[container.id]
+    refusal = container_refusal(name, container.intent, state.live, tuple(request.operation for request in state.queued),
+                                state.view)
+    return REFUSALS[refusal] if refusal is not None else None
 
   def lifecycle_request(self, container: Container, name: str, task, inputs: dict, params: dict | None = None,
                         scopes: tuple[str, ...] = (), labels: dict[str, str] | None = None, resume: bool = False,
@@ -218,11 +193,11 @@ class LifecycleMixin:
   @staticmethod
   def admitted_task_id(added: Added) -> str | None:
     """The id of the task that does the request, as `Added` has it; a Conflict when the container is busy or a request
-    that outranks it (`BLOCKING`) refuses it."""
-    if added.outcome == Outcome.BUSY:
-      raise Conflict("This container is busy with another action.")
-    if added.outcome == Outcome.BLOCKED:
-      raise Conflict(f"This container is {BLOCKING[INTENTS[added.blocked_by[0]]]}.")
+    that outranks it refuses it."""
+    refusal = ("busy" if added.outcome == Outcome.BUSY else
+               BLOCKING[INTENTS[added.blocked_by[0]]] if added.outcome == Outcome.BLOCKED else None)
+    if refusal is not None:
+      raise Conflict(f"This container can't take this request: {REFUSALS[refusal]}.")
     return added.task_id
 
   @staticmethod
@@ -231,10 +206,10 @@ class LifecycleMixin:
     their requests added together; a Conflict when one of them is busy or a request that outranks it refuses it, and
     then none was queued."""
     for added in answers:
-      refusal = ("it is busy with another action" if added.outcome == Outcome.BUSY else
-                 f"it is {BLOCKING[INTENTS[added.blocked_by[0]]]}" if added.outcome == Outcome.BLOCKED else None)
+      refusal = ("busy" if added.outcome == Outcome.BUSY else
+                 BLOCKING[INTENTS[added.blocked_by[0]]] if added.outcome == Outcome.BLOCKED else None)
       if refusal is not None:
-        raise Conflict(f"A container of this application can't take this request: {refusal}.")
+        raise Conflict(f"A container of this application can't take this request: {REFUSALS[refusal]}.")
     return [added.task_id for added in answers if added.outcome == Outcome.ACCEPTED]
 
   async def begin_lifecycle(self, container_id: str, contract: str, input_hash: str | None = None, force: bool = False,
@@ -311,11 +286,13 @@ class LifecycleMixin:
     raise TaskFailed(reason)
 
   async def stop_leftovers(self, hostname: str, container_id: str | None = None):
-    """Stops what the placement's earlier runtime commands left running on the worker, or without a container what the
-    stack's earlier starts and a removal's cleanup left; a `running` CommandError when that is not confirmed."""
+    """Stops what the placement's earlier runtime commands and volume commands left running on the worker, or without
+    a container what the stack's earlier starts and a removal's cleanup left; a `running` CommandError when that is
+    not confirmed."""
     try:
       await Tailscale().exec_command(
-          hostname, stop_units_command(WORKER_UNIT if container_id is None else placement_unit(container_id)), timeout=30)
+          hostname, stop_units_command(WORKER_UNIT) if container_id is None else stop_leftovers_command(container_id),
+          timeout=30)
     except Exception as error:
       raise CommandError(f"What earlier work on it left running could not be stopped: {error}", running=True) from error
 
