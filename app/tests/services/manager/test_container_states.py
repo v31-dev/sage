@@ -509,7 +509,7 @@ class TestResume:
 
     def refused_for_the_first(container_id, resume=False):
       if container_id == containers[0].id:
-        raise Conflict("This container is being deleted.")
+        raise Conflict("This container can't take this request: it is being deleted.")
       return request_stop(container_id, resume=resume)
 
     for container in containers:
@@ -558,7 +558,7 @@ class TestResume:
     intend(container, "deploy")
     manager.request_stop(container.id)
     await manager.observe_containers()
-    with pytest.raises(Conflict, match="^This container is being stopped.$"):
+    with pytest.raises(Conflict, match="^This container can't take this request: it is being stopped.$"):
       manager.request_deploy(container.id, resume=True)
     assert lifecycle_requests(manager) == [("stop", container.id)]
 

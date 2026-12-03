@@ -16,7 +16,7 @@ from services.applications.rules import backs_up_live, backup_schedule_cron
 from services.backups.commands import add_backups, settle_backups
 from services.backups.decisions import slot_due
 from services.backups.keys import VOLUME_ARCHIVE_SUFFIX, archive_name, archive_scope, archive_write_scope, taken_at, volume_archive_key
-from services.containers.decisions import maintenance_refusal, stopped_by_intent
+from services.containers.decisions import maintenance_refusal, outranked, stopped_by_intent
 from services.containers.placement import COMMAND_MARKER, placement_dir, placement_scope, placement_unit, runtime_name
 from services.containers.record import Authority, Baseline, Settled
 from services.containers.targets import Containers
@@ -29,7 +29,7 @@ from utils.common import get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed
 
-from .lifecycle import BLOCKING, NAMES, REFUSALS, Refused, Rejected, mark, precedence
+from .lifecycle import NAMES, REFUSALS, Refused, Rejected, mark, precedence
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +109,7 @@ class BackupsMixin:
         continue
       for container in (Container.select(Container, Application, Project).join(Application).join(Project)
                         .where(Container.application == volume.application_id)):
-        if container.intent in BLOCKING:
+        if outranked("backup_automatic", container.intent) is not None:
           continue
         self.add_task(
             task=self.backup_automatic, key=("backup_automatic", container.id, volume.id, slot.isoformat()),

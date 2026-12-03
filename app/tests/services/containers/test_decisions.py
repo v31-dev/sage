@@ -4,8 +4,9 @@ from datetime import datetime
 
 import pytest
 
-from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING, ContainerFacts, Correction, Runtime, RuntimeReading, correction,
-                                           decide_container, inherited_failure, lifecycle_refusal, maintenance_refusal, routable, stopped_by_intent)
+from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING, ContainerFacts, ContainerView, Correction, Runtime,
+                                           RuntimeReading, container_refusal, correction, decide_container, inherited_failure, lifecycle_refusal,
+                                           maintenance_refusal, outranked, routable, stopped_by_intent)
 from services.containers.record import CONTRACTS, PHASES, READS, Applied, Authority, Operation, Settled, TargetRead, TargetRecord
 
 AT = datetime(2026, 1, 1, 12)
@@ -454,3 +455,34 @@ class TestInheritedFailure:
   def test_only_a_stop_over_an_interrupted_restore_inherits_a_failure(self, contract, interrupted, expected):
     operation = Operation("o1", interrupted, "executing", AT) if interrupted else None
     assert inherited_failure(contract, operation) == expected
+
+
+class TestContainerRefusal:
+  IDLE = ContainerView("inactive", "current")
+  RECOVERING = ContainerView("recovering", "current", "interrupted")
+
+  @pytest.mark.parametrize("name, intent, live, queued, view, expected", [
+      ("deploy", None, None, (), IDLE, None),
+      ("deploy", "stop", None, (), IDLE, "being_stopped"),
+      ("deploy", "delete", None, (), IDLE, "being_deleted"),
+      ("backup", None, "stop", (), IDLE, "being_stopped"),
+      ("restore", None, None, ("force_delete",), IDLE, "being_deleted"),
+      ("stop", "stop", None, (), IDLE, None),
+      ("stop", None, None, ("delete",), IDLE, "being_deleted"),
+      ("stop", "delete", None, (), IDLE, "being_deleted"),
+      ("stop", None, "deploy", (), RECOVERING, None),
+      ("deploy", None, "deploy", (), IDLE, "busy"),
+      ("backup", None, "restore", (), IDLE, "busy"),
+      ("backup", None, "deploy", (), IDLE, "busy"),
+      ("restore", None, "backup", (), IDLE, "busy"),
+      ("deploy", None, "backup_automatic", (), IDLE, None),
+      ("deploy", None, None, ("deploy",), IDLE, None),
+      ("deploy", None, None, (), RECOVERING, "interrupted"),
+      ("deploy", "deploy", None, (), ContainerView("error", "current", "failed"), None),
+  ])
+  def test_the_refusal_table(self, name, intent, live, queued, view, expected):
+    assert container_refusal(name, intent, live, queued, view) == expected
+
+  @pytest.mark.parametrize("intent", [None, "deploy", "stop", "delete"])
+  def test_an_automatic_backup_is_outranked_only_by_a_pending_stop_or_delete(self, intent):
+    assert (outranked("backup_automatic", intent) is not None) is (intent in ("stop", "delete"))

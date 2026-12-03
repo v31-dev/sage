@@ -56,6 +56,62 @@ class ContainerView:
 
 # The operations that never wait for old work: they stop what it left running and take its record over.
 TAKE_OVER = ("stop", "delete")
+# The intent each request leaves on the container from its task's start until it reaches its outcome, so a restart
+# resumes it; a resumed Delete is never forced.
+INTENTS = {"deploy": "deploy", "stop": "stop", "delete": "delete", "force_delete": "delete"}
+# The intents of the requests that outrank the container's others, and the refusal of a request while one is pending.
+BLOCKING = {"stop": "being_stopped", "delete": "being_deleted"}
+# The container's own operations, each in its slot: while one runs, every request but a Stop is refused (behind an
+# automatic backup a request waits its turn).
+BUSY = ("deploy", "backup", "restore")
+
+
+@dataclass(frozen=True)
+class Precedence:
+  """How a request on a container stands to the container's other tasks, by task name: the pending or running ones
+  that refuse it, and those it supersedes, removed while pending and cancelled while running."""
+  refused_by: tuple[str, ...] = ()
+  cancels: tuple[str, ...] = ()
+
+
+# Every task that works on the container, which a Stop takes over.
+_STOPPED = ("deploy", "backup", "restore", "backup_automatic", "recover", "reset", "read_record")
+_OUTRANKED = Precedence(refused_by=("stop", "delete", "force_delete"))
+# By task name: a Stop or a Delete outranks every other request on the container, a Delete outranks a Stop, and a
+# forced Delete a Delete. A task named nowhere here is never refused or superseded by them.
+PRECEDENCE = {
+    "deploy": _OUTRANKED,
+    "backup": _OUTRANKED,
+    "restore": _OUTRANKED,
+    "backup_automatic": _OUTRANKED,
+    "stop": Precedence(refused_by=("delete", "force_delete"), cancels=_STOPPED),
+    "delete": Precedence(refused_by=("force_delete",), cancels=(*_STOPPED, "stop")),
+    "force_delete": Precedence(cancels=(*_STOPPED, "stop", "delete")),
+}
+
+
+def outranked(name: str, intent: str | None, asked: tuple[str | None, ...] = ()) -> str | None:
+  """The refusal (one of `BLOCKING`'s) of the request `name` on the container by a request that outranks it
+  (`PRECEDENCE`): one queued or running on it (`asked`, by task name), or its intent, a Stop or a Delete not done yet.
+  None when none does."""
+  for blocker in PRECEDENCE[name].refused_by:
+    if intent == INTENTS[blocker] or blocker in asked:
+      return BLOCKING[INTENTS[blocker]]
+  return None
+
+
+def container_refusal(name: str, intent: str | None, live: str | None, queued: tuple[str, ...],
+                      view: ContainerView) -> str | None:
+  """Why the container refuses the request `name`, other than a Delete, given its intent, the task running on it, the
+  requests queued on it and its decided view: a request that outranks it (`outranked`); and for all but a Stop, which
+  takes old work over, one of its own operations runs (`busy`) or it is recovering (the view's reason). None when it
+  takes one."""
+  refusal = outranked(name, intent, (live, *queued))
+  if refusal is not None or name == "stop":
+    return refusal
+  if live in BUSY:
+    return "busy"
+  return view.reason if view.headline == "recovering" else None
 
 
 def lifecycle_refusal(target: TargetRead, expected: Authority, contract: str) -> str | None:

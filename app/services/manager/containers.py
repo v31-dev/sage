@@ -33,7 +33,7 @@ from utils.common import OPAQUE_ID, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
 
-from .lifecycle import INTENTS, NAMES, REQUESTS, Refused, mark
+from .lifecycle import NAMES, REQUESTS, Refused, mark
 
 logger = logging.getLogger(__name__)
 

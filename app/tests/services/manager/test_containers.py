@@ -754,7 +754,7 @@ class TestDeleteRequests:
   def test_the_queue_itself_refuses_a_request_while_it_is_being_deleted(self, manager, container, monkeypatch, resume):
     delete = manager.request_delete(container.id)
     monkeypatch.setattr(manager, "request_refusal", lambda container, name: None)
-    with pytest.raises(Conflict, match="^This container is being deleted.$"):
+    with pytest.raises(Conflict, match="^This container can't take this request: it is being deleted.$"):
       manager.request_deploy(container.id, resume=resume)
     assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [delete]
     assert intent(container) is None
@@ -784,14 +784,14 @@ class TestDeleteRequests:
 
   def test_a_delete_asked_while_a_forced_one_waits_is_refused(self, manager, container):
     forced = manager.request_delete(container.id, force=True)
-    with pytest.raises(Conflict, match="^This container is being deleted.$"):
+    with pytest.raises(Conflict, match="^This container can't take this request: it is being deleted.$"):
       manager.request_delete(container.id)
     assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [forced]
 
   @pytest.mark.parametrize("force", [False, True])
   def test_a_stop_asked_again_while_a_delete_waits_is_refused_by_it_in_the_queue(self, manager, container, force):
     delete = manager.request_delete(container.id, force=force)
-    with pytest.raises(Conflict, match="^This container is being deleted.$"):
+    with pytest.raises(Conflict, match="^This container can't take this request: it is being deleted.$"):
       manager.request_stop(container.id, resume=True)
     assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [delete]
 

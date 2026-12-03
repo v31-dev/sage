@@ -171,8 +171,7 @@ class WorkersMixin:
       self.worker_state.check()
       raise
     for hostname in hostnames:
-      if Tailscale().ssh(hostname) == "unreachable":
-        Workers().record_setup(hostname, None)
+      Workers().ssh_observed(hostname, Tailscale().ssh(hostname))
     self.worker_state.check()
     now = monotonic()
     for hostname, state in self.worker_state.last.items():
