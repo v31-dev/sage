@@ -1096,11 +1096,54 @@ class TestObserveWorkers:
     answers.failing = "peers"
     assert self.fail(tailscale, "a") == {"a": "unknown"}
 
-  def test_a_worker_no_longer_observed_is_forgotten(self, tailscale, answers):
+  def test_a_worker_left_out_of_an_observation_keeps_what_was_found_until_it_is_forgotten(self, tailscale, answers):
     answers.up = {"a", "b"}
     self.observe(tailscale, "a", "b")
     self.observe(tailscale, "a")
+    assert (tailscale.ssh("b"), tailscale.address("b")) == ("reachable", "100.64.0.3")
+    asyncio.run(tailscale.forget("b"))
     assert (tailscale.ssh("b"), tailscale.address("b")) == ("unobserved", None)
+    assert (tailscale.ssh("a"), tailscale.address("a")) == ("reachable", "100.64.0.2")
+
+  def test_retaining_the_configured_workers_forgets_the_others(self, tailscale, answers):
+    answers.up = {"a", "b"}
+    self.observe(tailscale, "a", "b")
+    tailscale._conns["b"] = object()
+    asyncio.run(tailscale.retain(["a"]))
+    assert (tailscale.ssh("a"), tailscale.address("a")) == ("reachable", "100.64.0.2")
+    assert (tailscale.ssh("b"), tailscale.address("b")) == ("unobserved", None)
+    assert tailscale.evicted == ["b"]
+
+  def test_a_worker_asked_on_its_own_during_an_observation_keeps_its_answer(self, tailscale, answers, monkeypatch):
+    answers.up = {"a", "b"}
+    asked = tailscale.reachable
+
+    async def scenario():
+      reached, gate = asyncio.Event(), asyncio.Event()
+
+      async def reachable(hostname):
+        if hostname == "a":
+          reached.set()
+          await gate.wait()
+        return await asked(hostname)
+
+      monkeypatch.setattr(tailscale, "reachable", reachable)
+      observing = asyncio.create_task(tailscale.observe_workers(["a"]))
+      await reached.wait()
+      await tailscale.observe_worker("b")
+      gate.set()
+      await observing
+
+    asyncio.run(scenario())
+    assert (tailscale.ssh("b"), tailscale.address("b")) == ("reachable", "100.64.0.3")
+    assert (tailscale.ssh("a"), tailscale.address("a")) == ("reachable", "100.64.0.2")
+
+  def test_a_worker_the_tailnet_stops_listing_loses_its_address(self, tailscale, answers):
+    answers.up = {"a"}
+    self.observe(tailscale, "a")
+    answers.listed = {}
+    assert self.observe(tailscale, "a") == {"a": "unreachable"}
+    assert tailscale.address("a") is None
 
   def test_no_workers_is_nothing_to_ask(self, tailscale, answers):
     assert self.observe(tailscale) == {} and answers.asked == []

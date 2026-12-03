@@ -120,9 +120,20 @@ class Tailscale(Base):
       await asyncio.wait_for(conn.wait_closed(), config.SSH_CLOSE_WAIT_SECONDS)
 
   async def forget(self, hostname):
-    """Close the pooled connection of a worker that is no longer managed, and drop its lock."""
+    """Close the pooled connection of a worker that is no longer managed, and drop its lock and what was observed of
+    it."""
     await self._evict(hostname)
     self._conn_locks.pop(hostname, None)
+    with self.lock:
+      for held in (self._ssh, self._addresses, self._misses):
+        held.pop(hostname, None)
+
+  async def retain(self, hostnames: list[str]):
+    """Forgets (`forget`) every worker held here that is not among `hostnames`, the workers now configured."""
+    with self.lock:
+      gone = (set(self._ssh) | set(self._addresses) | set(self._misses) | set(self._conns)) - set(hostnames)
+    for hostname in sorted(gone):
+      await self.forget(hostname)
 
   async def close(self):
     """Close every pooled connection and wait for them to close, so none is left to be torn down
@@ -197,7 +208,9 @@ class Tailscale(Base):
     workers, every one is unknown, and what was found before and the misses stay as they were. One worker's answer
     shows the manager is in the tailnet, whatever the coordination server, so the others' misses are their own. An
     observation that fails is a miss of the manager's own node: everything stays as it was, and once
-    OFFLINE_AFTER_MISSED_CHECKS in a row have failed the manager is cut off; the failure is raised."""
+    OFFLINE_AFTER_MISSED_CHECKS in a row have failed the manager is cut off; the failure is raised. Only the workers
+    it was given are written, so another's answer found meanwhile (`observe_worker`) stays; a worker's entries go with
+    `forget` or `retain`."""
     try:
       addresses = {peer.hostname: peer.ip for peer in await run_in_executor_with_context(self.peers) if peer.hostname in hostnames}
       listed = [hostname for hostname in hostnames if hostname in addresses]
@@ -210,18 +223,22 @@ class Tailscale(Base):
     if cut_off:
       logger.warning("The manager is not connected to the tailnet; nothing is known of the workers.")
     with self.lock:
-      self._addresses, self._connected, self._failures = addresses, not cut_off, 0
+      self._connected, self._failures = not cut_off, 0
+      for hostname in hostnames:
+        if hostname in addresses:
+          self._addresses[hostname] = addresses[hostname]
+        else:
+          self._addresses.pop(hostname, None)
       if cut_off:
         return
-      states, misses = {}, {}
       for hostname in hostnames:
         if hostname not in answers:
-          states[hostname] = "unreachable"
+          self._ssh[hostname] = "unreachable"
+          self._misses.pop(hostname, None)
           continue
         was = {"reachable": True, "unreachable": False}.get(self._ssh.get(hostname))
-        online, misses[hostname] = next_online(was, answers[hostname], self._misses.get(hostname, 0))
-        states[hostname] = {True: "reachable", False: "unreachable", None: "unobserved"}[online]
-      self._ssh, self._misses = states, misses
+        online, self._misses[hostname] = next_online(was, answers[hostname], self._misses.get(hostname, 0))
+        self._ssh[hostname] = {True: "reachable", False: "unreachable", None: "unobserved"}[online]
 
   async def observe_worker(self, hostname: str):
     """Asks one worker's SSH server now, as a workflow on it needs before it goes on: reachable when it answered, with its

@@ -119,6 +119,7 @@ A lane's pool size is not a lock: async task bodies overlap while their offloads
 | `restore_platform` | All of `data.db` | The queue's own entry: it starts once nothing runs or waits, and every other request is refused meanwhile |
 | `purge_history` | History rows past retention | Rows no other writer changes; DEDUP keeps one |
 | `observe_workers`, `refresh_worker_paths`, `list_tunnels`, `observe_containers`, `list_records` | Observations in memory | Their owners' locks; DEDUP keeps one of each |
+| `observe_worker`, inline in `add_worker` and `reboot_worker` under `worker:<host>` | One worker's SSH answer and address in `Tailscale`, which `observe_workers` writes too | `Tailscale`'s lock; `observe_workers` writes only the workers it was given, from what its lock holds then, so an answer written meanwhile for another worker stays |
 | `observe_workers` | A worker's setup outcome in `Workers`, dropped when its SSH server stops answering; `converge_worker` and `reboot_worker` write it under `worker:<host>` | `Workers`' lock; a drop that crosses a setup only causes another setup |
 | `observe_containers` | A container's accepted intent, cleared when asking for its request again is refused; the request it asks again writes it as its task starts | `settle_intent`'s `IMMEDIATE` transaction, which clears it only while it is still that intent |
 | Report intake (Telegraf) | Reports and metric peaks in memory | `WorkerReports`' lock |
