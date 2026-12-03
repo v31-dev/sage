@@ -33,7 +33,7 @@ from utils.common import OPAQUE_ID, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
 
-from .lifecycle import INTENTS, NAMES, REQUESTS, mark
+from .lifecycle import INTENTS, NAMES, REQUESTS, Refused, mark
 
 logger = logging.getLogger(__name__)
 
@@ -484,8 +484,15 @@ class ContainersMixin:
 
   async def deploy_container(self, container_id: str, deploy: DeployConfig):
     """Stops what earlier work on the container left running and the container, writes the deployment's files, starts
-    it and verifies it runs this deployment."""
-    begun = await self.begin_lifecycle(container_id, "deploy", deployment_hash(deploy))
+    it and verifies it runs this deployment. Refused when a volume of its input was deleted since its request."""
+    volume_ids = [volume_id for volume_id, _ in deploy.volumes]
+
+    async def prepare(container: Container, kept) -> None:
+      if Volume.select().where((Volume.application == container.application_id)
+                               & Volume.id.in_(volume_ids)).count() != len(volume_ids):
+        raise Refused("volume_deleted")
+
+    begun = await self.begin_lifecycle(container_id, "deploy", deployment_hash(deploy), prepare=prepare)
     if begun is None:
       return
     container, record = begun

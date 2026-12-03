@@ -92,6 +92,7 @@ REFUSALS = {
     "no_volumes": "none of these volumes exists any more",
     "no_backup": "the backup no longer exists",
     "mixed_volumes": "some of these volumes have a backup command and others don't",
+    "volume_deleted": "a volume it was requested with was deleted",
 }
 
 

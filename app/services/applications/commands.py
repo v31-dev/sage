@@ -125,11 +125,14 @@ def patch_volume(volume_id: str, fields: dict) -> Volume:
 
 
 def delete_volume(volume_id: str):
-  """Deletes the volume; refused while one of its backups is running."""
+  """Deletes the volume; refused while one of its backups is running, or while a container of its application is being
+  deployed (its intent), whose Deploy checks its volumes once that intent is recorded."""
   with write():
     volume = get(Volume, Volume.id == volume_id)
     if Backup.select().where((Backup.source_volume_id == volume_id) & Backup.status.in_(UNFINISHED)).exists():
       raise Conflict("A volume with a backup being taken can't be deleted.")
+    if Container.select().where((Container.application == volume.application_id) & (Container.intent == "deploy")).exists():
+      raise Conflict("A volume can be deleted only while every container of its application is stopped.")
     volume.delete_instance()
   application_changed(volume.application)
 

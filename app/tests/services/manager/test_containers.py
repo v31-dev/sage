@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 import config
+from services.applications.commands import delete_volume
 from services.applications.deploy_input import capture_deploy_config
 from services.backups.commands import add_backups, settle_backups
 from services.containers import commands
@@ -480,6 +481,32 @@ class TestRefusals:
       await deploy(manager, container)
     assert Path(record_path(config.WORKER_HOME_DIR, container.id)).read_text() == before
     assert events(container) == [("deploy", "rejected", {"refusal": refusal})]
+
+  async def test_a_deploy_whose_volume_was_deleted_after_its_request_is_refused_untouched(
+          self, manager, worker_host, container, application):
+    volume = Volume.create(application=application, name="data", path="/data")
+    requested = capture_deploy_config(application.id)
+    delete_volume(volume.id)
+    with pytest.raises(TaskFailed, match="a volume it was requested with was deleted"):
+      await manager.deploy_container(container.id, requested)
+    assert (worker_record(container), worker_host.runtime(container)) == (None, None)
+    assert events(container) == [("deploy", "rejected", {"refusal": "volume_deleted"})]
+
+  async def test_a_volume_deleted_between_a_deploys_request_and_its_start_refuses_it_and_clears_its_intent(
+          self, manager, worker_host, container, application):
+    volume = Volume.create(application=application, name="data", path="/data")
+    manager.request_deploy(container.id)
+    delete_volume(volume.id)
+    await manager.run()
+    assert (intent(container), worker_record(container)) == (None, None)
+    assert events(container) == [("deploy", "rejected", {"refusal": "volume_deleted"})]
+
+  def test_a_container_being_deployed_refuses_its_volumes_deletion(self, container, application):
+    volume = Volume.create(application=application, name="data", path="/data")
+    commands.record_intent(container.id, "deploy")
+    with pytest.raises(Conflict, match="every container of its application is stopped"):
+      delete_volume(volume.id)
+    assert Volume.get_or_none(Volume.id == volume.id) is not None
 
   async def test_a_record_from_before_a_restore_does_not_refuse_and_gives_nothing_to_the_new_authority(
           self, manager, worker_host, container):
