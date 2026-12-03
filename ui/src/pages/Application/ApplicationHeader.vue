@@ -17,6 +17,7 @@ import { Label } from '@/components/ui/label'
 import DeployApplicationButton from './DeployApplicationButton.vue'
 import StopApplicationButton from './StopApplicationButton.vue'
 import EditApplicationButton from './EditApplicationButton.vue'
+import ApplicationMenu from './ApplicationMenu.vue'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import { type Application, deleteApplication } from '@/services/api'
 import SectionTitle from '@/components/SectionTitle.vue'
@@ -92,6 +93,7 @@ const repoURL = computed(() => {
             :disabled="props.application.container_count > 0"
             :onConfirm="onConfirmDelete"
           />
+          <ApplicationMenu :application="props.application" />
         </div>
       </CardAction>
     </CardHeader>

@@ -8,6 +8,7 @@ from routes.containers import router as containers_router
 from routes.volumes import router as volumes_router
 from services.applications import commands
 from services.applications.lookup import find_application
+from services.applications.transfer import application_export
 from services.logs import Logs
 from services.manager import Manager
 from services.metrics.series import PERIODS
@@ -37,6 +38,11 @@ def get_application_logs(project: str, application: str, hostname: str = "", sea
   find_application(project, application)
   return Logs().query_application_lines(qualified_name(project, application), hostname=hostname, search=search,
                                         from_ts=from_ts, to_ts=to_ts, after_id=after_id, limit=limit)
+
+
+@router.get("/{application}/export")
+def export_application(project: str, application: str):
+  return application_export(project, application)
 
 
 @router.put("/{application}")

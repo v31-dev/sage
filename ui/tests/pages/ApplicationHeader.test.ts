@@ -42,7 +42,7 @@ it('allows deleting only an application with no containers', () => {
   expect(deleteButton(0).attributes('disabled')).toBeUndefined()
 })
 
-it("shows the header's Edit and Delete as icons", () => {
+it("shows the header's Edit, Delete and more actions as icons", () => {
   const wrapper = mount(ApplicationHeader, {
     props: { application: application(0), loadApplication: async () => {} },
     global: { stubs: { DeployApplicationButton: true, StopApplicationButton: true } },
@@ -56,5 +56,6 @@ it("shows the header's Edit and Delete as icons", () => {
   ).toEqual([
     ['', 'Edit'],
     ['', 'Delete'],
+    ['', 'More actions'],
   ])
 })

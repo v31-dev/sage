@@ -14,6 +14,7 @@ import AddApplicationButton from './AddApplicationButton.vue'
 import ApplicationCard from './ApplicationCard.vue'
 import DeleteProjectButton from './DeleteProjectButton.vue'
 import EditProjectButton from './EditProjectButton.vue'
+import ProjectMenu from './ProjectMenu.vue'
 
 interface Props {
   project: ProjectPage
@@ -35,6 +36,7 @@ const props = withDefaults(defineProps<Props>(), {})
           <AddApplicationButton :project="props.project" :loadProjects="props.loadProjects" />
           <EditProjectButton :project="props.project" :loadProjects="props.loadProjects" />
           <DeleteProjectButton :project="props.project" :loadProjects="props.loadProjects" />
+          <ProjectMenu :project="props.project" />
         </div>
       </CardAction>
     </CardHeader>

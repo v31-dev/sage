@@ -470,13 +470,15 @@ describe('every call', () => {
     const calls = Object.entries(api)
       .filter(([, value]) => typeof value === 'function')
       .map(([name]) => name)
-      // The downloads are tested below; `refuses`, `backsUpLive` and `restoreRule` above and a `matches` function
-      // (tests/services/api/) call nothing.
+      // The downloads and exports are tested below; `refuses`, `backsUpLive` and `restoreRule` above and a
+      // `matches` function (tests/services/api/) call nothing.
       .filter(
         name =>
           ![
             'downloadBackup',
             'downloadVolumeBackup',
+            'exportProject',
+            'exportApplication',
             'refuses',
             'backsUpLive',
             'restoreRule',
@@ -521,5 +523,53 @@ describe('downloading a backup', () => {
 
     await expect(api.downloadBackup('b3')).rejects.toThrow('S3 is not configured.')
     expect(clicked).toEqual([])
+  })
+})
+
+describe('exports', () => {
+  function saved() {
+    const files: string[] = []
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:manager.test/1')
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement
+    ) {
+      files.push(this.download)
+    })
+    return files
+  }
+
+  function names() {
+    const [url] = fetchMock.mock.lastCall as [string]
+    return new URL(url, 'http://manager.test').searchParams.getAll('applications')
+  }
+
+  it("asks for a project's export with the applications named and saves it under its name", async () => {
+    const files = saved()
+
+    await api.exportProject('demo', ['web', 'api'])
+
+    expect([lastCall().method, lastCall().path, names()]).toEqual([
+      'GET',
+      '/api/projects/demo/export',
+      ['web', 'api'],
+    ])
+    expect(files).toEqual(['demo.json'])
+  })
+
+  it("asks for an application's export and saves it under its project's and its name", async () => {
+    const files = saved()
+
+    await api.exportApplication('demo', 'web')
+
+    expect([lastCall().method, lastCall().path]).toEqual(['GET', `${APP}/export`])
+    expect(files).toEqual(['demo-web.json'])
+  })
+
+  it('saves nothing when the export fails', async () => {
+    const files = saved()
+    fetchMock.mockResolvedValue(reply({ detail: 'Application not found.' }, 404))
+
+    await expect(api.exportProject('demo', ['gone'])).rejects.toThrow('Application not found.')
+    expect(files).toEqual([])
   })
 })

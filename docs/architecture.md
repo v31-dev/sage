@@ -450,6 +450,26 @@ A restore puts a backup's configuration in place of the current one:
 - A worker that isn't in the restored configuration is left as it is: unmanaged, with its stack and containers still
   running, until it is cleaned up by hand.
 
+## Project And Application Export
+
+A project, with the applications chosen, or one application exports to a JSON file
+(`services/applications/transfer.py`; `GET /projects/{project}/export?applications=…`, every application when none
+is named, and `GET /projects/{project}/applications/{application}/export`). The file holds the configuration a
+landscape needs to run it: a project's label, description and variables, and each application's settings, variables,
+build arguments and secrets, start command, response headers and volumes (path, backup schedule and commands). The
+applications in a project keep their names. `sage` is the release that wrote it. A file is read only in the shape the
+running release writes: a file from a release whose shape differs fails its import with the reason, and is corrected
+by hand.
+
+Variables, build arguments and build secrets keep their keys with empty values (`keys_only` in
+`values/key_values.py`): every `KEY=value` line becomes `KEY=`, an inline comment going with its value, while comment
+and blank lines stay as they are. The other fields are exported as written, a command included. Containers, Domains,
+the applications allowed to call a Domain, backups and volume data are not in the file. The file is not encrypted.
+
+In the UI, Export is in the … menu of a project's card, which lists its applications to choose from, all chosen at
+first, and of an application's page. The browser saves the file as `<project>.json` or
+`<project>-<application>.json`.
+
 ## Metrics And Logs Storage
 
 Metrics and logs are intentionally sharded:

@@ -60,6 +60,11 @@ class TestApplication:
     manager.answers["request_application_deletion"] = Conflict("An application with containers can't be deleted.")
     assert client.delete(f"{URL}/web").status_code == 409
 
+  def test_its_export_is_the_application_alone_and_an_unknown_one_a_404(self, client, application):
+    exported = client.get(f"{URL}/web/export").json()
+    assert (exported["kind"], exported["application"]["name"]) == ("application", "web")
+    assert client.get(f"{URL}/missing/export").status_code == 404
+
 
 class TestAllContainers:
   @pytest.mark.parametrize("action, request_name", [("deploy", "request_deploy_all"), ("stop", "request_stop_all")])

@@ -48,6 +48,7 @@ For deeper architecture details, see [docs/architecture.md](docs/architecture.md
 - Collect worker and container metrics
 - Ingest and search container logs
 - Create and restore platform and application backups
+- Export a project or an application as a file: its configuration with its variables' keys, without their values
 
 ## Usage
 

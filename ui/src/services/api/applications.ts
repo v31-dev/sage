@@ -1,4 +1,5 @@
 import { request } from '@/lib/api'
+import { saveJson } from '@/lib/utils'
 import { applicationPath, type Fields } from './_common'
 import type { Domain } from './domains'
 
@@ -220,6 +221,33 @@ export interface Volume {
   updated_at: string
 }
 
+// An application as an export file holds it: its configuration, its variables with their keys and no values, and its
+// volumes.
+export interface ApplicationExport {
+  name: string
+  label: string
+  description: string | null
+  type: 'docker' | 'git'
+  image: string | null
+  repo: string | null
+  path: string
+  env: string | null
+  args: string | null
+  build_secrets: string | null
+  command: string | null
+  response_headers: Record<string, string | null> | null
+  volumes: Pick<
+    Volume,
+    'name' | 'path' | 'backup_schedule' | 'backup_command' | 'restore_command'
+  >[]
+}
+
+export interface ApplicationExportFile {
+  sage: string
+  kind: 'application'
+  application: ApplicationExport
+}
+
 export const fetchApplication = (project: string, name: string) =>
   request<Application>('GET', applicationPath(project, name))
 
@@ -231,6 +259,13 @@ export const updateApplication = (project: string, name: string, data: Fields) =
 
 export const deleteApplication = (project: string, name: string) =>
   request<unknown>('DELETE', applicationPath(project, name))
+
+// Saved as `<project>-<application>.json`.
+export const exportApplication = async (project: string, name: string) =>
+  saveJson(
+    `${project}-${name}.json`,
+    await request<ApplicationExportFile>('GET', `${applicationPath(project, name)}/export`)
+  )
 
 // Deploy all and Stop all: one task per container.
 export const deployApplication = (project: string, name: string) =>

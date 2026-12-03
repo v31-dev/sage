@@ -1,6 +1,7 @@
 import { request } from '@/lib/api'
+import { saveJson } from '@/lib/utils'
 import type { Fields } from './_common'
-import type { ApplicationSummary } from './applications'
+import type { ApplicationExport, ApplicationSummary } from './applications'
 
 export interface Project {
   name: string
@@ -17,6 +18,14 @@ export interface ProjectPage extends Project {
   applications: ApplicationSummary[]
 }
 
+export interface ProjectExportFile {
+  sage: string
+  kind: 'project'
+  project: Pick<Project, 'name' | 'label' | 'description' | 'env'> & {
+    applications: ApplicationExport[]
+  }
+}
+
 export const fetchProjects = () => request<ProjectPage[]>('GET', '/projects/')
 
 export const fetchProject = (name: string) => request<ProjectPage>('GET', `/projects/${name}`)
@@ -28,3 +37,10 @@ export const updateProject = (name: string, data: Fields) =>
   request<Project>('PUT', `/projects/${name}`, { body: data })
 
 export const deleteProject = (name: string) => request<unknown>('DELETE', `/projects/${name}`)
+
+// With the applications named, or all of them when none is; saved as `<project>.json`.
+export const exportProject = async (name: string, applications: string[]) =>
+  saveJson(
+    `${name}.json`,
+    await request<ProjectExportFile>('GET', `/projects/${name}/export`, { query: { applications } })
+  )

@@ -80,7 +80,7 @@ it('allows deleting only a project with no applications', async () => {
   expect(deleteButton(empty!).attributes('disabled')).toBeUndefined()
 })
 
-it("shows a project's New Application, Edit and Delete as icons, in that order", async () => {
+it("shows a project's New Application, Edit, Delete and more actions as icons, in that order", async () => {
   const wrapper = mountPage()
   await flushPromises()
   const header = wrapper.findAllComponents(ProjectCard)[0]!.get('[data-slot=card-action]')
@@ -91,6 +91,7 @@ it("shows a project's New Application, Edit and Delete as icons, in that order",
     ['', 'New Application'],
     ['', 'Edit'],
     ['', 'Delete'],
+    ['', 'More actions'],
   ])
 })
 
