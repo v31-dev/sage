@@ -18,6 +18,8 @@ This is a living project-context file for AI coding agents. Keep it concise, cur
 
 Sage is a lightweight manager-and-workers micro-PaaS that uses Tailscale for node connectivity, Cloudflare (required) for the domain, DNS and tunnels, Traefik for ingress, Vector for worker logs (the manager stores its queued tasks' lines in-process; its other lines are in stdout, for `docker logs`), Telegraf for worker metrics and container state (the manager self-collects its own container metrics in-process), SQLite for persistence, APScheduler as a cron/interval trigger feeding an in-memory operation queue, and Vue 3 for the UI.
 
+"Other products" or "competitors" means Dokploy, Coolify, Dockhand, Dockge, CapRover and the cloud PaaS offerings (Railway, Render, Heroku, Fly.io and the like): when planning a feature, look at how they do it.
+
 ## Core Context To Preserve
 
 These facts hold on every task:
