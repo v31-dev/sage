@@ -46,9 +46,11 @@ class PlatformMixin:
     return [Fact(self.restoring_from, UpdateSource.RESTORING), Fact(self.backup_status, UpdateSource.BACKUP_STATUS)]
 
   def backup_status(self) -> dict:
-    """Whether a platform backup is running and whether backups are being discovered."""
+    """Whether a platform backup is running, whether backups are being discovered and whether the store is being
+    cleared."""
     return {"platform_backup_in_progress": self.has_task(("backup_platform",), running_only=True),
-            "discovery_in_progress": self.has_task(("discover_backups",))}
+            "discovery_in_progress": self.has_task(("discover_backups",)),
+            "clear_in_progress": self.has_task(("clear_store",))}
 
   def info(self) -> dict:
     """What every page shows of the manager, from memory only: it is the health check and is served while paused or

@@ -10,7 +10,7 @@ import pytest
 import config
 from services.backups.catalog import CatalogRow, reconcile_catalog
 from services.backups.commands import apply_catalog
-from services.backups.keys import BACKUP_TIMESTAMP_FORMAT, volume_archive_key
+from services.backups.keys import BACKUP_TIMESTAMP_FORMAT, archive_write_scope, full_key, volume_archive_key
 from services.db.models import Backup, Volume
 from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
@@ -35,7 +35,7 @@ class Store:
     self.target = SimpleNamespace(path="base")
 
   def get_full_path(self, key):
-    return f"base/{key.strip('/')}"
+    return full_key(self.target.path, key)
 
   def put(self, key, full=False):
     path = self.root / (key if full else self.get_full_path(key))
@@ -510,6 +510,68 @@ class TestVolumeDeletion:
     stores.configured = stores.b
     await manager.delete_volume_archives(volume.id, "sa")
     assert stores.a.keys() == {backup.s3_path} and Backup.get_by_id(backup.id).deleted_at is None
+
+
+class TestClear:
+  def test_it_is_queued_holding_the_store_and_refused_without_one(self, manager, stores, db):
+    manager.request_store_clear()
+    assert queued(manager) == [(("clear_store", "sa"), ["backup:store:sa"], {"storage_id": "sa"}, {}, False)]
+    manager.task_queue.cancel(("clear_store", "sa"))
+    stores.configured = None
+    with pytest.raises(Conflict, match="S3 is not configured"):
+      manager.request_store_clear()
+    assert queued(manager) == []
+
+  @pytest.mark.parametrize("base", ["base", ""])
+  async def test_only_the_backups_folder_goes_with_every_row_of_that_store(self, manager, stores, volume, notices, base):
+    stores.a.target.path = base
+    platform = f"backups/platform/{named()}_0.2.0_1.db.enc"
+    stores.a.put(platform)
+    archive = stores.a.put(archive_key(volume))
+    kept = {stores.a.put("backups-old/x.enc"), stores.a.put("backups.txt"), stores.a.put(".sage-check"),
+            stores.a.put("other/backups/x", full=True)}
+    rows = [row(stores.a, archive_key(volume), volume), row(stores.a, archive_key(volume, 1), volume, status="failed"),
+            row(stores.a, archive_key(volume, 2), volume, deleted_at=NOW), row(stores.a, platform)]
+    elsewhere = row(stores.b, archive_key(volume), volume)
+    assert archive in stores.a.keys() and len(rows) == 4
+    await manager.clear_store("sa")
+    assert stores.a.keys() == kept
+    assert [backup.id for backup in Backup.select()] == [elsewhere.id]
+    assert notices() == [("success", "S3 backups cleared.", f"{MANAGER}/backups")]
+
+  async def test_a_failure_says_so_keeps_the_rows_and_asks_for_discovery(self, manager, stores, volume, notices):
+    backup = row(stores.a, archive_key(volume), volume)
+    stores.a.put(backup.s3_path, full=True)
+    stores.a.fails = "backups"
+    with pytest.raises(TaskFailed):
+      await manager.clear_store("sa")
+    assert notices() == [("error", "The backups could not all be removed from S3: AccessDenied", f"{MANAGER}/backups")]
+    assert Backup.get_by_id(backup.id).s3_path == backup.s3_path
+    assert [key for key, *_ in queued(manager)] == [("discover_backups",)]
+
+  async def test_once_the_store_changed_it_touches_neither_store(self, manager, stores, volume, notices):
+    backup = row(stores.a, archive_key(volume), volume)
+    stores.a.put(backup.s3_path, full=True)
+    stores.configured = stores.b
+    await manager.clear_store("sa")
+    assert stores.a.keys() == {backup.s3_path} and Backup.select().count() == 1 and notices() == []
+
+  async def test_it_starts_only_after_a_backup_writing_to_the_store_ends(self, manager, stores, notices):
+    archive = stores.a.put(f"backups/platform/{named()}_0.2.0_1.db.enc")
+    release = asyncio.Event()
+    manager.add_task(task=release.wait, key=("backup_platform",), scopes={archive_write_scope("sa", "platform")},
+                     executor="main", params={})
+    manager.task_queue.dispatch_tick()
+    manager.request_store_clear()
+    for _ in range(3):
+      manager.task_queue.dispatch_tick()
+      await asyncio.sleep(0)
+    assert [tuple(task["key"]) for task in manager.task_queue.snapshot()["running"]] == [("backup_platform",)]
+    assert [tuple(task["key"]) for task in manager.task_queue.snapshot()["queued"]] == [("clear_store", "sa")]
+    assert stores.a.keys() == {archive} and notices() == []
+    release.set()
+    await manager.run()
+    assert stores.a.keys() == set() and notices() == [("success", "S3 backups cleared.", f"{MANAGER}/backups")]
 
 
 class TestRetention:

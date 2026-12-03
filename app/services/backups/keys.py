@@ -8,12 +8,18 @@ from datetime import datetime
 from utils.common import OPAQUE_ID, new_id
 
 BACKUP_TIMESTAMP_FORMAT = "%Y%m%d_%H%M%S"
-PLATFORM_PREFIX = "backups/platform"
-APPLICATIONS_PREFIX = "backups/applications"
+BACKUPS_PREFIX = "backups"
+PLATFORM_PREFIX = f"{BACKUPS_PREFIX}/platform"
+APPLICATIONS_PREFIX = f"{BACKUPS_PREFIX}/applications"
 PLATFORM_BACKUP_SUFFIX = ".db.enc"
 VOLUME_ARCHIVE_SUFFIX = ".tar.gz.enc"
 ARCHIVE_NAME = rf"(\d{{8}}_\d{{6}})_{OPAQUE_ID}"
 PLATFORM_VERSIONS = r"_(\d+\.\d+\.\d+)_(\d+)"
+
+
+def full_key(base_path: str, key: str) -> str:
+  """The full key of `key` under `base_path`, with no leading slash when the base path is the bucket root."""
+  return "/".join(part for part in (base_path.strip("/"), key.strip("/")) if part)
 
 
 def store_scope(storage_id: str) -> str:
@@ -80,6 +86,6 @@ def volume_archive_key(volume_id: str, container_id: str, name: str) -> str:
 
 def parse_volume_archive(key: str, base_path: str) -> tuple[str, str, str] | None:
   """The volume id, container id and timestamp of a full key under `base_path`, or None for any other key."""
-  match = re.fullmatch(rf"{re.escape(base_path.strip('/'))}/{re.escape(APPLICATIONS_PREFIX)}/({OPAQUE_ID})/({OPAQUE_ID})/"
+  match = re.fullmatch(rf"{re.escape(full_key(base_path, APPLICATIONS_PREFIX))}/({OPAQUE_ID})/({OPAQUE_ID})/"
                        rf"{ARCHIVE_NAME}{re.escape(VOLUME_ARCHIVE_SUFFIX)}", key)
   return (match[1], match[2], match[3]) if match else None

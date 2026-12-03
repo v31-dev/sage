@@ -31,6 +31,12 @@ def discover_backups():
   return {"task_id": Manager().request_backup_discovery()}
 
 
+@router.post("/clear")
+def clear_backups():
+  """Deletes every backup from the configured store, then their rows."""
+  return {"task_id": Manager().request_store_clear()}
+
+
 @router.get("/{backup}/download")
 def download_backup(backup: str):
   return Manager().backup_download_link(platform_backup(backup).id)

@@ -19,6 +19,7 @@ vi.mock('@/services/api', async importOriginal => ({
 const status = (backup: boolean, discovery: boolean): BackupStatus => ({
   platform_backup_in_progress: backup,
   discovery_in_progress: discovery,
+  clear_in_progress: false,
 })
 
 function setup(component: typeof CreateBackupButton | typeof DiscoverBackupsButton) {

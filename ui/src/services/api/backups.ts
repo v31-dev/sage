@@ -33,6 +33,7 @@ export interface Backup {
 export interface BackupStatus {
   platform_backup_in_progress: boolean
   discovery_in_progress: boolean
+  clear_in_progress: boolean
 }
 
 // The platform backups, newest first.
@@ -45,6 +46,9 @@ export const createBackup = () => request<{ task_id: string }>('POST', '/backups
 
 // Lists the backups in S3 that are not listed yet.
 export const discoverBackups = () => request<{ task_id: string }>('POST', '/backups/discover')
+
+// Deletes every backup from the configured S3 storage.
+export const clearBackups = () => request<{ task_id: string }>('POST', '/backups/clear')
 
 // A completed backup's deletion is queued; one that was not completed is deleted at once, with no task.
 export const deleteBackup = (id: string) =>

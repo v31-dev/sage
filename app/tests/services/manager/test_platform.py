@@ -511,12 +511,16 @@ class TestMigrationNotice:
 
 
 class TestFacts:
-  async def test_the_backup_status_follows_a_running_platform_backup_and_a_discovery_queued(self, manager):
-    assert manager.backup_status() == {"platform_backup_in_progress": False, "discovery_in_progress": False}
+  async def test_the_backup_status_follows_a_running_platform_backup_and_a_discovery_and_a_clear_queued(self, manager):
+    assert manager.backup_status() == {"platform_backup_in_progress": False, "discovery_in_progress": False,
+                                       "clear_in_progress": False}
     manager.add_task(task=asyncio.sleep, key=("backup_platform",), scopes=set(), executor="main", params={"delay": 0})
     manager.add_task(task=asyncio.sleep, key=("discover_backups",), scopes={"backup:store:sa"}, executor="main",
                      params={"delay": 0})
-    assert manager.backup_status() == {"platform_backup_in_progress": False, "discovery_in_progress": True}
+    manager.add_task(task=asyncio.sleep, key=("clear_store", "sa"), scopes={"backup:store:sa"}, executor="main",
+                     params={"delay": 0})
+    assert manager.backup_status() == {"platform_backup_in_progress": False, "discovery_in_progress": True,
+                                       "clear_in_progress": True}
     manager.task_queue.dispatch_tick()
     assert manager.backup_status()["platform_backup_in_progress"] is True
     await manager.run()

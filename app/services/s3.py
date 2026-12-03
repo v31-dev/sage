@@ -10,6 +10,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError, NoCredentialsError
 
 import config
+from services.backups.keys import full_key
 from services.backups.updates import store_changed
 from services.base import Base
 from services.settings import SETTING_DEFINITIONS, fields_set, validate_section
@@ -124,7 +125,7 @@ class S3Session:
 
   def get_full_path(self, s3_path):
     """The key of `s3_path` under the target's base path."""
-    return f"{self.target.path}/{s3_path.strip('/')}"
+    return full_key(self.target.path, s3_path)
 
   def create_presigned_upload_url(self, s3_path, expires_in, raw_path=False):
     """
