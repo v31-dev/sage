@@ -85,3 +85,11 @@ class TestImport:
     exported = client.get(f"{URL}/demo/export").json()
     assert client.post(f"{URL}/import", json={"label": "Copy", "file": {"kind": "project"}}).status_code == 400
     assert client.post(f"{URL}/import", json={"label": "Demo", "file": exported}).status_code == 409
+
+
+class TestClone:
+  def test_a_copy_is_answered_with_its_payload_and_a_name_taken_is_a_409(self, client, application):
+    response = client.post(f"{URL}/demo/clone", json={"label": "Demo Copy", "applications": ["web"]})
+    assert (response.status_code, response.json()["name"], response.json()["application_count"]) == (200, "democopy", 1)
+    assert client.post(f"{URL}/demo/clone", json={"label": "Demo"}).status_code == 409
+    assert client.post(f"{URL}/missing/clone", json={"label": "Other"}).status_code == 404

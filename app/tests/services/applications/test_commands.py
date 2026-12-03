@@ -433,3 +433,52 @@ class TestImport:
   def test_a_file_of_the_other_kind_is_refused(self, shop, project):
     with pytest.raises(ValueError, match="This file holds a project, not an application."):
       commands.import_application("demo", "Copy", project_export("shop", []))
+
+
+class TestClone:
+  @pytest.fixture
+  def shop(self, db):
+    project = Project.create(name="shop", label="Shop", description="The shop", env="DB=secret")
+    api = Application.create(project=project, name="api", label="API", image="api:1", env="A=1", description="The API")
+    Application.create(project=project, name="web", label="Web", image="nginx")
+    Volume.create(application=api, name="db", path="/var/lib/db")
+    Container.create(application=api, worker=Worker.create(hostname="w1", subdomain="red"))
+    return project
+
+  def test_a_project_is_copied_under_its_new_label_with_the_applications_chosen_and_keys_only(self, shop, signals):
+    clone = commands.clone_project("shop", "Shop Copy", ["api"])
+    assert (clone.name, clone.label, clone.description, clone.env, clone.application_count) == (
+        "shopcopy", "Shop Copy", "The shop", "DB=", 1)
+    api = Application.get((Application.project == "shopcopy") & (Application.name == "api"))
+    assert (api.image, api.env, [volume.name for volume in api.volumes], api.container_count) == ("api:1", "A=", ["db"], 0)
+    assert signals == [(UpdateSource.APPLICATION, "shopcopy/api")]
+
+  def test_a_project_is_copied_with_every_application_when_none_is_named(self, shop):
+    assert commands.clone_project("shop", "Copy", []).application_count == 2
+
+  def test_an_application_is_copied_into_its_project_or_another_under_its_new_label(self, shop, project):
+    same = commands.clone_application("shop", "api", "shop", "API 2")
+    other = commands.clone_application("shop", "api", "demo", "API")
+    assert [(row.project_id, row.name, row.description, row.env) for row in (same, other)] == [
+        ("shop", "api2", "The API", "A="), ("demo", "api", "The API", "A=")]
+    assert (stored(shop).application_count, stored(project).application_count) == (3, 1)
+
+  def test_a_name_taken_where_it_goes_is_refused(self, shop):
+    with pytest.raises(Conflict, match="An application named 'api' already exists in this project."):
+      commands.clone_application("shop", "api", "shop", "API")
+    with pytest.raises(Conflict, match="A project named 'shop' already exists."):
+      commands.clone_project("shop", "Shop", [])
+
+  @pytest.mark.parametrize("call", [
+      lambda: commands.clone_project("missing", "Copy", []),
+      lambda: commands.clone_project("shop", "Copy", ["missing"]),
+      lambda: commands.clone_application("shop", "missing", "shop", "Copy"),
+      lambda: commands.clone_application("shop", "api", "missing", "Copy"),
+  ])
+  def test_a_source_or_target_that_isnt_there_is_not_found(self, shop, call):
+    with pytest.raises(LookupError):
+      call()
+
+  def test_the_applications_named_must_be_a_list_of_names(self, shop):
+    with pytest.raises(ValueError, match="applications must be a list of application names."):
+      commands.clone_project("shop", "Copy", "api")

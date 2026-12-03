@@ -1,6 +1,6 @@
 from services.applications.rules import (apply_type, validate_backup_schedule, validate_image, validate_repo, validate_response_headers,
                                          validate_volume_commands, validate_volume_path)
-from services.applications.transfer import read_file
+from services.applications.transfer import application_export, project_export, read_file
 from services.applications.updates import application_changed, container_changed, hosts_changed
 from services.backups.catalog import UNFINISHED
 from services.db.models import Application, Backup, Container, Project, Volume, Worker
@@ -210,6 +210,19 @@ def import_application(project_name: str, label: str, data) -> Application:
     _count_applications(project_name)
   application_changed(application)
   return application
+
+
+def clone_project(project_name: str, label: str, application_names: list[str]) -> Project:
+  """A new project named from `label`, imported from the project's export with the applications named, or all of
+  them when none is."""
+  if not isinstance(application_names, list) or not all(isinstance(name, str) for name in application_names):
+    raise ValueError("applications must be a list of application names.")
+  return import_project(label, project_export(project_name, application_names))
+
+
+def clone_application(project_name: str, application_name: str, target_name: str, label: str) -> Application:
+  """A new application of the project `target_name`, named from `label`, imported from the application's export."""
+  return import_application(target_name, label, application_export(project_name, application_name))
 
 
 def attach_container(application_id: int, worker_hostname: str) -> Container:

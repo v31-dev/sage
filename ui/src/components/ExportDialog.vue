@@ -9,16 +9,9 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
-import {
-  Field,
-  FieldError,
-  FieldGroup,
-  FieldLabel,
-  FieldLegend,
-  FieldSet,
-} from '@/components/ui/field'
+import { Field, FieldError, FieldGroup, FieldSet } from '@/components/ui/field'
 import { Spinner } from '@/components/ui/spinner'
+import ApplicationChoice from '@/components/ApplicationChoice.vue'
 
 // Exports a project, with the applications chosen of `applications` (all at first, and at least one when it has
 // any), or an application, which passes none.
@@ -42,13 +35,6 @@ watch(open, value => {
   error.value = ''
 })
 
-function toggle(name: string, checked: boolean | 'indeterminate') {
-  chosen.value =
-    checked === true
-      ? [...chosen.value, name]
-      : chosen.value.filter(chosenName => chosenName !== name)
-}
-
 async function onClickExport() {
   exporting.value = true
   try {
@@ -71,25 +57,12 @@ async function onClickExport() {
       </DialogHeader>
       <FieldSet>
         <FieldGroup>
-          <FieldSet v-if="props.applications?.length">
-            <FieldLegend variant="label">Applications</FieldLegend>
-            <FieldGroup class="gap-3">
-              <Field
-                v-for="application in props.applications"
-                :key="application.name"
-                orientation="horizontal"
-              >
-                <Checkbox
-                  :id="`export-${application.name}`"
-                  :model-value="chosen.includes(application.name)"
-                  @update:model-value="toggle(application.name, $event)"
-                />
-                <FieldLabel :for="`export-${application.name}`" class="font-normal">
-                  {{ application.label }}
-                </FieldLabel>
-              </Field>
-            </FieldGroup>
-          </FieldSet>
+          <ApplicationChoice
+            v-if="props.applications?.length"
+            id="export"
+            v-model="chosen"
+            :applications="props.applications"
+          />
           <Field>
             <p class="text-sm text-muted-foreground">
               Variables are exported without their values, and volume data isn't included.

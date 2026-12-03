@@ -52,6 +52,13 @@ def export_application(project: str, application: str):
   return application_export(project, application)
 
 
+@router.post("/{application}/clone")
+def clone_application(project: str, application: str, data: dict = Body(...)):
+  """A new application named from `label`, a copy of this one in the project `project`, or this one's when none is."""
+  clone = commands.clone_application(project, application, data.get("project") or project, data.get("label"))
+  return Manager().application_page(clone.project_id, clone.name)
+
+
 @router.put("/{application}")
 def update_application(project: str, application: str, data: dict = Body(...)):
   application_id = find_application(project, application).id

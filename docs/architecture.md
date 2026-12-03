@@ -450,7 +450,7 @@ A restore puts a backup's configuration in place of the current one:
 - A worker that isn't in the restored configuration is left as it is: unmanaged, with its stack and containers still
   running, until it is cleaned up by hand.
 
-## Project And Application Export And Import
+## Project And Application Export, Import And Clone
 
 A project, with the applications chosen, or one application exports to a JSON file
 (`services/applications/transfer.py`; `GET /projects/{project}/export?applications=…`, every application when none
@@ -474,11 +474,19 @@ route takes. Every value then goes through the rules a create or an edit applies
 it is about. A refused import writes nothing. What is imported has no containers, so nothing runs until containers
 are added, and its variables have no values until they are filled in.
 
+A clone is an export imported under a new label, in one request: `POST /projects/{project}/clone` with `label` and
+`applications` (every application when none is named), and `POST /projects/{project}/applications/{application}/clone`
+with `label` and `project`, the project it goes into (its own when none is named). It is what an import of that export
+gives: the source's description, variables with their keys and no values, volumes without their data, and no
+containers or Domains.
+
 In the UI, Export is in the … menu of a project's card, which lists its applications to choose from, all chosen at
 first, and of an application's page. The browser saves the file as `<project>.json` or
 `<project>-<application>.json`. Import project is in the … menu beside New Project, and Import application in a
 project's … menu: the dialog takes the file and a label, prefilled with the file's, and nothing else; the browser
-only checks that the file is JSON.
+only checks that the file is JSON. Clone is in the … menu of a project's card, with its applications to choose from as for
+Export, and of an application's page, with the project it goes into; its label starts as the source's. The page stays
+where it is after an import or a clone.
 
 ## Metrics And Logs Storage
 

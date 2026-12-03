@@ -260,6 +260,13 @@ export const updateApplication = (project: string, name: string, data: Fields) =
 export const deleteApplication = (project: string, name: string) =>
   request<unknown>('DELETE', applicationPath(project, name))
 
+// A new application named from `label`, a copy of this one in the project named.
+export const cloneApplication = (
+  project: string,
+  name: string,
+  data: { label: string; project: string }
+) => request<Application>('POST', `${applicationPath(project, name)}/clone`, { body: data })
+
 // A new application of the project from an export file (`file`), named from `label`.
 export const importApplication = (project: string, data: Fields) =>
   request<Application>('POST', `/projects/${project}/applications/import`, { body: data })

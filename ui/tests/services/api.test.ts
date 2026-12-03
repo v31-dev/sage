@@ -121,6 +121,22 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
   ['fetchProjects', () => api.fetchProjects(), 'GET', '/api/projects/', {}, undefined],
   ['fetchProject', () => api.fetchProject('demo'), 'GET', '/api/projects/demo', {}, undefined],
   [
+    'cloneProject',
+    () => api.cloneProject('demo', { label: 'Copy', applications: ['web'] }),
+    'POST',
+    '/api/projects/demo/clone',
+    {},
+    { label: 'Copy', applications: ['web'] },
+  ],
+  [
+    'cloneApplication',
+    () => api.cloneApplication('demo', 'web', { label: 'Copy', project: 'other' }),
+    'POST',
+    `${APP}/clone`,
+    {},
+    { label: 'Copy', project: 'other' },
+  ],
+  [
     'importProject',
     () => api.importProject({ label: 'Copy', file: { kind: 'project' } }),
     'POST',

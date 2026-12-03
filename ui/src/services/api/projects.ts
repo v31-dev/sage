@@ -38,6 +38,10 @@ export const updateProject = (name: string, data: Fields) =>
 
 export const deleteProject = (name: string) => request<unknown>('DELETE', `/projects/${name}`)
 
+// A new project named from `label`, a copy of this one with the applications named, or all of them when none is.
+export const cloneProject = (name: string, data: { label: string; applications: string[] }) =>
+  request<Project>('POST', `/projects/${name}/clone`, { body: data })
+
 // A new project from an export file (`file`), named from `label`.
 export const importProject = (data: Fields) =>
   request<Project>('POST', '/projects/import', { body: data })

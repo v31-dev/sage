@@ -27,6 +27,13 @@ def import_project(data: dict = Body(...)):
   return project_payload(commands.import_project(data.get("label"), data.get("file")))
 
 
+@router.post("/{project}/clone")
+def clone_project(project: str, data: dict = Body(...)):
+  """A new project named from `label`, a copy of this one with the applications named (`applications`), or all of
+  them when none is."""
+  return project_payload(commands.clone_project(project, data.get("label"), data.get("applications") or []))
+
+
 @router.get("/{project}")
 def get_project(project: str):
   return Manager().project_page(project)

@@ -68,6 +68,15 @@ class TestApplication:
     assert client.post(f"{URL}/import", json={"label": "Web", "file": exported}).status_code == 409
     assert client.post("/api/projects/missing/applications/import", json={"label": "W", "file": exported}).status_code == 404
 
+  def test_a_copy_goes_into_its_project_or_the_one_named_and_is_answered_with_its_page(self, client, application,
+                                                                                       manager):
+    manager.answers["application_page"] = lambda project, name: {"page": f"{project}/{name}"}
+    Project.create(name="other", label="Other")
+    assert client.post(f"{URL}/web/clone", json={"label": "Web 2"}).json() == {"page": "demo/web2"}
+    assert client.post(f"{URL}/web/clone", json={"label": "Web", "project": "other"}).json() == {"page": "other/web"}
+    assert client.post(f"{URL}/web/clone", json={"label": "Web"}).status_code == 409
+    assert client.post(f"{URL}/web/clone", json={"label": "W", "project": "missing"}).status_code == 404
+
   def test_its_export_is_the_application_alone_and_an_unknown_one_a_404(self, client, application):
     exported = client.get(f"{URL}/web/export").json()
     assert (exported["kind"], exported["application"]["name"]) == ("application", "web")
