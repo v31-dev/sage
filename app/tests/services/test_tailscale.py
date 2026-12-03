@@ -47,12 +47,13 @@ class FakeConn:
   """A pooled connection: each `create_process` call gives the next of `outcomes`, a process or
   an exception to raise."""
 
-  def __init__(self, *outcomes):
+  def __init__(self, *outcomes, closed=False):
     self.outcomes = list(outcomes)
     self.calls = []
+    self.closed = closed
 
   def is_closed(self):
-    return False
+    return self.closed
 
   async def create_process(self, command, **kwargs):
     self.calls.append((command, kwargs))
@@ -335,15 +336,70 @@ async def test_a_cancelled_command_without_a_unit_runs_nothing_more(tailscale):
   assert len(conn.calls) == 1
 
 
-async def test_a_lost_pooled_connection_is_replaced_and_the_open_retried_once(tailscale):
+def closed_while_opening():
+  return asyncssh.ChannelOpenError(2, "SSH connection closed")
+
+
+async def test_a_connection_lost_while_the_channel_opens_is_replaced_and_the_start_retried_once(tailscale):
+  stale = FakeConn(closed_while_opening(), closed=True)
+  fresh = FakeConn(FakeProcess(["ok\n"]))
+  use(tailscale, stale, fresh)
+
+  assert await tailscale.exec_command(HOST, "docker compose up", unit="sage-run-c1") == (0, ["ok"])
+
+  assert len(stale.calls) == 1 and len(fresh.calls) == 1
+  assert unit_of(stale.calls[0][0]) == unit_of(fresh.calls[0][0])
+  assert tailscale.evicted == [HOST]
+
+
+async def test_a_command_without_a_unit_lost_as_it_starts_is_started_again_on_a_fresh_connection(tailscale):
   stale = FakeConn(asyncssh.ConnectionLost("gone"))
   fresh = FakeConn(FakeProcess(["ok\n"]))
   use(tailscale, stale, fresh)
 
   assert await tailscale.exec_command(HOST, "docker ps") == (0, ["ok"])
 
-  assert len(stale.calls) == 1 and len(fresh.calls) == 1
+  assert stale.calls[0][0] == fresh.calls[0][0]
   assert tailscale.evicted == [HOST]
+
+
+async def test_a_unit_lost_as_it_starts_is_stopped_before_it_is_started_again_under_its_name(tailscale):
+  lost = FakeConn(asyncssh.ConnectionLost("gone"))
+  stopping = FakeConn(FakeProcess())
+  fresh = FakeConn(FakeProcess(["ok\n"]))
+  use(tailscale, lost, stopping, fresh)
+
+  assert await tailscale.exec_command(HOST, "docker compose up", unit="sage-run-c1") == (0, ["ok"])
+
+  name = unit_of(lost.calls[0][0])
+  [(stop, _)] = stopping.calls
+  assert f"systemctl stop {name}.service;" in stop
+  assert fresh.calls[0][0] == lost.calls[0][0]
+
+
+@pytest.mark.parametrize("stops", [[FakeProcess(status=1)], [OSError("no route"), OSError("no route")]],
+                         ids=["still active", "unreachable"])
+async def test_a_unit_lost_as_it_starts_whose_stop_is_not_confirmed_may_still_run_and_is_not_started_again(tailscale, stops):
+  unused = FakeConn(FakeProcess())
+  use(tailscale, FakeConn(asyncssh.ConnectionLost("gone")), *(FakeConn(stop) for stop in stops), unused)
+
+  with pytest.raises(CommandError, match="gone It may still be running") as raised:
+    await tailscale.exec_command(HOST, "docker compose up", unit="sage-run-c1")
+
+  assert (raised.value.transient, raised.value.running) == (False, True)
+  assert unused.calls == []
+
+
+async def test_a_unit_lost_twice_as_it_starts_is_stopped_each_time_and_fails_transiently(tailscale):
+  first, second = FakeConn(asyncssh.ConnectionLost("gone")), FakeConn(asyncssh.ConnectionLost("gone again"))
+  stops = FakeConn(FakeProcess()), FakeConn(FakeProcess())
+  use(tailscale, first, stops[0], second, stops[1])
+
+  with pytest.raises(CommandError, match="gone again") as raised:
+    await tailscale.exec_command(HOST, "docker compose up", unit="sage-run-c1")
+
+  assert (raised.value.transient, raised.value.running) == (True, False)
+  assert all(len(stop.calls) == 1 for stop in stops)
 
 
 async def test_a_refused_channel_is_a_transient_failure_that_keeps_the_connection(tailscale):
@@ -356,7 +412,7 @@ async def test_a_refused_channel_is_a_transient_failure_that_keeps_the_connectio
   assert raised.value.transient and len(refusing.calls) == 1 and tailscale.evicted == []
 
 
-async def test_an_open_that_fails_twice_raises(tailscale):
+async def test_a_start_lost_twice_raises(tailscale):
   first = FakeConn(OSError("reset"))
   second = FakeConn(asyncssh.ConnectionLost("gone"))
   use(tailscale, first, second)
