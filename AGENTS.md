@@ -107,6 +107,8 @@ npm test
 npm run typecheck:tests
 ```
 
+A backend change passes `ruff check`, `isort --check-only .`, `autopep8 --diff --recursive --exit-code .` and `pytest` before hand-over, as CI runs them: the fixers above rewrite files without failing, so they don't show what CI rejects.
+
 A UI change passes `format:check`, `build`, `typecheck:tests` and `npm test` before hand-over, as CI runs them: `build` type-checks `src/` only, and Vitest doesn't type-check.
 
 Local dev stack (`docker-compose.yml` is dev-only; deploying the image is in the README):
