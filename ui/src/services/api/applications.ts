@@ -260,6 +260,10 @@ export const updateApplication = (project: string, name: string, data: Fields) =
 export const deleteApplication = (project: string, name: string) =>
   request<unknown>('DELETE', applicationPath(project, name))
 
+// A new application of the project from an export file (`file`), named from `label`.
+export const importApplication = (project: string, data: Fields) =>
+  request<Application>('POST', `/projects/${project}/applications/import`, { body: data })
+
 // Saved as `<project>-<application>.json`.
 export const exportApplication = async (project: string, name: string) =>
   saveJson(

@@ -21,6 +21,12 @@ def create_project(data: dict = Body(...)):
   return project_payload(commands.create_project(data.get("label"), data.get("description")))
 
 
+@router.post("/import")
+def import_project(data: dict = Body(...)):
+  """A new project from an export file (`file`), named from `label`."""
+  return project_payload(commands.import_project(data.get("label"), data.get("file")))
+
+
 @router.get("/{project}")
 def get_project(project: str):
   return Manager().project_page(project)

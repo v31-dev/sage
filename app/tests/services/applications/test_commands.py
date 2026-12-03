@@ -1,8 +1,11 @@
+import re
+
 import pytest
 
 from services.applications import commands
 from services.applications.commands import (attach_container, create_application, create_project, create_volume, delete_application, delete_project,
                                             delete_volume, detach_container, patch_application, patch_project, patch_volume)
+from services.applications.transfer import application_export, project_export
 from services.db.models import Application, Backup, Container, ContainerEvent, Domain, Project, Volume, Worker
 from services.updates import UpdateSource
 from utils.errors import Conflict
@@ -349,3 +352,84 @@ class TestTransaction:
   def test_a_worker_row_is_left_alone(self, application, worker):
     attach_container(application.id, worker.hostname)
     assert Worker.select().count() == 1
+
+
+class TestImport:
+  @pytest.fixture
+  def shop(self, db):
+    project = Project.create(name="shop", label="Shop", description="The shop", env="# shared\nDB=secret")
+    api = Application.create(project=project, name="api", label="Renamed", type="git", image=None,
+                             repo="https://github.com/user/api.git#main", path="build/Dockerfile", env="A=1 # note",
+                             args="V=2", build_secrets="T=3", command="serve", response_headers={"X-App": "v1"})
+    Application.create(project=project, name="web", label="Web", image="nginx")
+    Volume.create(application=api, name="db", path="/var/lib/db", backup_schedule={"every": "day", "hour": 3, "minute": 0},
+                  backup_command="pg_dump", restore_command="psql")
+    Container.create(application=api, worker=Worker.create(hostname="w1", subdomain="red"))
+    return project
+
+  @staticmethod
+  def rows(project_name):
+    """Each application of the project with its volumes, as an export file holds them."""
+    return [(fields(application, ("name", "label", "description", *commands.IMPORTED_FIELDS, "response_headers")),
+             [fields(volume, ("name", "path", "backup_schedule", "backup_command", "restore_command"))
+              for volume in application.volumes.order_by(Volume.name)])
+            for application in Application.select().join(Project).where(Project.name == project_name).order_by(Application.name)]
+
+  def test_a_project_comes_back_under_its_new_label_with_its_description_applications_and_keys_only(self, shop, signals):
+    project = commands.import_project(" Shop Copy ", project_export("shop", []))
+    copy = stored(project)
+    assert (copy.name, copy.label, copy.description, copy.env, copy.application_count) == (
+        "shopcopy", "Shop Copy", "The shop", "# shared\nDB=", 2)
+    imported = self.rows("shopcopy")
+    assert [row[0][0] for row in imported] == ["api", "web"]
+    assert imported[0][0][5:] == ("https://github.com/user/api.git#main", "build/Dockerfile", "A=", "V=", "T=", "serve",
+                                  {"X-App": "v1"})
+    assert [row[1] for row in imported] == [row[1] for row in self.rows("shop")]
+    assert Container.select().join(Application).where(Application.project == "shopcopy").count() == 0
+    assert signals == [(UpdateSource.APPLICATION, "shopcopy/api"), (UpdateSource.APPLICATION, "shopcopy/web")]
+
+  def test_an_application_comes_into_the_project_under_its_new_label(self, shop, project, signals):
+    data = application_export("shop", "api")
+    data["application"]["description"] = "The API"
+    application = commands.import_application("demo", "Api Copy", data)
+    assert (stored(application).name, stored(application).label, stored(application).description) == ("apicopy", "Api Copy", "The API")
+    assert self.rows("demo")[0][1] == self.rows("shop")[0][1]
+    assert (stored(project).application_count, stored(application).container_count) == (1, 0)
+    assert signals == [(UpdateSource.APPLICATION, "demo/apicopy")]
+
+  def test_a_name_taken_is_refused(self, shop, application):
+    with pytest.raises(Conflict, match="A project named 'shop' already exists."):
+      commands.import_project("Shop", project_export("shop", []))
+    with pytest.raises(Conflict, match="An application named 'web' already exists in this project."):
+      commands.import_application("demo", "Web", application_export("shop", "web"))
+
+  def test_an_application_into_a_project_that_isnt_there_is_not_found(self, shop):
+    with pytest.raises(LookupError):
+      commands.import_application("missing", "Api", application_export("shop", "api"))
+
+  @pytest.mark.parametrize("change, refusal", [
+      (lambda f: f["project"]["applications"][1].update(image="bad image"), "Application 'web' in the file: Invalid image"),
+      (lambda f: f["project"]["applications"][1].update(env="not a pair"), "Application 'web' in the file: application.env"),
+      (lambda f: f["project"]["applications"][1].update(type="helm"), "Application 'web' in the file: Invalid choice 'helm'"),
+      (lambda f: f["project"]["applications"][1].update(name="We b"), "Application 'We b' in the file: Invalid name"),
+      (lambda f: f["project"]["applications"][1].update(label=" "), "Application 'web' in the file: label is required."),
+      (lambda f: f["project"]["applications"][0]["volumes"][0].update(path="relative"), "Application 'api' in the file: Invalid volume path"),
+      (lambda f: f["project"]["applications"][0]["volumes"][0].update(backup_command=None),
+       "Application 'api' in the file: A restore command needs a backup command."),
+      (lambda f: f["project"]["applications"][0]["volumes"].append(dict(f["project"]["applications"][0]["volumes"][0])),
+       "Application 'api' in the file: two volumes are named 'db'."),
+      (lambda f: f["project"]["applications"][1].update(name="api"), "More than one application in the file is named api."),
+      (lambda f: f["project"].update(env="9BAD=1"), "project.env"),
+      (lambda f: f["project"]["applications"][0].update(extra=1), "An application in the file has unknown fields: extra."),
+  ])
+  def test_a_file_with_a_value_refused_writes_nothing(self, shop, signals, change, refusal):
+    data = project_export("shop", [])
+    change(data)
+    with pytest.raises(ValueError, match=re.escape(refusal)):
+      commands.import_project("Copy", data)
+    assert (Project.select().count(), Application.select().count(), Volume.select().count()) == (1, 2, 1)
+    assert signals == []
+
+  def test_a_file_of_the_other_kind_is_refused(self, shop, project):
+    with pytest.raises(ValueError, match="This file holds a project, not an application."):
+      commands.import_application("demo", "Copy", project_export("shop", []))

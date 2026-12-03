@@ -38,6 +38,10 @@ export const updateProject = (name: string, data: Fields) =>
 
 export const deleteProject = (name: string) => request<unknown>('DELETE', `/projects/${name}`)
 
+// A new project from an export file (`file`), named from `label`.
+export const importProject = (data: Fields) =>
+  request<Project>('POST', '/projects/import', { body: data })
+
 // With the applications named, or all of them when none is; saved as `<project>.json`.
 export const exportProject = async (name: string, applications: string[]) =>
   saveJson(

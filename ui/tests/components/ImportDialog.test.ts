@@ -1,0 +1,124 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { describe, expect, it, vi } from 'vitest'
+import ImportDialog from '@/components/ImportDialog.vue'
+
+const inline = { template: '<div><slot /></div>' }
+
+type Fields = { label: string; file: unknown }
+
+async function open(
+  onImport: (fields: Fields) => Promise<void> = vi.fn(async () => {}),
+  kind: 'project' | 'application' = 'project'
+) {
+  const wrapper = mount(ImportDialog, {
+    props: { open: false, title: 'Import Project', kind, onImport },
+    global: {
+      stubs: {
+        Dialog: inline,
+        DialogContent: inline,
+        DialogHeader: inline,
+        DialogTitle: inline,
+        DialogDescription: inline,
+        DialogFooter: inline,
+      },
+    },
+  })
+  await wrapper.setProps({ open: true })
+  return wrapper
+}
+
+async function pick(wrapper: Awaited<ReturnType<typeof open>>, name: string, text: string) {
+  const input = wrapper.get('[data-import-file]')
+  Object.defineProperty(input.element, 'files', {
+    value: [new File([text], name, { type: 'application/json' })],
+    configurable: true,
+  })
+  await input.trigger('change')
+  await flushPromises()
+}
+
+const button = (wrapper: Awaited<ReturnType<typeof open>>) =>
+  wrapper.findAll('button').find(item => item.text() === 'Import')!
+
+const field = (wrapper: Awaited<ReturnType<typeof open>>, id: string) =>
+  wrapper.get<HTMLInputElement>(`#${id}`).element.value
+
+const PROJECT = {
+  sage: '0.2.1',
+  kind: 'project',
+  project: { name: 'shop', label: 'Shop', description: 'The shop', applications: [] },
+}
+
+describe('the import dialog', () => {
+  it("prefills the label from the file's and sends the file under the label given", async () => {
+    const onImport = vi.fn(async () => {})
+    const wrapper = await open(onImport)
+    await pick(wrapper, 'shop.json', JSON.stringify(PROJECT))
+
+    expect(field(wrapper, 'import-label')).toBe('Shop')
+    expect(wrapper.find('textarea').exists()).toBe(false)
+    expect(wrapper.text()).toContain('shop.json')
+
+    await wrapper.get('#import-label').setValue('Shop Copy')
+    await button(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(onImport).toHaveBeenCalledWith({ label: 'Shop Copy', file: PROJECT })
+    expect(wrapper.emitted('update:open')).toEqual([[false]])
+  })
+
+  it('prefills nothing from a file of the other kind, and leaves the refusal to the manager', async () => {
+    const wrapper = await open(undefined, 'application')
+    await pick(wrapper, 'shop.json', JSON.stringify(PROJECT))
+
+    expect(field(wrapper, 'import-label')).toBe('')
+    await wrapper.get('#import-label').setValue('Web')
+    expect(button(wrapper).attributes('disabled')).toBeUndefined()
+  })
+
+  it("refuses a file that isn't JSON", async () => {
+    const wrapper = await open()
+    await wrapper.get('#import-label').setValue('Shop')
+    await pick(wrapper, 'shop.json', 'not json')
+
+    expect(wrapper.text()).toContain("The file isn't JSON.")
+    expect(button(wrapper).attributes('disabled')).toBeDefined()
+  })
+
+  it('needs a file and a label to import', async () => {
+    const wrapper = await open()
+    expect(button(wrapper).attributes('disabled')).toBeDefined()
+    await pick(wrapper, 'shop.json', JSON.stringify(PROJECT))
+    await wrapper.get('#import-label').setValue(' ')
+    expect(button(wrapper).attributes('disabled')).toBeDefined()
+  })
+
+  it('stays open with the reason when the manager refuses the file', async () => {
+    const wrapper = await open(async () => {
+      throw new Error("A project named 'shop' already exists.")
+    })
+    await pick(wrapper, 'shop.json', JSON.stringify(PROJECT))
+    await button(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain("A project named 'shop' already exists.")
+    expect(wrapper.emitted('update:open')).toBeUndefined()
+  })
+
+  it('starts empty when it opens again', async () => {
+    const wrapper = await open()
+    await pick(wrapper, 'shop.json', JSON.stringify(PROJECT))
+    await wrapper.setProps({ open: false })
+    await wrapper.setProps({ open: true })
+
+    expect(field(wrapper, 'import-label')).toBe('')
+    expect(wrapper.text()).toContain('No file chosen')
+  })
+
+  it('says what comes without the file', async () => {
+    const wrapper = await open()
+    expect(wrapper.text()).toContain(
+      'Variables come without their values, and volumes start empty.'
+    )
+  })
+})

@@ -1,9 +1,10 @@
 import json
+import re
 
 import pytest
 
 import config
-from services.applications.transfer import application_export, project_export
+from services.applications.transfer import application_export, project_export, read_file
 from services.db.models import Application, Container, Domain, Project, Volume, Worker
 
 SECRETS = ("p-secret", "a-secret", "arg-secret", "token-secret")
@@ -70,3 +71,60 @@ def test_an_application_exports_alone_in_the_same_shape(shop):
   assert not any(secret in json.dumps(exported) for secret in SECRETS)
   with pytest.raises(LookupError):
     application_export("shop", "missing")
+
+
+def file_of(kind="project", **changes):
+  application = {"name": "web", "label": "Web", "description": None, "type": "docker", "image": "nginx", "repo": None,
+                 "path": "Dockerfile", "env": None, "args": None, "build_secrets": None, "command": None,
+                 "response_headers": None, "volumes": [{"name": "data", "path": "/data", "backup_schedule": None,
+                                                        "backup_command": None, "restore_command": None}]}
+  if kind == "application":
+    return {"sage": "0.2.1", "kind": kind, "application": application, **changes}
+  return {"sage": "0.2.1", "kind": kind, "project": {"name": "shop", "label": "Shop", "description": None, "env": None,
+                                                     "applications": [application]}, **changes}
+
+
+class TestReadFile:
+  def test_an_export_reads_back_as_its_project_or_application(self, shop):
+    assert read_file(project_export("shop", []), "project") == project_export("shop", [])["project"]
+    assert read_file(application_export("shop", "api"), "application") == application_export("shop", "api")["application"]
+
+  @pytest.mark.parametrize("data", [None, [], "text", {}, {"kind": "volume"}])
+  def test_what_isnt_an_export_is_refused(self, data):
+    with pytest.raises(ValueError, match="The file isn't a Sage export."):
+      read_file(data, "project")
+
+  def test_a_file_of_the_other_kind_is_refused(self):
+    with pytest.raises(ValueError, match="This file holds an application, not a project."):
+      read_file(file_of("application"), "project")
+    with pytest.raises(ValueError, match="This file holds a project, not an application."):
+      read_file(file_of("project"), "application")
+
+  def test_a_file_with_more_at_its_top_is_refused(self):
+    with pytest.raises(ValueError, match="The file must hold only sage, kind and project."):
+      read_file(file_of(format=1), "project")
+
+  @pytest.mark.parametrize("change, refusal", [
+      (lambda f: f["project"].update(extra=1), "The project in the file has unknown fields: extra."),
+      (lambda f: f["project"].pop("env"), "The project in the file is missing fields: env."),
+      (lambda f: f["project"].update(applications={}), "The project in the file has fields of the wrong type: applications."),
+      (lambda f: f.update(project=[]), "The project in the file must be an object."),
+      (lambda f: f["project"]["applications"][0].update(port=80), "An application in the file has unknown fields: port."),
+      (lambda f: f["project"]["applications"][0].update(path=None), "An application in the file has fields of the wrong type: path."),
+      (lambda f: f["project"]["applications"].append("web"), "An application in the file must be an object."),
+      (lambda f: f["project"]["applications"][0]["volumes"][0].pop("path"),
+       "A volume of application 'web' in the file is missing fields: path."),
+      (lambda f: f["project"]["applications"][0]["volumes"][0].update(backup_schedule="daily"),
+       "A volume of application 'web' in the file has fields of the wrong type: backup_schedule."),
+  ])
+  def test_a_level_that_isnt_its_shape_is_refused_by_name(self, change, refusal):
+    data = file_of()
+    change(data)
+    with pytest.raises(ValueError, match=re.escape(refusal)):
+      read_file(data, "project")
+
+  def test_an_application_file_is_checked_to_its_volumes(self):
+    data = file_of("application")
+    data["application"]["volumes"][0]["size"] = 1
+    with pytest.raises(ValueError, match="A volume of application 'web' in the file has unknown fields: size."):
+      read_file(data, "application")

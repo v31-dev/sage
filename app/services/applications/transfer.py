@@ -1,30 +1,37 @@
-"""The file a project or an application is exported to: its configuration with its variables' keys and no values, and
-its volumes, without containers, Domains or volume data."""
+"""The file a project or an application is exported to and imported from: its configuration with its variables' keys
+and no values, and its volumes, without containers, Domains or volume data. A file is read only in the shape this
+release writes."""
 import config
 from services.applications.lookup import find_application
 from services.db.models import Application, Project, Volume, db
 from values.key_values import keys_only
 
+_TEXT = (str,)
+_OPTIONAL_TEXT = (str, type(None))
+# Each level's fields and the types a value of it may have.
+FIELDS = {
+    "project": {"name": _TEXT, "label": _TEXT, "description": _OPTIONAL_TEXT, "env": _OPTIONAL_TEXT,
+                "applications": (list,)},
+    "application": {"name": _TEXT, "label": _TEXT, "description": _OPTIONAL_TEXT, "type": _TEXT,
+                    "image": _OPTIONAL_TEXT, "repo": _OPTIONAL_TEXT, "path": _TEXT, "env": _OPTIONAL_TEXT,
+                    "args": _OPTIONAL_TEXT, "build_secrets": _OPTIONAL_TEXT, "command": _OPTIONAL_TEXT,
+                    "response_headers": (dict, type(None)), "volumes": (list,)},
+    "volume": {"name": _TEXT, "path": _TEXT, "backup_schedule": (dict, type(None)), "backup_command": _OPTIONAL_TEXT,
+               "restore_command": _OPTIONAL_TEXT},
+}
+# Exported with their keys and no values.
+VARIABLES = ("env", "args", "build_secrets")
+KINDS = {"project": "a project", "application": "an application"}
+
+
+def _exported(level: str, row, **nested) -> dict:
+  return {name: nested[name] if name in nested else keys_only(getattr(row, name)) if name in VARIABLES
+          else getattr(row, name) for name in FIELDS[level]}
+
 
 def _application(application: Application) -> dict:
   volumes = Volume.select().where(Volume.application == application.id).order_by(Volume.name)
-  return {
-      "name": application.name,
-      "label": application.label,
-      "description": application.description,
-      "type": application.type,
-      "image": application.image,
-      "repo": application.repo,
-      "path": application.path,
-      "env": keys_only(application.env),
-      "args": keys_only(application.args),
-      "build_secrets": keys_only(application.build_secrets),
-      "command": application.command,
-      "response_headers": application.response_headers,
-      "volumes": [{"name": volume.name, "path": volume.path, "backup_schedule": volume.backup_schedule,
-                   "backup_command": volume.backup_command, "restore_command": volume.restore_command}
-                  for volume in volumes],
-  }
+  return _exported("application", application, volumes=[_exported("volume", volume) for volume in volumes])
 
 
 def project_export(project_name: str, application_names: list[str]) -> dict:
@@ -39,13 +46,8 @@ def project_export(project_name: str, application_names: list[str]) -> dict:
       applications = list(applications.where(Application.name.in_(application_names)))
       if len(applications) != len(set(application_names)):
         raise LookupError("Application not found.")
-    return {"sage": config.VERSION, "kind": "project", "project": {
-        "name": project.name,
-        "label": project.label,
-        "description": project.description,
-        "env": keys_only(project.env),
-        "applications": [_application(application) for application in applications],
-    }}
+    return {"sage": config.VERSION, "kind": "project", "project": _exported(
+        "project", project, applications=[_application(application) for application in applications])}
 
 
 def application_export(project_name: str, application_name: str) -> dict:
@@ -53,3 +55,34 @@ def application_export(project_name: str, application_name: str) -> dict:
   with db.atomic():
     return {"sage": config.VERSION, "kind": "application",
             "application": _application(find_application(project_name, application_name))}
+
+
+def _checked(level: str, value, where: str):
+  """A ValueError naming what of `value` isn't the level's: exactly its fields, each of its type."""
+  if not isinstance(value, dict):
+    raise ValueError(f"{where} must be an object.")
+  fields = FIELDS[level]
+  if unknown := set(value) - set(fields):
+    raise ValueError(f"{where} has unknown fields: {', '.join(sorted(unknown))}.")
+  if missing := set(fields) - set(value):
+    raise ValueError(f"{where} is missing fields: {', '.join(sorted(missing))}.")
+  if wrong := [name for name, types in fields.items() if not isinstance(value[name], types)]:
+    raise ValueError(f"{where} has fields of the wrong type: {', '.join(wrong)}.")
+
+
+def read_file(data, kind: str) -> dict:
+  """The project or the application (`kind`) an export file holds, its every level checked against `FIELDS`; a
+  ValueError naming what doesn't fit."""
+  if not isinstance(data, dict) or data.get("kind") not in KINDS:
+    raise ValueError("The file isn't a Sage export.")
+  if data["kind"] != kind:
+    raise ValueError(f"This file holds {KINDS[data['kind']]}, not {KINDS[kind]}.")
+  if set(data) != {"sage", "kind", kind}:
+    raise ValueError(f"The file must hold only sage, kind and {kind}.")
+  if kind == "project":
+    _checked("project", data["project"], "The project in the file")
+  for application in data["project"]["applications"] if kind == "project" else [data["application"]]:
+    _checked("application", application, "An application in the file")
+    for volume in application["volumes"]:
+      _checked("volume", volume, f"A volume of application '{application['name']}' in the file")
+  return data[kind]

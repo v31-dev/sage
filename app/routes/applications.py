@@ -24,6 +24,13 @@ def create_application(project: str, data: dict = Body(...)):
   return Manager().application_page(project, application.name)
 
 
+@router.post("/import")
+def import_application(project: str, data: dict = Body(...)):
+  """A new application of the project from an export file (`file`), named from `label`."""
+  application = commands.import_application(project, data.get("label"), data.get("file"))
+  return Manager().application_page(project, application.name)
+
+
 @router.get("/{application}")
 def get_application(project: str, application: str):
   return Manager().application_page(project, application)

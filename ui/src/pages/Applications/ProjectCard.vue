@@ -36,7 +36,7 @@ const props = withDefaults(defineProps<Props>(), {})
           <AddApplicationButton :project="props.project" :loadProjects="props.loadProjects" />
           <EditProjectButton :project="props.project" :loadProjects="props.loadProjects" />
           <DeleteProjectButton :project="props.project" :loadProjects="props.loadProjects" />
-          <ProjectMenu :project="props.project" />
+          <ProjectMenu :project="props.project" :loadProjects="props.loadProjects" />
         </div>
       </CardAction>
     </CardHeader>

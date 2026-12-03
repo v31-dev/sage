@@ -73,3 +73,15 @@ class TestExport:
   def test_an_unknown_project_or_application_is_a_404(self, client, application):
     assert client.get(f"{URL}/missing/export").status_code == 404
     assert client.get(f"{URL}/demo/export?applications=missing").status_code == 404
+
+
+class TestImport:
+  def test_an_export_comes_back_as_a_new_project_answered_with_its_payload(self, client, application):
+    exported = client.get(f"{URL}/demo/export").json()
+    response = client.post(f"{URL}/import", json={"label": "Demo Copy", "file": exported})
+    assert (response.status_code, response.json()["name"], response.json()["application_count"]) == (200, "democopy", 1)
+
+  def test_a_refused_file_is_a_400_and_a_name_taken_a_409(self, client, application):
+    exported = client.get(f"{URL}/demo/export").json()
+    assert client.post(f"{URL}/import", json={"label": "Copy", "file": {"kind": "project"}}).status_code == 400
+    assert client.post(f"{URL}/import", json={"label": "Demo", "file": exported}).status_code == 409
