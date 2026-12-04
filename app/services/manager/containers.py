@@ -158,11 +158,30 @@ class ContainersMixin:
 
     return Fact(lambda: self.container_states(Container.select()), on_change=changed)
 
-  def containers_reported(self, hostname: str, names):
-    """A report from the worker changed these runtimes: their containers are shown again."""
+  def containers_reported(self, hostname: str, names, health=()):
+    """A report from the worker changed these runtimes: their containers are shown again. Of its health changes
+    (`Arrival.health`), turning unhealthy and turning healthy right after unhealthy in the same run are recorded in the
+    container's history, each with a notice."""
     ids = {runtime_owner(name) for name in names} - {None}
     for container in Container.select().where(Container.id.in_(ids) & (Container.worker == hostname)):
       container_changed(container)
+    for name, before, reading in health:
+      if not (reading.health == "unhealthy" or (before.health == "unhealthy" and reading.health == "healthy"
+                                                and before.started_at == reading.started_at)):
+        continue
+      container = Container.get_or_none((Container.id == runtime_owner(name)) & (Container.worker == hostname))
+      if container is None:
+        continue
+      label, page = self.container_notice(container)
+      if reading.health == "unhealthy":
+        record_container_event(container, "health", "observed",
+                               reason={"health": "unhealthy", "failing_streak": reading.failing_streak})
+        streak = {None: "", 0: "", 1: " once"}.get(reading.failing_streak, f" {reading.failing_streak} times in a row")
+        Notifications().notify(f"{label} is unhealthy: its health check failed{streak}.", "error", page,
+                               ("health", container.id))
+      else:
+        record_container_event(container, "health", "observed", reason={"health": "healthy"})
+        Notifications().notify(f"{label} is healthy again.", "success", page, ("health", container.id))
 
   def request_container_observation(self):
     """Queues the minutely look at every container's state."""

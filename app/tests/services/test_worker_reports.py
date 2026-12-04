@@ -49,7 +49,7 @@ class TestParseBatch:
     assert web.status == "running"
     assert web.labels == {"sage.instance": "aaaaaaaaaaaaaaaa", "sage.generation": "bbbbbbbbbbbbbbbb",
                           "sage.container": "0123456789abcdef", "sage.deployment": "d1", "sage.application": "demo-web"}
-    assert web.health == "healthy"
+    assert (web.health, web.failing_streak) == ("healthy", 0)
     assert web.exit_code == 0 and web.oom_killed is False
     assert web.mem_bytes is not None and web.cpu_percent is not None
 
@@ -263,11 +263,11 @@ def with_containers(seconds, *readings):
   return [Snapshot(at=base.at, host=host, containers={c.name: c for c in readings}, traefik_reachable=True)]
 
 
-def reading(name, status="running", started_at=1, deployment="d1"):
+def reading(name, status="running", started_at=1, deployment="d1", health=None, failing_streak=None):
   from services.worker_reports import ContainerReading
   return ContainerReading(name=name, status=status, image="img", labels={"sage.deployment": deployment}, exit_code=0, oom_killed=False,
-                          started_at=started_at, finished_at=None, health=None, cpu_percent=None, mem_bytes=None,
-                          net_rx_bytes=None, net_tx_bytes=None)
+                          started_at=started_at, finished_at=None, health=health, cpu_percent=None, mem_bytes=None,
+                          net_rx_bytes=None, net_tx_bytes=None, failing_streak=failing_streak)
 
 
 class TestWhatChanged:
@@ -284,8 +284,9 @@ class TestWhatChanged:
       reading("web", status="restarting"),
       reading("web", started_at=2),
       reading("web", deployment="d2"),
+      reading("web", health="unhealthy"),
   ])
-  def test_a_new_state_start_or_version_changes_the_container(self, after):
+  def test_a_new_state_start_version_or_health_changes_the_container(self, after):
     reports = WorkerReports()
     reports.accept("w1", with_containers(10, reading("web"), reading("db")))
     assert reports.accept("w1", with_containers(20, after, reading("db"))).changed == {"web"}
@@ -294,6 +295,25 @@ class TestWhatChanged:
     reports = WorkerReports()
     reports.accept("w1", with_containers(10, reading("web"), reading("db")))
     assert reports.accept("w1", with_containers(20, reading("web"), reading("cache"))).changed == {"db", "cache"}
+
+
+class TestHealthChanges:
+  def test_a_workers_first_report_has_none(self):
+    assert WorkerReports().accept("w1", with_containers(10, reading("web", health="unhealthy"))).health == ()
+
+  def test_each_change_from_one_snapshot_to_the_next_with_both_readings(self):
+    reports = WorkerReports()
+    reports.accept("w1", with_containers(10, reading("web", health="healthy"), reading("db")))
+    batch = [*with_containers(20, reading("web", health="unhealthy", failing_streak=3), reading("db")),
+             *with_containers(30, reading("web", health="healthy"), reading("db"))]
+    changes = reports.accept("w1", batch).health
+    assert [(name, before.health, after.health, after.failing_streak) for name, before, after in changes] == [
+        ("web", "healthy", "unhealthy", 3), ("web", "unhealthy", "healthy", None)]
+
+  def test_a_container_that_appeared_or_kept_its_health_has_none(self):
+    reports = WorkerReports()
+    reports.accept("w1", with_containers(10, reading("web", health="healthy")))
+    assert reports.accept("w1", with_containers(20, reading("web", health="healthy"), reading("db", health="unhealthy"))).health == ()
 
 
 class TestArrival:

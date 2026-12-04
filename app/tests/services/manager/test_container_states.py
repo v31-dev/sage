@@ -1,6 +1,7 @@
 import asyncio
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ from services.containers.placement import placement_dir, placement_scope, record
 from services.containers.record import Applied, Authority, Operation, Settled, TargetRead, TargetRecord, encode_record
 from services.containers.rendering import deployment_hash
 from services.containers.targets import Containers
-from services.db.models import Application, Container, Domain, Instance, Project, Worker
+from services.db.models import Application, Container, ContainerEvent, Domain, Instance, Project, Worker
 from services.history import record_container_event
 from services.manager.containers import ContainersMixin
 from services.manager.lifecycle import LifecycleMixin
@@ -310,6 +311,51 @@ class TestDomainApplies:
     manager.container_state.check()
     manager.container_state.check()
     assert manager.applied == [domains]
+
+
+class TestHealthChanges:
+  def changes(self, container, *pairs):
+    """Health changes as `Arrival.health` gives them, each `(before, after)` a `(health, started_at)` pair."""
+    name = runtime_name(container.id)
+
+    def as_reading(health, started_at, streak=None):
+      return ContainerReading(name=name, status="running", image="nginx", labels={}, exit_code=None, oom_killed=False,
+                              started_at=started_at, finished_at=None, health=health, cpu_percent=None, mem_bytes=None,
+                              net_rx_bytes=None, net_tx_bytes=None, failing_streak=streak)
+    return tuple((name, as_reading(*before), as_reading(*after, 3 if after[0] == "unhealthy" else None))
+                 for before, after in pairs)
+
+  def health_events(self, container):
+    return [event.reason for event in ContainerEvent.select().where(
+        (ContainerEvent.container == container.id) & (ContainerEvent.action == "health")).order_by(ContainerEvent.id)]
+
+  def test_turning_unhealthy_and_healthy_again_is_recorded_with_a_notice_each(self, manager, containers, notices):
+    manager.containers_reported(containers[0].worker_id, set(), self.changes(
+        containers[0], (("healthy", 1), ("unhealthy", 1)), (("unhealthy", 1), ("healthy", 1))))
+    assert self.health_events(containers[0]) == [{"health": "unhealthy", "failing_streak": 3}, {"health": "healthy"}]
+    assert [(level, text) for level, text, _ in notices()] == [
+        ("error", "Demo / Web on w1 is unhealthy: its health check failed 3 times in a row."),
+        ("success", "Demo / Web on w1 is healthy again.")]
+
+  @pytest.mark.parametrize("streak, said", [(1, "failed once."), (None, "failed.")])
+  def test_the_notice_says_how_many_checks_failed_in_a_row(self, manager, containers, notices, streak, said):
+    [(name, before, after)] = self.changes(containers[0], (("healthy", 1), ("unhealthy", 1)))
+    manager.containers_reported(containers[0].worker_id, set(), ((name, before, replace(after, failing_streak=streak)),))
+    [(_, text, _)] = notices()
+    assert text.endswith(f"its health check {said}")
+
+  @pytest.mark.parametrize("pair", [
+      (("starting", 1), ("healthy", 1)), (("healthy", 1), ("starting", 1)), (("unhealthy", 1), (None, 1)),
+      (("unhealthy", 1), ("starting", 2)), (("unhealthy", 1), ("healthy", 2)), ((None, 1), ("healthy", 1)),
+  ], ids=["starting to healthy", "healthy to starting", "health gone", "a new run starting", "a new run healthy",
+          "a check appearing"])
+  def test_any_other_change_records_nothing(self, manager, containers, notices, pair):
+    manager.containers_reported(containers[0].worker_id, set(), self.changes(containers[0], pair))
+    assert (self.health_events(containers[0]), notices()) == ([], [])
+
+  def test_a_change_of_a_container_on_another_worker_or_none_records_nothing(self, manager, containers, notices):
+    manager.containers_reported("w9", set(), self.changes(containers[0], (("healthy", 1), ("unhealthy", 1))))
+    assert (self.health_events(containers[0]), notices()) == ([], [])
 
 
 class TestDiscoveryRequests:

@@ -30,6 +30,8 @@ class ContainerReading:
   mem_bytes: int | None
   net_rx_bytes: int | None
   net_tx_bytes: int | None
+  # Health checks failed in a row, while Docker reports a health.
+  failing_streak: int | None = None
 
 
 @dataclass(frozen=True)
@@ -70,11 +72,13 @@ class Received:
 @dataclass(frozen=True)
 class Arrival:
   """What a report changed: whether it is the first of the worker (or the first after a silence), the
-  names of the containers that appeared, vanished or changed state, version or start since the
-  snapshot held before, and the report now held."""
+  names of the containers that appeared, vanished or changed state, version, start or health since the
+  snapshot held before, the report now held, and each container's health that changed from one snapshot to the next
+  (none from a worker's first snapshot): its name with its readings before and after."""
   resumed: bool
   changed: frozenset[str]
   received: Received
+  health: tuple[tuple[str, ContainerReading, ContainerReading], ...] = ()
 
 
 def is_current(arrived_at: datetime, now: datetime) -> bool:
@@ -90,7 +94,7 @@ def container_started_at(received: Received | None, container: str) -> int | Non
 
 
 def _fingerprint(container: ContainerReading):
-  return (container.status, container.started_at, container.labels)
+  return (container.status, container.started_at, container.labels, container.health)
 
 
 def _number(value):
@@ -160,6 +164,7 @@ def _containers(metrics) -> dict[str, ContainerReading]:
         started_at=_integer(fields.get("started_at")),
         finished_at=_integer(fields.get("finished_at")),
         health=_field(measurements, "docker_container_health", "health_status"),
+        failing_streak=_integer(_field(measurements, "docker_container_health", "failing_streak")),
         cpu_percent=_number(_field(measurements, "docker_container_cpu", "usage_percent")),
         mem_bytes=_integer(_field(measurements, "docker_container_mem", "usage")),
         net_rx_bytes=_integer(_field(measurements, "docker_container_net", "rx_bytes")),
@@ -252,7 +257,11 @@ class WorkerReports(Base):
       changed = frozenset(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
     silence = config.REPORT_INTERVAL_SECONDS * 3
     resumed = current is None or (now - current.arrived_at).total_seconds() > silence
-    return Arrival(resumed, changed, received)
+    sequence = [current.snapshot, *fresh] if current is not None else fresh
+    health = tuple((name, before.containers[name], reading)
+                   for before, after in zip(sequence, sequence[1:]) for name, reading in after.containers.items()
+                   if name in before.containers and before.containers[name].health != reading.health)
+    return Arrival(resumed, changed, received, health)
 
   def first_unknown(self, hostname: str) -> bool:
     """True the first time a name that is not a worker sends a report, so it is logged once. At most

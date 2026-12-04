@@ -111,7 +111,11 @@ timeout, retries and start period in whole seconds; none turns the image's off. 
 Deploy, whose `compose up --wait` fails when the container turns unhealthy and waits for it to run when it has no
 check. Telegraf reports each container's health: a running container reported unhealthy shows error (`unhealthy`) and
 is offline in discovery until it is reported healthy again, while its routes and DNS stay and nothing stops or
-restarts it.
+restarts it. Turning unhealthy, and turning healthy right after (in the same run), are recorded in the container's
+history (`health`, with the checks failed in a row) as the report that shows them arrives, each with a notice, and
+listed in the container's Event Logs as an entry naming it, with no log lines since no task ran; a
+container already unhealthy when the manager starts, or whose health goes because it stopped or was redeployed, gets
+neither.
 
 An application can have a **memory limit** and a **CPU limit** (`memory_limit_mb`, `cpu_limit`; blank for none), which
 a container takes at its next Deploy: memory with no swap (Compose's `mem_limit` with an equal `memswap_limit`), so an

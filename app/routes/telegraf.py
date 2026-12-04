@@ -42,8 +42,8 @@ async def telegraf_report(request: Request):
   if arrival is not None and arrival.resumed:
     logger.info(f"Receiving reports from {hostname}.")
   Metrics().ingest(hostname, snapshots)
-  if arrival is not None and arrival.changed:
-    Manager().containers_reported(hostname, arrival.changed)
+  if arrival is not None and (arrival.changed or arrival.health):
+    Manager().containers_reported(hostname, arrival.changed, arrival.health)
   if arrival is not None:
     Manager().worker_reported(hostname)
   return Response(status_code=204)

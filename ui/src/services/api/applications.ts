@@ -97,7 +97,8 @@ export type ContainerOperation =
   | 'backup_automatic'
   | 'restore'
 
-// The kinds of backup and restore a container's history names, and the reset of one Sage stopped.
+// The kinds of backup and restore a container's history names, the reset of one Sage stopped, and its health turning
+// unhealthy and back.
 type HistoryAction =
   | 'backup_stopped'
   | 'backup_live'
@@ -106,6 +107,7 @@ type HistoryAction =
   | 'restore_stopped'
   | 'restore_live'
   | 'reset'
+  | 'health'
 
 // What people call each operation on a container and each action of its history.
 export const OPERATION_LABELS: Record<ContainerOperation | HistoryAction, string> = {
@@ -123,6 +125,7 @@ export const OPERATION_LABELS: Record<ContainerOperation | HistoryAction, string
   restore_stopped: 'Restore',
   restore_live: 'Restore',
   reset: 'Reset',
+  health: 'Health',
 }
 
 // A request waiting its turn on the container.
