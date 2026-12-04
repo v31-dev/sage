@@ -5,7 +5,7 @@ import pytest
 from croniter import croniter
 
 from services.applications.rules import (MAX_RESPONSE_HEADERS, apply_type, backup_schedule_cron, response_headers, validate_backup_schedule,
-                                         validate_image, validate_repo, validate_response_headers, validate_volume_path)
+                                         validate_health_check, validate_image, validate_repo, validate_response_headers, validate_volume_path)
 from values.headers import APPLICATION_OWN_HEADERS, SECURITY_HEADERS
 
 
@@ -124,6 +124,45 @@ class TestBackupSchedule:
     assert backup_schedule_cron(schedule) == cron
     following = croniter(backup_schedule_cron(schedule), datetime(2026, 1, 5, 9, 30))
     assert [run.strftime("%Y-%m-%d %H:%M") for run in islice(following.all_next(datetime), len(runs))] == runs
+
+
+CUSTOM = {"mode": "custom", "command": "curl -f localhost/health || exit 1", "interval": 30, "timeout": 30, "retries": 3,
+          "start_period": 0}
+
+
+class TestHealthCheck:
+  def test_no_check_runs_the_images_own(self):
+    assert validate_health_check(None) is None
+
+  def test_none_and_a_custom_check_are_kept_with_their_fields_in_order(self):
+    assert validate_health_check({"mode": "none"}) == {"mode": "none"}
+    check = validate_health_check({**dict(reversed(CUSTOM.items())), "command": "  curl -f localhost/health || exit 1 "})
+    assert check == CUSTOM and list(check) == ["mode", "command", "interval", "timeout", "retries", "start_period"]
+
+  def test_the_least_values_are_accepted(self):
+    least = {**CUSTOM, "interval": 1, "timeout": 1, "retries": 1, "start_period": 0}
+    assert validate_health_check(least) == least
+
+  @pytest.mark.parametrize("value, message", [
+      ("curl localhost", "the image's own, a custom one or none"),
+      ({"mode": "image"}, "the image's own, a custom one or none"),
+      ({"command": "true"}, "the image's own, a custom one or none"),
+      ({"mode": "none", "command": "true"}, "Unknown fields: command"),
+      ({**CUSTOM, "start_interval": 5}, "Unknown fields: start_interval"),
+      ({**CUSTOM, "command": " "}, "needs its command, on one line"),
+      ({**CUSTOM, "command": "true\nfalse"}, "needs its command, on one line"),
+      ({key: value for key, value in CUSTOM.items() if key != "command"}, "needs its command, on one line"),
+      ({**CUSTOM, "interval": 0}, "interval must be a whole number of seconds, at least 1"),
+      ({**CUSTOM, "interval": 1.5}, "interval must be a whole number of seconds, at least 1"),
+      ({**CUSTOM, "timeout": "30"}, "timeout must be a whole number of seconds, at least 1"),
+      ({**CUSTOM, "retries": True}, "retries must be a whole number, at least 1"),
+      ({**CUSTOM, "retries": 0}, "retries must be a whole number, at least 1"),
+      ({**CUSTOM, "start_period": -1}, "start period must be a whole number of seconds, 0 or more"),
+      ({key: value for key, value in CUSTOM.items() if key != "start_period"}, "start period must be a whole number"),
+  ])
+  def test_any_other_value_is_refused(self, value, message):
+    with pytest.raises(ValueError, match=message):
+      validate_health_check(value)
 
 
 class TestResponseHeaders:

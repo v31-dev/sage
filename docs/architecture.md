@@ -104,6 +104,13 @@ entrypoint that starts as root and drops to a user, with `gosu` or `su-exec`, st
 opens no raw sockets: no crafted packets or ARP spoofing on the network it shares, no `tcpdump`. `ping` still works,
 through the unprivileged ICMP sockets Docker allows.
 
+An application's **health check** is its image's own (`HEALTHCHECK`) unless the application sets one
+(`Application.health_check`, `validate_health_check`): a custom check replaces it with a command run in a shell inside
+the container (Docker's `CMD-SHELL`, so it reads the container's environment, such as `$PORT`), with its interval,
+timeout, retries and start period in whole seconds; none turns the image's off. A container takes it at its next
+Deploy, whose `compose up --wait` fails when the container turns unhealthy and waits for it to run when it has no
+check. Telegraf reports each container's health, shown beside its status.
+
 `vector` and `telegraf` run with a 128 MiB memory limit, swap included: their executables are large, and the kernel keeps the pages it has read in the container's memory, which on a small worker the applications could use.
 
 Applications themselves are also deployed onto workers as Docker workloads.
@@ -456,7 +463,8 @@ A project, with the applications chosen, or one application exports to a JSON fi
 (`services/applications/transfer.py`; `GET /projects/{project}/export?applications=…`, every application when none
 is named, and `GET /projects/{project}/applications/{application}/export`). The file holds the configuration a
 landscape needs to run it: a project's label, description and variables, and each application's settings, variables,
-build arguments and secrets, start command, response headers and volumes (path, backup schedule and commands). The
+build arguments and secrets, start command, response headers, health check and volumes (path, backup schedule and
+commands). The
 applications in a project keep their names. `sage` is the release that wrote it. A file is read only in the shape the
 running release writes: a file from a release whose shape differs fails its import with the reason, and is corrected
 by hand.

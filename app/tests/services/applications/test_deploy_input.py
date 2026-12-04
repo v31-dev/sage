@@ -31,6 +31,8 @@ def test_the_name_is_not_part_of_it():
     ("volumes", (("0123456789abcdef", "/other"),)),
     ("volumes", (("fedcba9876543210", "/data"),)),
     ("volumes", ()),
+    ("health_check", {"mode": "none"}),
+    ("health_check", {"mode": "custom", "command": "true", "interval": 30, "timeout": 30, "retries": 3, "start_period": 0}),
 ])
 def test_every_deploy_input_is_part_of_it(field, value):
   assert dataclasses.replace(DEPLOY_CONFIG, **{field: value}).content_hash != DEPLOY_CONFIG.content_hash
@@ -42,7 +44,7 @@ def test_it_is_a_snapshot_that_cannot_be_changed():
 
 
 def test_it_holds_the_current_deploy_inputs_with_unset_text_as_empty(application):
-  patch_application(application.id, {"env": "A=1", "command": "serve"})
+  patch_application(application.id, {"env": "A=1", "command": "serve", "health_check": {"mode": "none"}})
   patch_project("demo", {"env": "P=1"})
   second = create_volume(application.id, "zeta", "/z")
   first = create_volume(application.id, "alpha", "/a")
@@ -50,7 +52,7 @@ def test_it_holds_the_current_deploy_inputs_with_unset_text_as_empty(application
   assert capture_deploy_config(application.id) == DeployConfig(
       qualified_name="demo-web", type="docker", image="nginx", repo=None, path="Dockerfile", env="A=1", args="",
       build_secrets="", command="serve", project_env="P=1",
-      volumes=tuple(sorted([(first.id, "/a"), (second.id, "/z")])))
+      volumes=tuple(sorted([(first.id, "/a"), (second.id, "/z")])), health_check={"mode": "none"})
 
 
 def test_renaming_a_volume_leaves_the_hash_and_moving_its_mount_changes_it(application):

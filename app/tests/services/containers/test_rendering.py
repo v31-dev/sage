@@ -36,6 +36,7 @@ def test_a_deployments_hash_follows_its_inputs_and_the_compose_templates(monkeyp
   assert re.fullmatch("[0-9a-f]{64}", before)
   assert deployment_hash(dataclasses.replace(DOCKER, qualified_name="other-name")) == before
   assert deployment_hash(dataclasses.replace(DOCKER, image="nginx:1.28")) != before
+  assert deployment_hash(dataclasses.replace(DOCKER, health_check={"mode": "none"})) != before
   monkeypatch.setattr(rendering, "COMPOSE_DIGEST", "changed")
   assert deployment_hash(DOCKER) != before
 
@@ -62,6 +63,20 @@ def test_a_blank_command_leaves_the_images_own_and_a_command_is_passed_token_by_
 
   assert command(GIT) is None
   assert command(DOCKER) == ["python", "-m", "app", "--name", "a b", "8080"]
+
+
+@pytest.mark.parametrize("deploy", [DOCKER, GIT], ids=["docker", "git"])
+def test_a_health_check_is_left_to_the_image_turned_off_or_run_in_the_containers_shell(deploy):
+  def healthcheck(check):
+    [service] = yaml.safe_load(render(dataclasses.replace(deploy, health_check=check))["docker-compose.yml"][0])["services"].values()
+    return service.get("healthcheck")
+
+  assert healthcheck(None) is None
+  assert healthcheck({"mode": "none"}) == {"disable": True}
+  assert healthcheck({"mode": "custom", "command": 'curl -f "http://localhost:${PORT}/health" || exit 1', "interval": 10,
+                      "timeout": 5, "retries": 2, "start_period": 0}) == {
+      "test": ["CMD-SHELL", 'curl -f "http://localhost:$${PORT}/health" || exit 1'], "interval": "10s", "timeout": "5s",
+      "retries": 2, "start_period": "0s"}
 
 
 @pytest.mark.parametrize("deploy", [DOCKER, GIT], ids=["docker", "git"])
