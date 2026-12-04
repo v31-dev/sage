@@ -111,7 +111,8 @@ class TestReadFile:
 
   @pytest.mark.parametrize("change, refusal", [
       (lambda f: f["project"].update(extra=1), "The project in the file has unknown fields: extra."),
-      (lambda f: f["project"].pop("env"), "The project in the file is missing fields: env."),
+      (lambda f: f["project"].pop("label"), "The project in the file is missing fields: label."),
+      (lambda f: f["project"]["applications"][0].pop("type"), "An application in the file is missing fields: type."),
       (lambda f: f["project"].update(applications={}), "The project in the file has fields of the wrong type: applications."),
       (lambda f: f.update(project=[]), "The project in the file must be an object."),
       (lambda f: f["project"]["applications"][0].update(port=80), "An application in the file has unknown fields: port."),
@@ -127,6 +128,16 @@ class TestReadFile:
     change(data)
     with pytest.raises(ValueError, match=re.escape(refusal)):
       read_file(data, "project")
+
+  def test_a_field_an_older_release_didnt_write_reads_as_null(self):
+    data = file_of()
+    data["project"].pop("env")
+    application = data["project"]["applications"][0]
+    for name in ("description", "env", "args", "build_secrets", "command", "response_headers", "health_check"):
+      application.pop(name)
+    application["volumes"][0].pop("backup_schedule")
+
+    assert read_file(data, "project") == file_of()["project"]
 
   def test_an_application_file_is_checked_to_its_volumes(self):
     data = file_of("application")
