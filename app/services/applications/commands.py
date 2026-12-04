@@ -1,6 +1,5 @@
 from services.applications.rules import (apply_type, validate_backup_schedule, validate_health_check, validate_image, validate_repo,
-                                         validate_response_headers,
-                                         validate_volume_commands, validate_volume_path)
+                                         validate_response_headers, validate_volume_commands, validate_volume_path)
 from services.applications.transfer import application_export, project_export, read_file
 from services.applications.updates import application_changed, container_changed, hosts_changed
 from services.backups.catalog import UNFINISHED

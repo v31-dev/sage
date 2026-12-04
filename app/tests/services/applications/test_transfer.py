@@ -81,8 +81,8 @@ def file_of(kind="project", **changes):
   application = {"name": "web", "label": "Web", "description": None, "type": "docker", "image": "nginx", "repo": None,
                  "path": "Dockerfile", "env": None, "args": None, "build_secrets": None, "command": None,
                  "response_headers": None, "health_check": None,
-                 "volumes": [{"name": "data", "path": "/data", "backup_schedule": None,
-                                                        "backup_command": None, "restore_command": None}]}
+                 "volumes": [{"name": "data", "path": "/data", "backup_schedule": None, "backup_command": None,
+                              "restore_command": None}]}
   if kind == "application":
     return {"sage": "0.2.1", "kind": kind, "application": application, **changes}
   return {"sage": "0.2.1", "kind": kind, "project": {"name": "shop", "label": "Shop", "description": None, "env": None,

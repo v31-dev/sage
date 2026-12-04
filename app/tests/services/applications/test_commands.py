@@ -13,6 +13,7 @@ from utils.errors import Conflict
 GIT = {"type": "git", "repo": "https://github.com/user/repo.git", "path": "docker/Dockerfile", "args": "A=1",
        "build_secrets": "S=1"}
 GIT_FIELDS = ("image", "repo", "path", "args", "build_secrets")
+HEALTH_CHECK = {"mode": "custom", "command": "true", "interval": 30, "timeout": 30, "retries": 3, "start_period": 0}
 
 
 def stored(row):
@@ -260,15 +261,15 @@ class TestVolume:
     assert (stored(application).label, stored(application).response_headers) == ("Web", None)
 
   def test_its_health_check_is_stored_checked_and_cleared_back_to_the_images_own(self, application):
-    assert commands.patch_application(application.id, {"health_check": {**{"mode": "custom", "command": "true", "interval": 30, "timeout": 30, "retries": 3, "start_period": 0}, "command": " true "}}) == {"health_check"}
+    assert commands.patch_application(application.id, {"health_check": {**HEALTH_CHECK, "command": " true "}}) == {"health_check"}
     commands.patch_application(application.id, {"label": "Web 2"})
-    assert stored(application).health_check == {"mode": "custom", "command": "true", "interval": 30, "timeout": 30, "retries": 3, "start_period": 0}
+    assert stored(application).health_check == HEALTH_CHECK
     commands.patch_application(application.id, {"health_check": None})
     assert stored(application).health_check is None
 
   def test_a_health_check_refused_writes_nothing_of_the_patch(self, application):
     with pytest.raises(ValueError, match="retries must be a whole number"):
-      commands.patch_application(application.id, {"label": "Changed", "health_check": {**{"mode": "custom", "command": "true", "interval": 30, "timeout": 30, "retries": 3, "start_period": 0}, "retries": 0}})
+      commands.patch_application(application.id, {"label": "Changed", "health_check": {**HEALTH_CHECK, "retries": 0}})
     assert (stored(application).label, stored(application).health_check) == ("Web", None)
 
   def test_a_patched_schedule_is_checked_and_stored_with_its_fields_in_order(self, application):

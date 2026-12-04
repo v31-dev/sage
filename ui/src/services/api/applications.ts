@@ -18,12 +18,26 @@ export interface ApplicationSummary {
   updated_at: string
 }
 
+// An application's health check: null runs its image's own; none turns it off; a custom one runs its command in a shell
+// inside the container, with its timings in seconds.
+export type HealthCheck =
+  | { mode: 'none' }
+  | {
+      mode: 'custom'
+      command: string
+      interval: number
+      timeout: number
+      retries: number
+      start_period: number
+    }
+
 export interface Application extends ApplicationSummary {
   path: string | null
   env: string | null
   args: string | null
   build_secrets: string | null
   command: string | null
+  health_check: HealthCheck | null
   response_headers: {
     defaults: Record<string, string>
     changes: Record<string, string | null>
@@ -236,6 +250,7 @@ export interface ApplicationExport {
   build_secrets: string | null
   command: string | null
   response_headers: Record<string, string | null> | null
+  health_check: HealthCheck | null
   volumes: Pick<
     Volume,
     'name' | 'path' | 'backup_schedule' | 'backup_command' | 'restore_command'

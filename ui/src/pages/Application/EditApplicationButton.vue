@@ -26,7 +26,7 @@ import CustomInput from '@/components/CustomInput.vue'
 import FieldLabelHelp from '@/components/FieldLabelHelp.vue'
 import IconButton from '@/components/IconButton.vue'
 
-import { type Application, updateApplication } from '@/services/api'
+import { type Application, type HealthCheck, updateApplication } from '@/services/api'
 import { Edit } from 'lucide-vue-next'
 
 interface Props {
@@ -45,6 +45,17 @@ const commandTooltip =
   '${KEY} resolves to project env values'
 const buildSecretsTooltip =
   commonTooltip + 'Set GIT_AUTH_TOKEN=<token> to build a private repository'
+const healthCommandTooltip =
+  'Runs in a shell inside the container, e.g. curl -f http://localhost:8000/health || exit 1\n' +
+  "Exits 0 when healthy\n$KEY reads the container's environment"
+// Docker's own defaults, which a custom check starts from.
+const HEALTH_DEFAULTS = { command: '', interval: 30, timeout: 30, retries: 3, start_period: 0 }
+const HEALTH_NUMBERS = [
+  { key: 'interval', label: 'Interval (seconds)' },
+  { key: 'timeout', label: 'Timeout (seconds)' },
+  { key: 'retries', label: 'Retries' },
+  { key: 'start_period', label: 'Start period (seconds)' },
+] as const
 const isEditDialogOpen = ref(false)
 const editFormData = ref({
   label: '',
@@ -57,6 +68,8 @@ const editFormData = ref({
   args: '',
   build_secrets: '',
   command: '',
+  health: 'image' as 'image' | HealthCheck['mode'],
+  healthCheck: { ...HEALTH_DEFAULTS },
 })
 const editDialogErrorMessage = ref('')
 const isClickedEditConfirm = ref(false)
@@ -72,6 +85,12 @@ function openEditDialog() {
   editFormData.value.args = props.application.args || ''
   editFormData.value.build_secrets = props.application.build_secrets || ''
   editFormData.value.command = props.application.command || ''
+  const check = props.application.health_check
+  editFormData.value.health = check?.mode ?? 'image'
+  editFormData.value.healthCheck = {
+    ...HEALTH_DEFAULTS,
+    ...(check?.mode === 'custom' ? check : {}),
+  }
   editDialogErrorMessage.value = ''
   isEditDialogOpen.value = true
 }
@@ -92,6 +111,12 @@ async function handleUpdateApplication() {
       env: editFormData.value.env || null,
       args: editFormData.value.args || null,
       build_secrets: editFormData.value.build_secrets || null,
+      health_check:
+        editFormData.value.health === 'image'
+          ? null
+          : editFormData.value.health === 'none'
+            ? { mode: 'none' }
+            : { mode: 'custom', ...editFormData.value.healthCheck },
     })
     await props.loadApplication()
     isEditDialogOpen.value = false
@@ -159,6 +184,38 @@ async function handleUpdateApplication() {
             <FieldLabelHelp for="command" :help="commandTooltip">Command (optional)</FieldLabelHelp>
             <Input id="command" v-model="editFormData.command" />
           </Field>
+          <Field>
+            <FieldLabel for="health"> Health Check </FieldLabel>
+            <Select v-model="editFormData.health">
+              <SelectTrigger id="health">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="image">Image's own</SelectItem>
+                <SelectItem value="custom">Custom</SelectItem>
+                <SelectItem value="none">None</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+          <template v-if="editFormData.health == 'custom'">
+            <Field>
+              <FieldLabelHelp for="health-command" :help="healthCommandTooltip">
+                Health Check Command
+              </FieldLabelHelp>
+              <Input id="health-command" v-model="editFormData.healthCheck.command" />
+            </Field>
+            <div class="grid grid-cols-2 gap-3">
+              <Field v-for="number in HEALTH_NUMBERS" :key="number.key">
+                <FieldLabel :for="`health-${number.key}`"> {{ number.label }} </FieldLabel>
+                <Input
+                  :id="`health-${number.key}`"
+                  type="number"
+                  :min="number.key == 'start_period' ? 0 : 1"
+                  v-model="editFormData.healthCheck[number.key]"
+                />
+              </Field>
+            </div>
+          </template>
           <Field>
             <FieldLabelHelp for="env" :help="envTooltip">
               Environment Variables (optional)
