@@ -23,6 +23,7 @@ services:
     security_opt:
       - no-new-privileges:true
     command: ["python", "-m", "app", "--name", "a b", "8080"]
+
     volumes: [ "/opt/sage/containers/2222222222222222/volumes/3333333333333333:/data", "/opt/sage/containers/2222222222222222/volumes/4444444444444444:/var/cache" ]
     env_file: .env
     networks:

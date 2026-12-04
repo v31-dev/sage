@@ -83,6 +83,37 @@ def backup_schedule_cron(schedule: dict) -> str:
   return f"{schedule['minute']} {schedule['hour']} {day} * {weekday}"
 
 
+# A custom health check's numbers, in the order a check keeps them: the least each takes and the refusal of a smaller one
+# or of a value that is not a whole number. Timings are in seconds.
+HEALTH_CHECK_NUMBERS = {
+    "interval": (1, "A health check's interval must be a whole number of seconds, at least 1."),
+    "timeout": (1, "A health check's timeout must be a whole number of seconds, at least 1."),
+    "retries": (1, "A health check's retries must be a whole number, at least 1."),
+    "start_period": (0, "A health check's start period must be a whole number of seconds, 0 or more."),
+}
+
+
+def validate_health_check(value) -> dict | None:
+  """The health check with its mode and, for a custom one, its trimmed command and then its numbers in
+  `HEALTH_CHECK_NUMBERS`' order; None for the image's own."""
+  if value is None:
+    return None
+  if not isinstance(value, dict) or value.get("mode") not in ("none", "custom"):
+    raise ValueError("A health check is the image's own, a custom one or none.")
+  fields = ("command", *HEALTH_CHECK_NUMBERS) if value["mode"] == "custom" else ()
+  if unknown := set(value) - {"mode", *fields}:
+    raise ValueError(f"Unknown fields: {', '.join(sorted(unknown))}.")
+  if not fields:
+    return {"mode": "none"}
+  command = value.get("command")
+  if not isinstance(command, str) or not command.strip() or CONTROL_CHARACTERS.search(command):
+    raise ValueError("A custom health check needs its command, on one line.")
+  for name, (least, refusal) in HEALTH_CHECK_NUMBERS.items():
+    if type(value.get(name)) is not int or value[name] < least:
+      raise ValueError(refusal)
+  return {"mode": "custom", "command": command.strip(), **{name: value[name] for name in HEALTH_CHECK_NUMBERS}}
+
+
 def validate_response_headers(headers: dict | None) -> dict | None:
   """The application's changes to its response headers: a security header's new value, spelled as Sage spells it, or
   null for one of `APPLICATION_OWN_HEADERS` the application sends itself, and its own `X-` headers. What holds no

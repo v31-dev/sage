@@ -26,6 +26,7 @@ services:
     security_opt:
       - no-new-privileges:true
     command: ${COMMAND}
+${HEALTHCHECK}
     volumes: [ ${VOLUMES} ]
     env_file: .env
     networks:

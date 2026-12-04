@@ -49,6 +49,7 @@ def application_payload(application: Application, volumes: list[Volume], contain
       "args": application.args,
       "build_secrets": application.build_secrets,
       "command": application.command,
+      "health_check": application.health_check,
       "response_headers": {"defaults": SECURITY_HEADERS, "changes": application.response_headers or {},
                            "own_allowed": list(APPLICATION_OWN_HEADERS)},
       "project": {"name": application.project.name, "label": application.project.label},

@@ -70,6 +70,8 @@ class Application(BaseModel):
   command = CharField(null=True)
   container_count = IntegerField(default=0, constraints=[Check("container_count >= 0")])
   response_headers = JSONField(null=True)
+  # Null runs the image's own health check (`validate_health_check`).
+  health_check = JSONField(null=True)
 
   class Meta:
     indexes = ((("project", "name"), True),)

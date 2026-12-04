@@ -11,7 +11,7 @@ DEPLOY_CONFIG = DeployConfig(
 
 
 def test_the_hash_is_pinned_because_a_change_marks_every_deployed_application_as_changed():
-  assert DEPLOY_CONFIG.content_hash == "bbaaf3fab173edcde32675757f63d6bdd7ae45df99d9a3da3753a6e85780ba73"
+  assert DEPLOY_CONFIG.content_hash == "7458435967ce72f1c60bdbd9408cf3058eb2800f25768515431f089a8fd9323f"
 
 
 def test_the_name_is_not_part_of_it():

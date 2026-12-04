@@ -26,6 +26,7 @@ services:
     security_opt:
       - no-new-privileges:true
     command: 
+
     volumes: [  ]
     env_file: .env
     networks:
