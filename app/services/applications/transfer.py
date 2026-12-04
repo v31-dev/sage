@@ -15,7 +15,8 @@ FIELDS = {
     "application": {"name": _TEXT, "label": _TEXT, "description": _OPTIONAL_TEXT, "type": _TEXT,
                     "image": _OPTIONAL_TEXT, "repo": _OPTIONAL_TEXT, "path": _TEXT, "env": _OPTIONAL_TEXT,
                     "args": _OPTIONAL_TEXT, "build_secrets": _OPTIONAL_TEXT, "command": _OPTIONAL_TEXT,
-                    "response_headers": (dict, type(None)), "health_check": (dict, type(None)), "volumes": (list,)},
+                    "response_headers": (dict, type(None)), "health_check": (dict, type(None)),
+                    "memory_limit_mb": (int, type(None)), "cpu_limit": (int, float, type(None)), "volumes": (list,)},
     "volume": {"name": _TEXT, "path": _TEXT, "backup_schedule": (dict, type(None)), "backup_command": _OPTIONAL_TEXT,
                "restore_command": _OPTIONAL_TEXT},
 }

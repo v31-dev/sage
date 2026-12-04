@@ -89,3 +89,25 @@ it("shows a custom health check with its timings, and nothing for the image's ow
     'curl -f localhost/health every 10 s · timeout 5 s · 1 retry · start period 0 s'
   )
 })
+
+it('shows the limits set, memory in GB when it is whole, and nothing when none is', () => {
+  const card = (memory: number | null, cpus: number | null) =>
+    mount(ApplicationHeader, {
+      props: {
+        application: { ...application(0), memory_limit_mb: memory, cpu_limit: cpus },
+        loadApplication: async () => {},
+      },
+      global: {
+        stubs: {
+          DeployApplicationButton: true,
+          StopApplicationButton: true,
+          EditApplicationButton: true,
+        },
+      },
+    }).text()
+
+  expect(card(null, null)).not.toContain('Limits')
+  expect(card(512, null)).toContain('Limits512 MB memory')
+  expect(card(2048, 0.5)).toContain('Limits2 GB memory · 0.5 CPUs')
+  expect(card(null, 1)).toContain('Limits1 CPU')
+})

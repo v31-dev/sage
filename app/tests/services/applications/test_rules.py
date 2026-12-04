@@ -5,7 +5,8 @@ import pytest
 from croniter import croniter
 
 from services.applications.rules import (MAX_RESPONSE_HEADERS, apply_type, backup_schedule_cron, response_headers, validate_backup_schedule,
-                                         validate_health_check, validate_image, validate_repo, validate_response_headers, validate_volume_path)
+                                         validate_cpu_limit, validate_health_check, validate_image, validate_memory_limit, validate_repo,
+                                         validate_response_headers, validate_volume_path)
 from values.headers import APPLICATION_OWN_HEADERS, SECURITY_HEADERS
 
 
@@ -221,3 +222,26 @@ class TestResponseHeaders:
 
   def test_without_changes_every_default_is_sent(self):
     assert response_headers(None) == SECURITY_HEADERS
+
+
+class TestLimits:
+  def test_no_limit_is_none(self):
+    assert (validate_memory_limit(None), validate_cpu_limit(None)) == (None, None)
+
+  @pytest.mark.parametrize("value", [6, 512, 65536])
+  def test_a_memory_limit_of_at_least_6_mb_is_kept(self, value):
+    assert validate_memory_limit(value) == value
+
+  @pytest.mark.parametrize("value", [5, 0, -1, 512.0, "512", True])
+  def test_any_other_memory_limit_is_refused(self, value):
+    with pytest.raises(ValueError, match="whole number of MB, at least 6"):
+      validate_memory_limit(value)
+
+  @pytest.mark.parametrize("value, kept", [(0.1, 0.1), (0.5, 0.5), (2, 2.0), (1.26, 1.3), (0.06, 0.1)])
+  def test_a_cpu_limit_is_kept_to_one_decimal(self, value, kept):
+    assert validate_cpu_limit(value) == kept
+
+  @pytest.mark.parametrize("value", [0, 0.04, -1, "1", True, float("nan"), float("inf")])
+  def test_any_other_cpu_limit_is_refused(self, value):
+    with pytest.raises(ValueError, match="number of CPUs, at least 0.1"):
+      validate_cpu_limit(value)

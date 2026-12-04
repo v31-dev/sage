@@ -21,7 +21,7 @@ def shop(db):
                            repo="https://github.com/user/api.git#main", path="build/Dockerfile",
                            env="A=a-secret # note\n\nB=", args="VERSION=arg-secret",
                            build_secrets="GIT_AUTH_TOKEN=token-secret", command="serve --port 80",
-                           response_headers={"X-App": "v1"}, health_check=CHECK)
+                           response_headers={"X-App": "v1"}, health_check=CHECK, memory_limit_mb=512, cpu_limit=0.5)
   web = Application.create(project=project, name="web", label="Web", image="nginx:1.27")
   Volume.create(application=api, name="uploads", path="/uploads")
   Volume.create(application=api, name="db", path="/var/lib/db", backup_schedule={"every": "day", "hour": 3, "minute": 0},
@@ -42,7 +42,7 @@ def test_a_project_exports_its_configuration_and_its_applications_with_keys_and_
       "name": "api", "label": "Renamed", "description": None, "type": "git", "image": None,
       "repo": "https://github.com/user/api.git#main", "path": "build/Dockerfile", "env": "A=\n\nB=", "args": "VERSION=",
       "build_secrets": "GIT_AUTH_TOKEN=", "command": "serve --port 80", "response_headers": {"X-App": "v1"},
-      "health_check": CHECK, "volumes": [
+      "health_check": CHECK, "memory_limit_mb": 512, "cpu_limit": 0.5, "volumes": [
           {"name": "db", "path": "/var/lib/db", "backup_schedule": {"every": "day", "hour": 3, "minute": 0},
            "backup_command": "pg_dump -U \"$POSTGRES_USER\"", "restore_command": "psql"},
           {"name": "uploads", "path": "/uploads", "backup_schedule": None, "backup_command": None,
@@ -59,7 +59,7 @@ def test_a_project_exports_only_its_applications_named(shop):
 def test_an_export_carries_no_containers_or_domains(shop):
   web = project_export("shop", ["web"])["project"]["applications"][0]
   assert set(web) == {"name", "label", "description", "type", "image", "repo", "path", "env", "args", "build_secrets",
-                      "command", "response_headers", "health_check", "volumes"}
+                      "command", "response_headers", "health_check", "memory_limit_mb", "cpu_limit", "volumes"}
 
 
 @pytest.mark.parametrize("project, applications", [("missing", []), ("shop", ["web", "missing"])])
@@ -80,7 +80,7 @@ def test_an_application_exports_alone_in_the_same_shape(shop):
 def file_of(kind="project", **changes):
   application = {"name": "web", "label": "Web", "description": None, "type": "docker", "image": "nginx", "repo": None,
                  "path": "Dockerfile", "env": None, "args": None, "build_secrets": None, "command": None,
-                 "response_headers": None, "health_check": None,
+                 "response_headers": None, "health_check": None, "memory_limit_mb": None, "cpu_limit": None,
                  "volumes": [{"name": "data", "path": "/data", "backup_schedule": None, "backup_command": None,
                               "restore_command": None}]}
   if kind == "application":
@@ -133,7 +133,8 @@ class TestReadFile:
     data = file_of()
     data["project"].pop("env")
     application = data["project"]["applications"][0]
-    for name in ("description", "env", "args", "build_secrets", "command", "response_headers", "health_check"):
+    for name in ("description", "env", "args", "build_secrets", "command", "response_headers", "health_check",
+                 "memory_limit_mb", "cpu_limit"):
       application.pop(name)
     application["volumes"][0].pop("backup_schedule")
 

@@ -72,6 +72,11 @@ def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: 
       # string would replace it with nothing.
       COMMAND=f"[{', '.join(json.dumps(token) for token in shlex.split(command))}]" if command.strip() else "",
       HEALTHCHECK=healthcheck,
+      # A swap limit equal to the memory limit leaves the container no swap.
+      LIMITS="\n".join(
+          ([f"    mem_limit: {deploy.memory_limit_mb}m", f"    memswap_limit: {deploy.memory_limit_mb}m"]
+           if deploy.memory_limit_mb is not None else [])
+          + ([f"    cpus: {deploy.cpu_limit}"] if deploy.cpu_limit is not None else [])),
       VOLUMES=", ".join(json.dumps(f"{volume_dir(home, authority.container_id, volume_id)}:{path}")
                         for volume_id, path in deploy.volumes),
   )

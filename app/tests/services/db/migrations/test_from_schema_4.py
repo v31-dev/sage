@@ -43,10 +43,10 @@ def migrated(data_dir, monkeypatch, caplog):
   database.close()
 
 
-def test_every_application_comes_through_running_its_images_own_health_check(migrated):
-  assert [(row.id, row.name, row.type, row.command, row.response_headers, row.health_check)
-          for row in Application.select().order_by(Application.id)] == [
-      (3, "web", "docker", "serve", {"X-App": "v1"}, None), (4, "api", "git", None, None, None)]
+def test_every_application_comes_through_running_its_images_own_health_check_with_no_limits(migrated):
+  assert [(row.id, row.name, row.type, row.command, row.response_headers, row.health_check, row.memory_limit_mb,
+           row.cpu_limit) for row in Application.select().order_by(Application.id)] == [
+      (3, "web", "docker", "serve", {"X-App": "v1"}, None, None, None), (4, "api", "git", None, None, None, None, None)]
 
 
 def test_the_run_says_what_changed_and_leaves_nothing_to_do(migrated):

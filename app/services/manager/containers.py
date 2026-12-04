@@ -484,13 +484,19 @@ class ContainersMixin:
 
   async def deploy_container(self, container_id: str, deploy: DeployConfig):
     """Stops what earlier work on the container left running and the container, writes the deployment's files, starts
-    it and verifies it runs this deployment. Refused when a volume of its input was deleted since its request."""
+    it and verifies it runs this deployment. Refused when a volume of its input was deleted since its request, or when
+    its CPU limit is more than its worker's CPUs in the worker's current report (Docker would refuse it after the
+    stop); without a current report Docker decides."""
     volume_ids = [volume_id for volume_id, _ in deploy.volumes]
 
     async def prepare(container: Container, kept) -> None:
       if Volume.select().where((Volume.application == container.application_id)
                                & Volume.id.in_(volume_ids)).count() != len(volume_ids):
         raise Refused("volume_deleted")
+      received = WorkerReports().current(container.worker_id)
+      cores = received.snapshot.host.cores if received is not None else None
+      if deploy.cpu_limit is not None and cores is not None and deploy.cpu_limit > cores:
+        raise Refused("cpu_limit")
 
     begun = await self.begin_lifecycle(container_id, "deploy", deployment_hash(deploy), prepare=prepare)
     if begun is None:

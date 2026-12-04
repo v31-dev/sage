@@ -56,6 +56,8 @@ const HEALTH_NUMBERS = [
   { key: 'retries', label: 'Retries' },
   { key: 'start_period', label: 'Start period (seconds)' },
 ] as const
+const memoryTooltip = 'The most memory the container may use, with no swap\nBlank for no limit'
+const cpuTooltip = 'The CPUs the container may use, e.g. 0.5 for half of one\nBlank for no limit'
 const isEditDialogOpen = ref(false)
 const editFormData = ref({
   label: '',
@@ -70,6 +72,9 @@ const editFormData = ref({
   command: '',
   health: 'image' as 'image' | HealthCheck['mode'],
   healthCheck: { ...HEALTH_DEFAULTS },
+  memory: '' as number | '',
+  memoryUnit: 'MB' as 'MB' | 'GB',
+  cpus: '' as number | '',
 })
 const editDialogErrorMessage = ref('')
 const isClickedEditConfirm = ref(false)
@@ -91,6 +96,11 @@ function openEditDialog() {
     ...HEALTH_DEFAULTS,
     ...(check?.mode === 'custom' ? check : {}),
   }
+  const memory = props.application.memory_limit_mb
+  editFormData.value.memoryUnit = memory && memory % 1024 === 0 ? 'GB' : 'MB'
+  editFormData.value.memory =
+    memory == null ? '' : editFormData.value.memoryUnit === 'GB' ? memory / 1024 : memory
+  editFormData.value.cpus = props.application.cpu_limit ?? ''
   editDialogErrorMessage.value = ''
   isEditDialogOpen.value = true
 }
@@ -117,6 +127,13 @@ async function handleUpdateApplication() {
           : editFormData.value.health === 'none'
             ? { mode: 'none' }
             : { mode: 'custom', ...editFormData.value.healthCheck },
+      memory_limit_mb:
+        editFormData.value.memory === ''
+          ? null
+          : Math.round(
+              editFormData.value.memory * (editFormData.value.memoryUnit === 'GB' ? 1024 : 1)
+            ),
+      cpu_limit: editFormData.value.cpus === '' ? null : editFormData.value.cpus,
     })
     await props.loadApplication()
     isEditDialogOpen.value = false
@@ -216,6 +233,45 @@ async function handleUpdateApplication() {
               </Field>
             </div>
           </template>
+          <div class="grid grid-cols-2 gap-3">
+            <Field>
+              <FieldLabelHelp for="memory-limit" :help="memoryTooltip">
+                Memory Limit (optional)
+              </FieldLabelHelp>
+              <div class="flex gap-2">
+                <Input
+                  id="memory-limit"
+                  type="number"
+                  min="0"
+                  step="any"
+                  placeholder="e.g. 512"
+                  v-model="editFormData.memory"
+                />
+                <Select v-model="editFormData.memoryUnit">
+                  <SelectTrigger class="w-24" aria-label="Memory unit">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="MB">MB</SelectItem>
+                    <SelectItem value="GB">GB</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </Field>
+            <Field>
+              <FieldLabelHelp for="cpu-limit" :help="cpuTooltip"
+                >CPU Limit (optional)</FieldLabelHelp
+              >
+              <Input
+                id="cpu-limit"
+                type="number"
+                min="0.1"
+                step="0.1"
+                placeholder="e.g. 0.5"
+                v-model="editFormData.cpus"
+              />
+            </Field>
+          </div>
           <Field>
             <FieldLabelHelp for="env" :help="envTooltip">
               Environment Variables (optional)

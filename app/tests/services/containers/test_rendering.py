@@ -37,6 +37,8 @@ def test_a_deployments_hash_follows_its_inputs_and_the_compose_templates(monkeyp
   assert deployment_hash(dataclasses.replace(DOCKER, qualified_name="other-name")) == before
   assert deployment_hash(dataclasses.replace(DOCKER, image="nginx:1.28")) != before
   assert deployment_hash(dataclasses.replace(DOCKER, health_check={"mode": "none"})) != before
+  assert deployment_hash(dataclasses.replace(DOCKER, memory_limit_mb=512)) != before
+  assert deployment_hash(dataclasses.replace(DOCKER, cpu_limit=0.5)) != before
   monkeypatch.setattr(rendering, "COMPOSE_DIGEST", "changed")
   assert deployment_hash(DOCKER) != before
 
@@ -77,6 +79,19 @@ def test_a_health_check_is_left_to_the_image_turned_off_or_run_in_the_containers
                       "timeout": 5, "retries": 2, "start_period": 0}) == {
       "test": ["CMD-SHELL", 'curl -f "http://localhost:$${PORT}/health" || exit 1'], "interval": "10s", "timeout": "5s",
       "retries": 2, "start_period": "0s"}
+
+
+@pytest.mark.parametrize("deploy", [DOCKER, GIT], ids=["docker", "git"])
+def test_a_memory_limit_leaves_no_swap_and_each_limit_is_set_only_when_given(deploy):
+  def limits(memory, cpus):
+    [service] = yaml.safe_load(render(dataclasses.replace(deploy, memory_limit_mb=memory, cpu_limit=cpus))[
+        "docker-compose.yml"][0])["services"].values()
+    return {key: service[key] for key in ("mem_limit", "memswap_limit", "cpus") if key in service}
+
+  assert limits(None, None) == {}
+  assert limits(512, None) == {"mem_limit": "512m", "memswap_limit": "512m"}
+  assert limits(None, 0.5) == {"cpus": 0.5}
+  assert limits(1024, 2.0) == {"mem_limit": "1024m", "memswap_limit": "1024m", "cpus": 2.0}
 
 
 @pytest.mark.parametrize("deploy", [DOCKER, GIT], ids=["docker", "git"])

@@ -111,6 +111,13 @@ timeout, retries and start period in whole seconds; none turns the image's off. 
 Deploy, whose `compose up --wait` fails when the container turns unhealthy and waits for it to run when it has no
 check. Telegraf reports each container's health, shown beside its status.
 
+An application can have a **memory limit** and a **CPU limit** (`memory_limit_mb`, `cpu_limit`; blank for none), which
+a container takes at its next Deploy: memory with no swap (Compose's `mem_limit` with an equal `memswap_limit`), so an
+application that runs past it is killed alone, inside its own limit; CPUs as a share of the worker's (`cpus`, 0.5 for
+half of one). Without a limit, a container is capped only by the applications' slice its worker's setup sets
+([Backend](backend.md)). A Deploy whose CPU limit is more than its worker's CPUs, by the worker's current report, is
+refused before it stops anything; without a current report, Docker refuses it.
+
 `vector` and `telegraf` run with a 128 MiB memory limit, swap included: their executables are large, and the kernel keeps the pages it has read in the container's memory, which on a small worker the applications could use.
 
 Applications themselves are also deployed onto workers as Docker workloads.
@@ -463,8 +470,8 @@ A project, with the applications chosen, or one application exports to a JSON fi
 (`services/applications/transfer.py`; `GET /projects/{project}/export?applications=…`, every application when none
 is named, and `GET /projects/{project}/applications/{application}/export`). The file holds the configuration a
 landscape needs to run it: a project's label, description and variables, and each application's settings, variables,
-build arguments and secrets, start command, response headers, health check and volumes (path, backup schedule and
-commands). The
+build arguments and secrets, start command, response headers, health check, limits and volumes (path, backup schedule
+and commands). The
 applications in a project keep their names. `sage` is the release that wrote it. A file is read in the shape the
 running release writes: a field it lacks that can be blank (a description, a command, a health check, a backup
 schedule) takes blank, its default, so an older release's file imports; a field every release writes (a name, a

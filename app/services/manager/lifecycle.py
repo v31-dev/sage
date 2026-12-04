@@ -68,6 +68,7 @@ REFUSALS = {
     "being_deleted": "it is being deleted",
     "busy": "it is busy with another action",
     "volume_deleted": "a volume it was requested with was deleted",
+    "cpu_limit": "its CPU limit is more than its worker has",
 }
 
 

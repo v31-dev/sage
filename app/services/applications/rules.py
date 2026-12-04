@@ -1,3 +1,4 @@
+import math
 import re
 
 from values.headers import APPLICATION_OWN_HEADERS, SECURITY_HEADERS
@@ -112,6 +113,25 @@ def validate_health_check(value) -> dict | None:
     if type(value.get(name)) is not int or value[name] < least:
       raise ValueError(refusal)
   return {"mode": "custom", "command": command.strip(), **{name: value[name] for name in HEALTH_CHECK_NUMBERS}}
+
+
+MIN_MEMORY_LIMIT_MB = 6  # Docker refuses less
+
+
+def validate_memory_limit(value) -> int | None:
+  """The memory limit in MB, or None for none."""
+  if value is not None and (type(value) is not int or value < MIN_MEMORY_LIMIT_MB):
+    raise ValueError(f"The memory limit must be a whole number of MB, at least {MIN_MEMORY_LIMIT_MB}.")
+  return value
+
+
+def validate_cpu_limit(value) -> float | None:
+  """The CPU limit in CPUs, to one decimal, or None for none."""
+  if value is None:
+    return None
+  if type(value) not in (int, float) or not math.isfinite(value) or round(value, 1) < 0.1:
+    raise ValueError("The CPU limit must be a number of CPUs, at least 0.1.")
+  return round(float(value), 1)
 
 
 def validate_response_headers(headers: dict | None) -> dict | None:

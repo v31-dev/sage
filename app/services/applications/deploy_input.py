@@ -9,7 +9,8 @@ from values.names import qualified_name
 @dataclass(frozen=True)
 class DeployConfig:
   """An application's deploy inputs at one instant: a deploy reads this one view while edits stay instant and apply
-  to the next deploy. `volumes` are (volume id, mount path) pairs, sorted; `health_check` is None for the image's own.
+  to the next deploy. `volumes` are (volume id, mount path) pairs, sorted; `health_check` is None for the image's own,
+  and a limit None for none.
   `content_hash` covers what changes the deployment; `qualified_name` only locates it."""
   qualified_name: str
   type: str
@@ -23,6 +24,8 @@ class DeployConfig:
   project_env: str
   volumes: tuple[tuple[str, str], ...]
   health_check: dict | None = None
+  memory_limit_mb: int | None = None
+  cpu_limit: float | None = None
 
   @property
   def content_hash(self) -> str:
@@ -39,6 +42,8 @@ class DeployConfig:
             "project_env": self.project_env,
             "volumes": [list(volume) for volume in self.volumes],
             "health_check": self.health_check,
+            "memory_limit_mb": self.memory_limit_mb,
+            "cpu_limit": self.cpu_limit,
         },
         sort_keys=True,
     )
@@ -73,4 +78,6 @@ def capture_deploy_config(application_id: int) -> DeployConfig:
       project_env=application.project.env or "",
       volumes=volumes,
       health_check=application.health_check,
+      memory_limit_mb=application.memory_limit_mb,
+      cpu_limit=application.cpu_limit,
   )

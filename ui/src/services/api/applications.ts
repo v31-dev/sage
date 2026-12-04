@@ -38,6 +38,9 @@ export interface Application extends ApplicationSummary {
   build_secrets: string | null
   command: string | null
   health_check: HealthCheck | null
+  // Null for no limit; memory in MB, CPUs to one decimal.
+  memory_limit_mb: number | null
+  cpu_limit: number | null
   response_headers: {
     defaults: Record<string, string>
     changes: Record<string, string | null>
@@ -251,6 +254,8 @@ export interface ApplicationExport {
   command: string | null
   response_headers: Record<string, string | null> | null
   health_check: HealthCheck | null
+  memory_limit_mb: number | null
+  cpu_limit: number | null
   volumes: Pick<
     Volume,
     'name' | 'path' | 'backup_schedule' | 'backup_command' | 'restore_command'

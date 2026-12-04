@@ -18,7 +18,10 @@ const CUSTOM: HealthCheck = {
   start_period: 30,
 }
 
-async function open(healthCheck: HealthCheck | null) {
+async function open(
+  healthCheck: HealthCheck | null,
+  limits: { memory_limit_mb?: number | null; cpu_limit?: number | null } = {}
+) {
   const inline = { template: '<div><slot /></div>' }
   const wrapper = mount(EditApplicationButton, {
     props: {
@@ -30,6 +33,9 @@ async function open(healthCheck: HealthCheck | null) {
         path: 'Dockerfile',
         project: { name: 'demo', label: 'Demo' },
         health_check: healthCheck,
+        memory_limit_mb: null,
+        cpu_limit: null,
+        ...limits,
       } as unknown as Application,
       loadApplication: async () => {},
     },
@@ -55,7 +61,7 @@ async function saved(wrapper: Awaited<ReturnType<typeof open>>) {
     .find(button => button.text() === 'Save')!
     .trigger('click')
   await flushPromises()
-  return vi.mocked(updateApplication).mock.lastCall![2].health_check
+  return vi.mocked(updateApplication).mock.lastCall![2]
 }
 
 beforeEach(() => vi.mocked(updateApplication).mockClear())
@@ -63,11 +69,11 @@ beforeEach(() => vi.mocked(updateApplication).mockClear())
 it("keeps the image's own check and shows no custom fields", async () => {
   const wrapper = await open(null)
   expect(wrapper.find('#health-command').exists()).toBe(false)
-  expect(await saved(wrapper)).toBeNull()
+  expect((await saved(wrapper)).health_check).toBeNull()
 })
 
 it('keeps a check turned off', async () => {
-  expect(await saved(await open({ mode: 'none' }))).toEqual({ mode: 'none' })
+  expect((await saved(await open({ mode: 'none' }))).health_check).toEqual({ mode: 'none' })
 })
 
 it('saves a custom check with its timings as numbers', async () => {
@@ -78,5 +84,27 @@ it('saves a custom check with its timings as numbers', async () => {
     )
   ).toEqual(['curl -f localhost/health', '10', '5', '2', '30'])
   await wrapper.get('#health-interval').setValue('15')
-  expect(await saved(wrapper)).toEqual({ ...CUSTOM, interval: 15 })
+  expect((await saved(wrapper)).health_check).toEqual({ ...CUSTOM, interval: 15 })
+})
+
+it('saves no limits when the fields are blank', async () => {
+  const fields = await saved(await open(null))
+  expect([fields.memory_limit_mb, fields.cpu_limit]).toEqual([null, null])
+})
+
+it('shows a whole number of GB in GB and saves memory in MB', async () => {
+  const wrapper = await open(null, { memory_limit_mb: 2048, cpu_limit: 0.5 })
+  expect((wrapper.get('#memory-limit').element as HTMLInputElement).value).toBe('2')
+  expect((wrapper.get('#cpu-limit').element as HTMLInputElement).value).toBe('0.5')
+  await wrapper.get('#memory-limit').setValue('1.5')
+  const fields = await saved(wrapper)
+  expect([fields.memory_limit_mb, fields.cpu_limit]).toEqual([1536, 0.5])
+})
+
+it('keeps memory that is not a whole number of GB in MB', async () => {
+  const wrapper = await open(null, { memory_limit_mb: 300 })
+  await wrapper.get('#cpu-limit').setValue('')
+  const fields = await saved(wrapper)
+  expect((wrapper.get('#memory-limit').element as HTMLInputElement).value).toBe('300')
+  expect([fields.memory_limit_mb, fields.cpu_limit]).toEqual([300, null])
 })
