@@ -124,12 +124,12 @@ async def deployed(container):
       Operation("d1", "deploy", "settled", at, at, config_hash, outcome="succeeded", verified_on_worker_at=WORKER_CLOCK)))
 
 
-def report(container, state="running", deployment="d1", hostname=None, at=None):
+def report(container, state="running", deployment="d1", hostname=None, at=None, health=None):
   """A report from the container's worker, gathered after the deploy was verified, listing its runtime."""
   reading = ContainerReading(
       name=runtime_name(container.id), status=state, image="nginx",
       labels=runtime_labels(authority(container), deployment, "demo-web"), exit_code=0, oom_killed=False, started_at=1,
-      finished_at=None, health=None, cpu_percent=None, mem_bytes=None, net_rx_bytes=None, net_tx_bytes=None)
+      finished_at=None, health=health, cpu_percent=None, mem_bytes=None, net_rx_bytes=None, net_tx_bytes=None)
   snapshot = Snapshot(at=at or WORKER_CLOCK + timedelta(seconds=10), host=HostReading(*([None] * 13)),
                       containers={reading.name: reading}, traefik_reachable=True)
   return WorkerReports().accept(hostname or container.worker_id, [snapshot])
@@ -327,6 +327,21 @@ class TestDiscoveryRequests:
     report(containers[0], at=WORKER_CLOCK + timedelta(seconds=config.REPORT_STALE_SECONDS + 5))
     manager.container_state.check()
     assert manager.discovered - first == 3
+
+  async def test_a_container_turning_unhealthy_and_back_republishes_discovery_and_applies_nothing(
+          self, manager, containers):
+    Domain.create(name="shop", type="public", port=80, container=containers[0], service="shop")
+    await deployed(containers[0])
+    report(containers[0])
+    manager.container_state.check()
+    first, applied = manager.discovered, list(manager.applied)
+    report(containers[0], health="unhealthy", at=WORKER_CLOCK + timedelta(seconds=20))
+    manager.container_state.check()
+    state = manager.container_state.last[containers[0].id]
+    assert (state.view.reason, state.routable, state.available) == ("unhealthy", True, False)
+    report(containers[0], health="healthy", at=WORKER_CLOCK + timedelta(seconds=30))
+    manager.container_state.check()
+    assert (manager.discovered - first, manager.applied) == (2, applied)
 
   async def test_a_container_without_a_services_domain_republishes_nothing(self, manager, containers):
     Domain.create(name="shop", type="public", port=80, container=containers[0])

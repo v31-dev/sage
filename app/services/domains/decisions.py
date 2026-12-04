@@ -40,7 +40,7 @@ class DomainFacts:
   """`fingerprint` is its configuration's; `eligible` is its container's `routable`, None while that is not known;
   `worker_ready` is its own worker's; `routes` are its files on its own worker and each caller's; `dns_conforms` is
   None when the zone was not compared; `syncing_since` is when the oldest of its applies queued or running was queued,
-  None without one."""
+  None without one; `available` is its container's `available`, which only discovery reads."""
   fingerprint: str
   eligible: bool | None
   worker_ready: bool | None
@@ -48,6 +48,7 @@ class DomainFacts:
   dns_conforms: bool | None
   outcome: ApplyOutcome | None = None
   syncing_since: datetime | None = None
+  available: bool | None = None
 
 
 @dataclass(frozen=True)

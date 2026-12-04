@@ -84,10 +84,11 @@ class DomainState:
   facts: DomainFacts
 
 
-def domain_state(config: DomainConfig, eligible: bool | None, ready: dict[str, bool | None],
+def domain_state(config: DomainConfig, eligible: bool | None, available: bool | None, ready: dict[str, bool | None],
                  networks: dict[str, dict[str, tuple[str, ...]] | None], address: str | None,
                  syncing_since: datetime | None) -> DomainState:
-  """The domain's state now, given its configuration, whether its container can be routed to, whether each worker it
+  """The domain's state now, given its configuration, whether its container can be routed to and serves, whether each
+  worker it
   has a file on is ready, their applications' networks, its own worker's address and when an apply of it queued or
   running was queued."""
   fingerprint = config.content_hash
@@ -95,7 +96,7 @@ def domain_state(config: DomainConfig, eligible: bool | None, ready: dict[str, b
                  for worker, expected in worker_fingerprints(config, networks, address).items())
   facts = DomainFacts(fingerprint, eligible, ready.get(config.worker), routes,
                       Domains().dns_conforms(config.domain_id, fingerprint), Domains().outcome(config.domain_id),
-                      syncing_since)
+                      syncing_since, available)
   return DomainState(decide_domain(facts), config, facts)
 
 

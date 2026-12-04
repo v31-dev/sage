@@ -150,7 +150,8 @@ settings badge and sidebar, the Workers menu item, the application, container, w
 task statuses, a domain's sync state and a worker's status beside its name. A title with a
 state beside it is a `SectionTitle` with the indicator in its slot. Both Domain views read the same record status:
 `pending` (idle), queue-derived `syncing` (busy), `synced` (ok) or `error` (error, labelled “sync failed”).
-Failure detail is available on the indicator; container health remains separate.
+Failure detail is available on the indicator. A container has no health badge of its own: an unhealthy one is in
+error with the reason `unhealthy`, and Docker's state shows beside the headline only in error, from a current report.
 
 ## Dates
 

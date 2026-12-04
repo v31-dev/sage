@@ -312,9 +312,9 @@ flowchart TB
     child["Domain apply<br/>hold domain:id,<br/>worker:host:routing:id<br/>re-check its workers"]
     apply["Route by the container's routable,<br/>then DNS"]
     result["Domains holds the outcome<br/>for the fingerprint applied"]
-    facts["A container's routable, or the ready<br/>or reachable workers, change"]
+    facts["A container's routable or available, or the ready<br/>or reachable workers, change"]
     publish["Publish discovery<br/>each worker under worker:host:discovery,<br/>its DNS under discovery; requests nothing"]
-    output["Worker discovery files and DNS<br/>availability from the Domain's state,<br/>its container's routable and its worker's readiness"]
+    output["Worker discovery files and DNS<br/>availability from the Domain's state,<br/>its container's available and its worker's readiness"]
 
     edit --> request
     edit -.-> parent
@@ -342,7 +342,7 @@ separate facts.
 | Event / writer | Immediate state change | Queued consequence |
 | --- | --- | --- |
 | Deploy or Stop end, or the failure of either | The worker's `record.json` | Apply the container's Domains |
-| `observe_containers`: a container becomes routable or stops being | None | Apply its Domains (a change between known values); publish discovery (any change, its becoming known included, of a container with a service's Domain) |
+| `observe_containers`: a container becomes routable or stops being, or turns unhealthy or healthy again | None | Apply its Domains when routable changed (a change between known values); publish discovery when whether it serves changed (`available`, its becoming known included, of a container with a service's Domain) |
 | Successful container delete | `detach_container` deletes the row with its Domains and recounts the application's containers | The Domain pass when there were any, which removes their routes and records, or when a Domain allows its application, which removes that Domain's file on its worker once no other container of the application is there |
 | A worker's readiness changes | None | Publish discovery; the Domains routed to it are shown again |
 | Worker setup or offline transition | The setup outcome and applied address in `Workers`, no row write; remote convergence, which removes the routing files of Domains gone or bound elsewhere | After a setup, the Domain pass; publish discovery when the workers reachable and set up, or their addresses, change, its DNS membership with them |

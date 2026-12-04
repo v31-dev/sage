@@ -42,6 +42,7 @@ import {
   fetchVolumeBackups,
   refuses,
   restoreRule,
+  settledState,
   restoreVolumeBackup,
   type Volume,
 } from '@/services/api'
@@ -82,13 +83,12 @@ const containerReady = computed(
   () =>
     !!selectedContainer.value &&
     !!rule.value &&
-    rule.value.includes(selectedContainer.value.view.headline) &&
+    rule.value.some(state => state === settledState(selectedContainer.value!.view)) &&
     !refuses(selectedContainer.value, 'restore')
 )
 const needed = computed(() => {
-  const headlines = rule.value ?? []
-  if (headlines.length > 1) return 'running or stopped'
-  return headlines[0] === 'active' ? 'running' : 'stopped'
+  const states = rule.value ?? []
+  return states.length > 1 ? 'running or stopped' : (states[0] ?? 'stopped')
 })
 const restoreDisabled = computed(() => !containerReady.value || isRestoring.value)
 

@@ -63,6 +63,7 @@ const CONTAINER_REASON_LABELS: Record<string, string> = {
   restored: 'from before restore',
   authority: 'another Sage',
   backup_interrupted: 'resuming',
+  unhealthy: 'unhealthy',
 }
 
 // A worker's badge says what is wrong in a word or two, from the reason the manager gave.

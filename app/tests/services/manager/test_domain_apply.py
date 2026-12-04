@@ -115,7 +115,7 @@ class Manager(DomainsMixin, QueueMixin):
     self.converged.append(hostname)
 
   def container_states(self, containers):
-    return {container.id: SimpleNamespace(routable=self.routable.get(container.id), view=ContainerView(
+    return {container.id: SimpleNamespace(routable=self.routable.get(container.id), available=self.routable.get(container.id), view=ContainerView(
         "active" if self.routable.get(container.id) else "inactive", "current")) for container in containers}
 
   def worker_states(self, hostnames=None):

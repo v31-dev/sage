@@ -212,11 +212,19 @@ export function refuses(
 // Whether the volume is backed up while its containers run, by its backup command, as the manager decides it.
 export const backsUpLive = (volume: Volume): boolean => !!volume.backup_command
 
-// The headlines a container may have for a restore into the volume, as the manager takes it: stopped for a volume
-// without a backup command; running or stopped for one with it, and running only with a restore command.
-export function restoreRule(volume: Volume): readonly ContainerHeadline[] {
-  if (!backsUpLive(volume)) return ['inactive']
-  return volume.restore_command ? ['active'] : ['active', 'inactive']
+// Whether a container runs its deployment (active, or in error only because it is unhealthy) or is stopped as its
+// record says (inactive), as a backup or restore takes it; null in any other state.
+export function settledState(view: ContainerView): 'running' | 'stopped' | null {
+  if (view.headline === 'active' || (view.headline === 'error' && view.reason === 'unhealthy'))
+    return 'running'
+  return view.headline === 'inactive' ? 'stopped' : null
+}
+
+// What a container must be for a restore into the volume, as the manager takes it: stopped for a volume without a
+// backup command; running or stopped for one with it, and running only with a restore command.
+export function restoreRule(volume: Volume): readonly ('running' | 'stopped')[] {
+  if (!backsUpLive(volume)) return ['stopped']
+  return volume.restore_command ? ['running'] : ['running', 'stopped']
 }
 
 // When a volume is backed up, in UTC: every few hours at a minute, or daily, weekly (1 = Monday … 7 = Sunday) or

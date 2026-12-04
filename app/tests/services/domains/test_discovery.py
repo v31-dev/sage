@@ -16,12 +16,12 @@ from utils.queue import _scope_conflict
 STARTED = datetime(2026, 1, 1, 12)
 
 
-def member(type="public", service="shop", host="shop.example.test", pool=None, status="synced", reason=None, eligible=True,
+def member(type="public", service="shop", host="shop.example.test", pool=None, status="synced", reason=None, available=True,
            ready=True, syncing_since=None):
   """A Domain with a service and its state, as discovery reads them."""
   return (SimpleNamespace(type=type, service=service, pool=pool),
           SimpleNamespace(config=SimpleNamespace(host=host), view=SimpleNamespace(status=status, reason=reason),
-                          facts=SimpleNamespace(eligible=eligible, worker_ready=ready, syncing_since=syncing_since)))
+                          facts=SimpleNamespace(available=available, worker_ready=ready, syncing_since=syncing_since)))
 
 
 def services(members, published=None, now=STARTED, started_at=STARTED):
@@ -34,12 +34,12 @@ def online_of(given, published=None, now=STARTED):
 
 
 NOT_KNOWN = [{"status": "syncing", "syncing_since": STARTED}, {"status": "pending", "reason": "not_applied"},
-             {"status": "pending", "reason": "eligibility_unknown", "eligible": None}, {"eligible": None}, {"ready": None}]
-KNOWN = [({}, True), ({"eligible": False}, False), ({"ready": False}, False),
+             {"status": "pending", "reason": "eligibility_unknown", "available": None}, {"available": None}, {"ready": None}]
+KNOWN = [({}, True), ({"available": False}, False), ({"ready": False}, False),
          ({"status": "error", "reason": "route"}, False), ({"status": "pending", "reason": "drifted"}, False),
          ({"status": "pending", "reason": "worker_not_ready", "ready": False}, False),
          ({"status": "syncing", "syncing_since": STARTED, "ready": False}, False),
-         ({"status": "pending", "reason": "not_applied", "eligible": False}, False)]
+         ({"status": "pending", "reason": "not_applied", "available": False}, False)]
 
 
 class TestServices:
@@ -78,16 +78,16 @@ class TestServices:
     assert online_of(given, {"shop.example.test": True}, queued + timedelta(seconds=config.UNKNOWN_HOLD_SECONDS - 1)) is True
     assert online_of(given, {"shop.example.test": True}, queued + timedelta(seconds=config.UNKNOWN_HOLD_SECONDS)) is False
 
-  @pytest.mark.parametrize("status, reason, eligible, ready", list(itertools.product(
+  @pytest.mark.parametrize("status, reason, available, ready", list(itertools.product(
       ("synced", "pending", "error", "syncing"), (None, "drifted", "not_applied"), (True, False, None),
       (True, False, None))))
   def test_a_name_is_online_only_when_known_good_or_held_as_published_and_offline_whenever_one_part_is_known_bad(
-          self, status, reason, eligible, ready):
-    given = {"status": status, "reason": reason, "eligible": eligible, "ready": ready,
+          self, status, reason, available, ready):
+    given = {"status": status, "reason": reason, "available": available, "ready": ready,
              "syncing_since": STARTED if status == "syncing" else None}
-    good = status == "synced" and eligible is True and ready is True
+    good = status == "synced" and available is True and ready is True
     assert (online_of(given) is True) == good
-    if eligible is False or ready is False or status == "error":
+    if available is False or ready is False or status == "error":
       assert online_of(given, {"shop.example.test": True}) is False
 
 
@@ -142,7 +142,7 @@ class TestFiles:
     assert discovery_files([], "example.test") == {}
 
   def test_every_service_has_its_file_whatever_is_known_of_its_names(self):
-    files = discovery_files(services([member(ready=None), member(service="db", eligible=None)]), "example.test")
+    files = discovery_files(services([member(ready=None), member(service="db", available=None)]), "example.test")
     assert set(files) == {"_discovery-public-shop.yml", "_discovery-public-db.yml"}
 
 

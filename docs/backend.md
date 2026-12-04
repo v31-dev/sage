@@ -378,8 +378,8 @@ scopes before any remote work.
 
 The route follows the container's `routable` when the apply runs (`route_goal`): present while it can be routed to,
 absent once it cannot, and left as it is while that is not known, so missing observations
-never remove a working route. A container is routable when its record and runtime make it active, whatever operation
-runs on it: an operation records that it began before it stops the container; every one of its files follows it. A
+never remove a working route. A container is routable when its record and runtime make it active, or in error only
+because its health check reports it unhealthy (`RUNNING_VIEWS`), whatever operation runs on it: an operation records that it began before it stops the container; every one of its files follows it. A
 file is written or removed only on a worker whose SSH server answers and whose setup succeeded since the Manager
 started; otherwise it is left for a later apply. On a worker that hosts callers, the apply first lists the
 applications' networks there (`networks_command`) and records them in `Workers`, stamped with when the listing
@@ -480,9 +480,10 @@ known loses nothing.
 Discovery lists every Domain with a service and a full name, its pool with it, whatever the state of its worker or
 container: each name has a Boolean availability parameter, `;online` for true and
 `;online=?0` for false (`discovery_services` in `services/domains/discovery.py`). A name is online only while its
-Domain is synced for its current configuration, its container can be routed to and its worker is ready, as the
-Domain's state decides them when a worker's files are written, and offline once one of those is known not to hold:
-its container not routable, its worker not ready, its Domain in error or drifted. Otherwise it is not known
+Domain is synced for its current configuration, its container serves (`available`: routable and not reported
+unhealthy) and its worker is ready, as the Domain's state decides them when a worker's files are written, and offline
+once one of those is known not to hold: its container not serving, its worker not ready, its Domain in error or
+drifted. Otherwise it is not known
 yet: an apply of its Domain is queued or running, or what its Domain, container or worker is has not been observed
 since the Manager started. The names follow the Domain table at every publication, whatever is known of them; only
 the availability of a name not known yet waits: it keeps what the worker's file publishes for it (offline where it

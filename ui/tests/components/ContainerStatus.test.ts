@@ -95,12 +95,12 @@ describe('the runtime', () => {
     ],
     ['known', reading({ state: 'absent' }), 'error', 'Docker: not on its worker'],
     ['known', reading({ state: 'absent' }), 'recovering', null],
-    ['stale', reading(), 'checking', 'last seen running'],
-    ['unreachable', reading({ state: 'exited', exit_code: 0 }), 'error', 'last seen exited (0)'],
-    ['unreachable', null, 'error', 'not seen yet'],
-    ['unobserved', null, 'checking', 'not seen yet'],
+    ['stale', reading(), 'checking', null],
+    ['unreachable', reading({ state: 'exited', exit_code: 0 }), 'error', null],
+    ['unreachable', null, 'error', null],
+    ['unobserved', null, 'checking', null],
   ] as const)(
-    'when it is %s and the headline %s says Docker’s state only where the headline does not',
+    'when it is %s and the headline %s says Docker’s state only when current and in error',
     (knowledge, read, headline, shown) => {
       const badge = mountStatus({
         view: { headline, config: 'current', reason: null, detail: null },
@@ -111,19 +111,23 @@ describe('the runtime', () => {
     }
   )
 
-  it.each([
-    ['healthy', 'health healthy'],
-    ['unhealthy', 'health unhealthy'],
-    ['starting', 'health starting'],
-  ])('shows Docker’s health %s apart from the headline', (health, label) => {
-    const wrapper = mountStatus({ runtime: { knowledge: 'known', reading: reading({ health }) } })
+  it.each(['healthy', 'starting', 'unhealthy'])(
+    'shows no badge of its own for health %s',
+    health => {
+      const wrapper = mountStatus({ runtime: { knowledge: 'known', reading: reading({ health }) } })
 
-    expect(wrapper.text()).toContain(label)
-    expect(wrapper.text()).toContain('active')
-  })
+      expect(wrapper.text()).toBe('active')
+    }
+  )
 
-  it('shows no health for a container without a check', () => {
-    expect(mountStatus().text()).not.toContain('health')
+  it('labels an unhealthy container by its reason', () => {
+    const wrapper = mountStatus({
+      view: { headline: 'error', config: 'current', reason: 'unhealthy', detail: null },
+      runtime: { knowledge: 'known', reading: reading({ health: 'unhealthy' }) },
+    })
+
+    expect(wrapper.get('[data-tooltip]').text()).toBe('unhealthy')
+    expect(wrapper.text()).toContain('Docker: running')
   })
 
   it('says when it was deployed, from its record', () => {

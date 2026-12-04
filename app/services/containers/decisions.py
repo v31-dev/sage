@@ -10,6 +10,10 @@ KNOWLEDGE = ("unobserved", "known", "stale", "unreachable")
 PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "deleting", "force_delete": "deleting", "backup": "backup",
             "backup_automatic": "backup", "restore": "restoring"}
 RUNNING = ("running", "paused", "restarting")
+# The views of a container running its deployment, healthy or not, and of one stopped as its record says: what a
+# maintenance operation that needs it running or stopped takes.
+RUNNING_VIEWS = (("active", None), ("error", "unhealthy"))
+STOPPED_VIEWS = (("inactive", None),)
 
 
 @dataclass(frozen=True)
@@ -235,7 +239,8 @@ def decide_container(facts: ContainerFacts) -> ContainerView:
   current runtime of another authority (this Sage's before a restore, or another Sage's), a live operation's progress,
   a Stop or Delete asked and not done yet (queued, or from the intent: cut off or failed, to be asked again), a
   record Sage recovers before any other operation on it (unreadable, or an operation that never settled), a known
-  failure, too little evidence, then the committed goal against the current runtime."""
+  failure, too little evidence, then the committed goal against the current runtime, and its health: a container that
+  runs its deployment and is reported unhealthy is in error until it is reported otherwise."""
   record, runtime = facts.target.record, facts.runtime
   foreign = record is not None and record.authority != facts.expected
   others = [authority for authority in (record.authority if record is not None else None,
@@ -282,12 +287,21 @@ def decide_container(facts: ContainerFacts) -> ContainerView:
     return view("error", "unexpected_exit", reading.state)
   if record.applied is None or reading.deployment_id != record.applied.deployment_id:
     return view("error", "unexpected_deployment", reading.deployment_id)
+  if reading.health == "unhealthy":
+    return view("error", "unhealthy")
   return view("active")
 
 
 def routable(facts: ContainerFacts) -> bool | None:
-  """Whether the container can be routed to: active by its record and runtime, whatever operation runs on it or is
-  asked of it, since an operation records that it began before it stops the container. None while that is not known: too little evidence,
-  or its worker can't be reached."""
+  """Whether the container can be routed to: running its deployment by its record and runtime, healthy or not,
+  whatever operation runs on it or is asked of it, since an operation records that it began before it stops the
+  container. None while that is not known: too little evidence, or its worker can't be reached."""
+  view = decide_container(replace(facts, live=None, intent=None, queued=()))
+  return None if view.headline == "checking" or view.reason == "unreachable" else (view.headline, view.reason) in RUNNING_VIEWS
+
+
+def available(facts: ContainerFacts) -> bool | None:
+  """Whether the container serves what is routed to it: routable and not reported unhealthy. None while whether it
+  can be routed to is not known."""
   view = decide_container(replace(facts, live=None, intent=None, queued=()))
   return None if view.headline == "checking" or view.reason == "unreachable" else view.headline == "active"

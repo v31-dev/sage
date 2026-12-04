@@ -8,6 +8,7 @@ import { Spinner } from '@/components/ui/spinner'
 import {
   type Application,
   backsUpLive,
+  settledState,
   createVolumeBackup,
   refuses,
   type Volume,
@@ -24,12 +25,12 @@ const props = defineProps<{
 const isRequesting = ref(false)
 
 const disabled = computed(() => {
-  const headline = backsUpLive(props.volume) ? 'active' : 'inactive'
+  const needed = backsUpLive(props.volume) ? 'running' : 'stopped'
   return (
     isRequesting.value ||
     props.application.containers.length === 0 ||
     props.application.containers.some(
-      container => container.view.headline !== headline || refuses(container, 'backup')
+      container => settledState(container.view) !== needed || refuses(container, 'backup')
     )
   )
 })

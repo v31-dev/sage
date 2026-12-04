@@ -109,7 +109,9 @@ An application's **health check** is its image's own (`HEALTHCHECK`) unless the 
 the container (Docker's `CMD-SHELL`, so it reads the container's environment, such as `$PORT`), with its interval,
 timeout, retries and start period in whole seconds; none turns the image's off. A container takes it at its next
 Deploy, whose `compose up --wait` fails when the container turns unhealthy and waits for it to run when it has no
-check. Telegraf reports each container's health, shown beside its status.
+check. Telegraf reports each container's health: a running container reported unhealthy shows error (`unhealthy`) and
+is offline in discovery until it is reported healthy again, while its routes and DNS stay and nothing stops or
+restarts it.
 
 An application can have a **memory limit** and a **CPU limit** (`memory_limit_mb`, `cpu_limit`; blank for none), which
 a container takes at its next Deploy: memory with no swap (Compose's `mem_limit` with an equal `memswap_limit`), so an
