@@ -465,9 +465,11 @@ is named, and `GET /projects/{project}/applications/{application}/export`). The 
 landscape needs to run it: a project's label, description and variables, and each application's settings, variables,
 build arguments and secrets, start command, response headers, health check and volumes (path, backup schedule and
 commands). The
-applications in a project keep their names. `sage` is the release that wrote it. A file is read only in the shape the
-running release writes: a file from a release whose shape differs fails its import with the reason, and is corrected
-by hand.
+applications in a project keep their names. `sage` is the release that wrote it. A file is read in the shape the
+running release writes: a field it lacks that can be blank (a description, a command, a health check, a backup
+schedule) takes blank, its default, so an older release's file imports; a field every release writes (a name, a
+label, the type, a path) missing, a field the running release doesn't know (a newer release's) or a value of the wrong
+type fails the import with the reason, and the file is corrected by hand.
 
 Variables, build arguments and build secrets keep their keys with empty values (`keys_only` in
 `values/key_values.py`): every `KEY=value` line becomes `KEY=`, an inline comment going with its value, while comment

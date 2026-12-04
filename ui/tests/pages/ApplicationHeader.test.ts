@@ -2,14 +2,15 @@ import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, expect, it, vi } from 'vitest'
 import ApplicationHeader from '@/pages/Application/ApplicationHeader.vue'
-import { type Application } from '@/services/api'
+import { type Application, type HealthCheck } from '@/services/api'
 
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 // The fields the header shows; the rest of an application is left out.
-const application = (containerCount: number) =>
+const application = (containerCount: number, healthCheck: HealthCheck | null = null) =>
   ({
+    health_check: healthCheck,
     name: 'web',
     label: 'Web',
     type: 'docker',
@@ -58,4 +59,33 @@ it("shows the header's Edit, Delete and more actions as icons", () => {
     ['', 'Delete'],
     ['', 'More actions'],
   ])
+})
+
+it("shows a custom health check with its timings, and nothing for the image's own or none", () => {
+  const card = (healthCheck: HealthCheck | null) =>
+    mount(ApplicationHeader, {
+      props: { application: application(0, healthCheck), loadApplication: async () => {} },
+      global: {
+        stubs: {
+          DeployApplicationButton: true,
+          StopApplicationButton: true,
+          EditApplicationButton: true,
+        },
+      },
+    }).text()
+
+  expect(card(null)).not.toContain('Health Check')
+  expect(card({ mode: 'none' })).not.toContain('Health Check')
+  const text = card({
+    mode: 'custom',
+    command: 'curl -f localhost/health',
+    interval: 10,
+    timeout: 5,
+    retries: 1,
+    start_period: 0,
+  }).replace(/\s+/g, ' ')
+  expect(text).toContain('Health Check')
+  expect(text).toContain(
+    'curl -f localhost/health every 10 s · timeout 5 s · 1 retry · start period 0 s'
+  )
 })

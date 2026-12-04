@@ -144,6 +144,19 @@ const repoURL = computed(() => {
           {{ props.application.command }}
         </p>
       </div>
+      <div v-if="props.application.health_check?.mode === 'custom'">
+        <Label>Health Check</Label>
+        <p class="text-sm text-muted-foreground whitespace-pre-wrap">
+          {{ props.application.health_check.command }}
+        </p>
+        <p class="text-sm text-muted-foreground">
+          every {{ props.application.health_check.interval }} s · timeout
+          {{ props.application.health_check.timeout }} s ·
+          {{ props.application.health_check.retries }}
+          {{ props.application.health_check.retries === 1 ? 'retry' : 'retries' }} · start period
+          {{ props.application.health_check.start_period }} s
+        </p>
+      </div>
     </CardContent>
     <CardFooter
       class="border-t flex flex-col md:flex-row justify-between items-center gap-2 md:gap-0"
