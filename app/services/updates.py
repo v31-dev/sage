@@ -22,7 +22,7 @@ class UpdateSource(StrEnum):
   RESTORING = "restoring"            # the backup being restored
   SETTINGS_APPLYING = "settings_applying"  # the task that makes each settings section apply
   SETTINGS_TESTING = "settings_testing"    # whether each settings section's Test is queued or running
-  BACKUP_STATUS = "backup_status"    # whether a platform backup runs or backups are being discovered
+  BACKUP_STATUS = "backup_status"    # whether a platform backup runs, backups are being discovered or the store is being cleared
   BACKUPS = "backups"                # a backup row was written, or the configured store changed
   VOLUME_BACKUPS = "volume_backups"  # keyed by volume id: a backup row of the volume was written, or the configured store changed
   WORKER_LIST = "worker_list"        # each worker's status, path, container count and subdomain

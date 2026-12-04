@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Card, CardContent } from '@/components/ui/card'
 import CodeBlock from '@/components/CodeBlock.vue'
+import ClearS3Button from './ClearS3Button.vue'
 import SettingsSection from './SettingsSection.vue'
 
 const fields = [
@@ -41,6 +42,10 @@ const platformCommand = `head -c -32 <timestamp>.db.enc \\
     section="s3"
     :fields="fields"
   >
+    <template #links>
+      <ClearS3Button />
+    </template>
+
     <template #after>
       <Card>
         <CardContent class="space-y-4 pt-4 text-sm">

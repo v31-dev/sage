@@ -1,10 +1,15 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Trash } from 'lucide-vue-next'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 
 function mountButton(
-  props: { iconOnly?: boolean; destructive?: boolean; disabled?: boolean } = {}
+  props: {
+    iconOnly?: boolean
+    destructive?: boolean
+    disabled?: boolean
+    confirmPhrase?: string
+  } = {}
 ) {
   return mount(ConfirmationButton, {
     props: {
@@ -63,5 +68,67 @@ describe('ConfirmationButton', () => {
     expect(button.text()).toBe('Delete')
     expect(button.attributes('aria-label')).toBeUndefined()
     wrapper.unmount()
+  })
+
+  describe('with a phrase to type', () => {
+    beforeEach(() => {
+      document.body.innerHTML = ''
+    })
+
+    const dialog = () => document.body.querySelector('[role=dialog]')
+    const confirm = () =>
+      [...dialog()!.querySelectorAll('button')].find(
+        button => button.textContent?.trim() === 'Delete'
+      )!
+    const phrase = () => document.body.querySelector<HTMLInputElement>('#confirm-phrase')!
+    async function type(text: string) {
+      phrase().value = text
+      phrase().dispatchEvent(new Event('input'))
+      await flushPromises()
+    }
+
+    it('enables the confirmation only once the phrase is typed exactly', async () => {
+      const wrapper = mountButton({ confirmPhrase: 'DELETE S3' })
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+
+      expect(document.body.textContent).toContain('Type DELETE S3 to confirm')
+      expect(confirm().disabled).toBe(true)
+      await type('delete s3')
+      expect(confirm().disabled).toBe(true)
+      await type('DELETE S3 ')
+      expect(confirm().disabled).toBe(true)
+      await type('DELETE S3')
+      expect(confirm().disabled).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('asks for the phrase again each time it opens', async () => {
+      const wrapper = mountButton({ confirmPhrase: 'DELETE S3' })
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      await type('DELETE S3')
+      ;[...dialog()!.querySelectorAll('button')]
+        .find(button => button.textContent?.trim() === 'Close')!
+        .click()
+      await flushPromises()
+      expect(dialog()).toBeNull()
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+
+      expect(phrase().value).toBe('')
+      expect(confirm().disabled).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('asks for no phrase without one', async () => {
+      const wrapper = mountButton()
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+
+      expect(document.body.querySelector('#confirm-phrase')).toBeNull()
+      expect(confirm().disabled).toBe(false)
+      wrapper.unmount()
+    })
   })
 })

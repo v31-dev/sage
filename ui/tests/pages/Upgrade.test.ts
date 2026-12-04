@@ -294,9 +294,7 @@ describe('preparing to stop', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('Safe to stop.')
-    expect(wrapper.text()).toContain(
-      '2 action(s) not started yet are dropped when Sage stops; deploys, stops and deletes among them are asked again when it starts.'
-    )
+    expect(wrapper.text()).toContain('2 action(s) not started yet are dropped when Sage stops.')
   })
 
   it('says nothing about tasks while Sage is running', async () => {

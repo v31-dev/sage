@@ -10,7 +10,8 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
-import { Field, FieldGroup, FieldSet, FieldError } from '@/components/ui/field'
+import { Field, FieldGroup, FieldSet, FieldError, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import IconButton from '@/components/IconButton.vue'
 import { type LucideIcon } from 'lucide-vue-next'
@@ -21,6 +22,8 @@ interface Props {
   body: string
   description?: string
   confirmText?: string
+  // The confirm button stays disabled until this is typed exactly.
+  confirmPhrase?: string
   destructive?: boolean
   icon?: LucideIcon
   // Shows only the icon, with `triggerText` as its name and tooltip.
@@ -41,6 +44,7 @@ const props = withDefaults(defineProps<Props>(), {
 const confirmLabel = computed(() => props.confirmText ?? props.triggerText)
 
 const isDialogOpen = ref(false)
+const typedPhrase = ref('')
 const isClickedConfirm = ref(false)
 const dialogErrorMessage = ref('')
 
@@ -48,6 +52,7 @@ function openDialog() {
   isDialogOpen.value = true
   isClickedConfirm.value = false
   dialogErrorMessage.value = ''
+  typedPhrase.value = ''
 }
 
 async function onClickConfirm() {
@@ -103,6 +108,10 @@ async function onClickConfirm() {
           <Field>
             <p class="text-sm text-muted-foreground">{{ body }}</p>
           </Field>
+          <Field v-if="confirmPhrase">
+            <FieldLabel for="confirm-phrase">Type {{ confirmPhrase }} to confirm</FieldLabel>
+            <Input id="confirm-phrase" v-model="typedPhrase" autocomplete="off" />
+          </Field>
           <Field>
             <FieldError v-if="dialogErrorMessage">{{ dialogErrorMessage }} </FieldError>
           </Field>
@@ -113,7 +122,9 @@ async function onClickConfirm() {
           size="sm"
           :variant="destructive ? 'destructive' : 'default'"
           @click="onClickConfirm"
-          :disabled="isClickedConfirm"
+          :disabled="
+            isClickedConfirm || (confirmPhrase !== undefined && typedPhrase !== confirmPhrase)
+          "
         >
           <Spinner class="animate-spin" v-if="isClickedConfirm" />
           {{ confirmLabel }}

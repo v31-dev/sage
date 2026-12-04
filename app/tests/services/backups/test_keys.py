@@ -2,7 +2,7 @@ from datetime import datetime
 
 import pytest
 
-from services.backups.keys import (archive_name, archive_scope, archive_write_scope, is_expired_backup_key, is_expired_timestamp,
+from services.backups.keys import (archive_name, archive_scope, archive_write_scope, full_key, is_expired_backup_key, is_expired_timestamp,
                                    parse_volume_archive, platform_backup_key, platform_versions, store_scope, taken_at, timestamp_from_key,
                                    volume_archive_key)
 from utils.common import new_id
@@ -10,6 +10,16 @@ from utils.queue import _scope_conflict
 
 VOLUME, CONTAINER, ARCHIVE = "1111111111111111", "2222222222222222", "4444444444444444"
 NAME = f"20260102_030405_{ARCHIVE}"
+
+
+@pytest.mark.parametrize("base, key, full", [
+    ("base", "backups/platform", "base/backups/platform"),
+    ("/a/b/", "/backups/x.enc/", "a/b/backups/x.enc"),
+    ("/", "backups/platform", "backups/platform"),
+    ("", "/backups/platform", "backups/platform"),
+])
+def test_a_full_key_joins_the_base_path_and_the_key_and_the_bucket_root_adds_no_slash(base, key, full):
+  assert full_key(base, key) == full
 
 
 class TestArchiveName:
@@ -83,6 +93,11 @@ class TestVolumeArchiveKey:
     key = volume_archive_key(volume, container, NAME)
     assert key == f"backups/applications/{volume}/{container}/{NAME}.tar.gz.enc"
     assert parse_volume_archive(f"base/{key}", "/base/") == (volume, container, "20260102_030405")
+
+  def test_under_the_bucket_root_it_parses_back_without_a_leading_slash(self):
+    key = volume_archive_key(VOLUME, CONTAINER, NAME)
+    assert parse_volume_archive(key, "/") == (VOLUME, CONTAINER, "20260102_030405")
+    assert parse_volume_archive(f"/{key}", "/") is None
 
   @pytest.mark.parametrize("key", [
       f"other/backups/applications/{VOLUME}/{CONTAINER}/{NAME}.tar.gz.enc",

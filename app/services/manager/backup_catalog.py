@@ -1,5 +1,6 @@
 """The configured store's backup catalog: a backup's archive deleted before its row is marked deleted, the Backup table
-made to mirror the store, and the backups and rows past the retention period removed, with the requests that queue them. Each holds the store's
+made to mirror the store, the backups and rows past the retention period removed, and every backup cleared from the
+store, with the requests that queue them. Each holds the store's
 scope, or a part of it, by its identity, and does nothing to another store: one configured since is never touched. Also
 the archives being deleted, and the backup lists and download links, which follow them."""
 import logging
@@ -11,11 +12,12 @@ from services.applications.commands import delete_application, delete_volume
 from services.backups.catalog import UNFINISHED, CatalogPlan, CatalogRow, reconcile_catalog
 from services.backups.commands import apply_catalog, mark_deleted
 from services.backups.download import download_link
-from services.backups.keys import APPLICATIONS_PREFIX, PLATFORM_PREFIX, archive_scope, is_expired_backup_key, store_scope, taken_at
+from services.backups.keys import APPLICATIONS_PREFIX, BACKUPS_PREFIX, PLATFORM_PREFIX, archive_scope, is_expired_backup_key, store_scope, taken_at
 from services.backups.payload import platform_backups, volume_backups
 from services.backups.updates import backups_changed
 from services.db.models import Backup, Container, Volume
 from services.notification import Notifications
+from services.s3 import S3
 from services.updates import Fact
 from utils.common import utcnow
 from utils.errors import Conflict
@@ -146,6 +148,32 @@ class BackupCatalogMixin:
     mark_deleted(list(Backup.select(Backup.id).where(
         (Backup.source_volume_id == volume_id) & (Backup.storage_id == storage_id)).scalars()))
     logger.info(f"Removed the {len(deleted)} archive(s) of deleted volume {volume_id}.")
+
+  def request_store_clear(self) -> str:
+    """Queues clearing every backup from the configured store, holding the store, so it starts after the store's
+    tasks queued or running before it; a Conflict without a store. The task's id."""
+    session = S3().session()
+    return self.add_task(task=self.clear_store, key=("clear_store", session.identity), scopes={store_scope(session.identity)},
+                         executor="main", params={"storage_id": session.identity}).task_id
+
+  async def clear_store(self, storage_id: str):
+    """Deletes every object under the store's backups folder with one listing, then every Backup row of that store.
+    Nothing when the configured store is another by now."""
+    session = configured_session(storage_id)
+    if session is None:
+      logger.info("The configured store is not the one this clear was asked for; nothing to do.")
+      return
+    prefix = session.get_full_path(BACKUPS_PREFIX)
+    try:
+      deleted = await session.delete_key(BACKUPS_PREFIX, filter=lambda key: key.startswith(f"{prefix}/"))
+    except Exception as error:
+      Notifications().notify(f"The backups could not all be removed from S3: {error}", "error", "/backups",
+                             ("clear_store", storage_id))
+      self.request_backup_discovery()
+      raise TaskFailed()
+    apply_catalog(CatalogPlan(deletes=list(Backup.select(Backup.id).where(Backup.storage_id == storage_id).scalars())))
+    logger.info(f"Removed {len(deleted)} object(s) under {prefix}/ and every backup recorded in this store.")
+    Notifications().notify("S3 backups cleared.", "success", "/backups", ("clear_store", storage_id))
 
   def request_backup_discovery(self) -> str | None:
     """Queues making the Backup table mirror the configured store; None without a store. A request while one runs gets

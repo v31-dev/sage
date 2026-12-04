@@ -98,7 +98,8 @@ In the Tailscale admin console:
 What is left in the bucket is under the S3 path set in Sage: the platform backups (`<path>/backups/platform/`), and
 under `<path>/backups/applications/` the volume backups that weren't deleted with their application, because S3 was
 set up later or pointed at another bucket or path then. Delete them unless you keep them (with `ENCRYPTION_KEY`),
-then the access key Sage used, or the bucket.
+then the access key Sage used, or the bucket. While the manager still runs, Settings → S3 → Clear S3 deletes
+`<path>/backups/` for you.
 
 ## 8. The rest
 

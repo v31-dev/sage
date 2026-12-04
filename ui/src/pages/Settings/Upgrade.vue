@@ -207,8 +207,7 @@ onUnmounted(() => {
                   <CircleCheck :class="['h-4 w-4', TONES.success.text]" />
                   Safe to stop.
                   <span v-if="queuedCount" class="font-normal text-muted-foreground">
-                    {{ queuedCount }} action(s) not started yet are dropped when Sage stops;
-                    deploys, stops and deletes among them are asked again when it starts.
+                    {{ queuedCount }} action(s) not started yet are dropped when Sage stops.
                   </span>
                 </p>
                 <p v-else-if="!queue" class="text-muted-foreground">Loading tasks…</p>

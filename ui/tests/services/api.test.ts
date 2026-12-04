@@ -447,6 +447,7 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
   ],
   ['createBackup', () => api.createBackup(), 'POST', '/api/backups/', {}, undefined],
   ['discoverBackups', () => api.discoverBackups(), 'POST', '/api/backups/discover', {}, undefined],
+  ['clearBackups', () => api.clearBackups(), 'POST', '/api/backups/clear', {}, undefined],
   ['deleteBackup', () => api.deleteBackup('b7'), 'DELETE', '/api/backups/b7', {}, undefined],
   [
     'deleteVolumeBackup',

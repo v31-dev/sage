@@ -9,6 +9,7 @@ import pytest
 
 import config
 from services import s3 as s3_module
+from services.backups.keys import APPLICATIONS_PREFIX, parse_volume_archive, volume_archive_key
 from services.s3 import S3, StorageTarget, client_kwargs, region_of
 from services.settings import Settings
 from services.updates import UpdateSource
@@ -16,6 +17,7 @@ from utils.errors import Conflict
 from utils.executor import active_executor
 
 VALUES = {"access_key": "AK", "secret_key": "SK", "bucket": "bucket", "endpoint": "https://s3.example.test", "path": "backups"}
+VOLUME_ID, CONTAINER_ID, ARCHIVE_NAME = "1111111111111111", "2222222222222222", "20260102_030405_4444444444444444"
 
 
 @pytest.fixture
@@ -113,9 +115,21 @@ class TestFullPath:
       ("backups", "platform/data.db.enc", "backups/platform/data.db.enc"),
       ("/backups/", "/platform/data.db.enc/", "backups/platform/data.db.enc"),
       ("a/b", "c", "a/b/c"),
+      ("/", "/platform/data.db.enc", "platform/data.db.enc"),
   ])
   def test_full_path_joins_the_base_path_and_the_given_one(self, make_s3, base, path, full):
     assert make_s3(path=base).session().get_full_path(path) == full
+
+  @pytest.mark.parametrize("base", ["/", "sage"])
+  def test_a_recorded_key_is_the_one_listed_uploaded_and_downloaded(self, make_s3, base):
+    session = make_s3(path=base).session()
+    key = session.get_full_path(volume_archive_key(VOLUME_ID, CONTAINER_ID, ARCHIVE_NAME))
+
+    assert key.startswith(session.get_full_path(APPLICATIONS_PREFIX))
+    assert parse_volume_archive(key, session.target.path) == (VOLUME_ID, CONTAINER_ID, "20260102_030405")
+    for url in (session.create_presigned_upload_url(key, 60, raw_path=True),
+                session.create_presigned_download_url(key, 60, raw_path=True)):
+      assert unquote(urlsplit(url).path) == f"/bucket/{key}"
 
 
 class TestRegion:
