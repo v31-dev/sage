@@ -8,12 +8,6 @@ This is a living project-context file for AI coding agents. Keep it concise, cur
 - Read the relevant files under [docs/](docs/) before proposing or making changes.
 - Treat `README.md` plus the focused docs as the primary project context.
 
-## Model
-
-- Claude Code: use Opus 5.5 at `high` effort or above.
-- Codex: use GPT-6.1 Sol at `xhigh` effort or above.
-- Select the model and effort in the client settings. Evaluation and design decisions are subtle; when the user requests subagents, use the parent's model and effort.
-
 ## Project Summary
 
 Sage is a lightweight manager-and-workers micro-PaaS that uses Tailscale for node connectivity, Cloudflare (required) for the domain, DNS and tunnels, Traefik for ingress, Vector for worker logs (the manager stores its queued tasks' lines in-process; its other lines are in stdout, for `docker logs`), Telegraf for worker metrics and container state (the manager self-collects its own container metrics in-process), SQLite for persistence, APScheduler as a cron/interval trigger feeding an in-memory operation queue, and Vue 3 for the UI.
