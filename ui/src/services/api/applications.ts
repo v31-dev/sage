@@ -176,6 +176,8 @@ export interface Container extends ContainerReference {
   routable: boolean | null
   queued: QueuedRequest[]
   domains: Domain[]
+  // The command a user runs in their own terminal for a shell in the running container.
+  shell_command: string
   events: ContainerEvent[]
   created_at: string
   updated_at: string

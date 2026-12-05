@@ -23,6 +23,8 @@ export function container(overrides: Partial<Container> = {}): Container {
     routable: true,
     queued: [],
     domains: [],
+    shell_command:
+      'tailscale ssh root@w1 -t \'docker exec -it -e TMOUT=900 sage-c1 sh -c "command -v bash >/dev/null && exec bash || exec sh"\'',
     events: [],
     created_at: '2026-01-01T00:00:00',
     updated_at: '2026-01-01T00:00:00',

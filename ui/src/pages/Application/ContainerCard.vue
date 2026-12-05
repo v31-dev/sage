@@ -13,6 +13,7 @@ import { RouterLink } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import EventLogsButton from './EventLogsButton.vue'
 import DeleteContainerButton from './DeleteContainerButton.vue'
+import ContainerMenu from './ContainerMenu.vue'
 import DeployApplicationButton from './DeployApplicationButton.vue'
 import StopApplicationButton from './StopApplicationButton.vue'
 import { type Application, type Container, type Domain } from '@/services/api'
@@ -68,11 +69,14 @@ const workerIndicator = computed(() => {
         </dl>
       </div>
       <CardAction>
-        <DeleteContainerButton
-          :application="props.application"
-          :container="props.container"
-          :loadApplication="props.loadApplication"
-        />
+        <div class="flex items-center gap-1">
+          <DeleteContainerButton
+            :application="props.application"
+            :container="props.container"
+            :loadApplication="props.loadApplication"
+          />
+          <ContainerMenu :container="props.container" />
+        </div>
       </CardAction>
     </CardHeader>
     <CardFooter class="flex-col space-y-4">
