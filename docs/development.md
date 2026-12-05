@@ -244,7 +244,11 @@ The top-level `Dockerfile` builds:
 1. the UI bundle, on the Node major in `ui/.nvmrc` (`setup.sh`, the CI UI job and both Dockerfiles
    use it; a Dockerfile can't read the file, so its `node:<major>-alpine` tag is changed by hand
    with it)
-2. the Python app image that serves the built frontend from `/app/static` and exposes it at `/` while leaving `/api` on the backend
+2. `liboqs`, pinned by `LIBOQS_VERSION` and `LIBOQS_SHA256` at the top of both Dockerfiles and built with ML-KEM
+   only. Debian has no package for it, and asyncssh loads it at import to offer the workers post-quantum key exchange
+   (`mlkem768x25519-sha256`, which their Tailscale SSH server offers). The build fails if asyncssh can't load it. To
+   move the pin, change both values in both Dockerfiles; the checksum is that of the release's GitHub source tarball.
+3. the Python app image that serves the built frontend from `/app/static` and exposes it at `/` while leaving `/api` on the backend
 
 `VITE_LOAD_DELAY` (milliseconds, 300 when unset) makes `request` (`ui/src/lib/api.ts`) wait before every call, so that development simulates a slow network: the instant status updates after an action and the protection against a second click can be seen and tried. Raise it (for example `VITE_LOAD_DELAY=2000`) to test them harder, and set it to 0 to judge how responsive the UI really is. The production UI build and the UI tests set it to 0.
 
