@@ -5,10 +5,11 @@ Usage, from the repository root:
 Sections: enqueues, effects, writers, locks, readers, facts, decisions (all when none is named).
 
 Calls are resolved by name: `self.<method>` inside the Manager's mixins (any mixin's method), `<Class>().<method>`, a
-method on a variable that holds a provider, plain and module functions, a local bound to methods (each branch of a
-conditional), and a function handed to an offload helper. A list of the tasks that reach a line can
-therefore name more than really do: read the source behind a line before citing it, and complete what a name cannot
-show (a scope held in a variable, a writer reached through a value passed in).
+method on a local variable holding a class instance (including a loop over instances) or a provider variable, plain
+functions, functions on imported local modules, a local bound to methods (each branch of a conditional), and a function
+handed to an offload helper. A list of the tasks that reach a line can therefore name more than really do: read the
+source behind a line before citing it, and complete what a name cannot show (a scope held in a variable, a writer
+reached through a value passed in).
 """
 import ast
 import pathlib
@@ -65,6 +66,23 @@ class Module:
                           if any("dataclass" in ast.unparse(decorator) for decorator in node.decorator_list)
                           for item in node.body if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)}
     self.provider = any(isinstance(node, ast.ClassDef) and node.name in PROVIDERS for node in self.tree.body)
+    self.imports = {}
+    package = self.name.rsplit("/", 1)[0].split("/") if "/" in self.name else []
+    for node in ast.walk(self.tree):
+      if isinstance(node, ast.Import):
+        for alias in node.names:
+          local = alias.asname or alias.name.split(".", 1)[0]
+          target = alias.name if alias.asname else alias.name.split(".", 1)[0]
+          self.imports[local] = target.replace(".", "/")
+      elif isinstance(node, ast.ImportFrom):
+        base = package[:len(package) - node.level + 1] if node.level else []
+        if node.module:
+          base = [*base, *node.module.split(".")]
+        for alias in node.names:
+          if alias.name == "*":
+            continue
+          local = alias.asname or alias.name
+          self.imports[local] = "/".join([*base, alias.name])
 
 
 class Function:
@@ -99,21 +117,46 @@ def own_nodes(function):
     stack.extend(child for child in ast.iter_child_nodes(node) if not isinstance(child, nested))
 
 
+def classes_of(value, assigned, classes):
+  found, options = set(), [value]
+  while options:
+    option = options.pop()
+    if isinstance(option, ast.IfExp):
+      options += [option.body, option.orelse]
+    elif isinstance(option, ast.Call) and isinstance(option.func, ast.Name) and option.func.id in classes:
+      found.add(option.func.id)
+    elif isinstance(option, ast.Call) and isinstance(option.func, ast.Attribute) and option.func.attr == "session":
+      found.add("S3Session")
+    elif isinstance(option, ast.Name):
+      if option.id in assigned:
+        found |= assigned[option.id]
+      elif option.id in PROVIDER_VARIABLES:
+        found.add(PROVIDER_VARIABLES[option.id])
+  return found
+
+
 def provider_of(value, assigned):
-  if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in PROVIDERS:
-    return value.func.id
-  if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "session":
-    return "S3Session"
-  if isinstance(value, ast.Name):
-    return assigned.get(value.id) or PROVIDER_VARIABLES.get(value.id)
-  return None
+  providers = classes_of(value, assigned, PROVIDERS) & PROVIDERS
+  return next(iter(sorted(providers)), None)
 
 
-def scan(function, classes, async_methods, services):
+def scan(function, classes, async_methods, services, local_modules):
   source, nodes = function.module.source, list(own_nodes(function))
-  assigned = {node.targets[0].id: provider_of(node.value, {}) for node in nodes
-              if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
-              and provider_of(node.value, {})}
+  assigned = defaultdict(set)
+  for node in nodes:
+    if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+      assigned[node.targets[0].id] |= classes_of(node.value, {}, classes)
+    elif isinstance(node, (ast.For, ast.AsyncFor)) and isinstance(node.iter, (ast.Tuple, ast.List)):
+      if isinstance(node.target, ast.Name):
+        for item in node.iter.elts:
+          assigned[node.target.id] |= classes_of(item, {}, classes)
+      elif isinstance(node.target, ast.Tuple):
+        for item in node.iter.elts:
+          if isinstance(item, (ast.Tuple, ast.List)) and len(item.elts) == len(node.target.elts):
+            for target, element in zip(node.target.elts, item.elts):
+              if isinstance(target, ast.Name):
+                assigned[target.id] |= classes_of(element, {}, classes)
+  assigned = {name: found for name, found in assigned.items() if found}
   # A local bound to methods, `body = self.a if ... else self.b`, and called: a call of each.
   bound = defaultdict(list)
   for node in nodes:
@@ -157,10 +200,12 @@ def scan(function, classes, async_methods, services):
             function.calls.append(("self", reference.attr, function.owner, node, argument))
           elif isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in classes:
             function.calls.append(("class", reference.attr, value.func.id, node, argument))
-          elif isinstance(value, ast.Name) and provider_of(value, assigned):
-            function.calls.append(("class", reference.attr, provider_of(value, assigned), node, argument))
-          elif isinstance(value, ast.Name):
-            function.calls.append(("function", reference.attr, None, node, argument))
+          elif isinstance(value, ast.Name) and classes_of(value, assigned, classes):
+            for owner in sorted(classes_of(value, assigned, classes)):
+              function.calls.append(("class", reference.attr, owner, node, argument))
+          elif isinstance(value, ast.Name) and function.module.imports.get(value.id) in local_modules:
+            function.calls.append(
+                ("module", reference.attr, local_modules[function.module.imports[value.id]], node, argument))
           provider = provider_of(value, assigned)
           if provider and not function.module.provider and (
                   argument is not None or id(node) in awaited or (provider, reference.attr) in async_methods):
@@ -173,6 +218,9 @@ def scan(function, classes, async_methods, services):
               function.calls.append(("self", option.attr, function.owner, node, argument))
             elif isinstance(option.value, ast.Call) and isinstance(option.value.func, ast.Name) and option.value.func.id in classes:
               function.calls.append(("class", option.attr, option.value.func.id, node, argument))
+            elif isinstance(option.value, ast.Name) and classes_of(option.value, assigned, classes):
+              for owner in sorted(classes_of(option.value, assigned, classes)):
+                function.calls.append(("class", option.attr, owner, node, argument))
         elif isinstance(reference, ast.Name):
           function.calls.append(("function", reference.id, None, node, argument))
       named = {keyword.arg: keyword.value for keyword in node.keywords if keyword.arg is not None}
@@ -281,10 +329,15 @@ def collect(root):
       elif isinstance(node, ast.ClassDef) and parent is None:
         visit(module, node.body, node.name)
 
+  local_modules = {}
+  for module in modules:
+    local_modules[module.name] = module.name
+    if module.name.endswith("/__init__"):
+      local_modules[module.name[:-9]] = module.name
   for module in modules:
     visit(module, module.tree.body)
   for function in functions:
-    scan(function, classes, async_methods, services)
+    scan(function, classes, async_methods, services, local_modules)
     if function.module.name.startswith(("services/manager/", "routes/")):
       returned_values(function, services, function.module.source, list(own_nodes(function)))
   # A `with` on a context manager that opens a transaction holds that transaction, as `with db.atomic()` does.
@@ -361,7 +414,8 @@ def calling_out(modules, functions):
 
 
 def resolver(functions):
-  by_method, by_function, manager_methods, nested = defaultdict(list), defaultdict(list), defaultdict(list), {}
+  by_method, by_function, by_module_function, manager_methods, nested = (
+      defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(list), {})
   for function in functions:
     if function.parent is not None:
       nested[(function.parent, function.node.name)] = function
@@ -371,12 +425,15 @@ def resolver(functions):
         manager_methods[function.node.name].append(function)
     else:
       by_function[function.node.name].append(function)
+      by_module_function[(function.module.name, function.node.name)].append(function)
 
   def resolve(caller, kind, name, owner):
     if kind == "self":
       return manager_methods.get(name, []) if caller.module.manager else by_method.get((owner, name), [])
     if kind == "class":
       return manager_methods.get(name, []) if owner == "Manager" else by_method.get((owner, name), [])
+    if kind == "module":
+      return by_module_function.get((owner, name), [])
     scope = caller
     while scope is not None:
       if (scope, name) in nested:
@@ -498,13 +555,14 @@ def main():
   # `add_task`.
   transactions = {function.node.name for function in functions if function.parent is None and function.owner is None
                   and any(lock for _, lock, *_ in function.locks if "atomic(" in lock)}
-  commands = {function.node.name for function in functions if function.parent is None and function.owner is None
+  commands = {function for function in functions if function.parent is None and function.owner is None
               and function.node.name not in transactions and any(
                   lock == "write()" or "atomic(" in lock for _, lock, *_ in function.locks)}
 
   def row_writes(*functions_):
-    return sorted({name for function in functions_ for kind, name, _, _, _ in function.calls
-                   if kind == "function" and name in commands})
+    return sorted({callee.node.name for function in functions_ for kind, name, owner, _, _ in function.calls
+                   if kind in ("function", "module") for callee in resolve(function, kind, name, owner)
+                   if callee in commands})
 
   def text(function, keywords, key, default="", width=160):
     return segment(function.module.source, keywords[key], width) if key in keywords else default
