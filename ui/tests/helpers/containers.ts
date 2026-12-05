@@ -16,6 +16,7 @@ export function container(overrides: Partial<Container> = {}): Container {
         health: null,
         exit_code: null,
         oom_killed: false,
+        failing_streak: null,
       },
     },
     live: null,

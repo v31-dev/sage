@@ -10,6 +10,10 @@ from services.db.models import Application, Container, Domain, Project, Volume, 
 SECRETS = ("p-secret", "a-secret", "arg-secret", "token-secret")
 
 
+CHECK = {"mode": "custom", "command": "curl -f localhost/health", "interval": 10, "timeout": 5, "retries": 2,
+         "start_period": 30}
+
+
 @pytest.fixture
 def shop(db):
   project = Project.create(name="shop", label="Shop", description="The shop", env="# shared\nDB_PASSWORD=p-secret")
@@ -17,7 +21,7 @@ def shop(db):
                            repo="https://github.com/user/api.git#main", path="build/Dockerfile",
                            env="A=a-secret # note\n\nB=", args="VERSION=arg-secret",
                            build_secrets="GIT_AUTH_TOKEN=token-secret", command="serve --port 80",
-                           response_headers={"X-App": "v1"})
+                           response_headers={"X-App": "v1"}, health_check=CHECK, memory_limit_mb=512, cpu_limit=0.5)
   web = Application.create(project=project, name="web", label="Web", image="nginx:1.27")
   Volume.create(application=api, name="uploads", path="/uploads")
   Volume.create(application=api, name="db", path="/var/lib/db", backup_schedule={"every": "day", "hour": 3, "minute": 0},
@@ -38,7 +42,7 @@ def test_a_project_exports_its_configuration_and_its_applications_with_keys_and_
       "name": "api", "label": "Renamed", "description": None, "type": "git", "image": None,
       "repo": "https://github.com/user/api.git#main", "path": "build/Dockerfile", "env": "A=\n\nB=", "args": "VERSION=",
       "build_secrets": "GIT_AUTH_TOKEN=", "command": "serve --port 80", "response_headers": {"X-App": "v1"},
-      "volumes": [
+      "health_check": CHECK, "memory_limit_mb": 512, "cpu_limit": 0.5, "volumes": [
           {"name": "db", "path": "/var/lib/db", "backup_schedule": {"every": "day", "hour": 3, "minute": 0},
            "backup_command": "pg_dump -U \"$POSTGRES_USER\"", "restore_command": "psql"},
           {"name": "uploads", "path": "/uploads", "backup_schedule": None, "backup_command": None,
@@ -55,7 +59,7 @@ def test_a_project_exports_only_its_applications_named(shop):
 def test_an_export_carries_no_containers_or_domains(shop):
   web = project_export("shop", ["web"])["project"]["applications"][0]
   assert set(web) == {"name", "label", "description", "type", "image", "repo", "path", "env", "args", "build_secrets",
-                      "command", "response_headers", "volumes"}
+                      "command", "response_headers", "health_check", "memory_limit_mb", "cpu_limit", "volumes"}
 
 
 @pytest.mark.parametrize("project, applications", [("missing", []), ("shop", ["web", "missing"])])
@@ -76,8 +80,9 @@ def test_an_application_exports_alone_in_the_same_shape(shop):
 def file_of(kind="project", **changes):
   application = {"name": "web", "label": "Web", "description": None, "type": "docker", "image": "nginx", "repo": None,
                  "path": "Dockerfile", "env": None, "args": None, "build_secrets": None, "command": None,
-                 "response_headers": None, "volumes": [{"name": "data", "path": "/data", "backup_schedule": None,
-                                                        "backup_command": None, "restore_command": None}]}
+                 "response_headers": None, "health_check": None, "memory_limit_mb": None, "cpu_limit": None,
+                 "volumes": [{"name": "data", "path": "/data", "backup_schedule": None, "backup_command": None,
+                              "restore_command": None}]}
   if kind == "application":
     return {"sage": "0.2.1", "kind": kind, "application": application, **changes}
   return {"sage": "0.2.1", "kind": kind, "project": {"name": "shop", "label": "Shop", "description": None, "env": None,
@@ -106,7 +111,8 @@ class TestReadFile:
 
   @pytest.mark.parametrize("change, refusal", [
       (lambda f: f["project"].update(extra=1), "The project in the file has unknown fields: extra."),
-      (lambda f: f["project"].pop("env"), "The project in the file is missing fields: env."),
+      (lambda f: f["project"].pop("label"), "The project in the file is missing fields: label."),
+      (lambda f: f["project"]["applications"][0].pop("type"), "An application in the file is missing fields: type."),
       (lambda f: f["project"].update(applications={}), "The project in the file has fields of the wrong type: applications."),
       (lambda f: f.update(project=[]), "The project in the file must be an object."),
       (lambda f: f["project"]["applications"][0].update(port=80), "An application in the file has unknown fields: port."),
@@ -122,6 +128,17 @@ class TestReadFile:
     change(data)
     with pytest.raises(ValueError, match=re.escape(refusal)):
       read_file(data, "project")
+
+  def test_a_field_an_older_release_didnt_write_reads_as_null(self):
+    data = file_of()
+    data["project"].pop("env")
+    application = data["project"]["applications"][0]
+    for name in ("description", "env", "args", "build_secrets", "command", "response_headers", "health_check",
+                 "memory_limit_mb", "cpu_limit"):
+      application.pop(name)
+    application["volumes"][0].pop("backup_schedule")
+
+    assert read_file(data, "project") == file_of()["project"]
 
   def test_an_application_file_is_checked_to_its_volumes(self):
     data = file_of("application")

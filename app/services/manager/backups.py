@@ -16,7 +16,7 @@ from services.applications.rules import backs_up_live, backup_schedule_cron
 from services.backups.commands import add_backups, settle_backups
 from services.backups.decisions import slot_due
 from services.backups.keys import VOLUME_ARCHIVE_SUFFIX, archive_name, archive_scope, archive_write_scope, taken_at, volume_archive_key
-from services.containers.decisions import maintenance_refusal, outranked, stopped_by_intent
+from services.containers.decisions import RUNNING_VIEWS, STOPPED_VIEWS, maintenance_refusal, outranked, stopped_by_intent
 from services.containers.placement import COMMAND_MARKER, placement_dir, placement_scope, placement_unit, runtime_name
 from services.containers.record import Authority, Baseline, Settled
 from services.containers.targets import Containers
@@ -33,10 +33,10 @@ from .lifecycle import NAMES, REFUSALS, Refused, Rejected, mark, precedence
 
 logger = logging.getLogger(__name__)
 
-# The headlines each container may have for a manual backup or restore, by the rules it follows, with the refusal of
-# any other.
-ADMITTED = {"backup_stopped": (("inactive",), "not_stopped"), "restore_stopped": (("inactive",), "not_stopped"),
-            "backup_live": (("active",), "not_running"), "restore_live": (("active", "inactive"), "not_settled")}
+# The views (headline and reason) each container may have for a manual backup or restore, by the rules it follows,
+# with the refusal of any other.
+ADMITTED = {"backup_stopped": (STOPPED_VIEWS, "not_stopped"), "restore_stopped": (STOPPED_VIEWS, "not_stopped"),
+            "backup_live": (RUNNING_VIEWS, "not_running"), "restore_live": (RUNNING_VIEWS + STOPPED_VIEWS, "not_settled")}
 
 
 def configured_session(storage_id: str | None = None) -> S3Session | None:
@@ -485,14 +485,14 @@ class BackupsMixin:
         & Backup.slot_at.between(slot_at - buffer, slot_at + buffer)).scalars()), slot_at, buffer)
 
   def _request_refusal(self, contract: str, containers: list[Container]) -> str | None:
-    """The first refusal one of the containers gives under the rules `contract` names: `ADMITTED`'s unless its headline
+    """The first refusal one of the containers gives under the rules `contract` names: `ADMITTED`'s unless its view
     is one they take (inactive: its record this Sage's, its runtime current and stopped), then what
     `maintenance_refusal` gives from that record and runtime."""
     states = self.container_states(containers)
-    headlines, refused = ADMITTED[contract]
+    views, refused = ADMITTED[contract]
     for container in containers:
       state = states[container.id]
-      if state.view.headline not in headlines:
+      if (state.view.headline, state.view.reason) not in views:
         return refused
       record = state.target.record
       refusal = maintenance_refusal(contract, record.settled if record else None, record.applied if record else None,

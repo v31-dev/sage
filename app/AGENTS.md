@@ -125,8 +125,9 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
 - Once a manual lifecycle action has started, its failure calls for a best-effort stop and headline error, which a
   running observation does not erase. An unexpected exit or absence after a committed deployment is error, with no
   automatic restart.
-- Docker health is an independent runtime fact: it changes neither the headline nor routing. Keep the deployment
-  command's `--wait` readiness check.
+- Docker health changes the headline and discovery, never routing or the runtime: a container running its deployment
+  and reported unhealthy is error (`unhealthy`) until a report says otherwise, stays `routable` and is offline in
+  discovery (`available`); nothing stops or restarts it. Keep the deployment command's `--wait` readiness check.
 - An interrupted volume restore leaves error and its details, and an explicit Deploy is allowed once old work has
   settled; no restore-before-deploy interlock. A restore into a volume with a backup command is in place instead:
   it never acts on the runtime or writes the record, runs the volume's restore command after the files are back, and
@@ -199,8 +200,8 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
   keep a concurrent edit. Application CORS stays apart from the shared discovery and probe policy.
 - Discovery stays in sync with the Domain table: at every publication it lists every name with a service, with its
   pool, whatever is known of it. Only a name's `online` flag is liveness and can flap: decided from the Domain's
-  state, its container's `routable` and its worker's readiness when a worker's files are written. It never
-  reconciles status, probes or requests an apply, and is requested only through `request_discovery`.
+  state, its container's `available` (routable and not unhealthy) and its worker's readiness when a worker's files are
+  written. It never reconciles status, probes or requests an apply, and is requested only through `request_discovery`.
 - Scopes, the pass's order, what requests discovery, and the file formats: [Domain Apply And
   Discovery](../docs/backend.md#domain-apply-and-discovery).
 

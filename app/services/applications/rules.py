@@ -1,3 +1,4 @@
+import math
 import re
 
 from values.headers import APPLICATION_OWN_HEADERS, SECURITY_HEADERS
@@ -81,6 +82,56 @@ def backup_schedule_cron(schedule: dict) -> str:
   day = schedule["day"] if schedule["every"] == "month" else "*"
   weekday = schedule["weekday"] % 7 if schedule["every"] == "week" else "*"
   return f"{schedule['minute']} {schedule['hour']} {day} * {weekday}"
+
+
+# A custom health check's numbers, in the order a check keeps them: the least each takes and the refusal of a smaller one
+# or of a value that is not a whole number. Timings are in seconds.
+HEALTH_CHECK_NUMBERS = {
+    "interval": (1, "A health check's interval must be a whole number of seconds, at least 1."),
+    "timeout": (1, "A health check's timeout must be a whole number of seconds, at least 1."),
+    "retries": (1, "A health check's retries must be a whole number, at least 1."),
+    "start_period": (0, "A health check's start period must be a whole number of seconds, 0 or more."),
+}
+
+
+def validate_health_check(value) -> dict | None:
+  """The health check with its mode and, for a custom one, its trimmed command and then its numbers in
+  `HEALTH_CHECK_NUMBERS`' order; None for the image's own."""
+  if value is None:
+    return None
+  if not isinstance(value, dict) or value.get("mode") not in ("none", "custom"):
+    raise ValueError("A health check is the image's own, a custom one or none.")
+  fields = ("command", *HEALTH_CHECK_NUMBERS) if value["mode"] == "custom" else ()
+  if unknown := set(value) - {"mode", *fields}:
+    raise ValueError(f"Unknown fields: {', '.join(sorted(unknown))}.")
+  if not fields:
+    return {"mode": "none"}
+  command = value.get("command")
+  if not isinstance(command, str) or not command.strip() or CONTROL_CHARACTERS.search(command):
+    raise ValueError("A custom health check needs its command, on one line.")
+  for name, (least, refusal) in HEALTH_CHECK_NUMBERS.items():
+    if type(value.get(name)) is not int or value[name] < least:
+      raise ValueError(refusal)
+  return {"mode": "custom", "command": command.strip(), **{name: value[name] for name in HEALTH_CHECK_NUMBERS}}
+
+
+MIN_MEMORY_LIMIT_MB = 6  # Docker refuses less
+
+
+def validate_memory_limit(value) -> int | None:
+  """The memory limit in MB, or None for none."""
+  if value is not None and (type(value) is not int or value < MIN_MEMORY_LIMIT_MB):
+    raise ValueError(f"The memory limit must be a whole number of MB, at least {MIN_MEMORY_LIMIT_MB}.")
+  return value
+
+
+def validate_cpu_limit(value) -> float | None:
+  """The CPU limit in CPUs, to one decimal, or None for none."""
+  if value is None:
+    return None
+  if type(value) not in (int, float) or not math.isfinite(value) or round(value, 1) < 0.1:
+    raise ValueError("The CPU limit must be a number of CPUs, at least 0.1.")
+  return round(float(value), 1)
 
 
 def validate_response_headers(headers: dict | None) -> dict | None:

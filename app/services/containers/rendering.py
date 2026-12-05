@@ -41,6 +41,16 @@ def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: 
   for key, value in project_env:
     env, args, build_secrets, command = (text.replace("${" + key + "}", value) for text in (env, args, build_secrets, command))
   secrets = parse_multiline_kv(build_secrets, lambda key, value: (key, value), strip_quotes=True)
+  check = dict(deploy.health_check) if deploy.health_check is not None else None
+  if check is None:
+    healthcheck = ""
+  elif check["mode"] == "none":
+    healthcheck = "    healthcheck:\n      disable: true"
+  else:
+    # `$$` keeps Compose from filling `$` in: the shell in the container expands it from the container's env.
+    healthcheck = (f"    healthcheck:\n      test: [\"CMD-SHELL\", {json.dumps(check['command']).replace('$', '$$')}]\n"
+                   f"      interval: {check['interval']}s\n      timeout: {check['timeout']}s\n"
+                   f"      retries: {check['retries']}\n      start_period: {check['start_period']}s")
 
   template = (config.TEMPLATES_DIR / "worker/application" / COMPOSE_TEMPLATES[deploy.type]).read_text()
   compose = Template(template).substitute(
@@ -61,6 +71,12 @@ def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: 
       # Exec form passes each token literally. Blank leaves `command:` null, so the image's CMD runs; an empty
       # string would replace it with nothing.
       COMMAND=f"[{', '.join(json.dumps(token) for token in shlex.split(command))}]" if command.strip() else "",
+      HEALTHCHECK=healthcheck,
+      # A swap limit equal to the memory limit leaves the container no swap.
+      LIMITS="\n".join(
+          ([f"    mem_limit: {deploy.memory_limit_mb}m", f"    memswap_limit: {deploy.memory_limit_mb}m"]
+           if deploy.memory_limit_mb is not None else [])
+          + ([f"    cpus: {deploy.cpu_limit}"] if deploy.cpu_limit is not None else [])),
       VOLUMES=", ".join(json.dumps(f"{volume_dir(home, authority.container_id, volume_id)}:{path}")
                         for volume_id, path in deploy.volumes),
   )

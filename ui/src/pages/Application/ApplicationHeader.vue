@@ -42,6 +42,21 @@ function onClickMetrics() {
   router.push(`/applications/${props.application.project.name}/${props.application.name}/metrics`)
 }
 
+// The limits set, e.g. "512 MB memory · 0.5 CPUs"; empty when none is.
+const limits = computed(() => {
+  const { memory_limit_mb: memory, cpu_limit: cpus } = props.application
+  return [
+    memory == null
+      ? ''
+      : memory % 1024 === 0
+        ? `${memory / 1024} GB memory`
+        : `${memory} MB memory`,
+    cpus == null ? '' : `${cpus} ${cpus === 1 ? 'CPU' : 'CPUs'}`,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+})
+
 async function onConfirmDelete() {
   await deleteApplication(props.application.project.name, props.application.name)
   toast.success(`Application ${props.application.name} deleted successfully`)
@@ -143,6 +158,23 @@ const repoURL = computed(() => {
         <p class="text-sm text-muted-foreground whitespace-pre-wrap">
           {{ props.application.command }}
         </p>
+      </div>
+      <div v-if="props.application.health_check?.mode === 'custom'">
+        <Label>Health Check</Label>
+        <p class="text-sm text-muted-foreground whitespace-pre-wrap">
+          {{ props.application.health_check.command }}
+        </p>
+        <p class="text-sm text-muted-foreground">
+          every {{ props.application.health_check.interval }} s · timeout
+          {{ props.application.health_check.timeout }} s ·
+          {{ props.application.health_check.retries }}
+          {{ props.application.health_check.retries === 1 ? 'retry' : 'retries' }} · start period
+          {{ props.application.health_check.start_period }} s
+        </p>
+      </div>
+      <div v-if="limits">
+        <Label>Limits</Label>
+        <p class="text-sm text-muted-foreground">{{ limits }}</p>
       </div>
     </CardContent>
     <CardFooter

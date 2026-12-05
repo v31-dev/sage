@@ -4,9 +4,10 @@ from datetime import datetime
 
 import pytest
 
-from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING, ContainerFacts, ContainerView, Correction, Runtime, RuntimeReading,
-                                           container_refusal, correction, decide_container, inherited_failure, lifecycle_refusal, maintenance_refusal,
-                                           outranked, routable, stopped_by_intent)
+from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING, RUNNING_VIEWS, ContainerFacts, ContainerView, Correction, Runtime,
+                                           RuntimeReading, available, container_refusal, correction, cpu_limit_refusal, decide_container,
+                                           health_change, inherited_failure, lifecycle_refusal, maintenance_refusal, outranked, routable,
+                                           stopped_by_intent)
 from services.containers.record import CONTRACTS, PHASES, READS, Applied, Authority, Operation, Settled, TargetRead, TargetRecord
 
 AT = datetime(2026, 1, 1, 12)
@@ -20,7 +21,7 @@ FAILED = Settled("d2", "stopped", "failed", AT, "pull: timeout")
 PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "deleting", "force_delete": "deleting", "backup": "backup",
             "backup_automatic": "backup", "restore": "restoring"}
 REASONS = {None, "authority", "restored", "invalid_record", "interrupted", "backup_interrupted", "failed", "unreachable", "unexpected_running",
-           "unexpected_exit", "unexpected_deployment"}
+           "unexpected_exit", "unexpected_deployment", "unhealthy"}
 
 
 def record(**fields):
@@ -69,7 +70,8 @@ SCENARIOS = {
     "a deployed container that is paused": (DEPLOYED, known("paused"), None, "h1", "error", "current", "unexpected_exit"),
     "a stopped container found running": (present(applied=APPLIED, settled=STOPPED_OK), known(), None, "h1", "error", "current",
                                           "unexpected_running"),
-    "an unhealthy deployed container": (DEPLOYED, known(health="unhealthy"), None, "h1", "active", "current", None),
+    "an unhealthy deployed container": (DEPLOYED, known(health="unhealthy"), None, "h1", "error", "current", "unhealthy"),
+    "a deployed container starting its health check": (DEPLOYED, known(health="starting"), None, "h1", "active", "current", None),
     "an unreachable worker": (DEPLOYED, Runtime("unreachable", RuntimeReading("running", "d1")), None, "h1", "error", "current",
                               "unreachable"),
     "a stale report from a reachable worker": (DEPLOYED, Runtime("stale", RuntimeReading("running", "d1")), None, "h1", "checking",
@@ -141,6 +143,8 @@ def every_runtime():
   for state, deployment, authority in itertools.product(("running", "exited", "absent", "paused", "restarting"), ("d1", "d0"),
                                                         (OURS, RESTORED, FOREIGN, None)):
     yield known(state, deployment, authority)
+  yield known(health="unhealthy")
+  yield known("exited", health="unhealthy")
   yield Runtime("stale", RuntimeReading("running", "d1"))
   yield Runtime("unreachable", RuntimeReading("running", "d1"))
   yield Runtime("unreachable")
@@ -177,8 +181,11 @@ def test_every_combination_of_facts_keeps_the_invariants():
 
     assert view.headline in HEADLINES and view.config in CONFIG and view.reason in REASONS, facts
     unoccupied = decide(target, runtime)
+    unknown = unoccupied.headline == "checking" or unoccupied.reason == "unreachable"
     assert routable(ContainerFacts(OURS, target, runtime, live, "h1", intent, queued)) is (
-        None if unoccupied.headline == "checking" or unoccupied.reason == "unreachable" else unoccupied.headline == "active"), facts
+        None if unknown else (unoccupied.headline, unoccupied.reason) in RUNNING_VIEWS), facts
+    assert available(ContainerFacts(OURS, target, runtime, live, "h1", intent, queued)) is (
+        None if unknown else unoccupied.headline == "active"), facts
     assert (view.reason is not None) == (view.headline in ("error", "recovering")) or view.reason == "backup_interrupted", facts
     recovers = not others and live not in PROGRESS and not pending and (
         target.kind == "invalid" or (orphaned and record.operation.contract != "backup_preserve"))
@@ -197,6 +204,11 @@ def test_every_combination_of_facts_keeps_the_invariants():
       assert not others and live not in PROGRESS and not pending and not orphaned and settled == RUNNING_OK, facts
       assert runtime.knowledge == "known" and runtime.reading.state == "running", facts
       assert runtime.reading.deployment_id == record.applied.deployment_id, facts
+      assert runtime.reading.health != "unhealthy", facts
+    if view.reason == "unhealthy":
+      assert runtime.knowledge == "known" and runtime.reading.health == "unhealthy", facts
+      assert decide(target, replace(runtime, reading=replace(runtime.reading, health="healthy")), live, intent=intent,
+                    queued=queued) == replace(view, headline="active", reason=None), facts
     if view.headline == "inactive":
       assert runtime.knowledge == "known" and runtime.reading.state not in ("running", "paused", "restarting"), facts
       assert settled is None or settled == STOPPED_OK, facts
@@ -205,10 +217,12 @@ def test_every_combination_of_facts_keeps_the_invariants():
 
     assert view.config == expected_config(target, "h1"), facts
     redone = [decide(target, runtime, live, "h2", intent, queued), decide(target, runtime, live, None, intent, queued)]
-    if runtime.reading is not None:
-      redone.append(decide(target, replace(runtime, reading=replace(runtime.reading, health="unhealthy")), live, intent=intent,
-                           queued=queued))
     assert all((other.headline, other.reason) == (view.headline, view.reason) for other in redone), facts
+    if runtime.reading is not None and view.reason != "unhealthy":
+      unhealthy = decide(target, replace(runtime, reading=replace(runtime.reading, health="unhealthy")), live, intent=intent,
+                         queued=queued)
+      assert (unhealthy.headline, unhealthy.reason) == (
+          ("error", "unhealthy") if view.headline == "active" else (view.headline, view.reason)), facts
 
   assert seen_headlines == set(HEADLINES)
   assert seen_reasons == REASONS
@@ -226,12 +240,22 @@ def test_every_combination_of_facts_keeps_the_invariants():
     (DEPLOYED, Runtime("unreachable", known().reading), None, None),
     (DEPLOYED, Runtime("stale", known().reading), None, None),
     (TargetRead("unobserved"), Runtime("unobserved"), None, None),
+    (DEPLOYED, known(health="unhealthy"), None, True),
 ], ids=["active", "a deploy before it records that it began", "a deploy that began", "stopped", "failed", "exited",
-        "its worker unreachable", "its report stale", "never read"])
+        "its worker unreachable", "its report stale", "never read", "unhealthy"])
 @pytest.mark.parametrize("intent, queued", [(None, ()), ("stop", ()), ("delete", ()), (None, ("stop",)), (None, ("force_delete",))])
 def test_a_container_is_routable_by_its_record_and_runtime_whatever_is_asked_of_it(target, runtime, live, expected, intent,
                                                                                    queued):
   assert routable(ContainerFacts(OURS, target, runtime, live, "h1", intent, queued)) is expected
+
+
+@pytest.mark.parametrize("runtime, expected", [
+    (known(), True), (known(health="healthy"), True), (known(health="starting"), True), (known(health="unhealthy"), False),
+    (known("exited"), False), (Runtime("unreachable", known(health="unhealthy").reading), None),
+    (Runtime("stale", known().reading), None),
+], ids=["no check", "healthy", "starting", "unhealthy", "exited", "its worker unreachable", "its report stale"])
+def test_a_container_serves_only_while_routable_and_not_unhealthy(runtime, expected):
+  assert available(ContainerFacts(OURS, DEPLOYED, runtime, None, "h1")) is expected
 
 
 class TestLifecycleRefusal:
@@ -486,3 +510,30 @@ class TestContainerRefusal:
   @pytest.mark.parametrize("intent", [None, "deploy", "stop", "delete"])
   def test_an_automatic_backup_is_outranked_only_by_a_pending_stop_or_delete(self, intent):
     assert (outranked("backup_automatic", intent) is not None) is (intent in ("stop", "delete"))
+
+
+ACTIVE, UNHEALTHY = ContainerView("active", "current"), ContainerView("error", "current", "unhealthy")
+
+
+@pytest.mark.parametrize("seen, view, runtime, change, now", [
+    (None, ACTIVE, known(), None, (False, "d1")),
+    (None, UNHEALTHY, known(health="unhealthy"), None, (True, "d1")),
+    ((False, "d1"), UNHEALTHY, known(health="unhealthy"), "unhealthy", (True, "d1")),
+    ((True, "d1"), UNHEALTHY, known(health="unhealthy"), None, (True, "d1")),
+    ((True, "d1"), ACTIVE, known(health="healthy"), "healthy", (False, "d1")),
+    ((True, "d1"), ACTIVE, known(deployment="d2"), None, (False, "d2")),
+    ((True, "d1"), ContainerView("deploying", "current"), known(health="starting"), None, (False, "d1")),
+    ((True, "d1"), ContainerView("error", "current", "unexpected_exit"), known("exited"), None, (False, "d1")),
+    ((True, "d1"), ContainerView("checking", "current"), Runtime("stale", known().reading), None, (True, "d1")),
+    ((False, "d1"), ContainerView("error", "current", "unreachable"), Runtime("unreachable"), None, (False, "d1")),
+    (None, ContainerView("checking", "unknown"), Runtime("unobserved"), None, None),
+], ids=["first seen active", "first seen unhealthy", "turns unhealthy", "stays unhealthy", "turns healthy",
+        "another deployment", "a deploy", "an exit", "not known", "its worker unreachable", "never seen"])
+def test_the_health_changes_recorded(seen, view, runtime, change, now):
+  assert health_change(seen, view, runtime) == (change, now)
+
+
+@pytest.mark.parametrize("cpu_limit, cores, refusal", [
+    (None, 2, None), (2.0, 2, None), (2.1, 2, "cpu_limit"), (64.0, None, None)])
+def test_a_cpu_limit_over_the_workers_cpus_refuses_a_deploy(cpu_limit, cores, refusal):
+  assert cpu_limit_refusal(cpu_limit, cores) == refusal

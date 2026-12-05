@@ -1,5 +1,6 @@
-from services.applications.rules import (apply_type, validate_backup_schedule, validate_image, validate_repo, validate_response_headers,
-                                         validate_volume_commands, validate_volume_path)
+from services.applications.rules import (apply_type, validate_backup_schedule, validate_cpu_limit, validate_health_check, validate_image,
+                                         validate_memory_limit, validate_repo, validate_response_headers, validate_volume_commands,
+                                         validate_volume_path)
 from services.applications.transfer import application_export, project_export, read_file
 from services.applications.updates import application_changed, container_changed, hosts_changed
 from services.backups.catalog import UNFINISHED
@@ -10,7 +11,7 @@ from values.names import derive_name
 
 PROJECT_FIELDS = ("label", "description", "env")
 APPLICATION_FIELDS = ("label", "description", "type", "image", "repo", "path", "env", "args", "build_secrets", "command",
-                      "response_headers")
+                      "response_headers", "health_check", "memory_limit_mb", "cpu_limit")
 TYPE_FIELDS = {"type", "image", "repo", "path", "args", "build_secrets"}
 VOLUME_FIELDS = ("name", "path", "backup_schedule", "backup_command", "restore_command")
 # What an application in an export file sets besides its name, label, description, response headers and volumes.
@@ -94,6 +95,12 @@ def patch_application(application_id: int, fields: dict) -> set[str]:
       _checked_type(config)
     if "response_headers" in fields:
       config["response_headers"] = validate_response_headers(config["response_headers"])
+    if "health_check" in fields:
+      config["health_check"] = validate_health_check(config["health_check"])
+    if "memory_limit_mb" in fields:
+      config["memory_limit_mb"] = validate_memory_limit(config["memory_limit_mb"])
+    if "cpu_limit" in fields:
+      config["cpu_limit"] = validate_cpu_limit(config["cpu_limit"])
     changed = save_changes(application, config)
   if changed:
     hosts_changed(application)
@@ -161,7 +168,10 @@ def _import_application(project: Project, name: str, label: str | None, descript
     config = {field: trim(content[field]) for field in IMPORTED_FIELDS}
     _checked_type(config)
     application = Application.create(project=project, name=name, label=label, description=description,
-                                     response_headers=validate_response_headers(content["response_headers"]), **config)
+                                     response_headers=validate_response_headers(content["response_headers"]),
+                                     health_check=validate_health_check(content["health_check"]),
+                                     memory_limit_mb=validate_memory_limit(content["memory_limit_mb"]),
+                                     cpu_limit=validate_cpu_limit(content["cpu_limit"]), **config)
     names = set()
     for volume in content["volumes"]:
       values = _volume_values(**volume)

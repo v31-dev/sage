@@ -79,12 +79,22 @@ describe('a restore into a volume', () => {
     ({ backup_command, restore_command }) as api.Volume
 
   it.each([
-    ['without a backup command', ['inactive'], false, volume(null, null)],
-    ['with a backup command', ['active', 'inactive'], true, volume('pg_dump', null)],
-    ['with a restore command', ['active'], true, volume('pg_dump', 'psql')],
-  ])('%s goes into a container that is %j', (_name, headlines, live, value) => {
-    expect(api.restoreRule(value)).toEqual(headlines)
+    ['without a backup command', ['stopped'], false, volume(null, null)],
+    ['with a backup command', ['running', 'stopped'], true, volume('pg_dump', null)],
+    ['with a restore command', ['running'], true, volume('pg_dump', 'psql')],
+  ])('%s goes into a container that is %j', (_name, states, live, value) => {
+    expect(api.restoreRule(value)).toEqual(states)
     expect(api.backsUpLive(value)).toBe(live)
+  })
+
+  it.each([
+    ['active', null, 'running'],
+    ['error', 'unhealthy', 'running'],
+    ['inactive', null, 'stopped'],
+    ['error', 'unexpected_exit', null],
+    ['deploying', null, null],
+  ] as const)('takes a container %s (%s) as %s', (headline, reason, state) => {
+    expect(api.settledState({ headline, reason, config: 'current', detail: null })).toBe(state)
   })
 })
 
@@ -515,6 +525,7 @@ describe('every call', () => {
             'refuses',
             'backsUpLive',
             'restoreRule',
+            'settledState',
           ].includes(name)
       )
       .filter(name => !name.startsWith('matches'))

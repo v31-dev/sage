@@ -3,13 +3,13 @@ import { computed } from 'vue'
 import { Badge } from '@/components/ui/badge'
 
 import StateIndicator from '@/components/StateIndicator.vue'
-import { type Container, type IndicatorState, OPERATION_LABELS } from '@/services/api'
+import { type Container, OPERATION_LABELS } from '@/services/api'
 import { formatDateStringAgo } from '@/lib/utils'
 import { useAppStore } from '@/stores/app'
 
 // A container's state as the manager decides it, as badges: its headline, labelled by its reason with the reason in full
-// in its tooltip, how its configuration compares with its deployment, Docker's state when the headline doesn't already
-// say it, and its health; then when it was deployed, and the requests waiting their turn on it.
+// in its tooltip, how its configuration compares with its deployment, and Docker's current state when it is in error;
+// then when it was deployed, and the requests waiting their turn on it.
 const props = defineProps<{
   container: Container
 }>()
@@ -35,12 +35,7 @@ const REASONS: Record<string, { text: string; detail?: boolean }> = {
   unexpected_running: { text: 'It is running though it was stopped' },
   unexpected_exit: { text: 'It stopped unexpectedly' },
   unexpected_deployment: { text: 'It is running a deployment it was not deployed with' },
-}
-
-const HEALTH: Record<string, IndicatorState> = {
-  healthy: 'ok',
-  unhealthy: 'error',
-  starting: 'busy',
+  unhealthy: { text: 'Its health check is failing' },
 }
 
 const indicator = computed(() =>
@@ -55,22 +50,15 @@ const reason = computed(() => {
   return meaning.detail && detail ? `${meaning.text}: ${detail}` : `${meaning.text}.`
 })
 
-// Docker's state as last read, only in error or when it is not current: otherwise the headline says it.
+// Docker's current state, only in error: otherwise the headline says it, and a state that isn't current proves nothing.
 const runtime = computed(() => {
   const { knowledge, reading } = props.container.runtime
-  if (knowledge === 'known' && props.container.view.headline !== 'error') return ''
-  if (!reading) return 'not seen yet'
+  if (knowledge !== 'known' || !reading || props.container.view.headline !== 'error') return ''
   const exit =
     reading.state !== 'running' && reading.exit_code !== null
       ? ` (${reading.exit_code}${reading.oom_killed ? ', out of memory' : ''})`
       : ''
-  const state = reading.state === 'absent' ? 'not on its worker' : `${reading.state}${exit}`
-  return knowledge === 'known' ? `Docker: ${state}` : `last seen ${state}`
-})
-
-const health = computed(() => {
-  const value = props.container.runtime.reading?.health
-  return value && value in HEALTH ? { state: HEALTH[value]!, label: `health ${value}` } : undefined
+  return `Docker: ${reading.state === 'absent' ? 'not on its worker' : `${reading.state}${exit}`}`
 })
 
 const deployedAt = computed(() => props.container.target.record?.applied?.committed_at ?? null)
@@ -84,7 +72,6 @@ const deployedAt = computed(() => props.container.target.record?.applied?.commit
         {{ CONFIGS[props.container.view.config] }}
       </Badge>
       <Badge v-if="runtime" variant="outline" data-runtime>{{ runtime }}</Badge>
-      <StateIndicator v-if="health" v-bind="health" show-label />
     </div>
     <p v-if="deployedAt" class="text-sm text-muted-foreground">
       Deployed {{ formatDateStringAgo(deployedAt) }}

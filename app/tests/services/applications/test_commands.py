@@ -13,6 +13,7 @@ from utils.errors import Conflict
 GIT = {"type": "git", "repo": "https://github.com/user/repo.git", "path": "docker/Dockerfile", "args": "A=1",
        "build_secrets": "S=1"}
 GIT_FIELDS = ("image", "repo", "path", "args", "build_secrets")
+HEALTH_CHECK = {"mode": "custom", "command": "true", "interval": 30, "timeout": 30, "retries": 3, "start_period": 0}
 
 
 def stored(row):
@@ -259,6 +260,28 @@ class TestVolume:
       commands.patch_application(application.id, {"label": "Changed", "response_headers": {"X-Bad Name": "v"}})
     assert (stored(application).label, stored(application).response_headers) == ("Web", None)
 
+  def test_its_health_check_is_stored_checked_and_cleared_back_to_the_images_own(self, application):
+    assert commands.patch_application(application.id, {"health_check": {**HEALTH_CHECK, "command": " true "}}) == {"health_check"}
+    commands.patch_application(application.id, {"label": "Web 2"})
+    assert stored(application).health_check == HEALTH_CHECK
+    commands.patch_application(application.id, {"health_check": None})
+    assert stored(application).health_check is None
+
+  def test_a_health_check_refused_writes_nothing_of_the_patch(self, application):
+    with pytest.raises(ValueError, match="retries must be a whole number"):
+      commands.patch_application(application.id, {"label": "Changed", "health_check": {**HEALTH_CHECK, "retries": 0}})
+    assert (stored(application).label, stored(application).health_check) == ("Web", None)
+
+  def test_its_limits_are_stored_checked_and_cleared(self, application):
+    assert commands.patch_application(application.id, {"memory_limit_mb": 512, "cpu_limit": 1.26}) == {
+        "memory_limit_mb", "cpu_limit"}
+    assert (stored(application).memory_limit_mb, stored(application).cpu_limit) == (512, 1.3)
+    commands.patch_application(application.id, {"memory_limit_mb": None, "cpu_limit": None})
+    assert (stored(application).memory_limit_mb, stored(application).cpu_limit) == (None, None)
+    with pytest.raises(ValueError, match="at least 6"):
+      commands.patch_application(application.id, {"label": "Changed", "memory_limit_mb": 5})
+    assert stored(application).label == "Web"
+
   def test_a_patched_schedule_is_checked_and_stored_with_its_fields_in_order(self, application):
     volume = create_volume(application.id, "data", "/data")
     with pytest.raises(ValueError, match="every 1, 2, 3, 4, 6, 8 or 12 hours"):
@@ -421,6 +444,9 @@ class TestImport:
       (lambda f: f["project"]["applications"][1].update(name="api"), "More than one application in the file is named api."),
       (lambda f: f["project"].update(env="9BAD=1"), "project.env"),
       (lambda f: f["project"]["applications"][0].update(extra=1), "An application in the file has unknown fields: extra."),
+      (lambda f: f["project"]["applications"][1].update(health_check={"mode": "custom", "command": "true"}),
+       "Application 'web' in the file: A health check's interval must be"),
+      (lambda f: f["project"]["applications"][1].update(cpu_limit=0), "Application 'web' in the file: The CPU limit must be"),
   ])
   def test_a_file_with_a_value_refused_writes_nothing(self, shop, signals, change, refusal):
     data = project_export("shop", [])

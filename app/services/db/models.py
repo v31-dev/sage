@@ -1,4 +1,4 @@
-from peewee import SQL, BooleanField, CharField, Check, DateTimeField, ForeignKeyField, IntegerField, Model, SqliteDatabase
+from peewee import SQL, BooleanField, CharField, Check, DateTimeField, FloatField, ForeignKeyField, IntegerField, Model, SqliteDatabase
 from playhouse.sqlite_ext import AutoIncrementField
 
 from services.db.fields import (AlphaNumericField, ChoiceField, CleanCharField, EncryptedJSONField, EncryptedKeyValueField, JSONField, LabelField,
@@ -70,6 +70,11 @@ class Application(BaseModel):
   command = CharField(null=True)
   container_count = IntegerField(default=0, constraints=[Check("container_count >= 0")])
   response_headers = JSONField(null=True)
+  # Null runs the image's own health check (`validate_health_check`).
+  health_check = JSONField(null=True)
+  # Null for no limit (`validate_memory_limit`, `validate_cpu_limit`).
+  memory_limit_mb = IntegerField(null=True)
+  cpu_limit = FloatField(null=True)
 
   class Meta:
     indexes = ((("project", "name"), True),)
@@ -150,7 +155,7 @@ class BaseEvent(BaseModel):
 class ContainerEvent(BaseEvent):
   container = ForeignKeyField(Container, backref="events", null=True, on_delete="SET NULL")
   action = ChoiceField(("deploy", "stop", "delete", "backup_stopped", "backup_live", "backup_preserve",
-                        "backup_live_automatic", "restore_stopped", "restore_live", "reset"))
+                        "backup_live_automatic", "restore_stopped", "restore_live", "reset", "health"))
   application_name = CharField()
   worker_hostname = CharField()
 

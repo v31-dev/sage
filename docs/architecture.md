@@ -104,6 +104,28 @@ entrypoint that starts as root and drops to a user, with `gosu` or `su-exec`, st
 opens no raw sockets: no crafted packets or ARP spoofing on the network it shares, no `tcpdump`. `ping` still works,
 through the unprivileged ICMP sockets Docker allows.
 
+An application's **health check** is its image's own (`HEALTHCHECK`) unless the application sets one
+(`Application.health_check`, `validate_health_check`): a custom check replaces it with a command run in a shell inside
+the container (Docker's `CMD-SHELL`, so it reads the container's environment, such as `$PORT`), with its interval,
+timeout, retries and start period in whole seconds; none turns the image's off. A container takes it at its next
+Deploy, whose `compose up --wait` fails when the container turns unhealthy and waits for it to run when it has no
+check. Telegraf reports each container's health: a running container reported unhealthy shows error (`unhealthy`) and
+is offline in discovery until it is reported healthy again, while its routes and DNS stay and nothing stops or
+restarts it. Its status turning unhealthy, and turning active right after while it runs the same deployment
+(`health_change`), are recorded in the container's history (`health`, with the checks failed in a row), each with a
+notice, and listed in the container's Event Logs as an entry naming it, with no log lines since no task ran. The
+containers' state is checked at each report that changes a container and each minute, so a change is seen within a
+report; a recording that fails is made at the next check. A container already unhealthy when first seen, one whose
+health changes while an operation runs on it (a Deploy waiting for its check), and one that stops or is redeployed
+while unhealthy get neither.
+
+An application can have a **memory limit** and a **CPU limit** (`memory_limit_mb`, `cpu_limit`; blank for none), which
+a container takes at its next Deploy: memory with no swap (Compose's `mem_limit` with an equal `memswap_limit`), so an
+application that runs past it is killed alone, inside its own limit; CPUs as a share of the worker's (`cpus`, 0.5 for
+half of one). Without a limit, a container is capped only by the applications' slice its worker's setup sets
+([Backend](backend.md)). A Deploy whose CPU limit is more than its worker's CPUs, by the worker's current report, is
+refused before it stops anything; without a current report, Docker refuses it.
+
 `vector` and `telegraf` run with a 128 MiB memory limit, swap included: their executables are large, and the kernel keeps the pages it has read in the container's memory, which on a small worker the applications could use.
 
 Applications themselves are also deployed onto workers as Docker workloads.
@@ -456,10 +478,13 @@ A project, with the applications chosen, or one application exports to a JSON fi
 (`services/applications/transfer.py`; `GET /projects/{project}/export?applications=…`, every application when none
 is named, and `GET /projects/{project}/applications/{application}/export`). The file holds the configuration a
 landscape needs to run it: a project's label, description and variables, and each application's settings, variables,
-build arguments and secrets, start command, response headers and volumes (path, backup schedule and commands). The
-applications in a project keep their names. `sage` is the release that wrote it. A file is read only in the shape the
-running release writes: a file from a release whose shape differs fails its import with the reason, and is corrected
-by hand.
+build arguments and secrets, start command, response headers, health check, limits and volumes (path, backup schedule
+and commands). The
+applications in a project keep their names. `sage` is the release that wrote it. A file is read in the shape the
+running release writes: a field it lacks that can be blank (a description, a command, a health check, a backup
+schedule) takes blank, its default, so an older release's file imports; a field every release writes (a name, a
+label, the type, a path) missing, a field the running release doesn't know (a newer release's) or a value of the wrong
+type fails the import with the reason, and the file is corrected by hand.
 
 Variables, build arguments and build secrets keep their keys with empty values (`keys_only` in
 `values/key_values.py`): every `KEY=value` line becomes `KEY=`, an inline comment going with its value, while comment

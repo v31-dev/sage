@@ -58,6 +58,12 @@ class Module:
     self.source = path.read_text()
     self.tree = ast.parse(self.source)
     self.manager = self.name.startswith("services/manager/")
+    # A service module's own records: the fields of the dataclasses a module defining a service class declares.
+    classes = [node for node in self.tree.body if isinstance(node, ast.ClassDef)]
+    self.owns_service = any(isinstance(base, ast.Name) and base.id == "Base" for node in classes for base in node.bases)
+    self.record_fields = {item.target.id for node in classes
+                          if any("dataclass" in ast.unparse(decorator) for decorator in node.decorator_list)
+                          for item in node.body if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)}
     self.provider = any(isinstance(node, ast.ClassDef) and node.name in PROVIDERS for node in self.tree.body)
 
 
@@ -76,6 +82,7 @@ class Function:
     self.queue_reads, self.params_read = set(), set()
     self.fact_checks, self.facts, self.comparisons = [], [], []
     self.compared, self.read_off = set(), []  # owner methods compared; (line, attribute, text) compared off a value
+    self.returned = []        # (line, text): a comparison of a value an owner's call returned, through local names
 
   @property
   def where(self):
@@ -211,6 +218,49 @@ def scan(function, classes, async_methods, services):
                                  if isinstance(side, ast.Attribute))
 
 
+def returned_values(function, services, source, nodes):
+  """The comparisons, in a workflow or a route, of a value a memory owner's call returned (a service that is not a
+  provider): the call itself, or a local
+  assigned from it or from another such local, at any depth of attributes. A check against None (whether it is known)
+  is left out."""
+  owners = services - set(PROVIDERS)
+
+  def from_owner(expression):
+    """The owner's call itself, read whole or by attribute or item, not a value another call made of it."""
+    while isinstance(expression, (ast.Attribute, ast.Subscript)):
+      expression = expression.value
+    return (isinstance(expression, ast.Call) and isinstance(expression.func, ast.Attribute)
+            and isinstance(expression.func.value, ast.Call) and isinstance(expression.func.value.func, ast.Name)
+            and expression.func.value.func.id in owners)
+
+  def uses(expression, names):
+    """An expression of the names with no call in it: an attribute, an item, a choice between them."""
+    nodes_ = list(ast.walk(expression))
+    return not any(isinstance(node, ast.Call) for node in nodes_) and any(
+        isinstance(node, ast.Name) and node.id in names for node in nodes_)
+
+  tainted, grown = set(), True
+  while grown:
+    grown = False
+    for node in nodes:
+      if isinstance(node, (ast.Assign, ast.For, ast.AsyncFor)):
+        value = node.value if isinstance(node, ast.Assign) else node.iter
+        if from_owner(value) or uses(value, tainted):
+          targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+          for name in {n.id for target in targets for n in ast.walk(target) if isinstance(n, ast.Name)} - tainted:
+            tainted.add(name)
+            grown = True
+  for node in nodes:
+    if not isinstance(node, ast.Compare):
+      continue
+    sides = [node.left, *node.comparators]
+    if all(isinstance(op, (ast.Is, ast.IsNot)) for op in node.ops) and any(
+            isinstance(side, ast.Constant) and side.value is None for side in sides):
+      continue
+    if any(uses(side, tainted) or from_owner(side) for side in sides):
+      function.returned.append((node.lineno, segment(source, node, 90)))
+
+
 def collect(root):
   modules = [Module(root, path) for path in sorted(root.rglob("*.py"))
              if not any(part in ("tests", "site-packages") or part.startswith(".") for part in path.relative_to(root).parts)]
@@ -235,6 +285,8 @@ def collect(root):
     visit(module, module.tree.body)
   for function in functions:
     scan(function, classes, async_methods, services)
+    if function.module.name.startswith(("services/manager/", "routes/")):
+      returned_values(function, services, function.module.source, list(own_nodes(function)))
   # A `with` on a context manager that opens a transaction holds that transaction, as `with db.atomic()` does.
   transactions = {function.node.name for function in functions if function.parent is None and function.owner is None
                   and any(lock for _, lock, _ in function.locks if "atomic(" in lock)
@@ -645,6 +697,18 @@ def main():
                       key=lambda item: (item[0].module.path, item[1][0]))
     print(f"### the same facts compared off a value that holds them ({len(read_off)})")
     for function, (line, _, text_) in read_off:
+      print(f"{function.module.path}:{line}  {function.name}  {text_}")
+    fields = set().union(*(function.module.record_fields for function in functions if function.module.owns_service))
+    records = sorted(((function, item) for function in functions for item in function.read_off
+                      if item[1] in fields and item[1] not in compared),
+                     key=lambda item: (item[0].module.path, item[1][0]))
+    print(f"### a field of a service's record compared in a workflow or route ({len(records)})")
+    for function, (line, attribute, text_) in records:
+      print(f"{function.module.path}:{line}  {function.name}  .{attribute}: {text_}")
+    returned = sorted(((function, item) for function in functions for item in function.returned),
+                      key=lambda item: (item[0].module.path, item[1][0]))
+    print(f"### a value a service's call returned, compared in a workflow or route ({len(returned)})")
+    for function, (line, text_) in returned:
       print(f"{function.module.path}:{line}  {function.name}  {text_}")
 
 

@@ -47,7 +47,8 @@ class DomainsMixin:
     ready = {hostname: workers[hostname].view.ready for hostname in hostnames}
     networks = {hostname: Workers().networks(hostname) for hostname in hostnames}
     applying = self._applying_domains()
-    return {domain_id: domain_state(snapshot, containers[snapshot.container_id].routable, ready, networks,
+    return {domain_id: domain_state(snapshot, containers[snapshot.container_id].routable,
+                                    containers[snapshot.container_id].available, ready, networks,
                                     Tailscale().address(snapshot.worker), applying.get(domain_id))
             for domain_id, snapshot in configs.items()}
 

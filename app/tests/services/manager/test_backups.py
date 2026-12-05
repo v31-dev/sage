@@ -27,7 +27,8 @@ from services.manager.lifecycle import REFUSALS, Rejected
 from services.manager.queue import SCOPES, TASK_NAMES
 from services.s3 import S3
 from services.tailscale import CommandError, Tailscale
-from services.worker_reports import HostReading, Snapshot, WorkerReports
+from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
+from tests.services.containers.test_placement import runtime_labels
 from tests.services.manager.test_containers import PAGE, VERIFIED, Lifecycle, Worker, authority, deployed, events, place, worker_record
 from utils.archive import decrypt_file
 from utils.common import get_env, utcnow
@@ -689,6 +690,20 @@ class TestManualRequests:
         (("maintenance", each.id, "backup", dump.id), "backup") for each in (container, others))
     manager.request_stop(container.id)
     assert sorted(task["name"] for task in manager.task_queue.snapshot()["queued"]) == ["backup", "stop"]
+
+  async def test_a_backup_of_volumes_with_a_command_takes_a_running_container_reported_unhealthy(
+          self, manager, worker_host, container, dump):
+    await self.held(container, deployed(container))
+    name = runtime_name(container.id)
+    WorkerReports().accept(container.worker_id, [Snapshot(
+        at=VERIFIED + timedelta(seconds=1), host=HostReading(*([None] * 13)), traefik_reachable=True, containers={
+            name: ContainerReading(name=name, status="running", image="nginx", labels=runtime_labels(authority(container), "d0", "demo-web"),
+                                   exit_code=None, oom_killed=False, started_at=1, finished_at=None, health="unhealthy",
+                                   cpu_percent=None, mem_bytes=None, net_rx_bytes=None, net_tx_bytes=None)})])
+    view = manager.container_states([container])[container.id].view
+    assert (view.headline, view.reason) == ("error", "unhealthy")
+    manager.request_backup(container.application_id, [dump.id])
+    assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["backup"]
 
   async def test_a_backup_of_volumes_with_a_command_is_refused_while_a_container_is_stopped(
           self, manager, worker_host, container, others, dump):

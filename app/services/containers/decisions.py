@@ -10,18 +10,23 @@ KNOWLEDGE = ("unobserved", "known", "stale", "unreachable")
 PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "deleting", "force_delete": "deleting", "backup": "backup",
             "backup_automatic": "backup", "restore": "restoring"}
 RUNNING = ("running", "paused", "restarting")
+# The views of a container running its deployment, healthy or not, and of one stopped as its record says: what a
+# maintenance operation that needs it running or stopped takes.
+RUNNING_VIEWS = (("active", None), ("error", "unhealthy"))
+STOPPED_VIEWS = (("inactive", None),)
 
 
 @dataclass(frozen=True)
 class RuntimeReading:
   """Docker's state of the container (`absent` when the worker has none), the authority and deployment its labels
-  name, its health and how it last exited."""
+  name, its health with the checks failed in a row, and how it last exited."""
   state: str
   deployment_id: str | None = None
   health: str | None = None
   exit_code: int | None = None
   oom_killed: bool = False
   authority: Authority | None = None
+  failing_streak: int | None = None
 
 
 @dataclass(frozen=True)
@@ -235,7 +240,8 @@ def decide_container(facts: ContainerFacts) -> ContainerView:
   current runtime of another authority (this Sage's before a restore, or another Sage's), a live operation's progress,
   a Stop or Delete asked and not done yet (queued, or from the intent: cut off or failed, to be asked again), a
   record Sage recovers before any other operation on it (unreadable, or an operation that never settled), a known
-  failure, too little evidence, then the committed goal against the current runtime."""
+  failure, too little evidence, then the committed goal against the current runtime, and its health: a container that
+  runs its deployment and is reported unhealthy is in error until it is reported otherwise."""
   record, runtime = facts.target.record, facts.runtime
   foreign = record is not None and record.authority != facts.expected
   others = [authority for authority in (record.authority if record is not None else None,
@@ -282,12 +288,46 @@ def decide_container(facts: ContainerFacts) -> ContainerView:
     return view("error", "unexpected_exit", reading.state)
   if record.applied is None or reading.deployment_id != record.applied.deployment_id:
     return view("error", "unexpected_deployment", reading.deployment_id)
+  if reading.health == "unhealthy":
+    return view("error", "unhealthy")
   return view("active")
 
 
 def routable(facts: ContainerFacts) -> bool | None:
-  """Whether the container can be routed to: active by its record and runtime, whatever operation runs on it or is
-  asked of it, since an operation records that it began before it stops the container. None while that is not known: too little evidence,
-  or its worker can't be reached."""
+  """Whether the container can be routed to: running its deployment by its record and runtime, healthy or not,
+  whatever operation runs on it or is asked of it, since an operation records that it began before it stops the
+  container. None while that is not known: too little evidence, or its worker can't be reached."""
+  view = decide_container(replace(facts, live=None, intent=None, queued=()))
+  return None if view.headline == "checking" or view.reason == "unreachable" else (view.headline, view.reason) in RUNNING_VIEWS
+
+
+def health_change(seen: tuple[bool, str | None] | None, view: ContainerView,
+                  runtime: Runtime) -> tuple[str | None, tuple[bool, str | None] | None]:
+  """What the container's history records of its health, given what was seen of it last (whether its view was
+  unhealthy, and the deployment it ran) and its view now; with what is seen now. `unhealthy` when its view turns
+  unhealthy from another known view, `healthy` when it turns active from unhealthy running the same deployment, None
+  otherwise. A view that isn't known (checking, its worker unreachable) changes nothing, and the first known view is
+  only seen, so a container already unhealthy when the manager starts records nothing."""
+  if view.headline == "checking" or view.reason == "unreachable":
+    return None, seen
+  now = (view.reason == "unhealthy", runtime.reading.deployment_id if runtime.reading is not None else None)
+  if seen is None:
+    return None, now
+  if now[0] and not seen[0]:
+    return "unhealthy", now
+  if seen[0] and view.headline == "active" and now[1] == seen[1]:
+    return "healthy", now
+  return None, now
+
+
+def cpu_limit_refusal(cpu_limit: float | None, cores: int | None) -> str | None:
+  """Why a Deploy may not begin for its CPU limit: more than the worker's CPUs (Docker would refuse it after the stop).
+  None without a limit, or while the worker's CPUs aren't known, which leaves it to Docker."""
+  return "cpu_limit" if cpu_limit is not None and cores is not None and cpu_limit > cores else None
+
+
+def available(facts: ContainerFacts) -> bool | None:
+  """Whether the container serves what is routed to it: routable and not reported unhealthy. None while whether it
+  can be routed to is not known."""
   view = decide_container(replace(facts, live=None, intent=None, queued=()))
   return None if view.headline == "checking" or view.reason == "unreachable" else view.headline == "active"

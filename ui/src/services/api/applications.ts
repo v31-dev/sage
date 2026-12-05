@@ -18,12 +18,29 @@ export interface ApplicationSummary {
   updated_at: string
 }
 
+// An application's health check: null runs its image's own; none turns it off; a custom one runs its command in a shell
+// inside the container, with its timings in seconds.
+export type HealthCheck =
+  | { mode: 'none' }
+  | {
+      mode: 'custom'
+      command: string
+      interval: number
+      timeout: number
+      retries: number
+      start_period: number
+    }
+
 export interface Application extends ApplicationSummary {
   path: string | null
   env: string | null
   args: string | null
   build_secrets: string | null
   command: string | null
+  health_check: HealthCheck | null
+  // Null for no limit; memory in MB, CPUs to one decimal.
+  memory_limit_mb: number | null
+  cpu_limit: number | null
   response_headers: {
     defaults: Record<string, string>
     changes: Record<string, string | null>
@@ -55,13 +72,15 @@ export interface ContainerView {
   detail: string | null
 }
 
-// Docker's state of the container as last read (`absent` when the worker has none), its health and how it last exited.
+// Docker's state of the container as last read (`absent` when the worker has none), its health with the checks failed
+// in a row, and how it last exited.
 export interface RuntimeReading {
   state: string
   deployment_id: string | null
   health: string | null
   exit_code: number | null
   oom_killed: boolean
+  failing_streak: number | null
 }
 
 // How much is known of the runtime now; the reading is current only while `knowledge` is `known`.
@@ -80,7 +99,8 @@ export type ContainerOperation =
   | 'backup_automatic'
   | 'restore'
 
-// The kinds of backup and restore a container's history names, and the reset of one Sage stopped.
+// The kinds of backup and restore a container's history names, the reset of one Sage stopped, and its health turning
+// unhealthy and back.
 type HistoryAction =
   | 'backup_stopped'
   | 'backup_live'
@@ -89,6 +109,7 @@ type HistoryAction =
   | 'restore_stopped'
   | 'restore_live'
   | 'reset'
+  | 'health'
 
 // What people call each operation on a container and each action of its history.
 export const OPERATION_LABELS: Record<ContainerOperation | HistoryAction, string> = {
@@ -106,6 +127,7 @@ export const OPERATION_LABELS: Record<ContainerOperation | HistoryAction, string
   restore_stopped: 'Restore',
   restore_live: 'Restore',
   reset: 'Reset',
+  health: 'Health',
 }
 
 // A request waiting its turn on the container.
@@ -195,11 +217,19 @@ export function refuses(
 // Whether the volume is backed up while its containers run, by its backup command, as the manager decides it.
 export const backsUpLive = (volume: Volume): boolean => !!volume.backup_command
 
-// The headlines a container may have for a restore into the volume, as the manager takes it: stopped for a volume
-// without a backup command; running or stopped for one with it, and running only with a restore command.
-export function restoreRule(volume: Volume): readonly ContainerHeadline[] {
-  if (!backsUpLive(volume)) return ['inactive']
-  return volume.restore_command ? ['active'] : ['active', 'inactive']
+// Whether a container runs its deployment (active, or in error only because it is unhealthy) or is stopped as its
+// record says (inactive), as a backup or restore takes it; null in any other state.
+export function settledState(view: ContainerView): 'running' | 'stopped' | null {
+  if (view.headline === 'active' || (view.headline === 'error' && view.reason === 'unhealthy'))
+    return 'running'
+  return view.headline === 'inactive' ? 'stopped' : null
+}
+
+// What a container must be for a restore into the volume, as the manager takes it: stopped for a volume without a
+// backup command; running or stopped for one with it, and running only with a restore command.
+export function restoreRule(volume: Volume): readonly ('running' | 'stopped')[] {
+  if (!backsUpLive(volume)) return ['stopped']
+  return volume.restore_command ? ['running'] : ['running', 'stopped']
 }
 
 // When a volume is backed up, in UTC: every few hours at a minute, or daily, weekly (1 = Monday … 7 = Sunday) or
@@ -236,6 +266,9 @@ export interface ApplicationExport {
   build_secrets: string | null
   command: string | null
   response_headers: Record<string, string | null> | null
+  health_check: HealthCheck | null
+  memory_limit_mb: number | null
+  cpu_limit: number | null
   volumes: Pick<
     Volume,
     'name' | 'path' | 'backup_schedule' | 'backup_command' | 'restore_command'

@@ -4,5 +4,6 @@ from .from_schema_0 import from_schema_0
 from .from_schema_1 import from_schema_1
 from .from_schema_2 import from_schema_2
 from .from_schema_3 import from_schema_3
+from .from_schema_4 import from_schema_4
 
-STEPS = [from_schema_0, from_schema_1, from_schema_2, from_schema_3]
+STEPS = [from_schema_0, from_schema_1, from_schema_2, from_schema_3, from_schema_4]

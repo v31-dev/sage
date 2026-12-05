@@ -36,23 +36,41 @@ const attrs = useAttrs()
 const isEventLogsDialogOpen = ref(false)
 const selectedRun = ref('')
 
-// Each operation whose task holds its lines, by its newest event (the events come newest first).
+// Each operation whose task holds its lines, by its newest event, and each event without a task, which has no lines
+// (a health change a report showed); newest first, as the events come.
 const runs = computed(() => {
-  const newest = new Map<string, ContainerEvent>()
-  for (const event of props.container.events) {
-    if (event.task_id && !newest.has(event.task_id)) newest.set(event.task_id, event)
-  }
-  return [...newest.values()]
+  const seen = new Set<string>()
+  return props.container.events.filter(event => {
+    if (!event.task_id) return true
+    if (seen.has(event.task_id)) return false
+    seen.add(event.task_id)
+    return true
+  })
 })
-const selectedEvent = computed(() => runs.value.find(event => event.task_id === selectedRun.value))
+const runKey = (event: ContainerEvent) => event.task_id ?? `event-${event.id}`
+const selectedEvent = computed(() => runs.value.find(event => runKey(event) === selectedRun.value))
 
 function label(event: ContainerEvent) {
+  const date = formatDate(event.created_at)
+  if (event.action === 'health') {
+    const { health, failing_streak: streak } = (event.reason ?? {}) as {
+      health?: string
+      failing_streak?: number | null
+    }
+    if (health !== 'unhealthy') return `${date} - Health: healthy again`
+    const failed = !streak
+      ? ''
+      : streak === 1
+        ? ', failed once'
+        : `, failed ${streak} times in a row`
+    return `${date} - Health: unhealthy${failed}`
+  }
   const action = OPERATION_LABELS[event.action as keyof typeof OPERATION_LABELS] ?? event.action
-  return `${formatDate(event.created_at)} - ${action} ${event.transition}`
+  return `${date} - ${action} ${event.transition}`
 }
 
 function openEventLogsDialog() {
-  selectedRun.value = runs.value[0]?.task_id ?? ''
+  selectedRun.value = runs.value[0] ? runKey(runs.value[0]) : ''
   isEventLogsDialogOpen.value = true
 }
 
@@ -85,7 +103,7 @@ function closeEventLogsDialog() {
                 <SelectValue placeholder="No events available" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem v-for="event in runs" :key="event.task_id!" :value="event.task_id!">
+                <SelectItem v-for="event in runs" :key="runKey(event)" :value="runKey(event)">
                   {{ label(event) }}
                 </SelectItem>
               </SelectContent>

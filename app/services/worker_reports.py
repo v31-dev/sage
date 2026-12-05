@@ -30,6 +30,8 @@ class ContainerReading:
   mem_bytes: int | None
   net_rx_bytes: int | None
   net_tx_bytes: int | None
+  # Health checks failed in a row, while Docker reports a health.
+  failing_streak: int | None = None
 
 
 @dataclass(frozen=True)
@@ -70,7 +72,7 @@ class Received:
 @dataclass(frozen=True)
 class Arrival:
   """What a report changed: whether it is the first of the worker (or the first after a silence), the
-  names of the containers that appeared, vanished or changed state, version or start since the
+  names of the containers that appeared, vanished or changed state, version, start or health since the
   snapshot held before, and the report now held."""
   resumed: bool
   changed: frozenset[str]
@@ -90,7 +92,7 @@ def container_started_at(received: Received | None, container: str) -> int | Non
 
 
 def _fingerprint(container: ContainerReading):
-  return (container.status, container.started_at, container.labels)
+  return (container.status, container.started_at, container.labels, container.health)
 
 
 def _number(value):
@@ -160,6 +162,7 @@ def _containers(metrics) -> dict[str, ContainerReading]:
         started_at=_integer(fields.get("started_at")),
         finished_at=_integer(fields.get("finished_at")),
         health=_field(measurements, "docker_container_health", "health_status"),
+        failing_streak=_integer(_field(measurements, "docker_container_health", "failing_streak")),
         cpu_percent=_number(_field(measurements, "docker_container_cpu", "usage_percent")),
         mem_bytes=_integer(_field(measurements, "docker_container_mem", "usage")),
         net_rx_bytes=_integer(_field(measurements, "docker_container_net", "rx_bytes")),

@@ -1,6 +1,6 @@
 """The file a project or an application is exported to and imported from: its configuration with its variables' keys
-and no values, and its volumes, without containers, Domains or volume data. A file is read only in the shape this
-release writes."""
+and no values, and its volumes, without containers, Domains or volume data. A file is read in the shape this release
+writes, less the fields an older release didn't write."""
 import config
 from services.applications.lookup import find_application
 from services.db.models import Application, Project, Volume, db
@@ -15,7 +15,8 @@ FIELDS = {
     "application": {"name": _TEXT, "label": _TEXT, "description": _OPTIONAL_TEXT, "type": _TEXT,
                     "image": _OPTIONAL_TEXT, "repo": _OPTIONAL_TEXT, "path": _TEXT, "env": _OPTIONAL_TEXT,
                     "args": _OPTIONAL_TEXT, "build_secrets": _OPTIONAL_TEXT, "command": _OPTIONAL_TEXT,
-                    "response_headers": (dict, type(None)), "volumes": (list,)},
+                    "response_headers": (dict, type(None)), "health_check": (dict, type(None)),
+                    "memory_limit_mb": (int, type(None)), "cpu_limit": (int, float, type(None)), "volumes": (list,)},
     "volume": {"name": _TEXT, "path": _TEXT, "backup_schedule": (dict, type(None)), "backup_command": _OPTIONAL_TEXT,
                "restore_command": _OPTIONAL_TEXT},
 }
@@ -58,14 +59,17 @@ def application_export(project_name: str, application_name: str) -> dict:
 
 
 def _checked(level: str, value, where: str):
-  """A ValueError naming what of `value` isn't the level's: exactly its fields, each of its type."""
+  """A ValueError naming what of `value` isn't the level's: exactly its fields, each of its type. A field missing whose
+  type takes null is filled with null, its default, so an older release's file reads; any other missing is refused."""
   if not isinstance(value, dict):
     raise ValueError(f"{where} must be an object.")
   fields = FIELDS[level]
   if unknown := set(value) - set(fields):
     raise ValueError(f"{where} has unknown fields: {', '.join(sorted(unknown))}.")
-  if missing := set(fields) - set(value):
-    raise ValueError(f"{where} is missing fields: {', '.join(sorted(missing))}.")
+  if missing := sorted(name for name, types in fields.items() if name not in value and type(None) not in types):
+    raise ValueError(f"{where} is missing fields: {', '.join(missing)}.")
+  for name in fields:
+    value.setdefault(name, None)
   if wrong := [name for name, types in fields.items() if not isinstance(value[name], types)]:
     raise ValueError(f"{where} has fields of the wrong type: {', '.join(wrong)}.")
 

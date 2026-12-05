@@ -14,6 +14,7 @@ import pytest
 
 import config
 from services.applications.commands import delete_volume
+from services.applications.commands import patch_application as commands_patch
 from services.applications.deploy_input import capture_deploy_config
 from services.backups.commands import add_backups, settle_backups
 from services.containers import commands
@@ -28,6 +29,7 @@ from services.manager.containers import ContainersMixin
 from services.manager.lifecycle import NAMES, LifecycleMixin, mark
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.tailscale import EX_TEMPFAIL, CommandError, Tailscale
+from services.worker_reports import HostReading, Snapshot, WorkerReports
 from services.workers.rendering import stack_scope
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
@@ -491,6 +493,23 @@ class TestRefusals:
       await manager.deploy_container(container.id, requested)
     assert (worker_record(container), worker_host.runtime(container)) == (None, None)
     assert events(container) == [("deploy", "rejected", {"refusal": "volume_deleted"})]
+
+  @pytest.mark.parametrize("cores, refused", [(2, True), (4, False), (None, False)])
+  async def test_a_cpu_limit_over_the_workers_reported_cpus_refuses_the_deploy_untouched(
+          self, manager, worker_host, container, application, cores, refused):
+    commands_patch(application.id, {"cpu_limit": 3.0})
+    if cores is not None:
+      WorkerReports().accept(container.worker_id, [Snapshot(
+          at=VERIFIED, host=replace(HostReading(*([None] * 13)), cores=cores), containers={}, traefik_reachable=True)])
+    requested = capture_deploy_config(application.id)
+    if refused:
+      with pytest.raises(TaskFailed, match="its CPU limit is more than its worker has"):
+        await manager.deploy_container(container.id, requested)
+      assert (worker_record(container), worker_host.runtime(container)) == (None, None)
+      assert events(container) == [("deploy", "rejected", {"refusal": "cpu_limit"})]
+    else:
+      await manager.deploy_container(container.id, requested)
+      assert events(container)[-1][:2] == ("deploy", "succeeded")
 
   async def test_a_volume_deleted_between_a_deploys_request_and_its_start_refuses_it_and_clears_its_intent(
           self, manager, worker_host, container, application):
