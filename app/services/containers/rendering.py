@@ -41,7 +41,7 @@ def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: 
   for key, value in project_env:
     env, args, build_secrets, command = (text.replace("${" + key + "}", value) for text in (env, args, build_secrets, command))
   secrets = parse_multiline_kv(build_secrets, lambda key, value: (key, value), strip_quotes=True)
-  check = deploy.health_check
+  check = dict(deploy.health_check) if deploy.health_check is not None else None
   if check is None:
     healthcheck = ""
   elif check["mode"] == "none":

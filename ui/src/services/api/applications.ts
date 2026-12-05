@@ -72,13 +72,15 @@ export interface ContainerView {
   detail: string | null
 }
 
-// Docker's state of the container as last read (`absent` when the worker has none), its health and how it last exited.
+// Docker's state of the container as last read (`absent` when the worker has none), its health with the checks failed
+// in a row, and how it last exited.
 export interface RuntimeReading {
   state: string
   deployment_id: string | null
   health: string | null
   exit_code: number | null
   oom_killed: boolean
+  failing_streak: number | null
 }
 
 // How much is known of the runtime now; the reading is current only while `knowledge` is `known`.

@@ -297,25 +297,6 @@ class TestWhatChanged:
     assert reports.accept("w1", with_containers(20, reading("web"), reading("cache"))).changed == {"db", "cache"}
 
 
-class TestHealthChanges:
-  def test_a_workers_first_report_has_none(self):
-    assert WorkerReports().accept("w1", with_containers(10, reading("web", health="unhealthy"))).health == ()
-
-  def test_each_change_from_one_snapshot_to_the_next_with_both_readings(self):
-    reports = WorkerReports()
-    reports.accept("w1", with_containers(10, reading("web", health="healthy"), reading("db")))
-    batch = [*with_containers(20, reading("web", health="unhealthy", failing_streak=3), reading("db")),
-             *with_containers(30, reading("web", health="healthy"), reading("db"))]
-    changes = reports.accept("w1", batch).health
-    assert [(name, before.health, after.health, after.failing_streak) for name, before, after in changes] == [
-        ("web", "healthy", "unhealthy", 3), ("web", "unhealthy", "healthy", None)]
-
-  def test_a_container_that_appeared_or_kept_its_health_has_none(self):
-    reports = WorkerReports()
-    reports.accept("w1", with_containers(10, reading("web", health="healthy")))
-    assert reports.accept("w1", with_containers(20, reading("web", health="healthy"), reading("db", health="unhealthy"))).health == ()
-
-
 class TestArrival:
   def test_it_carries_the_report_now_held(self):
     reports = WorkerReports()

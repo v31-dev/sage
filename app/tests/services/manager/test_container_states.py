@@ -125,12 +125,13 @@ async def deployed(container):
       Operation("d1", "deploy", "settled", at, at, config_hash, outcome="succeeded", verified_on_worker_at=WORKER_CLOCK)))
 
 
-def report(container, state="running", deployment="d1", hostname=None, at=None, health=None):
+def report(container, state="running", deployment="d1", hostname=None, at=None, health=None, failing_streak=None):
   """A report from the container's worker, gathered after the deploy was verified, listing its runtime."""
   reading = ContainerReading(
       name=runtime_name(container.id), status=state, image="nginx",
       labels=runtime_labels(authority(container), deployment, "demo-web"), exit_code=0, oom_killed=False, started_at=1,
-      finished_at=None, health=health, cpu_percent=None, mem_bytes=None, net_rx_bytes=None, net_tx_bytes=None)
+      finished_at=None, health=health, cpu_percent=None, mem_bytes=None, net_rx_bytes=None, net_tx_bytes=None,
+      failing_streak=failing_streak)
   snapshot = Snapshot(at=at or WORKER_CLOCK + timedelta(seconds=10), host=HostReading(*([None] * 13)),
                       containers={reading.name: reading}, traefik_reachable=True)
   return WorkerReports().accept(hostname or container.worker_id, [snapshot])
@@ -200,6 +201,8 @@ class TestStates:
 
 class TestPublication:
   def test_a_report_change_shows_its_containers_again_and_no_others(self, manager, containers, signals):
+    manager.container_state.check()
+    signals.clear()
     manager.containers_reported("w1", {runtime_name(containers[0].id), runtime_name(containers[1].id), "traefik",
                                        "sage-ffffffffffffffff"})
     assert signals == pages(containers[0])
@@ -314,48 +317,87 @@ class TestDomainApplies:
 
 
 class TestHealthChanges:
-  def changes(self, container, *pairs):
-    """Health changes as `Arrival.health` gives them, each `(before, after)` a `(health, started_at)` pair."""
-    name = runtime_name(container.id)
-
-    def as_reading(health, started_at, streak=None):
-      return ContainerReading(name=name, status="running", image="nginx", labels={}, exit_code=None, oom_killed=False,
-                              started_at=started_at, finished_at=None, health=health, cpu_percent=None, mem_bytes=None,
-                              net_rx_bytes=None, net_tx_bytes=None, failing_streak=streak)
-    return tuple((name, as_reading(*before), as_reading(*after, 3 if after[0] == "unhealthy" else None))
-                 for before, after in pairs)
+  def reported(self, manager, container, at, **reading):
+    """A report gathered `at` seconds after the deploy was verified, as the report route hands it on."""
+    report(container, at=WORKER_CLOCK + timedelta(seconds=at), **reading)
+    manager.containers_reported(container.worker_id, {runtime_name(container.id)})
 
   def health_events(self, container):
     return [event.reason for event in ContainerEvent.select().where(
         (ContainerEvent.container == container.id) & (ContainerEvent.action == "health")).order_by(ContainerEvent.id)]
 
-  def test_turning_unhealthy_and_healthy_again_is_recorded_with_a_notice_each(self, manager, containers, notices):
-    manager.containers_reported(containers[0].worker_id, set(), self.changes(
-        containers[0], (("healthy", 1), ("unhealthy", 1)), (("unhealthy", 1), ("healthy", 1))))
+  async def test_turning_unhealthy_and_healthy_again_is_recorded_with_a_notice_each(self, manager, containers, notices):
+    await deployed(containers[0])
+    self.reported(manager, containers[0], 10, health="healthy")
+    self.reported(manager, containers[0], 20, health="unhealthy", failing_streak=3)
+    self.reported(manager, containers[0], 30, health="healthy")
     assert self.health_events(containers[0]) == [{"health": "unhealthy", "failing_streak": 3}, {"health": "healthy"}]
     assert [(level, text) for level, text, _ in notices()] == [
         ("error", "Demo / Web on w1 is unhealthy: its health check failed 3 times in a row."),
         ("success", "Demo / Web on w1 is healthy again.")]
 
   @pytest.mark.parametrize("streak, said", [(1, "failed once."), (None, "failed.")])
-  def test_the_notice_says_how_many_checks_failed_in_a_row(self, manager, containers, notices, streak, said):
-    [(name, before, after)] = self.changes(containers[0], (("healthy", 1), ("unhealthy", 1)))
-    manager.containers_reported(containers[0].worker_id, set(), ((name, before, replace(after, failing_streak=streak)),))
+  async def test_the_notice_says_how_many_checks_failed_in_a_row(self, manager, containers, notices, streak, said):
+    await deployed(containers[0])
+    self.reported(manager, containers[0], 10)
+    self.reported(manager, containers[0], 20, health="unhealthy", failing_streak=streak)
     [(_, text, _)] = notices()
     assert text.endswith(f"its health check {said}")
 
-  @pytest.mark.parametrize("pair", [
-      (("starting", 1), ("healthy", 1)), (("healthy", 1), ("starting", 1)), (("unhealthy", 1), (None, 1)),
-      (("unhealthy", 1), ("starting", 2)), (("unhealthy", 1), ("healthy", 2)), ((None, 1), ("healthy", 1)),
-  ], ids=["starting to healthy", "healthy to starting", "health gone", "a new run starting", "a new run healthy",
-          "a check appearing"])
-  def test_any_other_change_records_nothing(self, manager, containers, notices, pair):
-    manager.containers_reported(containers[0].worker_id, set(), self.changes(containers[0], pair))
+  async def test_a_container_already_unhealthy_when_first_seen_records_nothing(self, manager, containers, notices):
+    await deployed(containers[0])
+    self.reported(manager, containers[0], 10, health="unhealthy", failing_streak=2)
+    self.reported(manager, containers[0], 20, health="unhealthy", failing_streak=5)
     assert (self.health_events(containers[0]), notices()) == ([], [])
 
-  def test_a_change_of_a_container_on_another_worker_or_none_records_nothing(self, manager, containers, notices):
-    manager.containers_reported("w9", set(), self.changes(containers[0], (("healthy", 1), ("unhealthy", 1))))
+  async def test_nothing_is_recorded_while_a_deploy_runs_on_it(self, manager, containers, notices):
+    await deployed(containers[0])
+    self.reported(manager, containers[0], 10, health="healthy")
+    release = asyncio.Event()
+
+    async def holds(container_id, deploy):
+      await release.wait()
+
+    manager.deploy_container = holds
+    manager.request_deploy(containers[0].id)
+    manager.task_queue.dispatch_tick()
+    await asyncio.sleep(0)
+    self.reported(manager, containers[0], 20, health="unhealthy", failing_streak=2)
+    release.set()
+    await manager.run()
     assert (self.health_events(containers[0]), notices()) == ([], [])
+
+  @pytest.mark.parametrize("after", [{"state": "exited"}, {"deployment": "d9", "health": "healthy"}],
+                           ids=["it exited", "another deployment runs"])
+  async def test_leaving_unhealthy_other_than_by_turning_active_records_no_recovery(
+          self, manager, containers, notices, after):
+    await deployed(containers[0])
+    self.reported(manager, containers[0], 10, health="healthy")
+    self.reported(manager, containers[0], 20, health="unhealthy", failing_streak=1)
+    self.reported(manager, containers[0], 30, **after)
+    self.reported(manager, containers[0], 40, health="healthy")
+    assert self.health_events(containers[0]) == [{"health": "unhealthy", "failing_streak": 1}]
+    assert [level for level, _, _ in notices()] == ["error"]
+
+  async def test_a_record_that_fails_is_made_at_the_next_check_with_one_notice(
+          self, manager, containers, notices, monkeypatch):
+    import services.manager.containers as module
+    real, failures = module.record_container_event, []
+
+    def fails_once(*args, **kwargs):
+      if not failures:
+        failures.append(True)
+        raise RuntimeError("database is locked")
+      return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, "record_container_event", fails_once)
+    await deployed(containers[0])
+    self.reported(manager, containers[0], 10, health="healthy")
+    self.reported(manager, containers[0], 20, health="unhealthy", failing_streak=2)
+    assert self.health_events(containers[0]) == []
+    manager.container_state.check()
+    assert self.health_events(containers[0]) == [{"health": "unhealthy", "failing_streak": 2}]
+    assert [level for level, _, _ in notices()] == ["error"]
 
 
 class TestDiscoveryRequests:

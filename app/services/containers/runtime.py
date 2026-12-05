@@ -18,7 +18,7 @@ def runtime_of(received: Received | None, container_id: str, record: TargetRecor
     found = received.snapshot.containers.get(runtime_name(container_id))
     sample = RuntimeReading("absent") if found is None else RuntimeReading(
         found.status, found.labels.get(LABEL_DEPLOYMENT), found.health, found.exit_code, found.oom_killed,
-        labels_authority(found.labels))
+        labels_authority(found.labels), found.failing_streak)
   operation = record.operation if record is not None else None
   verified = operation if operation is not None and operation.phase == "settled" else None
   outcome = None

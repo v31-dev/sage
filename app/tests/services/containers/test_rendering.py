@@ -36,7 +36,7 @@ def test_a_deployments_hash_follows_its_inputs_and_the_compose_templates(monkeyp
   assert re.fullmatch("[0-9a-f]{64}", before)
   assert deployment_hash(dataclasses.replace(DOCKER, qualified_name="other-name")) == before
   assert deployment_hash(dataclasses.replace(DOCKER, image="nginx:1.28")) != before
-  assert deployment_hash(dataclasses.replace(DOCKER, health_check={"mode": "none"})) != before
+  assert deployment_hash(dataclasses.replace(DOCKER, health_check=(("mode", "none"),))) != before
   assert deployment_hash(dataclasses.replace(DOCKER, memory_limit_mb=512)) != before
   assert deployment_hash(dataclasses.replace(DOCKER, cpu_limit=0.5)) != before
   monkeypatch.setattr(rendering, "COMPOSE_DIGEST", "changed")
@@ -70,7 +70,12 @@ def test_a_blank_command_leaves_the_images_own_and_a_command_is_passed_token_by_
 @pytest.mark.parametrize("deploy", [DOCKER, GIT], ids=["docker", "git"])
 def test_a_health_check_is_left_to_the_image_turned_off_or_run_in_the_containers_shell(deploy):
   def healthcheck(check):
-    [service] = yaml.safe_load(render(dataclasses.replace(deploy, health_check=check))["docker-compose.yml"][0])["services"].values()
+    [service] = yaml.safe_load(
+        render(
+            dataclasses.replace(
+                deploy,
+                health_check=tuple(
+                    check.items()) if check else None))["docker-compose.yml"][0])["services"].values()
     return service.get("healthcheck")
 
   assert healthcheck(None) is None

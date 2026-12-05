@@ -31,10 +31,11 @@ def test_the_name_is_not_part_of_it():
     ("volumes", (("0123456789abcdef", "/other"),)),
     ("volumes", (("fedcba9876543210", "/data"),)),
     ("volumes", ()),
-    ("health_check", {"mode": "none"}),
+    ("health_check", (("mode", "none"),)),
     ("memory_limit_mb", 512),
     ("cpu_limit", 0.5),
-    ("health_check", {"mode": "custom", "command": "true", "interval": 30, "timeout": 30, "retries": 3, "start_period": 0}),
+    ("health_check", (("mode", "custom"), ("command", "true"), ("interval", 30), ("timeout", 30), ("retries", 3),
+                      ("start_period", 0))),
 ])
 def test_every_deploy_input_is_part_of_it(field, value):
   assert dataclasses.replace(DEPLOY_CONFIG, **{field: value}).content_hash != DEPLOY_CONFIG.content_hash
@@ -55,7 +56,7 @@ def test_it_holds_the_current_deploy_inputs_with_unset_text_as_empty(application
   assert capture_deploy_config(application.id) == DeployConfig(
       qualified_name="demo-web", type="docker", image="nginx", repo=None, path="Dockerfile", env="A=1", args="",
       build_secrets="", command="serve", project_env="P=1",
-      volumes=tuple(sorted([(first.id, "/a"), (second.id, "/z")])), health_check={"mode": "none"}, memory_limit_mb=512,
+      volumes=tuple(sorted([(first.id, "/a"), (second.id, "/z")])), health_check=(("mode", "none"),), memory_limit_mb=512,
       cpu_limit=0.5)
 
 

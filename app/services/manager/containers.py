@@ -14,7 +14,7 @@ from services.applications.payload import application_payload, application_summa
 from services.applications.updates import container_changed
 from services.backups.commands import cancel_unfinished_backups
 from services.containers.commands import settle_intent
-from services.containers.decisions import PROGRESS, TAKE_OVER, Runtime, correction
+from services.containers.decisions import PROGRESS, TAKE_OVER, Runtime, correction, cpu_limit_refusal, health_change
 from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placement_unit,
                                            placements_command, records_command, runtime_name, runtime_owner, volume_dir)
 from services.containers.record import Applied, Authority, Operation, Recovery, Settled, TargetRead, TargetRecord, parse_record_listing
@@ -135,16 +135,36 @@ class ContainersMixin:
     return [Fact(tasks, on_change=changed)]
 
   def containers_state_fact(self) -> Fact:
-    """Every container's state, checked once a minute: a container whose state changed with time alone (its report
-    grown stale, say) is shown again, the domains of one that became routable or stopped being are applied, and
-    discovery is published again when whether a container with a service's domain serves changed (routable and
-    healthy), its becoming known included."""
-    previous = {}
+    """Every container's state, checked once a minute and at each report that changed a container: a container whose
+    state changed is shown again, its health turning unhealthy or healthy again (`health_change`) is recorded in its
+    history with a notice, the domains of one that became routable or stopped being are applied, and discovery is
+    published again when whether a container with a service's domain serves changed (routable and healthy), its
+    becoming known included."""
+    previous, seen = {}, {}
 
     def changed(current):
       nonlocal previous
       affected = {container_id for container_id in current.keys() | previous.keys()
                   if current.get(container_id) != previous.get(container_id)}
+      for container_id in affected - current.keys():
+        seen.pop(container_id, None)
+      for container in Container.select().where(Container.id.in_(affected & current.keys())):
+        state = current[container.id]
+        change, now = health_change(seen.get(container.id), state.view, state.runtime)
+        if change is not None:
+          # The notice first: a repeat within its window is only logged, so a call that raises after it can run again.
+          label, page = self.container_notice(container)
+          streak = {None: "", 0: "", 1: " once"}.get(state.runtime.reading.failing_streak,
+                                                     f" {state.runtime.reading.failing_streak} times in a row")
+          if change == "unhealthy":
+            Notifications().notify(f"{label} is unhealthy: its health check failed{streak}.", "error", page,
+                                   ("health", container.id))
+            reason = {"health": "unhealthy", "failing_streak": state.runtime.reading.failing_streak}
+          else:
+            Notifications().notify(f"{label} is healthy again.", "success", page, ("health", container.id))
+            reason = {"health": "healthy"}
+          record_container_event(container, "health", "observed", reason=reason)
+        seen[container.id] = now
       rerouted = {container_id for container_id in affected if {
           state.routable for state in (previous.get(container_id), current.get(container_id)) if state is not None} == {True, False}}
       availability = {container_id for container_id in affected if container_id in previous and container_id in current
@@ -158,30 +178,13 @@ class ContainersMixin:
 
     return Fact(lambda: self.container_states(Container.select()), on_change=changed)
 
-  def containers_reported(self, hostname: str, names, health=()):
-    """A report from the worker changed these runtimes: their containers are shown again. Of its health changes
-    (`Arrival.health`), turning unhealthy and turning healthy right after unhealthy in the same run are recorded in the
-    container's history, each with a notice."""
+  def containers_reported(self, hostname: str, names):
+    """A report from the worker changed these runtimes: their containers are shown again, and the containers' state is
+    checked, so a change of their status is acted on at once."""
     ids = {runtime_owner(name) for name in names} - {None}
     for container in Container.select().where(Container.id.in_(ids) & (Container.worker == hostname)):
       container_changed(container)
-    for name, before, reading in health:
-      if not (reading.health == "unhealthy" or (before.health == "unhealthy" and reading.health == "healthy"
-                                                and before.started_at == reading.started_at)):
-        continue
-      container = Container.get_or_none((Container.id == runtime_owner(name)) & (Container.worker == hostname))
-      if container is None:
-        continue
-      label, page = self.container_notice(container)
-      if reading.health == "unhealthy":
-        record_container_event(container, "health", "observed",
-                               reason={"health": "unhealthy", "failing_streak": reading.failing_streak})
-        streak = {None: "", 0: "", 1: " once"}.get(reading.failing_streak, f" {reading.failing_streak} times in a row")
-        Notifications().notify(f"{label} is unhealthy: its health check failed{streak}.", "error", page,
-                               ("health", container.id))
-      else:
-        record_container_event(container, "health", "observed", reason={"health": "healthy"})
-        Notifications().notify(f"{label} is healthy again.", "success", page, ("health", container.id))
+    self.container_state.check()
 
   def request_container_observation(self):
     """Queues the minutely look at every container's state."""
@@ -513,9 +516,8 @@ class ContainersMixin:
                                & Volume.id.in_(volume_ids)).count() != len(volume_ids):
         raise Refused("volume_deleted")
       received = WorkerReports().current(container.worker_id)
-      cores = received.snapshot.host.cores if received is not None else None
-      if deploy.cpu_limit is not None and cores is not None and deploy.cpu_limit > cores:
-        raise Refused("cpu_limit")
+      if refusal := cpu_limit_refusal(deploy.cpu_limit, received.snapshot.host.cores if received is not None else None):
+        raise Refused(refusal)
 
     begun = await self.begin_lifecycle(container_id, "deploy", deployment_hash(deploy), prepare=prepare)
     if begun is None:

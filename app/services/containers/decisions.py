@@ -19,13 +19,14 @@ STOPPED_VIEWS = (("inactive", None),)
 @dataclass(frozen=True)
 class RuntimeReading:
   """Docker's state of the container (`absent` when the worker has none), the authority and deployment its labels
-  name, its health and how it last exited."""
+  name, its health with the checks failed in a row, and how it last exited."""
   state: str
   deployment_id: str | None = None
   health: str | None = None
   exit_code: int | None = None
   oom_killed: bool = False
   authority: Authority | None = None
+  failing_streak: int | None = None
 
 
 @dataclass(frozen=True)
@@ -298,6 +299,31 @@ def routable(facts: ContainerFacts) -> bool | None:
   container. None while that is not known: too little evidence, or its worker can't be reached."""
   view = decide_container(replace(facts, live=None, intent=None, queued=()))
   return None if view.headline == "checking" or view.reason == "unreachable" else (view.headline, view.reason) in RUNNING_VIEWS
+
+
+def health_change(seen: tuple[bool, str | None] | None, view: ContainerView,
+                  runtime: Runtime) -> tuple[str | None, tuple[bool, str | None] | None]:
+  """What the container's history records of its health, given what was seen of it last (whether its view was
+  unhealthy, and the deployment it ran) and its view now; with what is seen now. `unhealthy` when its view turns
+  unhealthy from another known view, `healthy` when it turns active from unhealthy running the same deployment, None
+  otherwise. A view that isn't known (checking, its worker unreachable) changes nothing, and the first known view is
+  only seen, so a container already unhealthy when the manager starts records nothing."""
+  if view.headline == "checking" or view.reason == "unreachable":
+    return None, seen
+  now = (view.reason == "unhealthy", runtime.reading.deployment_id if runtime.reading is not None else None)
+  if seen is None:
+    return None, now
+  if now[0] and not seen[0]:
+    return "unhealthy", now
+  if seen[0] and view.headline == "active" and now[1] == seen[1]:
+    return "healthy", now
+  return None, now
+
+
+def cpu_limit_refusal(cpu_limit: float | None, cores: int | None) -> str | None:
+  """Why a Deploy may not begin for its CPU limit: more than the worker's CPUs (Docker would refuse it after the stop).
+  None without a limit, or while the worker's CPUs aren't known, which leaves it to Docker."""
+  return "cpu_limit" if cpu_limit is not None and cores is not None and cpu_limit > cores else None
 
 
 def available(facts: ContainerFacts) -> bool | None:

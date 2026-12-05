@@ -5,8 +5,9 @@ from datetime import datetime
 import pytest
 
 from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING, RUNNING_VIEWS, ContainerFacts, ContainerView, Correction, Runtime,
-                                           RuntimeReading, available, container_refusal, correction, decide_container, inherited_failure,
-                                           lifecycle_refusal, maintenance_refusal, outranked, routable, stopped_by_intent)
+                                           RuntimeReading, available, container_refusal, correction, cpu_limit_refusal, decide_container,
+                                           health_change, inherited_failure, lifecycle_refusal, maintenance_refusal, outranked, routable,
+                                           stopped_by_intent)
 from services.containers.record import CONTRACTS, PHASES, READS, Applied, Authority, Operation, Settled, TargetRead, TargetRecord
 
 AT = datetime(2026, 1, 1, 12)
@@ -509,3 +510,30 @@ class TestContainerRefusal:
   @pytest.mark.parametrize("intent", [None, "deploy", "stop", "delete"])
   def test_an_automatic_backup_is_outranked_only_by_a_pending_stop_or_delete(self, intent):
     assert (outranked("backup_automatic", intent) is not None) is (intent in ("stop", "delete"))
+
+
+ACTIVE, UNHEALTHY = ContainerView("active", "current"), ContainerView("error", "current", "unhealthy")
+
+
+@pytest.mark.parametrize("seen, view, runtime, change, now", [
+    (None, ACTIVE, known(), None, (False, "d1")),
+    (None, UNHEALTHY, known(health="unhealthy"), None, (True, "d1")),
+    ((False, "d1"), UNHEALTHY, known(health="unhealthy"), "unhealthy", (True, "d1")),
+    ((True, "d1"), UNHEALTHY, known(health="unhealthy"), None, (True, "d1")),
+    ((True, "d1"), ACTIVE, known(health="healthy"), "healthy", (False, "d1")),
+    ((True, "d1"), ACTIVE, known(deployment="d2"), None, (False, "d2")),
+    ((True, "d1"), ContainerView("deploying", "current"), known(health="starting"), None, (False, "d1")),
+    ((True, "d1"), ContainerView("error", "current", "unexpected_exit"), known("exited"), None, (False, "d1")),
+    ((True, "d1"), ContainerView("checking", "current"), Runtime("stale", known().reading), None, (True, "d1")),
+    ((False, "d1"), ContainerView("error", "current", "unreachable"), Runtime("unreachable"), None, (False, "d1")),
+    (None, ContainerView("checking", "unknown"), Runtime("unobserved"), None, None),
+], ids=["first seen active", "first seen unhealthy", "turns unhealthy", "stays unhealthy", "turns healthy",
+        "another deployment", "a deploy", "an exit", "not known", "its worker unreachable", "never seen"])
+def test_the_health_changes_recorded(seen, view, runtime, change, now):
+  assert health_change(seen, view, runtime) == (change, now)
+
+
+@pytest.mark.parametrize("cpu_limit, cores, refusal", [
+    (None, 2, None), (2.0, 2, None), (2.1, 2, "cpu_limit"), (64.0, None, None)])
+def test_a_cpu_limit_over_the_workers_cpus_refuses_a_deploy(cpu_limit, cores, refusal):
+  assert cpu_limit_refusal(cpu_limit, cores) == refusal

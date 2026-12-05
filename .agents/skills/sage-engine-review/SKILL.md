@@ -77,7 +77,8 @@ the source:
   request wrote;
 - **facts:** each Fact, what its callback calls, and where Facts are checked;
 - **decisions:** each decision in a `decisions.py` and its users, and each owner's raw fact compared in a workflow or
-  a route, called on its owner or read off a value that holds it.
+  a route: called on its owner, read off a value that holds it, a field of a record a service module defines, or a
+  value a memory owner's call returned, followed through the locals it is assigned to.
 
 Calls are resolved by name, so a list can name more than really reaches a line: read the source behind every line
 before citing it, and complete what a name cannot show (a value passed in, a writer reached through a callback). For
@@ -97,7 +98,9 @@ commands of other tasks on it.
    intent in the database, records on their target, observations in their owner's memory, history and telemetry in
    their stores. Each resource a task writes has its row in the map, with its scope, its builder and every writer the
    inventory finds; each writer outside the queue, a task writing an owner's memory its scopes don't cover included
-   (the writers list), is in the writers without a scope, with what keeps it apart; each
+   (the writers list), is in the writers without a scope, with what keeps it apart; every other row of the contract
+   that names a writer or a table the subject touches (the model writer index, a shared hook's callers, the task
+   catalog) still bears it out; each
    scope names a resource. Each task that holds a scope runs on `main`, and nothing relies on a lane's size to keep two
    tasks apart. Check both ways: a resource, writer or scope the code has and the map lacks, and a row the code no
    longer bears out. A row that declares an exception (a scope with no builder, a writer kept apart by something
@@ -135,7 +138,8 @@ commands of other tasks on it.
    work. An owner's memory that tasks sharing no scope write (one replacing it whole with what it gathered across an
    await) is traced for lost updates against every writer of it the writers list shows, inline helpers in other tasks
    and routes included, not only its own repeats; a Fact callback is traced for the requests lost when it raises
-   after `last` is set. A
+   after `last` is set, and so is any baseline an owner moves before the effects keyed on its difference (a held
+   snapshot the next one is compared with): whether an effect that fails after the move is seen again. A
    request function that writes rows before its `add_task` leaves a moment with neither; a body that reads the queue
    and then those rows is traced across it. A row a request writes for its task (an intent, a row recorded queued) is
    settled on every way that task can end: run to its outcome, refused, cancelled, superseded by a REVISE or REPLACE

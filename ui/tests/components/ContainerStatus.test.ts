@@ -15,6 +15,7 @@ const reading = (overrides: Partial<RuntimeReading> = {}): RuntimeReading => ({
   health: null,
   exit_code: null,
   oom_killed: false,
+  failing_streak: null,
   ...overrides,
 })
 

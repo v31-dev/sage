@@ -73,12 +73,10 @@ class Received:
 class Arrival:
   """What a report changed: whether it is the first of the worker (or the first after a silence), the
   names of the containers that appeared, vanished or changed state, version, start or health since the
-  snapshot held before, the report now held, and each container's health that changed from one snapshot to the next
-  (none from a worker's first snapshot): its name with its readings before and after."""
+  snapshot held before, and the report now held."""
   resumed: bool
   changed: frozenset[str]
   received: Received
-  health: tuple[tuple[str, ContainerReading, ContainerReading], ...] = ()
 
 
 def is_current(arrived_at: datetime, now: datetime) -> bool:
@@ -257,11 +255,7 @@ class WorkerReports(Base):
       changed = frozenset(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
     silence = config.REPORT_INTERVAL_SECONDS * 3
     resumed = current is None or (now - current.arrived_at).total_seconds() > silence
-    sequence = [current.snapshot, *fresh] if current is not None else fresh
-    health = tuple((name, before.containers[name], reading)
-                   for before, after in zip(sequence, sequence[1:]) for name, reading in after.containers.items()
-                   if name in before.containers and before.containers[name].health != reading.health)
-    return Arrival(resumed, changed, received, health)
+    return Arrival(resumed, changed, received)
 
   def first_unknown(self, hostname: str) -> bool:
     """True the first time a name that is not a worker sends a report, so it is logged once. At most
