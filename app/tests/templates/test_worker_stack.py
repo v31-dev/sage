@@ -195,9 +195,13 @@ class TestTheEdge:
 COMPOSE_TEMPLATES = ["docker-compose.yml", "application/dockerhub-compose.yml", "application/gitrepo-compose.yml"]
 
 
+# The placeholders that stand for whole lines of their own, left blank.
+WHOLE_LINES = re.compile(r"\$\{(SECRETS_BLOCK|EMERGENCY_MODE|HEALTHCHECK|LIMITS)\}")
+
+
 def compose_services(name):
   """A Compose template with every ${PLACEHOLDER} filled by a stand-in, as the manager fills them."""
-  text = (TEMPLATES / name).read_text().replace("${SECRETS_BLOCK}", "").replace("${HEALTHCHECK}", "").replace("${LIMITS}", "")
+  text = WHOLE_LINES.sub("", (TEMPLATES / name).read_text())
   return yaml.safe_load(re.sub(r"\$\{(\w+)\}", "x", text))["services"]
 
 
@@ -228,7 +232,7 @@ class TestApplicationPrivileges:
 
 @pytest.mark.parametrize("name", ["application/dockerhub-compose.yml", "application/gitrepo-compose.yml"])
 def test_a_placements_project_service_and_container_share_its_runtime_name(name):
-  text = (TEMPLATES / name).read_text().replace("${SECRETS_BLOCK}", "").replace("${HEALTHCHECK}", "").replace("${LIMITS}", "")
+  text = WHOLE_LINES.sub("", (TEMPLATES / name).read_text())
   document = yaml.safe_load(re.sub(r"\$\{(\w+)\}", lambda m: "sage-0123456789abcdef" if m[1] == "RUNTIME_NAME" else "x", text))
   assert document["name"] == "sage-0123456789abcdef"
   assert {service: definition["container_name"] for service, definition in document["services"].items()} == {
