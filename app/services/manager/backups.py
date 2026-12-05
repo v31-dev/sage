@@ -34,11 +34,10 @@ from .lifecycle import NAMES, REFUSALS, Refused, Rejected, mark, precedence
 logger = logging.getLogger(__name__)
 
 # The views (headline and reason) each container may have for a manual backup or restore, by the rules it follows,
-# with the refusal of any other.
+# with the refusal of any other. Live contracts let `emergency` through so `maintenance_refusal` gives its reason.
 ADMITTED = {"backup_stopped": (STOPPED_VIEWS, "not_stopped"), "restore_stopped": (STOPPED_VIEWS, "not_stopped"),
-            "backup_live": (RUNNING_VIEWS, "not_running"), "restore_live": (RUNNING_VIEWS + STOPPED_VIEWS, "not_settled")}
-# A headline that refuses every backup and restore with a reason of its own, ahead of `ADMITTED`'s.
-REFUSING_HEADLINES = {"emergency": "emergency"}
+            "backup_live": (RUNNING_VIEWS + (("emergency", None),), "not_running"),
+            "restore_live": (RUNNING_VIEWS + STOPPED_VIEWS + (("emergency", None),), "not_settled")}
 
 
 def configured_session(storage_id: str | None = None) -> S3Session | None:
@@ -507,7 +506,7 @@ class BackupsMixin:
     for container in containers:
       state = states[container.id]
       if (state.view.headline, state.view.reason) not in views:
-        return REFUSING_HEADLINES.get(state.view.headline, refused)
+        return refused
       record = state.target.record
       refusal = maintenance_refusal(contract, record.settled if record else None, record.applied if record else None,
                                     state.runtime.reading)

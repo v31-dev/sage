@@ -724,12 +724,24 @@ class TestManualRequests:
     assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["backup"]
 
   async def test_backup_and_restore_are_refused_while_a_container_is_in_emergency_mode(
-          self, manager, worker_host, container, volumes, dump):
+          self, manager, worker_host, store, container, volumes, dump):
     await self.held(container, in_emergency_mode(container))
     assert manager.container_states([container])[container.id].view.headline == "emergency"
-    for asked in ([volumes[0].id], [dump.id]):
-      with pytest.raises(Conflict, match="^A container of this application can't be backed up: it is in Emergency mode.$"):
-        manager.request_backup(container.application_id, asked)
+    with pytest.raises(Conflict, match="^A container of this application can't be backed up: it is not stopped.$"):
+      manager.request_backup(container.application_id, [volumes[0].id])
+    with pytest.raises(Conflict, match="^A container of this application can't be backed up: it is in Emergency mode.$"):
+      manager.request_backup(container.application_id, [dump.id])
+    [backup_id] = add_backups(store.identity, utcnow(), False, [store.get_full_path(volume_archive_key(
+        volumes[0].id, container.id, archive_name(utcnow())))], [volumes[0]], container)
+    Backup.update(status="succeeded").where(Backup.id == backup_id).execute()
+    with pytest.raises(Conflict, match="^This container can't receive a restore: it is not stopped.$"):
+      manager.request_restore(container.id, backup_id, volumes[0].id)
+    with pytest.raises(Conflict, match="^This container can't receive a restore: it is in Emergency mode.$"):
+      manager.request_restore(container.id, backup_id, dump.id)
+    dump.restore_command = "true"
+    dump.save()
+    with pytest.raises(Conflict, match="^This container can't receive a restore: it is in Emergency mode.$"):
+      manager.request_restore(container.id, backup_id, dump.id)
     assert manager.task_queue.snapshot()["queued"] == []
 
   async def test_a_backup_of_volumes_with_a_command_is_refused_while_a_container_is_stopped(
