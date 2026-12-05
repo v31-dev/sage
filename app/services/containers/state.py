@@ -2,6 +2,7 @@
 from dataclasses import asdict, dataclass
 
 from services.containers.decisions import ContainerFacts, ContainerView, Runtime, available, decide_container, routable
+from services.containers.placement import shell_command
 from services.containers.record import Authority, TargetRead
 from services.containers.runtime import runtime_of
 from services.containers.targets import Containers
@@ -63,7 +64,7 @@ def container_payload(container: Container, state: ContainerState, domains: list
   """The container as its pages show it: its reference, the facts its state was decided from (its record as last read,
   its runtime, the operation running on it, whether it can be routed to and serves), the requests queued on it in
   their turn, the
-  payloads of its domains, and its events, newest first."""
+  payloads of its domains, the command for a shell in it, and its events, newest first."""
   return {
       **container_reference(container, state),
       "target": asdict(state.target),
@@ -73,6 +74,7 @@ def container_payload(container: Container, state: ContainerState, domains: list
       "available": state.available,
       "queued": [asdict(request) for request in state.queued],
       "domains": domains,
+      "shell_command": shell_command(container.worker_id, container.id),
       "events": [{"id": event.id, "action": event.action, "transition": event.transition, "operation_id": event.operation_id,
                   "reason": event.reason, "task_id": event.task_id, "created_at": event.created_at}
                  for event in events],

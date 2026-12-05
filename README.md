@@ -43,6 +43,7 @@ For deeper architecture details, see [docs/architecture.md](docs/architecture.md
 - Manage projects, applications, containers, domains, volumes, workers, settings, backups, and notifications
 - Deploy applications from Docker images or Git repositories (private repos via a `GIT_AUTH_TOKEN` build secret)
 - Stop and delete deployed workloads
+- Copy a command that opens a shell in a running container from your own terminal, over Tailscale SSH
 - Route public and internal traffic through generated Traefik configuration
 - Add workers from your tailnet and bootstrap them over Tailscale
 - Collect worker and container metrics
@@ -181,14 +182,25 @@ unreachable; tailnet traffic reaches every port the manager container listens on
     // Manager → workers: SSH (Tailscale SSH)
     {"action": "accept", "src": ["tag:sage"], "dst": ["tag:sage-worker:22"]},
     // Internal and TCP app domains (*.<subdomain>.int) and internal discovery, served by workers
-    {"action": "accept", "src": ["autogroup:member", "tag:sage-worker"], "dst": ["tag:sage-worker:443,8443"]}
+    {"action": "accept", "src": ["autogroup:member", "tag:sage-worker"], "dst": ["tag:sage-worker:443,8443"]},
+    // Optional, for a container's shell: your admins' devices → workers: SSH
+    {"action": "accept", "src": ["autogroup:admin"], "dst": ["tag:sage-worker:22"]}
   ],
   "ssh": [
     // Tagged sources must use "accept" (not "check")
-    {"action": "accept", "src": ["tag:sage"], "dst": ["tag:sage-worker"], "users": ["root"]}
+    {"action": "accept", "src": ["tag:sage"], "dst": ["tag:sage-worker"], "users": ["root"]},
+    // Optional, for a container's shell: sign in again before a root session on a worker
+    {"action": "check", "src": ["autogroup:admin"], "dst": ["tag:sage-worker"], "users": ["root"]}
   ]
 }
 ```
+
+Open a shell, in a running container's menu, gives a command to run in your own terminal: `tailscale ssh` to the
+container's worker as root, then `docker exec` into the container, as its user. It works only from a device the
+policy allows SSH to the workers, as the two optional rules give your tailnet's admins; leave them out and no device
+can use it. `check` asks you to sign in again before a session, every 12 hours by default (`checkPeriod`). Anyone who
+reaches the UI can copy the command, but only those devices can run it. The shell exits after 15 minutes idle, and
+ends when the container is deployed, stopped or deleted.
 
 ### Workers
 

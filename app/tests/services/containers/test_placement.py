@@ -1,3 +1,4 @@
+import os
 import subprocess
 from pathlib import Path
 
@@ -5,7 +6,7 @@ import pytest
 
 from services.containers.placement import (LABEL_APPLICATION, LABEL_CONTAINER, LABEL_DEPLOYMENT, LABEL_GENERATION, LABEL_INSTANCE, LABELS,
                                            bridge_name, labels_authority, parse_placements, placement_dir, placement_scope, placements_command,
-                                           record_path, runtime_name, runtime_owner, volume_dir)
+                                           record_path, runtime_name, runtime_owner, shell_command, volume_dir)
 from services.containers.record import Authority, TargetRead
 from services.workers.rendering import APPLICATION_BRIDGE_PREFIX, stack_scope, worker_scope
 from utils.common import new_id
@@ -83,3 +84,24 @@ def test_a_placement_is_under_its_worker_and_apart_from_the_workers_other_placem
   assert _scope_conflict(worker_scope("w1"), placement_scope("w1", first))
   assert not any(_scope_conflict(placement_scope("w1", first), other)
                  for other in (placement_scope("w1", second), stack_scope("w1"), worker_scope("w2"), placement_scope("w2", first)))
+
+
+@pytest.mark.parametrize("hostname", ["worker-red", "100.64.0.7"])
+def test_a_shell_command_reaches_its_worker_as_root_and_opens_bash_in_the_running_container(tmp_path, hostname):
+  # Stand-ins on PATH: `tailscale` records its arguments and runs the remote command through a shell, as the worker's
+  # login shell does; `docker` records its own and runs what follows the container's name, where `bash` answers.
+  for name, body in (("tailscale", 'printf "%s\\n" "$@" > "$DIR/tailscale.args"; exec sh -c "$4"'),
+                     ("docker", 'printf "%s\\n" "$@" > "$DIR/docker.args"; shift 5; exec "$@"'),
+                     ("bash", "echo bash")):
+    (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n")
+    (tmp_path / name).chmod(0o755)
+  container_id = "0123456789abcdef"
+  command = shell_command(hostname, container_id)
+  result = subprocess.run(["sh", "-c", command], capture_output=True, text=True, check=True,
+                          env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "DIR": str(tmp_path)})
+  tailscale = (tmp_path / "tailscale.args").read_text().splitlines()
+  docker = (tmp_path / "docker.args").read_text().splitlines()
+  assert tailscale[:3] == ["ssh", f"root@{hostname}", "-t"] and len(tailscale) == 4
+  assert docker == ["exec", "-it", "-e", "TMOUT=900", runtime_name(container_id), "sh", "-c",
+                    "command -v bash >/dev/null && exec bash || exec sh"]
+  assert result.stdout == "bash\n"

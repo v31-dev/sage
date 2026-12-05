@@ -158,6 +158,8 @@ CONTAINER_UP_TIMEOUT_SECONDS = 900
 CONTAINER_DOWN_TIMEOUT_SECONDS = 60
 # A volume's archive and upload on its worker, or its download and unpacking.
 BACKUP_TIMEOUT_SECONDS = 900
+# A shell opened with a container's copied shell command exits after this long idle at its prompt (`TMOUT`).
+SHELL_IDLE_SECONDS = 900
 # How long to wait for a closed SSH connection to finish closing.
 SSH_CLOSE_WAIT_SECONDS = 5
 

@@ -6,7 +6,9 @@ defineProps<{ code: string }>()
 
 <template>
   <div class="relative">
-    <pre class="overflow-x-auto rounded-md bg-muted p-3 pr-12 text-xs"><code>{{ code }}</code></pre>
+    <pre
+      class="whitespace-pre-wrap wrap-anywhere rounded-md bg-muted p-3 pr-12 text-xs"
+    ><code>{{ code }}</code></pre>
     <CopyButton :text="code" class="absolute right-1 top-1" />
   </div>
 </template>

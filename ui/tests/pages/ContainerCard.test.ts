@@ -175,7 +175,7 @@ describe('the domains of the container', () => {
     expect(wrapper.get('[data-domain]').text()).toContain('syncing')
   })
 
-  it("shows the card's Delete as an icon", () => {
+  it("shows the card's Delete as an icon, with the menu of more actions right of it", () => {
     const wrapper = mount(ContainerCard, {
       props: {
         application: {} as Application,
@@ -198,7 +198,10 @@ describe('the domains of the container', () => {
         .get('[data-slot=card-action]')
         .findAll('button')
         .map(button => [button.text(), button.attributes('aria-label')])
-    ).toEqual([['', 'Delete']])
+    ).toEqual([
+      ['', 'Delete'],
+      ['', 'More actions'],
+    ])
   })
 
   it('links to the address, copies it, and shows its type, service and pool', () => {

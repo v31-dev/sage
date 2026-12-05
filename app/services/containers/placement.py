@@ -1,6 +1,8 @@
 """Where a container lives on its worker and how its runtime is named and labelled, all by its opaque id."""
 import re
+import shlex
 
+import config
 from services.containers.record import Authority, TargetRead, parse_record_listing
 from services.workers.rendering import APPLICATION_BRIDGE_PREFIX, worker_scope
 from utils.common import OPAQUE_ID
@@ -87,6 +89,14 @@ def parse_placements(lines: list[str]) -> tuple[set[str], dict[str, TargetRead]]
 def runtime_name(container_id: str) -> str:
   """The Compose project, the Docker container and the network of the placement."""
   return f"sage-{container_id}"
+
+
+def shell_command(hostname: str, container_id: str) -> str:
+  """The command a user runs in their own terminal for a shell in the placement's running container, as its user."""
+  # Docker does not end an exec'd shell when its client goes, so `TMOUT` ends one left idle.
+  remote = (f"docker exec -it -e TMOUT={config.SHELL_IDLE_SECONDS} {runtime_name(container_id)} "
+            "sh -c \"command -v bash >/dev/null && exec bash || exec sh\"")
+  return f"tailscale ssh {shlex.quote(f'root@{hostname}')} -t {shlex.quote(remote)}"
 
 
 def networks_command() -> str:
