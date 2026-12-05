@@ -72,6 +72,26 @@ and the container is left as it was; the failure is reported with a notification
 keep their connections during a restore and see its tables replaced, so stop them first if a half-restored database
 would harm them.
 
+## Fixing a volume in Emergency mode
+
+When an application can't start because of something in its volumes, **Emergency mode** keeps its containers up
+without it. Turn it on in Edit application and deploy: each container then runs only `sleep infinity`, with no health
+check and no command, so the image needs `sleep` (images based on Debian, Ubuntu or Alpine have it; distroless images
+don't). Nothing is served meanwhile: the container shows as emergency, its domains are withdrawn and discovery lists
+it offline. Open a shell from the container's menu to fix the files.
+
+With the application not running, a database's data volume is still, so a backup of it is usable. One way to go
+about it:
+
+1. Stop the container and back up the data volume.
+2. Turn Emergency mode on and deploy.
+3. Open a shell and fix the files.
+4. To start over, stop the container, restore the backup from step 1 and deploy again.
+5. Turn Emergency mode off and deploy.
+
+While a container is in Emergency mode, its volumes' Backup and Restore are refused and scheduled backups skip it:
+stop the container to back up or restore its files.
+
 ## Examples
 
 Each example uses a dump volume at `/dump` beside the database's data volume. Replace the variables with the ones your

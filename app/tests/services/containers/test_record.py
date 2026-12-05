@@ -45,7 +45,8 @@ def test_a_record_survives_its_encoding_on_one_line_with_its_format_version():
                  operation=Operation("d3", "deploy", "recovering", AT, input_hash=HASH, outcome="failed", reason="pull: timeout",
                                      recovery=Recovery("verified"))),
     TargetRecord(AUTHORITY, operation=Operation("s1", "stop", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)),
-], ids=["new", "a deploy running", "a deploy committed", "a failed deploy recovered", "a stop"])
+    TargetRecord(AUTHORITY, Applied("d4", HASH, AT, emergency_mode=True), Settled("d4", "running", "succeeded", AT)),
+], ids=["new", "a deploy running", "a deploy committed", "a failed deploy recovered", "a stop", "in emergency mode"])
 def test_each_shape_of_record_survives_its_encoding(record):
   assert decode_record(encode_record(record)) == record
 
@@ -53,6 +54,12 @@ def test_each_shape_of_record_survives_its_encoding(record):
 def test_an_older_records_effect_bound_is_read_past_and_not_written_again():
   record = decode_record(mutated(put(930, "operation", "effect_bound_seconds")))
   assert record == FULL and "effect_bound_seconds" not in json.loads(encode_record(record))["operation"]
+
+
+def test_a_record_from_before_emergency_mode_reads_as_not_in_it():
+  value = json.loads(encode_record(FULL))
+  del value["applied"]["emergency_mode"]
+  assert decode_record(json.dumps(value)) == FULL
 
 
 def drop(*path):
@@ -93,12 +100,13 @@ def put(value_at, *path):
     mutated(put("x", "operation", "baseline", "extra")),
     mutated(put("abandoned", "operation", "recovery", "result")),
     mutated(put("", "operation", "id")),
+    mutated(put("yes", "applied", "emergency_mode")),
 ], ids=["not JSON", "not an object", "an unknown field", "a missing field", "another format version", "a boolean version",
         "an authority that is not an id", "a fingerprint that is not one", "an unknown goal", "an aware time", "not a time",
         "settled without a finish", "recovering without an outcome",
         "recovering after success", "a deploy without a fingerprint", "an automatic backup without a baseline",
         "a fingerprint outside a deploy", "docker ids that are not a list", "an unknown baseline field", "an unknown recovery",
-        "an empty id"])
+        "an empty id", "an emergency mode that is not a boolean"])
 def test_anything_else_is_refused(text):
   with pytest.raises(ValueError):
     decode_record(text)

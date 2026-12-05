@@ -42,10 +42,10 @@ def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: 
     env, args, build_secrets, command = (text.replace("${" + key + "}", value) for text in (env, args, build_secrets, command))
   secrets = parse_multiline_kv(build_secrets, lambda key, value: (key, value), strip_quotes=True)
   check = dict(deploy.health_check) if deploy.health_check is not None else None
-  if check is None:
-    healthcheck = ""
-  elif check["mode"] == "none":
+  if deploy.emergency_mode or (check is not None and check["mode"] == "none"):
     healthcheck = "    healthcheck:\n      disable: true"
+  elif check is None:
+    healthcheck = ""
   else:
     # `$$` keeps Compose from filling `$` in: the shell in the container expands it from the container's env.
     healthcheck = (f"    healthcheck:\n      test: [\"CMD-SHELL\", {json.dumps(check['command']).replace('$', '$$')}]\n"
@@ -70,7 +70,11 @@ def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: 
       SECRETS_BLOCK="secrets:\n" + "\n".join(f"  {name}:\n    file: ./secrets/{name}" for name, _ in secrets) if secrets else "",
       # Exec form passes each token literally. Blank leaves `command:` null, so the image's CMD runs; an empty
       # string would replace it with nothing.
-      COMMAND=f"[{', '.join(json.dumps(token) for token in shlex.split(command))}]" if command.strip() else "",
+      COMMAND=f"[{', '.join(json.dumps(token) for token in shlex.split(command))}]"
+      if command.strip() and not deploy.emergency_mode else "",
+      # `sleep` as PID 1 ignores SIGTERM, so `init` stops it at once rather than after Docker's grace period. An
+      # entrypoint drops the image's CMD, and the application's command is left out, so `sleep` gets no arguments.
+      EMERGENCY_MODE='    entrypoint: ["sleep", "infinity"]\n    init: true' if deploy.emergency_mode else "",
       HEALTHCHECK=healthcheck,
       # A swap limit equal to the memory limit leaves the container no swap.
       LIMITS="\n".join(

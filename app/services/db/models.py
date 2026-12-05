@@ -75,6 +75,8 @@ class Application(BaseModel):
   # Null for no limit (`validate_memory_limit`, `validate_cpu_limit`).
   memory_limit_mb = IntegerField(null=True)
   cpu_limit = FloatField(null=True)
+  # Its containers deploy `sleep` in place of the application, for fixing their volumes (`containers/rendering.py`).
+  emergency_mode = BooleanField(default=False)
 
   class Meta:
     indexes = ((("project", "name"), True),)

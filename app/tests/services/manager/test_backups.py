@@ -204,6 +204,12 @@ def stopped(container, at=VERIFIED):
                       Operation("s0", "stop", "settled", at, at, outcome="succeeded", verified_on_worker_at=at))
 
 
+def in_emergency_mode(container):
+  """A record of a deploy in Emergency mode that succeeded."""
+  record = deployed(container)
+  return replace(record, applied=replace(record.applied, emergency_mode=True))
+
+
 def running(container, worker_host):
   place(container, deployed(container))
   worker_host.run(container, "running d0")
@@ -402,11 +408,15 @@ class TestLiveBackup:
     assert level == "error" and text.startswith("Backup of dump from Demo / Web on w1 failed: volume dump:")
 
   @pytest.mark.parametrize("setup, refusal", [("stopped", "not_running"), ("failed", "failed"),
-                                              ("another deployment", "unexpected_runtime"), ("never deployed", "not_deployed")])
+                                              ("another deployment", "unexpected_runtime"), ("never deployed", "not_deployed"),
+                                              ("in emergency mode", "emergency")])
   async def test_it_is_refused_with_the_container_untouched_and_the_command_not_run(
           self, manager, worker_host, container, dump, setup, refusal):
     if setup == "stopped":
       place(container, stopped(container))
+    elif setup == "in emergency mode":
+      place(container, in_emergency_mode(container))
+      worker_host.run(container, "running d0")
     elif setup == "failed":
       place(container, replace(deployed(container), settled=Settled("d0", "running", "failed", VERIFIED, "pull")))
       worker_host.run(container, "running d0")
@@ -518,6 +528,14 @@ class TestAutomaticLiveBackup:
           self, manager, worker_host, container, dump, notices, setup):
     if setup == "stopped":
       place(container, stopped(container))
+    await self.take(manager, container, dump)
+    assert outcomes() == [] and events(container) == [] and notices() == []
+    assert not (Path(volume_dir(config.WORKER_HOME_DIR, container.id, dump.id)) / "db.sql").exists()
+
+  async def test_a_container_in_emergency_mode_is_skipped_with_nothing_recorded_or_told(
+          self, manager, worker_host, container, dump, notices):
+    place(container, in_emergency_mode(container))
+    worker_host.run(container, "running d0")
     await self.take(manager, container, dump)
     assert outcomes() == [] and events(container) == [] and notices() == []
     assert not (Path(volume_dir(config.WORKER_HOME_DIR, container.id, dump.id)) / "db.sql").exists()
@@ -705,6 +723,15 @@ class TestManualRequests:
     manager.request_backup(container.application_id, [dump.id])
     assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["backup"]
 
+  async def test_backup_and_restore_are_refused_while_a_container_is_in_emergency_mode(
+          self, manager, worker_host, container, volumes, dump):
+    await self.held(container, in_emergency_mode(container))
+    assert manager.container_states([container])[container.id].view.headline == "emergency"
+    for asked in ([volumes[0].id], [dump.id]):
+      with pytest.raises(Conflict, match="^A container of this application can't be backed up: it is in Emergency mode.$"):
+        manager.request_backup(container.application_id, asked)
+    assert manager.task_queue.snapshot()["queued"] == []
+
   async def test_a_backup_of_volumes_with_a_command_is_refused_while_a_container_is_stopped(
           self, manager, worker_host, container, others, dump):
     await self.held(container, deployed(container))
@@ -733,6 +760,15 @@ class TestManualRequests:
 
 
 class TestAutomaticBackup:
+  async def test_a_container_in_emergency_mode_is_skipped_with_nothing_recorded_stopped_or_told(
+          self, manager, worker_host, container, volumes, notices):
+    place(container, in_emergency_mode(container))
+    worker_host.run(container, "running d0")
+    before = worker_record(container)
+    await take(manager.backup_automatic, container, volumes[:1])
+    assert outcomes() == [] and events(container) == [] and notices() == []
+    assert worker_host.runtime(container) == "running d0" and worker_record(container) == before
+
   async def test_a_running_container_is_stopped_as_it_is_archived_and_started_again_the_same(
           self, manager, worker_host, store, container, volumes):
     running(container, worker_host)

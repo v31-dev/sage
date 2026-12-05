@@ -134,6 +134,12 @@ def validate_cpu_limit(value) -> float | None:
   return round(float(value), 1)
 
 
+def validate_emergency_mode(value) -> bool:
+  if not isinstance(value, bool):
+    raise ValueError("Emergency mode is either on or off.")
+  return value
+
+
 def validate_response_headers(headers: dict | None) -> dict | None:
   """The application's changes to its response headers: a security header's new value, spelled as Sage spells it, or
   null for one of `APPLICATION_OWN_HEADERS` the application sends itself, and its own `X-` headers. What holds no

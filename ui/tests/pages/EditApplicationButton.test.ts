@@ -20,7 +20,11 @@ const CUSTOM: HealthCheck = {
 
 async function open(
   healthCheck: HealthCheck | null,
-  limits: { memory_limit_mb?: number | null; cpu_limit?: number | null } = {}
+  fields: {
+    memory_limit_mb?: number | null
+    cpu_limit?: number | null
+    emergency_mode?: boolean
+  } = {}
 ) {
   const inline = { template: '<div><slot /></div>' }
   const wrapper = mount(EditApplicationButton, {
@@ -35,7 +39,8 @@ async function open(
         health_check: healthCheck,
         memory_limit_mb: null,
         cpu_limit: null,
-        ...limits,
+        emergency_mode: false,
+        ...fields,
       } as unknown as Application,
       loadApplication: async () => {},
     },
@@ -107,4 +112,17 @@ it('keeps memory that is not a whole number of GB in MB', async () => {
   const fields = await saved(wrapper)
   expect((wrapper.get('#memory-limit').element as HTMLInputElement).value).toBe('300')
   expect([fields.memory_limit_mb, fields.cpu_limit]).toEqual([300, null])
+})
+
+it('turns Emergency mode on and keeps it on until it is turned off', async () => {
+  const off = await open(null)
+  expect(off.get('#emergency-mode').attributes('aria-checked')).toBe('false')
+  await off.get('#emergency-mode').trigger('click')
+  expect((await saved(off)).emergency_mode).toBe(true)
+
+  const on = await open(null, { emergency_mode: true })
+  expect(on.get('#emergency-mode').attributes('aria-checked')).toBe('true')
+  expect((await saved(on)).emergency_mode).toBe(true)
+  await on.get('#emergency-mode').trigger('click')
+  expect((await saved(on)).emergency_mode).toBe(false)
 })

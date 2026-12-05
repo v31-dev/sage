@@ -16,7 +16,7 @@ from services.applications.rules import backs_up_live, backup_schedule_cron
 from services.backups.commands import add_backups, settle_backups
 from services.backups.decisions import slot_due
 from services.backups.keys import VOLUME_ARCHIVE_SUFFIX, archive_name, archive_scope, archive_write_scope, taken_at, volume_archive_key
-from services.containers.decisions import RUNNING_VIEWS, STOPPED_VIEWS, maintenance_refusal, outranked, stopped_by_intent
+from services.containers.decisions import RUNNING_VIEWS, STOPPED_VIEWS, emergency_by_intent, maintenance_refusal, outranked, stopped_by_intent
 from services.containers.placement import COMMAND_MARKER, placement_dir, placement_scope, placement_unit, runtime_name
 from services.containers.record import Authority, Baseline, Settled
 from services.containers.targets import Containers
@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 # with the refusal of any other.
 ADMITTED = {"backup_stopped": (STOPPED_VIEWS, "not_stopped"), "restore_stopped": (STOPPED_VIEWS, "not_stopped"),
             "backup_live": (RUNNING_VIEWS, "not_running"), "restore_live": (RUNNING_VIEWS + STOPPED_VIEWS, "not_settled")}
+# A headline that refuses every backup and restore with a reason of its own, ahead of `ADMITTED`'s.
+REFUSING_HEADLINES = {"emergency": "emergency"}
 
 
 def configured_session(storage_id: str | None = None) -> S3Session | None:
@@ -222,15 +224,21 @@ class BackupsMixin:
     deployment its last action, which succeeded, applied, or once the configured store is another. Its backups are
     cancelled when the container is deleted before it begins. An automatic one names its `slot` and backs up its one
     volume when the slot is not taken yet (`slot_due`), and does nothing, recording nothing, while the container is
-    meant to be stopped (`stopped_by_intent`); it tells only of a failure, a refusal included."""
+    meant to be stopped (`stopped_by_intent`) or to run in Emergency mode (`emergency_by_intent`); it tells only of a
+    failure, a refusal included."""
     names, contract = ", ".join(volume.name for volume in volumes), "backup_live_automatic" if slot else "backup_live"
     if slot is not None:
       if self._slot_taken(container.id, volumes[0].id, storage_id, datetime.fromisoformat(slot)):
         logger.info(f"Volume {names} is already backed up for the slot {slot}; nothing to do.")
         return
       instance = Instance.get()
-      if stopped_by_intent(await Containers().read(container), Authority(instance.id, instance.state_generation, container.id)):
+      target, authority = await Containers().read(container), Authority(instance.id, instance.state_generation, container.id)
+      if stopped_by_intent(target, authority):
         logger.info(f"The container is stopped, and volume {names} is backed up only while it runs; nothing to do.")
+        return
+      if emergency_by_intent(target, authority):
+        logger.info(f"The container is in Emergency mode, where its application doesn't run; volume {names} is not "
+                    "backed up.")
         return
       logger.info(f"Volume {names} is due for the slot {slot}.")
     session, now = configured_session(storage_id), utcnow()
@@ -287,10 +295,16 @@ class BackupsMixin:
     the task and keeps the container's last outcome; a runtime that can't be brought back is stopped and settled failed.
     Refused, failing the task with a notice, when its last action failed, its runtime disagrees with it, its worker
     can't be reached or the configured store is another. Its backup is cancelled when the container is deleted
-    before it begins. What earlier work left running in it is stopped first."""
+    before it begins. Nothing, recording nothing, while the container is meant to run in Emergency mode
+    (`emergency_by_intent`). What earlier work left running in it is stopped first."""
     slot_at = datetime.fromisoformat(slot)
     if self._slot_taken(container.id, volume.id, storage_id, slot_at):
       logger.info(f"Volume {volume.name} is already backed up for the slot {slot}; nothing to do.")
+      return
+    instance = Instance.get()
+    if emergency_by_intent(await Containers().read(container), Authority(instance.id, instance.state_generation, container.id)):
+      logger.info(f"The container is in Emergency mode, where its application doesn't run; volume {volume.name} is not "
+                  "backed up.")
       return
     logger.info(f"Volume {volume.name} is due for the slot {slot}.")
     session, now = configured_session(storage_id), utcnow()
@@ -493,7 +507,7 @@ class BackupsMixin:
     for container in containers:
       state = states[container.id]
       if (state.view.headline, state.view.reason) not in views:
-        return refused
+        return REFUSING_HEADLINES.get(state.view.headline, refused)
       record = state.target.record
       refusal = maintenance_refusal(contract, record.settled if record else None, record.applied if record else None,
                                     state.runtime.reading)
