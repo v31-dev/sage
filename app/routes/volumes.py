@@ -53,9 +53,18 @@ def delete_backup(project: str, application: str, volume: str, backup: str):
 
 @router.post("/{volume}/backups/{backup}/restore")
 def restore_backup(project: str, application: str, volume: str, backup: str, data: dict = Body(...)):
-  """The backup restored into a stopped container of the application (`container`), into the volume it was taken of
-  or another of the application's (`volume`, by name)."""
+  """The backup restored into a container of the application (`container`), into the volume named (`volume`,
+  defaulting to this one). The backup belongs to this volume, or to `source` (`project`, `application`, `volume`)
+  when given."""
   owner = find_application(project, application)
-  archived = volume_backup(find_volume(owner.id, volume).id, backup)
-  target = find_volume(owner.id, data.get("volume") or volume)
+  own = find_volume(owner.id, volume)
+  source = data.get("source")
+  if source is None:
+    source_volume = own
+  else:
+    if not isinstance(source, dict):
+      raise ValueError("Specify the source volume's project, application and volume.")
+    source_volume = find_volume(find_application(source.get("project"), source.get("application")).id, source.get("volume"))
+  archived = volume_backup(source_volume.id, backup)
+  target = find_volume(owner.id, data.get("volume")) if data.get("volume") else own
   return {"task_id": Manager().request_restore(find_container(owner.id, data.get("container")).id, archived.id, target.id)}

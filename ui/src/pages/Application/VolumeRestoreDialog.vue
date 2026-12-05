@@ -37,8 +37,11 @@ import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import {
   type Application,
   type Backup,
+  type ProjectPage,
   deleteVolumeBackup,
   downloadVolumeBackup,
+  fetchApplication,
+  fetchProjects,
   fetchVolumeBackups,
   refuses,
   restoreRule,
@@ -49,11 +52,11 @@ import {
 import { watchState } from '@/lib/updates'
 import { formatDate } from '@/lib/utils'
 
-// The volume's backups, newest first, as the manager pushes them while the dialog is open: each taken one can be
-// downloaded, deleted or restored into a container of the application, into this volume or another of the
-// application's, the container as a restore into that volume needs it (`restoreRule`), and another finished one
-// deleted; one being deleted has no action. One row's restore is open at a time; the page is loaded again once a
-// restore is queued.
+// Lists a volume's backups, newest first, defaulting to this volume and switching when another project, application
+// or volume is picked at the top: each taken one can be downloaded, deleted or restored into a container and volume
+// of this application, the container as a restore into that target volume needs it (`restoreRule`), and another
+// finished one deleted; one being deleted has no action. One row's restore is open at a time; the page is loaded
+// again once a restore is queued.
 const props = defineProps<{
   application: Application
   volume: Volume
@@ -68,7 +71,41 @@ const backups = ref<Backup[]>([])
 const restoringId = ref('')
 const selectedContainerId = ref('')
 const selectedVolume = ref('')
+const projects = ref<ProjectPage[]>([])
+const sourceProject = ref('')
+const sourceApplication = ref('')
+const sourceVolume = ref('')
+const sourceVolumes = ref<Volume[]>([])
 let stop: (() => void) | undefined
+let openGen = 0
+let sourceGen = 0
+
+const projectOptions = computed(() => {
+  const listed = projects.value.filter(
+    project => project.applications.length > 0 || project.name === props.application.project.name
+  )
+  if (listed.length > 0) return listed
+  return [
+    {
+      name: props.application.project.name,
+      label: props.application.project.label,
+      applications: [{ name: props.application.name, label: props.application.label }],
+    },
+  ]
+})
+const applicationOptions = computed(
+  () =>
+    projectOptions.value.find(project => project.name === sourceProject.value)?.applications ?? []
+)
+const activeSourceVolume = computed(
+  () => sourceVolumes.value.find(volume => volume.name === sourceVolume.value) ?? null
+)
+const isOwnVolume = computed(
+  () =>
+    sourceProject.value === props.application.project.name &&
+    sourceApplication.value === props.application.name &&
+    sourceVolume.value === props.volume.name
+)
 
 const selectedContainer = computed(
   () =>
@@ -114,6 +151,93 @@ function showBackups(next: Backup[]) {
   }
 }
 
+async function followSourceVolume(gen: number) {
+  stop?.()
+  stop = undefined
+  restoringId.value = ''
+  backups.value = []
+  loadError.value = ''
+  const chosen = activeSourceVolume.value
+  if (!chosen) {
+    isLoading.value = false
+    return
+  }
+  const project = sourceProject.value
+  const application = sourceApplication.value
+  const volumeName = chosen.name
+  isLoading.value = true
+  const followed = watchState(
+    `volume-backups:${chosen.id}`,
+    () => fetchVolumeBackups(project, application, volumeName),
+    next => {
+      if (gen === sourceGen) showBackups(next)
+    }
+  )
+  stop = followed.stop
+  try {
+    await followed.first
+  } catch (err) {
+    if (gen === sourceGen)
+      loadError.value = err instanceof Error ? err.message : 'Failed to load backups'
+  } finally {
+    if (gen === sourceGen) isLoading.value = false
+  }
+}
+
+async function onSelectProject(projectName: string) {
+  sourceProject.value = projectName
+  const nextApp =
+    projectName === props.application.project.name
+      ? props.application.name
+      : (applicationOptions.value[0]?.name ?? '')
+  await onSelectApplication(nextApp)
+}
+
+async function onSelectApplication(appName: string) {
+  sourceApplication.value = appName
+  stop?.()
+  stop = undefined
+  restoringId.value = ''
+  backups.value = []
+  loadError.value = ''
+  const gen = ++sourceGen
+  if (!appName) {
+    sourceVolumes.value = []
+    sourceVolume.value = ''
+    isLoading.value = false
+    return
+  }
+  if (
+    sourceProject.value === props.application.project.name &&
+    appName === props.application.name
+  ) {
+    sourceVolumes.value = props.application.volumes
+    sourceVolume.value = props.volume.name
+    await followSourceVolume(gen)
+    return
+  }
+  sourceVolumes.value = []
+  sourceVolume.value = ''
+  isLoading.value = true
+  try {
+    const loaded = await fetchApplication(sourceProject.value, appName)
+    if (gen !== sourceGen || !isOpen.value) return
+    sourceVolumes.value = loaded.volumes
+    sourceVolume.value = loaded.volumes[0]?.name ?? ''
+    await followSourceVolume(gen)
+  } catch (err) {
+    if (gen === sourceGen && isOpen.value) {
+      loadError.value = err instanceof Error ? err.message : 'Failed to load volumes'
+      isLoading.value = false
+    }
+  }
+}
+
+async function onSelectVolume(volumeName: string) {
+  sourceVolume.value = volumeName
+  await followSourceVolume(++sourceGen)
+}
+
 function openRestore(backup: Backup) {
   restoringId.value = restoringId.value === backup.id ? '' : backup.id
   selectedContainerId.value = props.application.containers[0]?.id ?? ''
@@ -123,9 +247,9 @@ function openRestore(backup: Backup) {
 async function onClickDownload(backup: Backup) {
   try {
     await downloadVolumeBackup(
-      props.application.project.name,
-      props.application.name,
-      props.volume.name,
+      sourceProject.value,
+      sourceApplication.value,
+      sourceVolume.value,
       backup.id
     )
   } catch (err) {
@@ -136,9 +260,9 @@ async function onClickDownload(backup: Backup) {
 async function onConfirmDelete(backup: Backup) {
   try {
     const { task_id } = await deleteVolumeBackup(
-      props.application.project.name,
-      props.application.name,
-      props.volume.name,
+      sourceProject.value,
+      sourceApplication.value,
+      sourceVolume.value,
       backup.id
     )
     toast.success(task_id ? 'Deleting the backup' : 'Backup deleted')
@@ -152,14 +276,30 @@ async function onClickRestore(backup: Backup) {
 
   isRestoring.value = true
   try {
-    await restoreVolumeBackup(
-      props.application.project.name,
-      props.application.name,
-      props.volume.name,
-      backup.id,
-      selectedContainer.value.id,
-      selectedVolume.value
-    )
+    if (isOwnVolume.value) {
+      await restoreVolumeBackup(
+        props.application.project.name,
+        props.application.name,
+        props.volume.name,
+        backup.id,
+        selectedContainer.value.id,
+        selectedVolume.value
+      )
+    } else {
+      await restoreVolumeBackup(
+        props.application.project.name,
+        props.application.name,
+        props.volume.name,
+        backup.id,
+        selectedContainer.value.id,
+        selectedVolume.value,
+        {
+          project: sourceProject.value,
+          application: sourceApplication.value,
+          volume: sourceVolume.value,
+        }
+      )
+    }
     toast.success(`Restoring volume ${selectedVolume.value}`)
     isOpen.value = false
     await props.loadApplication()
@@ -173,25 +313,20 @@ async function onClickRestore(backup: Backup) {
 watch(isOpen, async open => {
   stop?.()
   stop = undefined
+  const session = ++openGen
+  const gen = ++sourceGen
   if (!open) return
 
-  restoringId.value = ''
-  isLoading.value = true
-  loadError.value = ''
-  const followed = watchState(
-    `volume-backups:${props.volume.id}`,
-    () =>
-      fetchVolumeBackups(props.application.project.name, props.application.name, props.volume.name),
-    showBackups
-  )
-  stop = followed.stop
-  try {
-    await followed.first
-  } catch (err) {
-    loadError.value = err instanceof Error ? err.message : 'Failed to load backups'
-  } finally {
-    isLoading.value = false
-  }
+  sourceProject.value = props.application.project.name
+  sourceApplication.value = props.application.name
+  sourceVolumes.value = props.application.volumes
+  sourceVolume.value = props.volume.name
+  fetchProjects()
+    .then(list => {
+      if (isOpen.value && session === openGen) projects.value = list
+    })
+    .catch(() => {})
+  await followSourceVolume(gen)
 })
 onUnmounted(() => stop?.())
 </script>
@@ -203,18 +338,89 @@ onUnmounted(() => stop?.())
     </DialogTrigger>
     <DialogContent class="flex flex-col sm:max-w-3xl">
       <DialogHeader>
-        <DialogTitle>Backups of {{ props.volume.name }}</DialogTitle>
+        <DialogTitle>Restore {{ props.volume.name }}</DialogTitle>
         <DialogDescription>
-          Each backup of this volume, newest first. A restore replaces the files of the chosen
-          volume with the backup, then runs the volume's restore command if it has one.
+          Choose a volume to list its backups, newest first. A restore replaces the files of the
+          chosen volume with the backup, then runs its restore command if it has one.
         </DialogDescription>
       </DialogHeader>
+
+      <div class="grid gap-3 sm:grid-cols-3" data-source-picker>
+        <div class="space-y-2">
+          <Label>Project</Label>
+          <Select
+            :model-value="sourceProject"
+            data-source-project
+            @update:model-value="value => onSelectProject(String(value))"
+          >
+            <SelectTrigger class="w-full">
+              <SelectValue placeholder="Select a project" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem
+                v-for="project in projectOptions"
+                :key="project.name"
+                :value="project.name"
+              >
+                {{ project.label }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div class="space-y-2">
+          <Label>Application</Label>
+          <Select
+            :model-value="sourceApplication"
+            :disabled="applicationOptions.length === 0"
+            data-source-application
+            @update:model-value="value => onSelectApplication(String(value))"
+          >
+            <SelectTrigger class="w-full">
+              <SelectValue placeholder="Select an application" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem
+                v-for="application in applicationOptions"
+                :key="application.name"
+                :value="application.name"
+              >
+                {{ application.label }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div class="space-y-2">
+          <Label>Volume</Label>
+          <Select
+            :model-value="sourceVolume"
+            :disabled="sourceVolumes.length === 0"
+            data-source-volume
+            @update:model-value="value => onSelectVolume(String(value))"
+          >
+            <SelectTrigger class="w-full">
+              <SelectValue
+                :placeholder="
+                  sourceVolumes.length === 0 && !isLoading ? 'No volumes' : 'Select a volume'
+                "
+              />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="volume in sourceVolumes" :key="volume.id" :value="volume.name">
+                {{ volume.name }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
 
       <div v-if="isLoading" class="flex items-center justify-center py-8 rounded-md border">
         <Spinner class="animate-spin" />
       </div>
       <div v-else-if="loadError" class="text-sm text-destructive">
         {{ loadError }}
+      </div>
+      <div v-else-if="sourceVolumes.length === 0" class="text-sm text-muted-foreground py-4">
+        This application has no volumes.
       </div>
       <div v-else-if="backups.length === 0" class="text-sm text-muted-foreground py-4">
         No backups of this volume yet.

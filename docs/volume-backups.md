@@ -3,7 +3,8 @@
 A volume's backup is an encrypted archive of everything in it, uploaded to the S3 store set in Settings. Each
 container of the application has its own copy of the volume, so a backup makes one archive per container. A backup
 runs from the volume's **Backup** button, or on the volume's schedule (in UTC). The volume's **Restore** dialog lists
-its backups and puts one back.
+its backups — or any other configured volume's, through the Project / Application / Volume picker at the top — and puts
+one into a container and volume of this application.
 
 A volume is backed up in one of two ways, decided by whether it has a **backup command**.
 
@@ -91,6 +92,11 @@ about it:
 
 While a container is in Emergency mode, its volumes' Backup and Restore are refused and scheduled backups skip it:
 stop the container to back up or restore its files.
+
+For an image without `sleep` or a shell (such as a distroless image), you can still inspect or repair its volume's
+data using another application (for example an `ubuntu` or `alpine` container): back up the stopped volume, restore
+that backup into the helper application's volume using the Restore dialog's volume picker, fix the files there, back
+up the helper volume, and restore it back into the original application's volume.
 
 ## Examples
 

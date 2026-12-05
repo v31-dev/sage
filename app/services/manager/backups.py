@@ -120,10 +120,11 @@ class BackupsMixin:
             labels={**self.container_labels(container), "Volume": volume.name}, **precedence("backup_automatic", container))
 
   def request_restore(self, container_id: str, backup_id: str, volume_id: str) -> str:
-    """Queues the restore of a backup of one of the application's volumes into the container's copy of `volume_id`,
-    any volume of that application, in the container's maintenance slot; refused unless the backup is completed, in the
-    configured store and not being deleted, and the container is as the volume's restore needs (`_restore_rule`). Its
-    task restores as the volume's kind is then (`restore_volume`). The task's id."""
+    """Queues the restore of a backup of any configured volume into the container's copy of `volume_id`, any volume
+    of that container's application, in the container's maintenance slot; refused unless the backup is completed, of a
+    configured volume, in the configured store and not being deleted, and the container is as the target volume's
+    restore needs (`_restore_rule`). Its task restores as that volume's kind is then (`restore_volume`). The task's
+    id."""
     session = S3().session()
     container = self.lifecycle_container(container_id)
     backup = Backup.get_or_none((Backup.id == backup_id) & Backup.deleted_at.is_null())
@@ -132,8 +133,9 @@ class BackupsMixin:
     if backup.status != "succeeded":
       raise Conflict("Only a completed backup can be restored.")
     volume = Volume.get_or_none((Volume.id == volume_id) & (Volume.application == container.application_id))
-    if backup.type != "application" or backup.application_id != container.application_id or volume is None:
-      raise ValueError("Choose a backup of this application's volumes, and one of its volumes.")
+    if (backup.type != "application" or backup.source_volume_id is None
+            or not Volume.select().where(Volume.id == backup.source_volume_id).exists() or volume is None):
+      raise ValueError("Choose a backup of a configured volume, and a volume of this application.")
     if backup.storage_id != session.identity:
       raise Conflict("This backup is not in the S3 storage set in Settings.")
     if (backup.storage_id, backup.s3_path) in self.deleting_archives():
@@ -446,13 +448,14 @@ class BackupsMixin:
 
   def _restore_check(self, contract: str, session: S3Session | None, backup: Backup | None, volume: Volume | None):
     """The pre-check of a restore, for `begin_lifecycle`: the store it was requested for is the configured one, the
-    backup is this application's, the volume, as the task read it as it started, is still configured, and the
-    container is as that volume's restore needs (`_restore_rule`; into a stopped container for `restore_stopped`), its
-    runtime read now."""
+    backup is of a configured volume, the target volume, as the task read it as it started, is still configured, and
+    the container is as that volume's restore needs (`_restore_rule`; into a stopped container for `restore_stopped`),
+    its runtime read now."""
     async def prepare(container: Container, kept) -> None:
       if session is None or (backup is not None and backup.storage_id != session.identity):
         raise Refused("store_changed")
-      if backup is None or backup.application_id != container.application_id or backup.source_volume_id is None:
+      if (backup is None or backup.type != "application" or backup.source_volume_id is None
+              or not Volume.select().where(Volume.id == backup.source_volume_id).exists()):
         raise Refused("no_backup")
       if volume is None or not Volume.select().where(
               (Volume.id == volume.id) & (Volume.application == container.application_id)).exists():
