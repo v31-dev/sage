@@ -144,11 +144,13 @@ commands of other tasks on it.
    and then those rows is traced across it. A row a request writes for its task (an intent, a row recorded queued) is
    settled on every way that task can end: run to its outcome, refused, cancelled, superseded by a REVISE or REPLACE
    while waiting, absorbed by a DEDUP, or dropped by a restore. A way that leaves the row standing is traced to
-   whatever reads it next. Each cancel, by key or by scope, is followed to every task it can remove, not only the ones
+   whatever reads it next — including a running task cancelled by a superseding request (`cancels`) when a shutdown
+   drops the queued successor before it starts, leaving the cancelled task's intent standing for restart. Each cancel, by key or by scope, is followed to every task it can remove, not only the ones
    its caller means: a task of several subjects goes with it, and a removed task's rows are settled by whoever removed
    it or not at all. Rows written around an admission are checked against a second request crossing the first between
    its writes and its `add_task`, or between its `add_task` and the settlement that follows: a settlement of others'
-   rows covers exactly the tasks its admission superseded.
+   rows covers exactly the tasks its admission superseded. Check every mutating route for blocking provider I/O before
+   its database write: one that waits on a provider before writing can commit after a concurrent restore's install.
 5. **Data flow.** Each reader of the queue finds a subject by key and a resource by scope, never identity in params;
    the queue's facts only publish, and work is requested by a body's end, a state Fact's callback or a scheduled pass.
    For each decision table: its inputs with their owner, source and knowledge states, the bound on each state not

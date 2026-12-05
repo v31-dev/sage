@@ -130,11 +130,32 @@ class TestRestore:
     client.post(f"{URL}/data/backups/{backup.id}/restore", json={"container": container.id, "volume": "logs"})
     assert manager.called("request_restore") == [((container.id, backup.id, logs.id), {})]
 
+  def test_a_backup_of_another_applications_volume_can_be_named_as_the_source(
+          self, client, application, volume, other, container, manager):
+    logs = Volume.create(application=application, name="logs", path="/logs")
+    backup = archive(other)
+    source = {"project": other.application.project_id, "application": other.application.name, "volume": other.name}
+    assert client.post(f"{URL}/data/backups/{backup.id}/restore",
+                       json={"container": container.id, "source": source}).json() == {"task_id": "task-1"}
+    assert client.post(f"{URL}/data/backups/{backup.id}/restore",
+                       json={"container": container.id, "volume": "logs", "source": source}).json() == {"task_id": "task-2"}
+    assert manager.called("request_restore") == [((container.id, backup.id, volume.id), {}),
+                                                 ((container.id, backup.id, logs.id), {})]
+
   def test_a_container_or_volume_not_of_the_application_or_none_is_a_404_and_asks_for_nothing(
           self, client, volume, other, container, manager):
     backup = archive(volume)
     elsewhere = Container.create(application=other.application, worker=Worker.create(hostname="w2", subdomain="blue"))
-    for body in ({"container": elsewhere.id}, {}, {"container": container.id, "volume": "missing"}):
+    for body in ({"container": elsewhere.id}, {}, {"container": container.id, "volume": "missing"},
+                 {"container": container.id, "source": {"project": "missing", "application": "api", "volume": "data"}},
+                 {"container": container.id, "source": {"project": "demo", "application": "api", "volume": "missing"}}):
       assert client.post(f"{URL}/data/backups/{backup.id}/restore", json=body).status_code == 404
+    assert client.post(f"{URL}/data/backups/{backup.id}/restore",
+                       json={"container": container.id, "source": "data"}).status_code == 400
     assert client.post(f"{URL}/data/backups/{archive(other).id}/restore", json={"container": container.id}).status_code == 404
+    assert client.post(f"{URL}/missing/backups/{archive(other).id}/restore", json={
+        "container": container.id,
+        "volume": "data",
+        "source": {"project": other.application.project_id, "application": other.application.name, "volume": other.name},
+    }).status_code == 404
     assert manager.calls == []

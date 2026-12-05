@@ -3,7 +3,8 @@
 A volume's backup is an encrypted archive of everything in it, uploaded to the S3 store set in Settings. Each
 container of the application has its own copy of the volume, so a backup makes one archive per container. A backup
 runs from the volume's **Backup** button, or on the volume's schedule (in UTC). The volume's **Restore** dialog lists
-its backups and puts one back.
+its backups — or any other configured volume's, through the Project / Application / Volume picker at the top — and puts
+one into a container and volume of this application.
 
 A volume is backed up in one of two ways, decided by whether it has a **backup command**.
 
@@ -71,6 +72,31 @@ together have 15 minutes. When it fails, the files are already back
 and the container is left as it was; the failure is reported with a notification. Applications that use the database
 keep their connections during a restore and see its tables replaced, so stop them first if a half-restored database
 would harm them.
+
+## Fixing a volume in Emergency mode
+
+When an application can't start because of something in its volumes, **Emergency mode** keeps its containers up
+without it. Turn it on in Edit application and deploy: each container then runs only `sleep infinity`, with no health
+check and no command, so the image needs `sleep` (images based on Debian, Ubuntu or Alpine have it; distroless images
+don't). Nothing is served meanwhile: the container shows as emergency, its domains are withdrawn and discovery lists
+it offline. Open a shell from the container's menu to fix the files.
+
+With the application not running, a database's data volume is still, so a backup of it is usable. One way to go
+about it:
+
+1. Stop the container and back up the data volume.
+2. Turn Emergency mode on and deploy.
+3. Open a shell and fix the files.
+4. To start over, stop the container, restore the backup from step 1 and deploy again.
+5. Turn Emergency mode off and deploy.
+
+While a container is in Emergency mode, its volumes' Backup and Restore are refused and scheduled backups skip it:
+stop the container to back up or restore its files.
+
+For an image without `sleep` or a shell (such as a distroless image), you can still inspect or repair its volume's
+data using another application (for example an `ubuntu` or `alpine` container): back up the stopped volume, restore
+that backup into the helper application's volume using the Restore dialog's volume picker, fix the files there, back
+up the helper volume, and restore it back into the original application's volume.
 
 ## Examples
 

@@ -41,6 +41,8 @@ export interface Application extends ApplicationSummary {
   // Null for no limit; memory in MB, CPUs to one decimal.
   memory_limit_mb: number | null
   cpu_limit: number | null
+  // Its containers deploy `sleep` in place of the application, for fixing their volumes.
+  emergency_mode: boolean
   response_headers: {
     defaults: Record<string, string>
     changes: Record<string, string | null>
@@ -53,6 +55,7 @@ export interface Application extends ApplicationSummary {
 
 export type ContainerHeadline =
   | 'active'
+  | 'emergency'
   | 'inactive'
   | 'deploying'
   | 'stopping'

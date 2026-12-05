@@ -42,6 +42,7 @@ const WORKER_INDICATORS: Record<WorkerStatus, Indicator> = {
 
 const CONTAINER_INDICATORS: Record<ContainerHeadline, Indicator> = {
   active: { state: 'ok', label: 'active' },
+  emergency: { state: 'warning', label: 'emergency' },
   inactive: { state: 'idle', label: 'inactive' },
   deploying: { state: 'busy', label: 'deploying' },
   stopping: { state: 'busy', label: 'stopping' },

@@ -52,6 +52,7 @@ def application_payload(application: Application, volumes: list[Volume], contain
       "health_check": application.health_check,
       "memory_limit_mb": application.memory_limit_mb,
       "cpu_limit": application.cpu_limit,
+      "emergency_mode": application.emergency_mode,
       "response_headers": {"defaults": SECURITY_HEADERS, "changes": application.response_headers or {},
                            "own_allowed": list(APPLICATION_OWN_HEADERS)},
       "project": {"name": application.project.name, "label": application.project.label},

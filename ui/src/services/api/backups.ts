@@ -70,20 +70,27 @@ export const fetchVolumeBackups = (project: string, application: string, volume:
 export const createVolumeBackup = (project: string, application: string, volume: string) =>
   request<{ task_ids: string[] }>('POST', `${volumeBackupsPath(project, application, volume)}/`)
 
-// Restores the backup into a stopped container of the application (`container`, by id), into the volume it was taken
-// of or another of the application's (`target`, by name).
+export interface VolumeRef {
+  project: string
+  application: string
+  volume: string
+}
+
+// Restores the backup into a container of the application (`container`, by id), into `target` (by name). When
+// `source` is given, the backup belongs to that volume instead of this one.
 export const restoreVolumeBackup = (
   project: string,
   application: string,
   volume: string,
   id: string,
   container: string,
-  target: string
+  target: string,
+  source?: VolumeRef
 ) =>
   request<{ task_id: string }>(
     'POST',
     `${volumeBackupsPath(project, application, volume)}/${id}/restore`,
-    { body: { container, volume: target } }
+    { body: { container, volume: target, ...(source && { source }) } }
   )
 
 // As `deleteBackup`, for one of the volume's backups.

@@ -65,8 +65,8 @@ class SummaryMixin:
 
   def send_summary_notification(self):
     """Sends the summary of the last 24 hours to the notification channels, with no notice of its own. It is an error
-    when a notice was, or a container or Domain is in error or a worker offline; a warning when a notice was, or a
-    worker is otherwise not online."""
+    when a notice was, or a container or Domain is in error or a worker offline; a warning when a notice was, a
+    worker is otherwise not online or a container is in Emergency mode."""
     summary = self.get_system_summary(lookback_hours=24)
     workers, containers, domains = summary["workers"], summary["containers"], summary["domains"]
     backups, deploys, notices = summary["backups"], summary["deploys"], summary["notices"]
@@ -83,7 +83,7 @@ class SummaryMixin:
         + parts((status, workers[status]) for status in WORKER_STATUSES if status != "online"),
         f"Projects: {summary['projects']}, applications: {summary['applications']}",
         f"Containers: {containers['total']}" + parts([
-            *((headline, containers[headline]) for headline in ("active", "inactive", "error")),
+            *((headline, containers[headline]) for headline in ("active", "emergency", "inactive", "error")),
             ("in progress", in_progress), ("checking", containers["checking"])]),
         f"Domains: {domains['total']}" + parts((status, domains[status]) for status in DOMAIN_STATUSES),
         f"Deploys in the last 24h: {deploys['succeeded']} succeeded, {deploys['failed']} failed",
@@ -93,7 +93,7 @@ class SummaryMixin:
     ]
     if notices["error"] or containers["error"] or domains["error"] or workers["offline"]:
       severity = "error"
-    elif notices["warning"] or workers["online"] < workers["total"]:
+    elif notices["warning"] or workers["online"] < workers["total"] or containers["emergency"]:
       severity = "warning"
     else:
       severity = "info"

@@ -559,7 +559,7 @@ class ContainersMixin:
       logger.info(f"Running deployment {operation.id}, verified.")
       now = utcnow()
       await Containers().write(container, replace(
-          record, applied=Applied(operation.id, deployment_hash(deploy), now),
+          record, applied=Applied(operation.id, deployment_hash(deploy), now, deploy.emergency_mode),
           settled=Settled(operation.id, "running", "succeeded", now),
           operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
                             verified_on_worker_at=verified_at)))

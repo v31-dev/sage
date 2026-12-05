@@ -282,6 +282,14 @@ class TestVolume:
       commands.patch_application(application.id, {"label": "Changed", "memory_limit_mb": 5})
     assert stored(application).label == "Web"
 
+  @pytest.mark.parametrize("value", [None, "true", 1])
+  def test_emergency_mode_is_on_or_off_and_nothing_else(self, application, value):
+    assert commands.patch_application(application.id, {"emergency_mode": True}) == {"emergency_mode"}
+    assert stored(application).emergency_mode is True
+    with pytest.raises(ValueError):
+      commands.patch_application(application.id, {"label": "Changed", "emergency_mode": value})
+    assert (stored(application).label, stored(application).emergency_mode) == ("Web", True)
+
   def test_a_patched_schedule_is_checked_and_stored_with_its_fields_in_order(self, application):
     volume = create_volume(application.id, "data", "/data")
     with pytest.raises(ValueError, match="every 1, 2, 3, 4, 6, 8 or 12 hours"):
@@ -488,6 +496,10 @@ class TestClone:
     assert [(row.project_id, row.name, row.description, row.env) for row in (same, other)] == [
         ("shop", "api2", "The API", "A="), ("demo", "api", "The API", "A=")]
     assert (stored(shop).application_count, stored(project).application_count) == (3, 1)
+
+  def test_a_copy_starts_with_emergency_mode_off(self, shop):
+    Application.update(emergency_mode=True).where(Application.name == "api").execute()
+    assert commands.clone_application("shop", "api", "shop", "API 2").emergency_mode is False
 
   def test_a_name_taken_where_it_goes_is_refused(self, shop):
     with pytest.raises(Conflict, match="An application named 'api' already exists in this project."):

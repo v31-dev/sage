@@ -1,5 +1,5 @@
-from services.applications.rules import (apply_type, validate_backup_schedule, validate_cpu_limit, validate_health_check, validate_image,
-                                         validate_memory_limit, validate_repo, validate_response_headers, validate_volume_commands,
+from services.applications.rules import (apply_type, validate_backup_schedule, validate_cpu_limit, validate_emergency_mode, validate_health_check,
+                                         validate_image, validate_memory_limit, validate_repo, validate_response_headers, validate_volume_commands,
                                          validate_volume_path)
 from services.applications.transfer import application_export, project_export, read_file
 from services.applications.updates import application_changed, container_changed, hosts_changed
@@ -11,7 +11,7 @@ from values.names import derive_name
 
 PROJECT_FIELDS = ("label", "description", "env")
 APPLICATION_FIELDS = ("label", "description", "type", "image", "repo", "path", "env", "args", "build_secrets", "command",
-                      "response_headers", "health_check", "memory_limit_mb", "cpu_limit")
+                      "response_headers", "health_check", "memory_limit_mb", "cpu_limit", "emergency_mode")
 TYPE_FIELDS = {"type", "image", "repo", "path", "args", "build_secrets"}
 VOLUME_FIELDS = ("name", "path", "backup_schedule", "backup_command", "restore_command")
 # What an application in an export file sets besides its name, label, description, response headers and volumes.
@@ -101,6 +101,8 @@ def patch_application(application_id: int, fields: dict) -> set[str]:
       config["memory_limit_mb"] = validate_memory_limit(config["memory_limit_mb"])
     if "cpu_limit" in fields:
       config["cpu_limit"] = validate_cpu_limit(config["cpu_limit"])
+    if "emergency_mode" in fields:
+      config["emergency_mode"] = validate_emergency_mode(config["emergency_mode"])
     changed = save_changes(application, config)
   if changed:
     hosts_changed(application)

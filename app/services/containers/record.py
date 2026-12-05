@@ -26,10 +26,12 @@ class Authority:
 
 @dataclass(frozen=True)
 class Applied:
-  """The last successful deployment: its operation id and the fingerprint of the inputs it applied."""
+  """The last successful deployment: its operation id, the fingerprint of the inputs it applied and whether it runs
+  `sleep` in place of the application (Emergency mode)."""
   deployment_id: str
   config_hash: str
   committed_at: datetime
+  emergency_mode: bool = False
 
 
 @dataclass(frozen=True)
@@ -137,9 +139,13 @@ def decode_record(text: str) -> TargetRecord:
     return None if value is None else decode(value)
 
   def applied(value):
-    value = fields(value, ("deployment_id", "config_hash", "committed_at"))
+    # A record written before Emergency mode has no `emergency_mode`: it was not in it.
+    value = fields(value, ("deployment_id", "config_hash", "committed_at"), ("emergency_mode",))
+    emergency_mode = value.get("emergency_mode", False)
+    if not isinstance(emergency_mode, bool):
+      raise ValueError(f"Invalid value {emergency_mode!r}: expected true or false.")
     return Applied(text_of(value["deployment_id"]), text_of(value["config_hash"], pattern="[0-9a-f]{64}"),
-                   time(value["committed_at"]))
+                   time(value["committed_at"]), emergency_mode)
 
   def settled(value):
     value = fields(value, ("operation_id", "runtime_goal", "result", "committed_at", "reason"))

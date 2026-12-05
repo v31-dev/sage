@@ -299,6 +299,18 @@ class TestDeploy:
     assert (env.read_text(), stat.S_IMODE(env.stat().st_mode)) == ("GREETING=hi", 0o600)
     assert f'sage.deployment: "{worker_record(container).operation.id}"' in placement_file(container, "docker-compose.yml").read_text()
 
+  async def test_a_deploy_in_emergency_mode_records_it_and_shows_the_container_in_it_not_routed(
+          self, manager, worker_host, container, application):
+    Application.update(emergency_mode=True).where(Application.id == application.id).execute()
+    await deploy(manager, container)
+    assert worker_record(container).applied.emergency_mode is True
+    assert 'entrypoint: ["sleep", "infinity"]' in placement_file(container, "docker-compose.yml").read_text()
+    state = manager.container_states([container])[container.id]
+    assert (state.view.headline, state.routable, state.available) == ("emergency", False, False)
+    Application.update(emergency_mode=False).where(Application.id == application.id).execute()
+    await deploy(manager, container)
+    assert worker_record(container).applied.emergency_mode is False
+
   async def test_a_redeploy_replaces_the_running_deployment(self, manager, worker_host, container):
     await deploy(manager, container)
     first = worker_record(container).operation.id

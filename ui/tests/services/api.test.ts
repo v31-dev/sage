@@ -499,6 +499,23 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
     {},
     { container: 'c1', volume: 'logs' },
   ],
+  [
+    'restoreVolumeBackup, from another volume',
+    () =>
+      api.restoreVolumeBackup('demo', 'web', 'data', 'b7', 'c1', 'data', {
+        project: 'ops',
+        application: 'postgres',
+        volume: 'pgdata',
+      }),
+    'POST',
+    `${APP}/volumes/data/backups/b7/restore`,
+    {},
+    {
+      container: 'c1',
+      volume: 'data',
+      source: { project: 'ops', application: 'postgres', volume: 'pgdata' },
+    },
+  ],
 ]
 
 describe('every call', () => {

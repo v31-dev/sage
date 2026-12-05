@@ -4,7 +4,8 @@ from dataclasses import dataclass, replace
 
 from services.containers.record import Applied, Authority, Operation, Settled, TargetRead
 
-HEADLINES = ("active", "inactive", "deploying", "stopping", "deleting", "backup", "restoring", "recovering", "error", "checking")
+HEADLINES = ("active", "emergency", "inactive", "deploying", "stopping", "deleting", "backup", "restoring", "recovering", "error",
+             "checking")
 CONFIG = ("current", "dirty", "not_deployed", "unknown")
 KNOWLEDGE = ("unobserved", "known", "stale", "unreachable")
 PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "deleting", "force_delete": "deleting", "backup": "backup",
@@ -158,6 +159,15 @@ def stopped_by_intent(target: TargetRead, expected: Authority) -> bool:
           and (record.operation is None or record.operation.phase == "settled"))
 
 
+def emergency_by_intent(target: TargetRead, expected: Authority) -> bool:
+  """Whether the read of the container's record says it is meant to run in Emergency mode: this Sage's current
+  record, whose last intentional outcome, a success, runs a deployment applied in it."""
+  record = target.record
+  return (target.kind == "present" and record.authority == expected and record.settled is not None
+          and record.settled.runtime_goal == "running" and record.settled.result == "succeeded"
+          and record.applied is not None and record.applied.emergency_mode)
+
+
 def maintenance_refusal(contract: str, settled: Settled | None, applied: Applied | None,
                         reading: RuntimeReading | None) -> str | None:
   """Why a backup or a volume restore may not begin on a container, from its last intentional outcome under this
@@ -165,7 +175,8 @@ def maintenance_refusal(contract: str, settled: Settled | None, applied: Applied
   succeeded, and a restore too, though one never deployed can receive data before its first Deploy; a backup by its
   volumes' commands needs it running by an outcome that succeeded, running the deployment it applied; an automatic
   backup keeps the runtime it finds, so it needs that outcome to have succeeded and the runtime to agree with it,
-  running the deployment it applied; so does a restore in place, which never deployed can receive data too."""
+  running the deployment it applied; so does a restore in place, which never deployed can receive data too. None of
+  those that need it running takes one running in Emergency mode, where the application doesn't run."""
   running = reading is not None and reading.state in RUNNING
   if contract in ("restore_stopped", "restore_live") and settled is None:
     return "running" if running else None
@@ -179,6 +190,8 @@ def maintenance_refusal(contract: str, settled: Settled | None, applied: Applied
     return "failed"
   if contract in ("backup_stopped", "restore_stopped"):
     return None
+  if settled.runtime_goal == "running" and applied is not None and applied.emergency_mode:
+    return "emergency"
   if settled.runtime_goal == "running":
     agrees = running and applied is not None and reading.deployment_id == applied.deployment_id
   else:
@@ -241,7 +254,8 @@ def decide_container(facts: ContainerFacts) -> ContainerView:
   a Stop or Delete asked and not done yet (queued, or from the intent: cut off or failed, to be asked again), a
   record Sage recovers before any other operation on it (unreadable, or an operation that never settled), a known
   failure, too little evidence, then the committed goal against the current runtime, and its health: a container that
-  runs its deployment and is reported unhealthy is in error until it is reported otherwise."""
+  runs its deployment and is reported unhealthy is in error until it is reported otherwise. One running a deployment
+  applied in Emergency mode, `sleep` in place of the application, is `emergency`: it has no health check."""
   record, runtime = facts.target.record, facts.runtime
   foreign = record is not None and record.authority != facts.expected
   others = [authority for authority in (record.authority if record is not None else None,
@@ -288,15 +302,18 @@ def decide_container(facts: ContainerFacts) -> ContainerView:
     return view("error", "unexpected_exit", reading.state)
   if record.applied is None or reading.deployment_id != record.applied.deployment_id:
     return view("error", "unexpected_deployment", reading.deployment_id)
+  if record.applied.emergency_mode:
+    return view("emergency")
   if reading.health == "unhealthy":
     return view("error", "unhealthy")
   return view("active")
 
 
 def routable(facts: ContainerFacts) -> bool | None:
-  """Whether the container can be routed to: running its deployment by its record and runtime, healthy or not,
-  whatever operation runs on it or is asked of it, since an operation records that it began before it stops the
-  container. None while that is not known: too little evidence, or its worker can't be reached."""
+  """Whether the container can be routed to: running its deployment by its record and runtime, healthy or not, and
+  not in Emergency mode, where nothing serves, whatever operation runs on it or is asked of it, since an operation
+  records that it began before it stops the container. None while that is not known: too little evidence, or its
+  worker can't be reached."""
   view = decide_container(replace(facts, live=None, intent=None, queued=()))
   return None if view.headline == "checking" or view.reason == "unreachable" else (view.headline, view.reason) in RUNNING_VIEWS
 
