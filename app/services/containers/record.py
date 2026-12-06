@@ -8,7 +8,7 @@ from datetime import datetime
 from utils.common import OPAQUE_ID
 
 FORMAT_VERSION = 1
-CONTRACTS = ("deploy", "stop", "delete", "backup_stopped", "backup_preserve", "restore_stopped", "reset")
+CONTRACTS = ("deploy", "stop", "delete", "backup_stopped", "backup_preserve", "restore_stopped", "reset", "reboot_start")
 PHASES = ("executing", "recovering", "settled")
 READS = ("unobserved", "present", "absent", "invalid", "unreachable")
 GOALS = ("running", "stopped")
@@ -36,12 +36,14 @@ class Applied:
 
 @dataclass(frozen=True)
 class Settled:
-  """The verified outcome of the last intentional action: the runtime it left and whether it succeeded."""
+  """The verified outcome of the last intentional action: the runtime it left, whether it succeeded, and the worker's
+  boot id when it left the container running."""
   operation_id: str
   runtime_goal: str
   result: str
   committed_at: datetime
   reason: str | None = None
+  boot_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -148,9 +150,14 @@ def decode_record(text: str) -> TargetRecord:
                    time(value["committed_at"]), emergency_mode)
 
   def settled(value):
-    value = fields(value, ("operation_id", "runtime_goal", "result", "committed_at", "reason"))
-    return Settled(text_of(value["operation_id"]), choice(value["runtime_goal"], GOALS), choice(value["result"], RESULTS),
-                   time(value["committed_at"]), text_of(value["reason"], nullable=True))
+    # A record without `boot_id` is read with it absent.
+    value = fields(value, ("operation_id", "runtime_goal", "result", "committed_at", "reason"), ("boot_id",))
+    decoded = Settled(text_of(value["operation_id"]), choice(value["runtime_goal"], GOALS), choice(value["result"], RESULTS),
+                      time(value["committed_at"]), text_of(value["reason"], nullable=True),
+                      text_of(value.get("boot_id"), nullable=True))
+    if decoded.runtime_goal == "stopped" and decoded.boot_id is not None:
+      raise ValueError("Only a running outcome carries a boot id.")
+    return decoded
 
   def baseline(value):
     value = fields(value, ("settled_operation_id", "runtime", "deployment_id", "docker_ids"))

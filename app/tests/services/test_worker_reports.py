@@ -78,6 +78,20 @@ class TestParseBatch:
     snapshot, = snapshots({"metrics": [metric("cpu", usage_idle=90)]})
     assert snapshot.traefik_reachable is None
 
+  def test_the_boot_id_is_read_and_stripped(self):
+    snapshot, = snapshots({"metrics": [metric("boot", value="8b4ed26a-3b8b-4d0d-8134-658e940f7648\n")]})
+    assert snapshot.boot_id == "8b4ed26a-3b8b-4d0d-8134-658e940f7648"
+
+  @pytest.mark.parametrize("metrics", [
+      [metric("cpu", usage_idle=90)],
+      [metric("boot", value="")],
+      [metric("boot", value="  \n")],
+      [metric("boot", value=123)],
+  ], ids=["absent", "empty", "blank", "not a string"])
+  def test_a_missing_or_invalid_boot_id_is_none(self, metrics):
+    snapshot, = snapshots({"metrics": metrics})
+    assert snapshot.boot_id is None
+
   def test_network_counters_are_summed_over_interfaces_without_the_protocol_totals(self):
     batch = {"metrics": [
         metric("net", tags={"interface": "eth0"}, bytes_recv=100, bytes_sent=10),

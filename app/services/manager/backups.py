@@ -347,12 +347,14 @@ class BackupsMixin:
           await self.fail_lifecycle(container, record, error)
         failure = str(error) or type(error).__name__
       try:
-        verified_at = await self.resume_runtime(host, container.id, operation.baseline)
+        verified_at, boot_id = await self.resume_runtime(host, container.id, operation.baseline)
       except Exception as error:
         await self.fail_lifecycle(container, record, CommandError(
             f"it could not be started again as it was before the backup: {error}", running=still_running(error)))
+      settled = (replace(record.settled, boot_id=boot_id)
+                 if operation.baseline.runtime == "running" and record.settled is not None else record.settled)
       try:
-        await Containers().write(container, replace(record, operation=replace(
+        await Containers().write(container, replace(record, settled=settled, operation=replace(
             operation, phase="settled", outcome="failed" if failure else "succeeded", reason=failure, finished_at=utcnow(),
             verified_on_worker_at=verified_at)))
       except Exception as error:
@@ -469,7 +471,7 @@ class BackupsMixin:
       if volume is None or not Volume.select().where(
               (Volume.id == volume.id) & (Volume.application == container.application_id)).exists():
         raise Refused("no_volumes")
-      reading, _ = await self.inspect_runtime(container.worker_id, container.id)
+      reading, _, _ = await self.inspect_runtime(container.worker_id, container.id)
       settled, applied = (kept.settled, kept.applied) if kept is not None else (None, None)
       refusal = maintenance_refusal("restore_stopped" if contract == "restore_stopped" else self._restore_rule(volume),
                                     settled, applied, reading)
@@ -540,7 +542,7 @@ class BackupsMixin:
                                    & Volume.id.in_([volume.id for volume in volumes])).exists():
         raise Refused("no_volumes")
       settled, applied = (kept.settled, kept.applied) if kept is not None else (None, None)
-      reading, _ = await self.inspect_runtime(container.worker_id, container.id)
+      reading, _, _ = await self.inspect_runtime(container.worker_id, container.id)
       refusal = maintenance_refusal(contract, settled, applied, reading)
       if refusal is not None:
         raise Refused(refusal)

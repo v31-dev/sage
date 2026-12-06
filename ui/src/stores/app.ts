@@ -45,6 +45,7 @@ const CONTAINER_INDICATORS: Record<ContainerHeadline, Indicator> = {
   emergency: { state: 'warning', label: 'emergency' },
   inactive: { state: 'idle', label: 'inactive' },
   deploying: { state: 'busy', label: 'deploying' },
+  starting: { state: 'busy', label: 'starting' },
   stopping: { state: 'busy', label: 'stopping' },
   deleting: { state: 'busy', label: 'deleting' },
   backup: { state: 'busy', label: 'backup' },

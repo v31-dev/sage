@@ -232,6 +232,15 @@ describe('Stop', () => {
       false,
     ],
     ['an automatic backup runs', container({ live: 'backup_automatic' }), 'Cancel', false],
+    [
+      'a start after reboot runs',
+      container({
+        live: 'reboot_start',
+        view: { headline: 'starting', config: 'current', reason: null, detail: null },
+      }),
+      'Cancel',
+      false,
+    ],
     ['stopped with nothing on it', stopped('c1'), 'Stop', true],
     [
       'stopped with a backup waiting',

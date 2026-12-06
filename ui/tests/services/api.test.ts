@@ -44,6 +44,7 @@ describe('the requests a container refuses', () => {
     ['nothing runs or waits', container(null), false, false],
     ['a request waits its turn', container(null, ['deploy']), false, false],
     ['an automatic backup runs', container('backup_automatic'), false, false],
+    ['a start after reboot runs', container('reboot_start', [], 'starting'), false, false],
     ['a backup runs', container('backup', [], 'backup'), false, true],
     ['one of its own operations runs', container('deploy', [], 'deploying'), false, true],
     ['a restore runs', container('restore', [], 'restoring'), false, true],
@@ -93,6 +94,7 @@ describe('a restore into a volume', () => {
     ['inactive', null, 'stopped'],
     ['error', 'unexpected_exit', null],
     ['deploying', null, null],
+    ['starting', null, null],
   ] as const)('takes a container %s (%s) as %s', (headline, reason, state) => {
     expect(api.settledState({ headline, reason, config: 'current', detail: null })).toBe(state)
   })

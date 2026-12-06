@@ -37,6 +37,7 @@ from utils.queue import TaskQueue
 
 # The worker's clock in the tests: 2026-01-01 12:00:00 UTC.
 WORKER_CLOCK = 1767268800
+WORKER_BOOT_ID = "00000000-0000-0000-0000-000000000001"
 VERIFIED = datetime(2026, 1, 1, 12, 0, 1)
 
 DOCKER = """#!/bin/sh
@@ -119,6 +120,7 @@ class Worker:
     self.breaks_at = None
     self.records_fail = False
     self.loses = None
+    self.boot_id = WORKER_BOOT_ID
 
   def flag(self, *names):
     for name in names:
@@ -157,6 +159,10 @@ class Worker:
     self.answer(command)
     if unit is not None and self.loses is not None and self.loses in command:
       raise CommandError(f"Error executing command on {hostname}: gone It may still be running.", running=True)
+    if "/proc/sys/kernel/random/boot_id" in command:
+      boot = self.state / "boot_id"
+      boot.write_text(f"{self.boot_id}\n" if self.boot_id else "")
+      command = command.replace("/proc/sys/kernel/random/boot_id", str(boot))
     result = subprocess.run(["sh", "-c", command], capture_output=True, text=True, env=self.env)
     if result.returncode:
       raise CommandError(f"Error executing command on {hostname}: exit code {result.returncode}\n{result.stdout}",
@@ -259,9 +265,9 @@ def events(container):
           if event.subject_id == container.id]
 
 
-def deployed(container, at=VERIFIED):
+def deployed(container, at=VERIFIED, boot_id=WORKER_BOOT_ID):
   """A record of a deploy that succeeded."""
-  return TargetRecord(authority(container), Applied("d0", "a" * 64, at), Settled("d0", "running", "succeeded", at),
+  return TargetRecord(authority(container), Applied("d0", "a" * 64, at), Settled("d0", "running", "succeeded", at, boot_id=boot_id),
                       Operation("d0", "deploy", "settled", at, at, "a" * 64, outcome="succeeded", verified_on_worker_at=at))
 
 
@@ -286,7 +292,8 @@ class TestDeploy:
         authority(container), "deploy", "settled", "succeeded")
     assert record.applied.deployment_id == operation.id
     assert record.applied.config_hash == deployment_hash(capture_deploy_config(container.application_id))
-    assert (record.settled.operation_id, record.settled.runtime_goal, record.settled.result) == (operation.id, "running", "succeeded")
+    assert (record.settled.operation_id, record.settled.runtime_goal, record.settled.result, record.settled.boot_id) == (
+        operation.id, "running", "succeeded", WORKER_BOOT_ID)
     assert operation.verified_on_worker_at == VERIFIED
     assert worker_host.runtime(container) == f"running {operation.id}"
     assert Containers().target(container.id) == TargetRead("present", record)
@@ -368,6 +375,7 @@ class TestDeploy:
     record = worker_record(container)
     assert worker_host.runtime(container) is None
     assert record.applied == deployed(container).applied
+    assert record.settled.boot_id is None
     assert (record.settled.runtime_goal, record.settled.result) == ("stopped", "failed")
     assert "pull access denied" in record.settled.reason
     assert (record.operation.phase, record.operation.outcome, record.operation.verified_on_worker_at) == (
@@ -435,6 +443,13 @@ class TestDeploy:
     assert [line["message"] for line in Logs().query_application_lines("demo-web")["lines"]] == [
         "Deployed (task t1)"]
 
+  async def test_inspect_runtime_reads_the_workers_boot_id_and_refuses_an_answer_without_one(self, manager, worker_host, container):
+    reading, verified_at, boot_id = await manager.inspect_runtime(container.worker_id, container.id)
+    assert (reading.state, verified_at, boot_id) == ("absent", VERIFIED, WORKER_BOOT_ID)
+    worker_host.boot_id = ""
+    with pytest.raises(Exception, match="Unexpected answer from the worker"):
+      await manager.inspect_runtime(container.worker_id, container.id)
+
 
 class TestStop:
   async def test_a_stop_commits_stopped_and_keeps_the_applied_deployment(self, manager, worker_host, container, notices):
@@ -446,6 +461,7 @@ class TestStop:
     record = worker_record(container)
     assert worker_host.runtime(container) is None
     assert record.applied == deployed(container).applied
+    assert record.settled.boot_id is None
     assert (record.settled.runtime_goal, record.settled.result, record.settled.operation_id) == (
         "stopped", "succeeded", record.operation.id)
     assert (record.operation.contract, record.operation.phase, record.operation.verified_on_worker_at) == (
@@ -1195,6 +1211,177 @@ class TestReset:
     assert (record.operation.contract, record.operation.phase) == ("reset", "recovering")
 
 
+NEW_BOOT_ID = "00000000-0000-0000-0000-000000000002"
+
+
+class TestRebootStart:
+  async def test_starts_a_deployed_container_after_worker_reboot_and_preserves_applied(
+          self, manager, worker_host, container, application, notices):
+    domain = Domain.create(name="web", type="public", port=80, container=container)
+    before = deployed(container)
+    place(container, before)
+    worker_host.run(container, "exited d0")
+    worker_host.leave_unit(container.id)
+    worker_host.boot_id = NEW_BOOT_ID
+
+    await manager.reboot_start(container.id)
+
+    record = worker_record(container)
+    assert worker_host.runtime(container) == "running d0"
+    assert worker_host.units() == []
+    assert record.applied == before.applied
+    assert (record.settled.operation_id, record.settled.runtime_goal, record.settled.result, record.settled.boot_id) == (
+        record.operation.id, "running", "succeeded", NEW_BOOT_ID)
+    assert (record.operation.contract, record.operation.phase, record.operation.outcome, record.operation.verified_on_worker_at) == (
+        "reboot_start", "settled", "succeeded", VERIFIED)
+    assert events(container) == [("reboot_start", "admitted", {"boot_id": NEW_BOOT_ID}),
+                                 ("reboot_start", "succeeded", {"boot_id": NEW_BOOT_ID})]
+    assert [line["message"] for line in Logs().query_application_lines("demo-web")["lines"]] == [
+        "Started after worker reboot (task t1)"]
+    assert manager.applied == [[domain.id]] and manager.traefik_networks == ["w1"]
+    assert notices() == []
+
+  async def test_starts_an_emergency_mode_container_and_keeps_it_in_emergency_mode(
+          self, manager, worker_host, container):
+    before = replace(deployed(container), applied=replace(deployed(container).applied, emergency_mode=True))
+    place(container, before)
+    worker_host.run(container, "exited d0")
+    worker_host.boot_id = NEW_BOOT_ID
+
+    await manager.reboot_start(container.id)
+
+    record = worker_record(container)
+    assert record.applied.emergency_mode is True and record.settled.boot_id == NEW_BOOT_ID
+    assert worker_host.runtime(container) == "running d0"
+    state = manager.container_states([container])[container.id]
+    assert (state.view.headline, state.routable, state.available) == ("emergency", False, False)
+
+  async def test_a_crash_on_the_same_boot_is_left_stopped(self, manager, worker_host, container):
+    before = deployed(container)
+    place(container, before)
+    worker_host.run(container, "exited d0")
+
+    await manager.reboot_start(container.id)
+
+    assert (worker_host.runtime(container), worker_record(container), events(container)) == ("exited d0", before, [])
+
+  @pytest.mark.parametrize("setup", ["deleted", "pending_stop", "pending_delete", "pending_deploy",
+                                     "absent_record", "unreachable", "already_running", "stopped", "failed", "restored"])
+  async def test_nothing_is_done_when_a_reboot_start_is_no_longer_called_for(self, manager, worker_host, container, setup):
+    worker_host.boot_id = NEW_BOOT_ID
+    before = deployed(container)
+    if setup == "deleted":
+      container_id = container.id
+      container.delete_instance()
+      await manager.reboot_start(container_id)
+      assert events(container) == []
+      return
+    if setup.startswith("pending_"):
+      place(container, before)
+      worker_host.run(container, "exited d0")
+      commands.record_intent(container.id, setup.removeprefix("pending_"))
+    elif setup == "absent_record":
+      worker_host.run(container, "exited d0")
+    elif setup == "unreachable":
+      place(container, before)
+      worker_host.run(container, "exited d0")
+      worker_host.reachable = False
+    elif setup == "already_running":
+      place(container, before)
+      worker_host.run(container, "running d0")
+    elif setup == "stopped":
+      place(container, replace(before, settled=Settled("s1", "stopped", "succeeded", VERIFIED)))
+      worker_host.run(container, "exited d0")
+    elif setup == "failed":
+      place(container, replace(before, settled=Settled("d1", "stopped", "failed", VERIFIED, "boom")))
+      worker_host.run(container, "exited d0")
+    elif setup == "restored":
+      place(container, replace(before, authority=authority(container, generation="9999999999999999")))
+      worker_host.run(container, "exited d0")
+
+    await manager.reboot_start(container.id)
+    assert events(container) == []
+    assert worker_host.runtime(container) == ("running d0" if setup == "already_running" else "exited d0")
+
+  @pytest.mark.parametrize("flag, detail", [
+      ("start-fails", "start failed"),
+      ("units-stay", "What earlier work on it left running could not be stopped"),
+  ])
+  async def test_a_failed_start_contains_the_container_and_notifies(self, manager, worker_host, container, notices, flag, detail):
+    place(container, deployed(container))
+    worker_host.run(container, "exited d0")
+    if flag == "units-stay":
+      worker_host.leave_unit(container.id)
+    worker_host.flag(flag)
+    worker_host.boot_id = NEW_BOOT_ID
+
+    with pytest.raises(TaskFailed):
+      await manager.reboot_start(container.id)
+
+    record = worker_record(container)
+    assert [(action, transition) for action, transition, _ in events(container)] == [
+        ("reboot_start", "admitted"), ("reboot_start", "failed")]
+    assert len(notices()) == 1 and notices()[0][0] == "error" and detail in notices()[0][1]
+    if flag == "start-fails":
+      assert (record.settled.runtime_goal, record.settled.result, record.settled.boot_id) == ("stopped", "failed", None)
+      assert worker_host.runtime(container) is None
+    else:
+      assert (record.operation.contract, record.operation.phase) == ("reboot_start", "recovering")
+
+  async def test_a_container_that_does_not_stay_running_or_runs_another_deployment_fails(self, manager, worker_host, container):
+    place(container, deployed(container))
+    worker_host.run(container, "exited other")
+    worker_host.boot_id = NEW_BOOT_ID
+
+    with pytest.raises(TaskFailed):
+      await manager.reboot_start(container.id)
+
+    record = worker_record(container)
+    assert (record.settled.runtime_goal, record.settled.result) == ("stopped", "failed")
+    assert "other" in record.settled.reason and worker_host.runtime(container) is None
+
+  async def test_an_interrupted_reboot_start_is_recovered_stopped_and_failed(self, manager, worker_host, container, notices):
+    before = deployed(container)
+    place(container, replace(before, operation=Operation("r1", "reboot_start", "executing", VERIFIED)))
+    worker_host.run(container, "exited d0")
+
+    await manager.recover_container(container.id, "r1")
+
+    record = worker_record(container)
+    assert (record.settled.runtime_goal, record.settled.result, record.settled.reason) == (
+        "stopped", "failed", "its start after reboot was interrupted")
+    assert notices() == [("warning", "Demo / Web on w1 was stopped: its start after reboot did not finish.", PAGE)]
+
+  async def test_a_stop_cancels_a_running_reboot_start_and_leaves_it_inactive(self, manager, worker_host, container):
+    place(container, deployed(container))
+    worker_host.run(container, "exited d0")
+    worker_host.boot_id = NEW_BOOT_ID
+    started, hold = asyncio.Event(), asyncio.Event()
+    original = worker_host.exec_command
+
+    async def slow_start(hostname, command, timeout=300, unit=None, listing=False):
+      if command.startswith("docker compose -p") and command.endswith("start"):
+        started.set()
+        await hold.wait()
+      return await original(hostname, command, timeout=timeout, unit=unit, listing=listing)
+
+    worker_host.exec_command = slow_start
+    manager.request_reboot_start(container)
+    manager.task_queue.dispatch_tick()
+    await started.wait()
+    assert manager.container_states([container])[container.id].view.headline == "starting"
+
+    manager.request_stop(container.id)
+    await manager.run()
+    await manager.run()
+
+    record = worker_record(container)
+    assert (record.settled.runtime_goal, record.settled.result, record.settled.reason) == ("stopped", "succeeded", None)
+    assert worker_host.runtime(container) is None
+    assert ("reboot_start", "interrupted") in [(a, t) for a, t, _ in events(container)]
+    assert ("stop", "succeeded") in [(a, t) for a, t, _ in events(container)]
+
+
 ORPHAN = "0f0f0f0f0f0f0f0f"
 
 
@@ -1533,6 +1720,7 @@ class TestStopPrecedence:
     outranked = [("deploy", ("lifecycle", container.id)), ("backup", ("maintenance", container.id, "backup", "v1")),
                  ("restore", ("maintenance", container.id, "restore", "v1")),
                  ("backup_automatic", ("backup_automatic", container.id, "v1", "slot")), ("reset", ("reset", container.id)),
+                 ("reboot_start", ("reboot_start", container.id)),
                  ("read_record", ("read_record", container.id)), *([("stop", ("stop", container.id))] if name == "delete" else []),
                  *([("delete", ("delete", container.id))] if force else [])]
     for task_name, key in outranked:

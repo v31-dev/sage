@@ -58,6 +58,7 @@ export type ContainerHeadline =
   | 'emergency'
   | 'inactive'
   | 'deploying'
+  | 'starting'
   | 'stopping'
   | 'deleting'
   | 'backup'
@@ -95,6 +96,7 @@ export interface Runtime {
 // The operations that show on a container while they run or wait.
 export type ContainerOperation =
   | 'deploy'
+  | 'reboot_start'
   | 'stop'
   | 'delete'
   | 'force_delete'
@@ -117,6 +119,7 @@ type HistoryAction =
 // What people call each operation on a container and each action of its history.
 export const OPERATION_LABELS: Record<ContainerOperation | HistoryAction, string> = {
   deploy: 'Deploy',
+  reboot_start: 'Start after reboot',
   stop: 'Stop',
   delete: 'Delete',
   force_delete: 'Delete',
@@ -205,7 +208,7 @@ function pending(container: Container, operation: 'stop' | 'delete'): boolean {
 
 // Whether the container refuses its `request` now, as the manager does: a Stop while it is being deleted; a Deploy,
 // backup or restore while it is being stopped or deleted, while one of its own operations other than an automatic
-// backup runs, or while Sage recovers it.
+// backup or start after reboot runs, or while Sage recovers it.
 export function refuses(
   container: Container,
   request: 'deploy' | 'stop' | 'backup' | 'restore'
@@ -214,7 +217,9 @@ export function refuses(
   if (request === 'stop') return false
   return (
     pending(container, 'stop') ||
-    (container.live !== null && container.live !== 'backup_automatic') ||
+    (container.live !== null &&
+      container.live !== 'backup_automatic' &&
+      container.live !== 'reboot_start') ||
     container.view.headline === 'recovering'
   )
 }

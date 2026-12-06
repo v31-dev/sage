@@ -60,7 +60,12 @@ class TestVectorConfig:
 
 class TestTelegrafConfig:
   def test_it_is_toml_with_the_inputs_the_manager_reads(self):
-    assert set(telegraf_config()["inputs"]) == {"cpu", "mem", "system", "disk", "net", "docker", "net_response"}
+    assert set(telegraf_config()["inputs"]) == {"cpu", "mem", "system", "disk", "net", "docker", "net_response", "file"}
+
+  def test_it_reads_the_workers_boot_id(self):
+    (boot,) = telegraf_config()["inputs"]["file"]
+    assert boot == {"files": ["/proc/sys/kernel/random/boot_id"], "data_format": "value", "data_type": "string",
+                    "name_override": "boot"}
 
   def test_it_gathers_and_flushes_at_the_report_interval(self):
     agent = telegraf_config()["agent"]
@@ -228,6 +233,12 @@ class TestApplicationPrivileges:
     assert definition["cap_drop"] == ["NET_RAW"]
     assert definition["security_opt"] == ["no-new-privileges:true"]
     assert "cap_add" not in definition and not definition.get("privileged")
+
+  @pytest.mark.parametrize("name", ["application/dockerhub-compose.yml", "application/gitrepo-compose.yml"])
+  def test_an_application_has_no_docker_restart_policy_and_the_stack_keeps_its_own(self, name):
+    [definition] = compose_services(name).values()
+    assert "restart" not in definition
+    assert all(service["restart"] == "unless-stopped" for service in compose_services("docker-compose.yml").values())
 
 
 @pytest.mark.parametrize("name", ["application/dockerhub-compose.yml", "application/gitrepo-compose.yml"])

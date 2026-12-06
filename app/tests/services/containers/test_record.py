@@ -15,7 +15,7 @@ AUTHORITY = Authority("0123456789abcdef", "1111111111111111", "2222222222222222"
 FULL = TargetRecord(
     AUTHORITY,
     Applied("d1", HASH, AT),
-    Settled("d1", "running", "succeeded", AT, None),
+    Settled("d1", "running", "succeeded", AT, None, "boot-1"),
     Operation("b1", "backup_preserve", "recovering", AT, None, None,
               Baseline("d1", "running", "d1", ("dockerid1", "dockerid2")), "interrupted", "manager restarted",
               Recovery("unresolved", "old work still settling"), "task1"),
@@ -45,8 +45,11 @@ def test_a_record_survives_its_encoding_on_one_line_with_its_format_version():
                  operation=Operation("d3", "deploy", "recovering", AT, input_hash=HASH, outcome="failed", reason="pull: timeout",
                                      recovery=Recovery("verified"))),
     TargetRecord(AUTHORITY, operation=Operation("s1", "stop", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)),
-    TargetRecord(AUTHORITY, Applied("d4", HASH, AT, emergency_mode=True), Settled("d4", "running", "succeeded", AT)),
-], ids=["new", "a deploy running", "a deploy committed", "a failed deploy recovered", "a stop", "in emergency mode"])
+    TargetRecord(AUTHORITY, Applied("d4", HASH, AT, emergency_mode=True), Settled("d4", "running", "succeeded", AT, boot_id="boot-1")),
+    TargetRecord(AUTHORITY, Applied("d4", HASH, AT), Settled("r1", "running", "succeeded", AT, boot_id="boot-2"),
+                 Operation("r1", "reboot_start", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)),
+], ids=["new", "a deploy running", "a deploy committed", "a failed deploy recovered", "a stop", "in emergency mode",
+        "a reboot start"])
 def test_each_shape_of_record_survives_its_encoding(record):
   assert decode_record(encode_record(record)) == record
 
@@ -60,6 +63,12 @@ def test_a_record_from_before_emergency_mode_reads_as_not_in_it():
   value = json.loads(encode_record(FULL))
   del value["applied"]["emergency_mode"]
   assert decode_record(json.dumps(value)) == FULL
+
+
+def test_a_record_without_a_boot_id_reads_with_none():
+  value = json.loads(encode_record(FULL))
+  del value["settled"]["boot_id"]
+  assert decode_record(json.dumps(value)) == replace(FULL, settled=replace(FULL.settled, boot_id=None))
 
 
 def drop(*path):
@@ -101,12 +110,16 @@ def put(value_at, *path):
     mutated(put("abandoned", "operation", "recovery", "result")),
     mutated(put("", "operation", "id")),
     mutated(put("yes", "applied", "emergency_mode")),
+    mutated(put("", "settled", "boot_id")),
+    mutated(put(123, "settled", "boot_id")),
+    mutated(put("stopped", "settled", "runtime_goal")),
 ], ids=["not JSON", "not an object", "an unknown field", "a missing field", "another format version", "a boolean version",
         "an authority that is not an id", "a fingerprint that is not one", "an unknown goal", "an aware time", "not a time",
         "settled without a finish", "recovering without an outcome",
         "recovering after success", "a deploy without a fingerprint", "an automatic backup without a baseline",
         "a fingerprint outside a deploy", "docker ids that are not a list", "an unknown baseline field", "an unknown recovery",
-        "an empty id", "an emergency mode that is not a boolean"])
+        "an empty id", "an emergency mode that is not a boolean", "an empty boot id", "a non-string boot id",
+        "a boot id on a stopped outcome"])
 def test_anything_else_is_refused(text):
   with pytest.raises(ValueError):
     decode_record(text)

@@ -17,10 +17,11 @@ FOREIGN = Authority("instance2", "generation1", "container1")
 APPLIED = Applied("d1", "h1", AT)
 EMERGENCY = Applied("d1", "h1", AT, emergency_mode=True)
 RUNNING_OK = Settled("d1", "running", "succeeded", AT)
+RUNNING_BOOT = Settled("d1", "running", "succeeded", AT, boot_id="boot-1")
 STOPPED_OK = Settled("s1", "stopped", "succeeded", AT)
 FAILED = Settled("d2", "stopped", "failed", AT, "pull: timeout")
-PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "deleting", "force_delete": "deleting", "backup": "backup",
-            "backup_automatic": "backup", "restore": "restoring"}
+PROGRESS = {"deploy": "deploying", "reboot_start": "starting", "stop": "stopping", "delete": "deleting", "force_delete": "deleting",
+            "backup": "backup", "backup_automatic": "backup", "restore": "restoring"}
 REASONS = {None, "authority", "restored", "invalid_record", "interrupted", "backup_interrupted", "failed", "unreachable", "unexpected_running",
            "unexpected_exit", "unexpected_deployment", "unhealthy"}
 
@@ -48,6 +49,7 @@ SCENARIOS = {
     "freshly loaded, nothing read yet": (TargetRead("unobserved"), Runtime("unobserved"), None, "h1", "checking", "unknown", None),
     "new placement, no record and no runtime": (TargetRead("absent"), known("absent", None), None, "h1", "inactive", "not_deployed", None),
     "a live deploy": (DEPLOYED, known("exited"), "deploy", "h1", "deploying", "current", None),
+    "a live reboot start": (DEPLOYED, known("exited"), "reboot_start", "h1", "starting", "current", None),
     "a successful deploy running": (DEPLOYED, known(), None, "h1", "active", "current", None),
     "running with saved config drift": (DEPLOYED, known(), None, "h2", "active", "dirty", None),
     "another container still runs its own older deployment": (
@@ -134,8 +136,8 @@ def test_a_known_runtime_needs_a_reading():
 def every_record():
   operations = [None] + [Operation("o1", contract, phase, AT) for contract, phase in itertools.product(CONTRACTS, PHASES)]
   for authority, applied, settled, operation in itertools.product(
-          (OURS, RESTORED, FOREIGN), (None, APPLIED, EMERGENCY), (None, RUNNING_OK, STOPPED_OK, FAILED, Settled("d2", "running", "failed", AT)),
-          operations):
+          (OURS, RESTORED, FOREIGN), (None, APPLIED, EMERGENCY),
+          (None, RUNNING_OK, RUNNING_BOOT, STOPPED_OK, FAILED, Settled("d2", "running", "failed", AT)), operations):
     yield TargetRecord(authority, applied, settled, operation)
 
 
@@ -209,7 +211,7 @@ def test_every_combination_of_facts_keeps_the_invariants():
     elif target.kind != "invalid" and not orphaned and runtime.knowledge == "unreachable":
       assert (view.headline, view.reason) == ("error", "unreachable"), facts
     if view.headline in ("active", "emergency"):
-      assert not others and live not in PROGRESS and not pending and not orphaned and settled == RUNNING_OK, facts
+      assert not others and live not in PROGRESS and not pending and not orphaned and settled in (RUNNING_OK, RUNNING_BOOT), facts
       assert runtime.knowledge == "known" and runtime.reading.state == "running", facts
       assert runtime.reading.deployment_id == record.applied.deployment_id, facts
       assert record.applied.emergency_mode is (view.headline == "emergency"), facts
@@ -345,16 +347,41 @@ def test_the_correction_table(target, runtime, reporting, expected):
   assert correction(target, runtime, None, OURS, reporting) == expected
 
 
+DEPLOYED_BOOT = present(applied=APPLIED, settled=RUNNING_BOOT)
+REBOOT_CORRECTIONS = {
+    "exited after worker reboot": (DEPLOYED_BOOT, known("exited"), "boot-2", Correction("reboot_start", "worker_reboot")),
+    "absent after worker reboot": (DEPLOYED_BOOT, known("absent", None, None), "boot-2", Correction("reboot_start", "worker_reboot")),
+    "exited in Emergency mode after worker reboot": (present(applied=EMERGENCY, settled=RUNNING_BOOT), known("exited"), "boot-2",
+                                                     Correction("reboot_start", "worker_reboot")),
+    "exited on same boot (crash)": (DEPLOYED_BOOT, known("exited"), "boot-1", None),
+    "running on another boot": (DEPLOYED_BOOT, known("running"), "boot-2", None),
+    "exited without a settled boot id": (DEPLOYED, known("exited"), "boot-2", None),
+    "exited without a reported boot id": (DEPLOYED_BOOT, known("exited"), None, None),
+    "stopped after worker reboot": (present(applied=APPLIED, settled=STOPPED_OK), known("exited"), "boot-2", None),
+    "failed after worker reboot": (present(applied=APPLIED, settled=FAILED), known("exited"), "boot-2", None),
+    "stale runtime after worker reboot": (DEPLOYED_BOOT, Runtime("stale", RuntimeReading("exited", "d1", authority=OURS)), "boot-2", None),
+    "foreign exited runtime after worker reboot": (DEPLOYED_BOOT, known("exited", authority=FOREIGN), "boot-2", None),
+    "restored record after worker reboot": (TargetRead("present", TargetRecord(RESTORED, APPLIED, RUNNING_BOOT)),
+                                            known("exited", authority=RESTORED), "boot-2", Correction("reset", "restored")),
+}
+
+
+@pytest.mark.parametrize("target, runtime, boot_id, expected", REBOOT_CORRECTIONS.values(), ids=REBOOT_CORRECTIONS.keys())
+def test_the_reboot_correction_table(target, runtime, boot_id, expected):
+  assert correction(target, runtime, None, OURS, True, boot_id) == expected
+
+
 def test_every_combination_of_facts_gets_the_correction_its_rules_give():
   seen = set()
-  for target, runtime, live, reporting in itertools.product(every_target(), every_runtime(), (None, *CONTRACTS), (True, False)):
-    result = correction(target, runtime, live, OURS, reporting)
+  for target, runtime, live, reporting, boot_id in itertools.product(
+          every_target(), every_runtime(), (None, *CONTRACTS), (True, False), (None, "boot-1", "boot-2")):
+    result = correction(target, runtime, live, OURS, reporting, boot_id)
     seen.add(result)
     record = target.record if target.kind == "present" else None
     reading = runtime.reading if runtime.knowledge == "known" else None
     labelled_ours = reading is not None and reading.authority is not None and reading.authority.instance_id == OURS.instance_id
     unsettled = record is not None and record.operation is not None and record.operation.phase != "settled"
-    facts = (target, runtime, live, reporting)
+    facts = (target, runtime, live, reporting, boot_id)
 
     if live is not None:
       assert result is None, facts
@@ -371,13 +398,18 @@ def test_every_combination_of_facts_gets_the_correction_its_rules_give():
     elif record is not None and record.authority != OURS:
       assert result == Correction("reset", "restored"), facts
     elif not (reading is not None and reading.state in RUNNING and labelled_ours):
-      assert result is None, facts
+      rebooted = (record is not None and reading is not None and reading.state not in RUNNING
+                  and reading.authority in (None, OURS) and record.settled is not None
+                  and record.settled.runtime_goal == "running" and record.settled.result == "succeeded"
+                  and record.applied is not None and record.settled.boot_id is not None and boot_id is not None
+                  and record.settled.boot_id != boot_id)
+      assert result == (Correction("reboot_start", "worker_reboot") if rebooted else None), facts
     else:
       agrees = (record is not None and reading.authority == OURS and record.settled is not None
                 and record.settled.runtime_goal == "running" and record.applied is not None
                 and reading.deployment_id == record.applied.deployment_id)
       assert (result is None) == agrees and (result is None or result.kind == "reset"), facts
-  assert {result.kind for result in seen if result} == {"read", "recover", "reset"}
+  assert {result.kind for result in seen if result} == {"read", "recover", "reset", "reboot_start"}
   assert {result.cause for result in seen if result and result.kind == "reset"} == {
       "restored", "unexpected_running", "unexpected_deployment", "no_record"}
 
@@ -542,6 +574,7 @@ class TestContainerRefusal:
       ("backup", None, "deploy", (), IDLE, "busy"),
       ("restore", None, "backup", (), IDLE, "busy"),
       ("deploy", None, "backup_automatic", (), IDLE, None),
+      ("deploy", None, "reboot_start", (), IDLE, None),
       ("deploy", None, None, ("deploy",), IDLE, None),
       ("deploy", None, None, (), RECOVERING, "interrupted"),
       ("deploy", "deploy", None, (), ContainerView("error", "current", "failed"), None),
@@ -549,9 +582,10 @@ class TestContainerRefusal:
   def test_the_refusal_table(self, name, intent, live, queued, view, expected):
     assert container_refusal(name, intent, live, queued, view) == expected
 
+  @pytest.mark.parametrize("name", ["backup_automatic", "reboot_start"])
   @pytest.mark.parametrize("intent", [None, "deploy", "stop", "delete"])
-  def test_an_automatic_backup_is_outranked_only_by_a_pending_stop_or_delete(self, intent):
-    assert (outranked("backup_automatic", intent) is not None) is (intent in ("stop", "delete"))
+  def test_background_container_work_is_outranked_only_by_a_pending_stop_or_delete(self, name, intent):
+    assert (outranked(name, intent) is not None) is (intent in ("stop", "delete"))
 
 
 ACTIVE, UNHEALTHY = ContainerView("active", "current"), ContainerView("error", "current", "unhealthy")

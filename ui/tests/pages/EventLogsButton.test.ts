@@ -71,6 +71,7 @@ describe('the event logs', () => {
     const wrapper = setup([
       event('t1', 'deploy', 'succeeded'),
       event('t1', 'deploy', 'admitted'),
+      event('t2', 'reboot_start', 'succeeded'),
       event('t0', 'backup_preserve', 'failed'),
       event(null, 'deploy', 'interrupted'),
     ])
@@ -79,6 +80,7 @@ describe('the event logs', () => {
 
     expect(wrapper.findAll('[data-item]').map(item => item.text())).toEqual([
       expect.stringContaining('Deploy succeeded'),
+      expect.stringContaining('Start after reboot succeeded'),
       expect.stringContaining('Automatic backup failed'),
       expect.stringContaining('Deploy interrupted'),
     ])

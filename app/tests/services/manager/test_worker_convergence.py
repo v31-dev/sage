@@ -191,7 +191,7 @@ class Manager(WorkersMixin, DomainsMixin, LifecycleMixin, QueueMixin):
     self.worker_state = self.workers_state_fact()
     self.setup_failures, self.stack_repairs, self.removal_failures = {}, {}, {}
     self.applied, self.reconciled, self.discovered, self.renewals, self.distributions = [], 0, 0, 0, []
-    self.forced = []
+    self.forced, self.container_observations = [], 0
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None, notify=self._queue_changed)
 
   def request_domain_applies(self, domain_ids):
@@ -214,6 +214,9 @@ class Manager(WorkersMixin, DomainsMixin, LifecycleMixin, QueueMixin):
       self.forced.append(("certificates", hostname))
     else:
       self.distributions.append(hostname)
+
+  def request_container_observation(self):
+    self.container_observations += 1
 
 
 @pytest.fixture
@@ -1185,6 +1188,7 @@ class TestReboot:
     assert Workers().setup("w1") == "succeeded"
     assert [event for event in events() if event[0] == "reboot"] == [("reboot", "admitted"), ("reboot", "verified")]
     assert notices()[-1] == ("success", "Worker w1 restarted.", WORKER_PAGE)
+    assert manager.container_observations == 1
     stages = ["Rebooting (boot id b1).", "Booted again (boot id b2).", "Ready again on a report after the boot."]
     assert [message for message in caplog.messages if message in stages] == stages
 
@@ -1203,6 +1207,7 @@ class TestReboot:
     reboot = WorkerEvent.select().where(WorkerEvent.action == "reboot").order_by(WorkerEvent.id.desc()).first()
     assert (reboot.transition, reboot.reason) == ("failed", {"outcome": outcome})
     assert notices()[-1] == ("error", f"Worker w1's restart could not be confirmed in time: {why}.", WORKER_PAGE)
+    assert manager.container_observations == 0
     assert caplog.messages.count("Booted again (boot id b2).") == (outcome == "not_ready")
 
   def test_the_request_queues_a_visible_reboot_of_its_worker_and_an_unknown_one_is_refused(self, manager, worker):

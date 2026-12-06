@@ -288,6 +288,7 @@ describe('the indicators by status', () => {
     ['active', 'ok'],
     ['error', 'error'],
     ['deploying', 'busy'],
+    ['starting', 'busy'],
     ['stopping', 'busy'],
     ['backup', 'busy'],
     ['restoring', 'busy'],
