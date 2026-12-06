@@ -12,7 +12,7 @@ import pytest
 
 import config
 from services.backups.commands import add_backups, settle_backups
-from services.backups.keys import archive_scope, taken_at
+from services.backups.keys import archive_scope, metadata_key, taken_at
 from services.certs import Certs
 from services.cloudflare import Cloudflare
 from services.containers.record import TargetRead
@@ -50,7 +50,7 @@ class Store:
   """A store as a folder: an upload copies the file to its key, a download copies it back; `fails` fails both."""
 
   def __init__(self, root: Path, identity: str):
-    self.root, self.identity, self.fails = root, identity, None
+    self.root, self.identity, self.fails, self.meta_fails = root, identity, None, None
 
   def get_full_path(self, key):
     return f"base/{key.strip('/')}"
@@ -62,6 +62,18 @@ class Store:
     (self.root / key).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(file_path, self.root / key)
     return key
+
+  async def put_object(self, s3_path, body: bytes, content_type="application/octet-stream", raw_path=False):
+    if self.meta_fails or self.fails:
+      raise Exception(self.meta_fails or self.fails)
+    key = s3_path.strip("/") if raw_path else self.get_full_path(s3_path)
+    (self.root / key).parent.mkdir(parents=True, exist_ok=True)
+    (self.root / key).write_bytes(body)
+    return key
+
+  async def delete_object(self, s3_path, raw_path=False):
+    key = s3_path.strip("/") if raw_path else self.get_full_path(s3_path)
+    (self.root / key).unlink(missing_ok=True)
 
   async def download_key(self, s3_path, local_path, raw_path=False):
     if self.fails:
@@ -267,13 +279,30 @@ class TestBackup:
     Notification.create(content="Deployed.")
     await take(manager)
     [row] = Backup.select()
-    assert (row.storage_id, row.type, row.status, row.s3_path.startswith("base/backups/platform/")) == (
-        "sa", "platform", "succeeded", True)
+    assert (row.storage_id, row.type, row.status, row.note, row.s3_path.startswith("base/backups/platform/")) == (
+        "sa", "platform", "succeeded", None, True)
     assert stores.a.keys() == {row.s3_path}
     decrypt_file(stores.a.root / row.s3_path, tmp_path / "plain.db")
     held = tables(tmp_path / "plain.db")
     assert (held["worker"], held["notification"], held["backup"]) == (1, 0, 0)
     assert manager.notices == [("Platform backup created.", "success", "/backups")]
+
+  async def test_a_note_writes_a_sidecar_and_sidecar_failure_rolls_back_the_archive(self, manager, stores):
+    manager.request_platform_backup(note="Before release")
+    await manager.run()
+    [row] = Backup.select()
+    assert (row.status, row.note) == ("succeeded", "Before release")
+    assert stores.a.keys() == {row.s3_path, metadata_key(row.s3_path)}
+    assert (stores.a.root / metadata_key(row.s3_path)).read_bytes() == b'{"note": "Before release"}'
+
+    stores.a.meta_fails = "QuotaExceeded"
+    manager.notices.clear()
+    with pytest.raises(TaskFailed, match="QuotaExceeded"):
+      await manager.backup_platform("sa", requested_at=utcnow().isoformat(), note="Rollback me")
+    failed = Backup.select().where(Backup.status == "failed").get()
+    assert failed.s3_path not in stores.a.keys()
+    assert metadata_key(failed.s3_path) not in stores.a.keys()
+    assert any("QuotaExceeded" in text for text, level, _ in manager.notices if level == "error")
 
   async def test_it_is_refused_with_nothing_recorded_once_the_store_changed_and_a_failed_upload_fails_it(self, manager, stores):
     stores.configured = stores.b

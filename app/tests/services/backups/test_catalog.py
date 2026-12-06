@@ -15,25 +15,46 @@ STARTED = datetime(2026, 1, 10)
 BEFORE, AFTER = STARTED - timedelta(minutes=1), STARTED + timedelta(minutes=1)
 
 
-def plan(platform=(), volume=(), rows=()):
-  return reconcile_catalog(CURRENT, "base", set(platform), set(volume), list(rows), VOLUMES, STARTED, WORKERS)
+def plan(platform=(), volume=(), rows=(), notes=None):
+  return reconcile_catalog(CURRENT, "base", set(platform), set(volume), list(rows), VOLUMES, STARTED, WORKERS, notes)
 
 
-def stored(backup_id, key, store=CURRENT, status="succeeded", deleted=False, updated_at=BEFORE):
-  return CatalogRow(backup_id, key, store, status, deleted, updated_at)
+def stored(backup_id, key, store=CURRENT, status="succeeded", deleted=False, updated_at=BEFORE, note=None):
+  return CatalogRow(backup_id, key, store, status, deleted, updated_at, note)
 
 
 def test_a_listed_platform_backup_is_added_from_its_time():
   taken = datetime(2026, 1, 2, 3, 4, 5)
   assert plan(platform=[PLATFORM]) == CatalogPlan(
-      [dict(s3_path=PLATFORM, storage_id=CURRENT, type="platform", created_at=taken, slot_at=taken)])
+      [dict(s3_path=PLATFORM, storage_id=CURRENT, type="platform", created_at=taken, slot_at=taken, note=None)])
 
 
 def test_a_listed_volume_archive_is_added_to_its_volume_and_container_with_the_volumes_name():
   taken = datetime(2026, 1, 3, 4, 5, 6)
   assert plan(volume=[ARCHIVE]).inserts == [dict(
       s3_path=ARCHIVE, storage_id=CURRENT, type="application", application=7, source_volume_id=VOLUME, source_volume_name="data",
-      container_id=CONTAINER, worker_hostname="w1", created_at=taken, slot_at=taken)]
+      container_id=CONTAINER, worker_hostname="w1", created_at=taken, slot_at=taken, note=None)]
+
+
+def test_notes_are_inserted_and_reconciled_for_active_rows():
+  result = plan(
+      platform=[PLATFORM], volume=[ARCHIVE],
+      rows=[stored("b1", PLATFORM, note="old")],
+      notes={PLATFORM: "new", ARCHIVE: "volume note"})
+  assert result.notes == {"b1": "new"}
+  assert result.inserts[0]["note"] == "volume note"
+
+
+def test_absent_sidecar_clears_note_while_unread_sidecar_preserves_existing_note():
+  assert plan(platform=[PLATFORM], rows=[stored("b1", PLATFORM, note="old")], notes={PLATFORM: None}).notes == {"b1": None}
+  assert plan(platform=[PLATFORM], rows=[stored("b1", PLATFORM, note="old")], notes={}).notes == {}
+
+
+def test_settled_backup_reconciles_its_note_and_deleted_or_failed_rows_do_not():
+  assert plan(platform=[PLATFORM], rows=[stored("b1", PLATFORM, status="running", note="stale")],
+              notes={PLATFORM: None}) == CatalogPlan(settles={"b1": "succeeded"}, notes={"b1": None})
+  assert plan(platform=[PLATFORM], rows=[stored("b1", PLATFORM, deleted=True, note="old")], notes={PLATFORM: "new"}).notes == {}
+  assert plan(platform=[PLATFORM], rows=[stored("b1", PLATFORM, status="failed", note="old")], notes={PLATFORM: "new"}).notes == {}
 
 
 def test_an_archive_of_a_volume_not_configured_here_is_counted_and_not_added():

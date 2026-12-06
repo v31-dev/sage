@@ -2,7 +2,8 @@
 
 A volume's backup is an encrypted archive of everything in it, uploaded to the S3 store set in Settings. Each
 container of the application has its own copy of the volume, so a backup makes one archive per container. A backup
-runs from the volume's **Backup** button, or on the volume's schedule (in UTC). The volume's **Restore** dialog lists
+runs from the volume's **Backup** button (with an optional note stored beside each archive as plain JSON,
+`<archive>.meta.json`, editable later from the Restore dialog), or on the volume's schedule (in UTC). The volume's **Restore** dialog lists
 its backups — or any other configured volume's, through the Project / Application / Volume picker at the top — and puts
 one into a container and volume of this application.
 

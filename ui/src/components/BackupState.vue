@@ -16,8 +16,18 @@ const STATES: Record<BackupState, { state: IndicatorState; label: string }> = {
 }
 
 const DELETING: { state: IndicatorState; label: string } = { state: 'busy', label: 'Deleting' }
+const SAVING_NOTE: { state: IndicatorState; label: string } = {
+  state: 'busy',
+  label: 'Saving note',
+}
 
-const indicator = computed(() => (props.backup.deleting ? DELETING : STATES[props.backup.status]))
+const indicator = computed(() =>
+  props.backup.deleting
+    ? DELETING
+    : props.backup.saving_note
+      ? SAVING_NOTE
+      : STATES[props.backup.status]
+)
 const reasonClass = computed(() =>
   props.backup.status === 'failed' ? TONES.error.text : TONES.neutral.text
 )
@@ -27,7 +37,9 @@ const reasonClass = computed(() =>
   <span class="inline-flex flex-col gap-1">
     <StateIndicator
       v-bind="indicator"
-      :show-label="props.backup.deleting || props.backup.status !== 'succeeded'"
+      :show-label="
+        props.backup.deleting || props.backup.saving_note || props.backup.status !== 'succeeded'
+      "
     />
     <span v-if="props.backup.reason" :class="['text-sm', reasonClass]" data-reason>
       {{ props.backup.reason }}

@@ -87,7 +87,20 @@ class TestBackups:
   def test_a_backup_asks_for_one_from_each_container_and_answers_the_tasks(self, client, application, volume, manager):
     manager.answers["request_backup"] = ["t1"]
     assert client.post(f"{URL}/data/backups/").json() == {"task_ids": ["t1"]}
-    assert manager.called("request_backup") == [((application.id, [volume.id]), {})]
+    assert client.post(f"{URL}/data/backups/", json={"note": "Pre-fix"}).json() == {"task_ids": ["t1"]}
+    assert manager.called("request_backup") == [
+        ((application.id, [volume.id]), {"note": None}),
+        ((application.id, [volume.id]), {"note": "Pre-fix"}),
+    ]
+    assert client.post(f"{URL}/data/backups/", json={"extra": 1}).status_code == 400
+
+  def test_a_note_update_asks_for_it_and_rejects_bad_bodies(self, client, volume, manager):
+    backup = archive(volume)
+    assert client.put(f"{URL}/data/backups/{backup.id}", json={"note": "Fixed"}).json() == {"task_id": "task-1"}
+    assert client.put(f"{URL}/data/backups/{backup.id}", json={"note": None}).json() == {"task_id": "task-2"}
+    assert manager.called("request_backup_note") == [((backup.id, "Fixed"), {}), ((backup.id, None), {})]
+    assert client.put(f"{URL}/data/backups/{backup.id}", json={}).status_code == 400
+    assert client.put(f"{URL}/data/backups/{backup.id}", json={"note": "x", "extra": 1}).status_code == 400
 
   def test_a_download_is_a_link_to_this_volumes_backup(self, client, volume, register, manager):
     backup = archive(volume)
@@ -110,6 +123,7 @@ class TestBackups:
     for backup in (elsewhere, platform, deleted):
       assert client.get(f"{URL}/data/backups/{backup.id}/download").status_code == 404
       assert client.delete(f"{URL}/data/backups/{backup.id}").status_code == 404
+      assert client.put(f"{URL}/data/backups/{backup.id}", json={"note": "x"}).status_code == 404
     assert store.links == [] and manager.calls == []
 
 

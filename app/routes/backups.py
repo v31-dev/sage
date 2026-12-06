@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Body
 
 from services.backups.payload import platform_backup
 from services.manager import Manager
@@ -18,10 +18,12 @@ def get_status():
 
 
 @router.post("/")
-def back_up():
+def back_up(data: dict | None = Body(default=None)):
   """A platform backup into the configured store."""
+  if data and (unknown := set(data) - {"note"}):
+    raise ValueError(f"Unknown fields: {', '.join(sorted(unknown))}.")
   S3().session()  # a Conflict without S3, where the request alone skips quietly, as the schedule's does
-  return {"task_id": Manager().request_platform_backup()}
+  return {"task_id": Manager().request_platform_backup(note=(data or {}).get("note"))}
 
 
 @router.post("/discover")
@@ -40,6 +42,16 @@ def clear_backups():
 @router.get("/{backup}/download")
 def download_backup(backup: str):
   return Manager().backup_download_link(platform_backup(backup).id)
+
+
+@router.put("/{backup}")
+def update_backup(backup: str, data: dict = Body(...)):
+  """Queues updating or clearing the note of a completed platform backup."""
+  if unknown := set(data) - {"note"}:
+    raise ValueError(f"Unknown fields: {', '.join(sorted(unknown))}.")
+  if "note" not in data:
+    raise ValueError("note is required.")
+  return {"task_id": Manager().request_backup_note(platform_backup(backup).id, data["note"])}
 
 
 @router.delete("/{backup}")

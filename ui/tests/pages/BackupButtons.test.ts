@@ -22,9 +22,20 @@ const status = (backup: boolean, discovery: boolean): BackupStatus => ({
   clear_in_progress: false,
 })
 
+const inline = { template: '<div><slot /></div>' }
+const dialogStubs = {
+  Dialog: inline,
+  DialogTrigger: inline,
+  DialogContent: inline,
+  DialogHeader: inline,
+  DialogTitle: inline,
+  DialogDescription: inline,
+  DialogFooter: inline,
+}
+
 function setup(component: typeof CreateBackupButton | typeof DiscoverBackupsButton) {
   const topics = followTopics()
-  const wrapper = mount(component)
+  const wrapper = mount(component, { global: { stubs: dialogStubs } })
   return { wrapper, topics, backups: topics.topic('backup-status') }
 }
 
@@ -90,23 +101,34 @@ describe.each([
 })
 
 describe('the Create Backup button', () => {
-  it('shows the work at once when clicked, and says it started', async () => {
+  it('submits without a note, shows the work at once, and says it started', async () => {
     const { wrapper } = setup(CreateBackupButton)
     vi.mocked(createBackup).mockResolvedValue({ task_id: 't1' })
 
-    await wrapper.get('button').trigger('click')
+    await wrapper.get('form').trigger('submit')
     await flushPromises()
 
-    expect(createBackup).toHaveBeenCalledOnce()
+    expect(createBackup).toHaveBeenCalledWith(undefined)
     expect(toast.success).toHaveBeenCalledWith('Creating a backup')
     expect(busy(wrapper)).toBe(true)
+  })
+
+  it('passes a trimmed note when entered in the dialog', async () => {
+    const { wrapper } = setup(CreateBackupButton)
+    vi.mocked(createBackup).mockResolvedValue({ task_id: 't1' })
+
+    await wrapper.get('input').setValue('  Before upgrade  ')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(createBackup).toHaveBeenCalledWith('Before upgrade')
   })
 
   it('gives the button back, saying why, when the backup could not be started', async () => {
     const { wrapper } = setup(CreateBackupButton)
     vi.mocked(createBackup).mockRejectedValue(new Error('S3 is not configured.'))
 
-    await wrapper.get('button').trigger('click')
+    await wrapper.get('form').trigger('submit')
     await flushPromises()
 
     expect(toast.error).toHaveBeenCalledWith('S3 is not configured.')

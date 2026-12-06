@@ -5,7 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import services.backups.commands as commands
-from services.backups.commands import add_backups, settle_backups
+from services.backups.catalog import CatalogPlan
+from services.backups.commands import add_backups, apply_catalog, set_backup_note, settle_backups
 from services.db.models import Backup, Volume
 from services.updates import UpdateSource
 
@@ -31,10 +32,35 @@ class TestAdd:
         (UpdateSource.VOLUME_BACKUPS, volume.id) for volume in volumes)
 
   def test_the_platforms_backup_has_no_volume_application_or_container(self, db, signals):
-    [backup_id] = add_backups("store-a", SLOT, False, ["platform/k1"])
+    [backup_id] = add_backups("store-a", SLOT, False, ["platform/k1"], note="Before upgrade")
     backup = Backup.get_by_id(backup_id)
-    assert (backup.type, backup.source_volume_id, backup.application_id, backup.container_id, backup.status) == (
-        "platform", None, None, None, "running")
+    assert (backup.type, backup.source_volume_id, backup.application_id, backup.container_id, backup.status, backup.note) == (
+        "platform", None, None, None, "running", "Before upgrade")
+
+
+class TestNotes:
+  def test_set_backup_note_updates_only_non_deleted_rows_in_that_store_and_notifies(self, application, signals):
+    volume = Volume.create(application=application, name="data", path="/data")
+    [active] = add_backups("store-a", SLOT, False, ["app/k1"], [volume], C1)
+    [other_store] = add_backups("store-b", SLOT, False, ["app/k1"], [volume], C1)
+    [deleted] = add_backups("store-a", SLOT, False, ["app/k1"], [volume], C1)
+    Backup.update(deleted_at=SLOT).where(Backup.id == deleted).execute()
+    signals.clear()
+
+    assert set_backup_note("store-a", "app/k1", "Clean dump")
+    assert Backup.get_by_id(active).note == "Clean dump"
+    assert Backup.get_by_id(other_store).note is None
+    assert Backup.get_by_id(deleted).note is None
+    assert signals == [(UpdateSource.BACKUPS, None), (UpdateSource.VOLUME_BACKUPS, volume.id)]
+
+  def test_apply_catalog_updates_notes_and_notifies(self, application, signals):
+    volume = Volume.create(application=application, name="data", path="/data")
+    [backup_id] = add_backups("store-a", SLOT, False, ["app/k1"], [volume], C1, note="old")
+    signals.clear()
+
+    assert apply_catalog(CatalogPlan(notes={backup_id: "new"}))
+    assert Backup.get_by_id(backup_id).note == "new"
+    assert signals == [(UpdateSource.BACKUPS, None), (UpdateSource.VOLUME_BACKUPS, volume.id)]
 
 
 class TestSettle:

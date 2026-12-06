@@ -11,6 +11,7 @@ import {
   fetchProjects,
   fetchVolumeBackups,
   restoreVolumeBackup,
+  updateVolumeBackupNote,
   type Application,
   type Backup,
   type ProjectPage,
@@ -29,6 +30,7 @@ vi.mock('@/services/api', async importOriginal => ({
   restoreVolumeBackup: vi.fn(),
   deleteVolumeBackup: vi.fn(),
   downloadVolumeBackup: vi.fn(),
+  updateVolumeBackupNote: vi.fn(),
 }))
 
 const inline = { template: '<div><slot /></div>' }
@@ -109,6 +111,8 @@ const backup = (id: string, fields: Partial<Backup> = {}) =>
     automatic: true,
     status: 'succeeded',
     deleting: false,
+    saving_note: false,
+    note: null,
     reason: null,
     created_at: '2026-01-01T12:00:00',
     ...fields,
@@ -194,7 +198,7 @@ describe('what the dialog follows', () => {
     await flushPromises()
 
     expect(row(wrapper, 'b8').text()).not.toContain('In progress')
-    expect(buttons(wrapper, 'b8')).toEqual(['Download', 'Restore', 'Delete'])
+    expect(buttons(wrapper, 'b8')).toEqual(['Note', 'Download', 'Restore', 'Delete'])
   })
 })
 
@@ -205,10 +209,37 @@ describe('each backup', () => {
     expect(row(wrapper, 'b7').text()).toContain('Volume data · on request · from w1')
   })
 
-  it('that was taken can be downloaded, restored and deleted', async () => {
+  it('that was taken can have its note edited, be downloaded, restored and deleted', async () => {
     const { wrapper } = await mountDialog()
 
-    expect(buttons(wrapper, 'b7')).toEqual(['Download', 'Restore', 'Delete'])
+    expect(buttons(wrapper, 'b7')).toEqual(['Note', 'Download', 'Restore', 'Delete'])
+  })
+
+  it('shows its note, edits it inline, and closes Restore when Note opens', async () => {
+    vi.mocked(updateVolumeBackupNote).mockReset()
+    vi.mocked(updateVolumeBackupNote).mockResolvedValue({ task_id: 't9' })
+    const { wrapper } = await mountDialog([stopped], [backup('b7', { note: 'Before fix' })])
+    expect(row(wrapper, 'b7').find('[data-note]').text()).toBe('Before fix')
+
+    await button(wrapper, 'b7', 'Restore').trigger('click')
+    expect(row(wrapper, 'b7').find('[data-restore]').exists()).toBe(true)
+
+    await button(wrapper, 'b7', 'Note').trigger('click')
+    expect(row(wrapper, 'b7').find('[data-restore]').exists()).toBe(false)
+    expect(row(wrapper, 'b7').find('[data-note-editor]').exists()).toBe(true)
+
+    await row(wrapper, 'b7').get('[data-note-editor] input').setValue('Fixed')
+    await row(wrapper, 'b7').get('[data-note-editor] form').trigger('submit')
+    await flushPromises()
+
+    expect(updateVolumeBackupNote).toHaveBeenCalledWith('demo', 'web', 'data', 'b7', 'Fixed')
+    expect(row(wrapper, 'b7').find('[data-note-editor]').exists()).toBe(false)
+  })
+
+  it('shows Saving note and disables Note while saving', async () => {
+    const { wrapper } = await mountDialog([stopped], [backup('b7', { saving_note: true })])
+    expect(row(wrapper, 'b7').text()).toContain('Saving note')
+    expect(button(wrapper, 'b7', 'Note').attributes('disabled')).toBeDefined()
   })
 
   it('that was not taken says why and can only be deleted, at once', async () => {
@@ -486,6 +517,34 @@ describe('picking another volume', () => {
       application: 'postgres',
       volume: 'pgdata',
     })
+  })
+
+  it('edits the note of a backup listed from another volume using the chosen source', async () => {
+    vi.mocked(updateVolumeBackupNote).mockReset()
+    vi.mocked(updateVolumeBackupNote).mockResolvedValue({ task_id: 't10' })
+    vi.mocked(fetchApplication).mockResolvedValue({
+      name: 'postgres',
+      volumes: [{ id: 'v9', name: 'pgdata' }],
+    } as unknown as Application)
+    const { wrapper, topics } = await mountDialog([stopped], [backup('b7')], data, twoProjects)
+
+    picker(wrapper, 'project').vm.$emit('update:modelValue', 'ops')
+    await flushPromises()
+    topics.topic('volume-backups:v9').push([backup('b9', { source_volume_name: 'pgdata' })])
+    await flushPromises()
+
+    await button(wrapper, 'b9', 'Note').trigger('click')
+    await row(wrapper, 'b9').get('[data-note-editor] input').setValue('From postgres')
+    await row(wrapper, 'b9').get('[data-note-editor] form').trigger('submit')
+    await flushPromises()
+
+    expect(updateVolumeBackupNote).toHaveBeenCalledWith(
+      'ops',
+      'postgres',
+      'pgdata',
+      'b9',
+      'From postgres'
+    )
   })
 
   it('says so when the chosen application has no volumes', async () => {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
-import { ArchiveRestore, Download, Trash } from 'lucide-vue-next'
+import { ArchiveRestore, Download, Pencil, Trash } from 'lucide-vue-next'
 
 import {
   Dialog,
@@ -32,6 +32,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
+import BackupNoteEditor from '@/components/BackupNoteEditor.vue'
 import BackupState from '@/components/BackupState.vue'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import {
@@ -47,6 +48,7 @@ import {
   restoreRule,
   settledState,
   restoreVolumeBackup,
+  updateVolumeBackupNote,
   type Volume,
 } from '@/services/api'
 import { watchState } from '@/lib/updates'
@@ -69,6 +71,7 @@ const isRestoring = ref(false)
 const loadError = ref('')
 const backups = ref<Backup[]>([])
 const restoringId = ref('')
+const editingNoteId = ref('')
 const selectedContainerId = ref('')
 const selectedVolume = ref('')
 const projects = ref<ProjectPage[]>([])
@@ -142,19 +145,17 @@ const details = (backup: Backup) =>
 
 function showBackups(next: Backup[]) {
   backups.value = next
-  if (
-    !next.some(
-      backup => backup.id === restoringId.value && backup.status === 'succeeded' && !backup.deleting
-    )
-  ) {
-    restoringId.value = ''
-  }
+  const stillActionable = (id: string) =>
+    next.some(backup => backup.id === id && backup.status === 'succeeded' && !backup.deleting)
+  if (!stillActionable(restoringId.value)) restoringId.value = ''
+  if (!stillActionable(editingNoteId.value)) editingNoteId.value = ''
 }
 
 async function followSourceVolume(gen: number) {
   stop?.()
   stop = undefined
   restoringId.value = ''
+  editingNoteId.value = ''
   backups.value = []
   loadError.value = ''
   const chosen = activeSourceVolume.value
@@ -198,6 +199,7 @@ async function onSelectApplication(appName: string) {
   stop?.()
   stop = undefined
   restoringId.value = ''
+  editingNoteId.value = ''
   backups.value = []
   loadError.value = ''
   const gen = ++sourceGen
@@ -239,9 +241,25 @@ async function onSelectVolume(volumeName: string) {
 }
 
 function openRestore(backup: Backup) {
+  editingNoteId.value = ''
   restoringId.value = restoringId.value === backup.id ? '' : backup.id
   selectedContainerId.value = props.application.containers[0]?.id ?? ''
   selectedVolume.value = props.volume.name
+}
+
+function openNote(backup: Backup) {
+  restoringId.value = ''
+  editingNoteId.value = editingNoteId.value === backup.id ? '' : backup.id
+}
+
+async function onSaveNote(backup: Backup, note: string | null) {
+  await updateVolumeBackupNote(
+    sourceProject.value,
+    sourceApplication.value,
+    sourceVolume.value,
+    backup.id,
+    note
+  )
 }
 
 async function onClickDownload(backup: Backup) {
@@ -429,17 +447,27 @@ onUnmounted(() => stop?.())
         <Collapsible
           v-for="backup in backups"
           :key="backup.id"
-          :open="restoringId === backup.id"
+          :open="restoringId === backup.id || editingNoteId === backup.id"
           asChild
         >
           <Item variant="outline" class="flex-wrap" :data-backup="backup.id">
             <ItemContent class="min-w-60">
               <ItemTitle>{{ formatDate(backup.created_at) }}</ItemTitle>
               <ItemDescription>{{ details(backup) }}</ItemDescription>
+              <p v-if="backup.note" class="text-sm break-words" data-note>{{ backup.note }}</p>
               <BackupState :backup="backup" />
             </ItemContent>
             <ItemActions v-if="actionable(backup)" class="gap-2">
               <template v-if="backup.status === 'succeeded'">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  :disabled="backup.saving_note"
+                  :aria-expanded="editingNoteId === backup.id"
+                  @click="openNote(backup)"
+                >
+                  <Pencil />Note
+                </Button>
                 <Button size="sm" variant="outline" @click="onClickDownload(backup)">
                   <Download />Download
                 </Button>
@@ -463,7 +491,11 @@ onUnmounted(() => stop?.())
               />
             </ItemActions>
             <CollapsibleContent asChild>
-              <ItemFooter class="basis-full flex-col items-stretch gap-3" data-restore>
+              <ItemFooter
+                v-if="restoringId === backup.id"
+                class="basis-full flex-col items-stretch gap-3"
+                data-restore
+              >
                 <div class="grid gap-3 sm:grid-cols-2">
                   <div class="space-y-2">
                     <Label>Into the container on</Label>
@@ -514,6 +546,12 @@ onUnmounted(() => stop?.())
                   </Button>
                 </div>
               </ItemFooter>
+              <BackupNoteEditor
+                v-else-if="editingNoteId === backup.id"
+                :note="backup.note"
+                :save="note => onSaveNote(backup, note)"
+                @close="editingNoteId = ''"
+              />
             </CollapsibleContent>
           </Item>
         </Collapsible>

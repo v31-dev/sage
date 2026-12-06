@@ -2,9 +2,9 @@ from datetime import datetime
 
 import pytest
 
-from services.backups.keys import (archive_name, archive_scope, archive_write_scope, full_key, is_expired_backup_key, is_expired_timestamp,
-                                   parse_volume_archive, platform_backup_key, platform_versions, store_scope, taken_at, timestamp_from_key,
-                                   volume_archive_key)
+from services.backups.keys import (archive_key_of, archive_name, archive_scope, archive_write_scope, full_key, is_expired_backup_key,
+                                   is_expired_timestamp, is_metadata_key, metadata_key, parse_volume_archive, platform_backup_key, platform_versions,
+                                   store_scope, taken_at, timestamp_from_key, volume_archive_key)
 from utils.common import new_id
 from utils.queue import _scope_conflict
 
@@ -79,12 +79,31 @@ class TestIsExpired:
 
   @pytest.mark.parametrize("key, expired", [
       (f"backups/platform/20260101_000000_{ARCHIVE}_0.2.0_1.db.enc", True),
+      (f"backups/platform/20260101_000000_{ARCHIVE}_0.2.0_1.db.enc.meta.json", True),
       (f"backups/platform/20260201_000000_{ARCHIVE}_0.2.0_1.db.enc", False),
+      (f"backups/platform/20260201_000000_{ARCHIVE}_0.2.0_1.db.enc.meta.json", False),
+      (f"backups/applications/{VOLUME}/{CONTAINER}/20260101_000000_{ARCHIVE}.tar.gz.enc.meta.json", True),
+      (f"backups/applications/{VOLUME}/{CONTAINER}/20260201_000000_{ARCHIVE}.tar.gz.enc.meta.json", False),
+      (f"backups/platform/20260101_000000_{ARCHIVE}_0.2.0_1.db.enc.meta.json.meta.json", False),
       ("backups/platform/20260101_000000.db.enc", False),
       ("backups/platform/readme.txt", False),
+      ("backups/platform/readme.meta.json", False),
   ])
   def test_backup_key_is_judged_by_its_timestamp(self, key, expired):
     assert is_expired_backup_key(key, self.cutoff) is expired
+
+
+class TestMetadataKey:
+  def test_sidecar_key_maps_to_its_archive_and_is_not_parsed_as_an_archive(self):
+    platform = f"base/{platform_backup_key(NAME, '0.2.0', 3)}"
+    volume = f"base/{volume_archive_key(VOLUME, CONTAINER, NAME)}"
+    for archive in (platform, volume):
+      sidecar = metadata_key(archive)
+      assert is_metadata_key(sidecar) and not is_metadata_key(archive)
+      assert archive_key_of(sidecar) == archive and archive_key_of(archive) == archive
+      assert timestamp_from_key(sidecar) is None
+      assert platform_versions(sidecar) is None
+      assert parse_volume_archive(sidecar, "base") is None
 
 
 class TestVolumeArchiveKey:

@@ -182,6 +182,61 @@ class S3Session:
         return False
       raise
 
+  async def put_object(self, s3_path: str, body: bytes, content_type: str = "application/octet-stream",
+                       raw_path: bool = False) -> str:
+    """Write `body` directly to one object, retried with `S3_RETRY_DELAYS` except for invalid credentials."""
+    s3_key = s3_path.strip('/') if raw_path else self.get_full_path(s3_path)
+
+    async def attempt():
+      await run_in_executor_with_context(
+          self._client.put_object, Bucket=self.target.bucket, Key=s3_key, Body=body, ContentType=content_type)
+      return s3_key
+
+    try:
+      return await retry_async(
+          attempt, delays=config.S3_RETRY_DELAYS, should_retry=lambda error: not isinstance(error, NoCredentialsError))
+    except NoCredentialsError:
+      raise Exception("S3 credentials are not valid.")
+    except ClientError as e:
+      raise Exception(f"Failed to upload to S3 after {len(config.S3_RETRY_DELAYS) + 1} attempts: {e}")
+
+  async def get_object(self, s3_path: str, raw_path: bool = False) -> bytes | None:
+    """Read one object's bytes, or None when it is absent, retried with `S3_RETRY_DELAYS` on other failures."""
+    s3_key = s3_path.strip('/') if raw_path else self.get_full_path(s3_path)
+
+    def read():
+      try:
+        response = self._client.get_object(Bucket=self.target.bucket, Key=s3_key)
+      except ClientError as e:
+        if e.response.get('Error', {}).get('Code') in ('404', 'NoSuchKey', 'NotFound'):
+          return None
+        raise
+      return response['Body'].read()
+
+    try:
+      return await retry_async(
+          lambda: run_in_executor_with_context(read), delays=config.S3_RETRY_DELAYS,
+          should_retry=lambda error: not isinstance(error, NoCredentialsError))
+    except NoCredentialsError:
+      raise Exception("S3 credentials are not valid.")
+    except ClientError as e:
+      raise Exception(f"Failed to read from S3 after {len(config.S3_RETRY_DELAYS) + 1} attempts: {e}")
+
+  async def delete_object(self, s3_path: str, raw_path: bool = False):
+    """Delete one object, retried with `S3_RETRY_DELAYS` except for invalid credentials."""
+    s3_key = s3_path.strip('/') if raw_path else self.get_full_path(s3_path)
+
+    async def attempt():
+      await run_in_executor_with_context(self._client.delete_object, Bucket=self.target.bucket, Key=s3_key)
+
+    try:
+      await retry_async(
+          attempt, delays=config.S3_RETRY_DELAYS, should_retry=lambda error: not isinstance(error, NoCredentialsError))
+    except NoCredentialsError:
+      raise Exception("S3 credentials are not valid.")
+    except ClientError as e:
+      raise Exception(f"Failed to delete from S3 after {len(config.S3_RETRY_DELAYS) + 1} attempts: {e}")
+
   async def delete_key(self, s3_path, filter=None, raw_path=False):
     """
     Delete files/folders from S3 based on a filter function (async). A failure is

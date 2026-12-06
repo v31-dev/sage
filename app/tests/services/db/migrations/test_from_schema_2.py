@@ -17,7 +17,9 @@ T = "2026-01-01 00:00:00"
 
 
 def backup(id, status):
-  return (f"INSERT INTO backup VALUES ('{id}', '{T}', '{T}', 'platform', 'base/backups/platform/{id}.db.enc', 's1', NULL, "
+  return ("INSERT INTO backup (id, created_at, updated_at, type, s3_path, storage_id, source_volume_id, "
+          "source_volume_name, container_id, worker_hostname, application_id, slot_at, automatic, status, reason, "
+          f"deleted_at) VALUES ('{id}', '{T}', '{T}', 'platform', 'base/backups/platform/{id}.db.enc', 's1', NULL, "
           f"NULL, NULL, NULL, NULL, '{T}', 1, '{status}', NULL, NULL)")
 
 

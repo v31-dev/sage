@@ -4,10 +4,12 @@ import { applicationPath, download } from './_common'
 // Where a backup is: being taken, taken (`succeeded`), or not taken for the row's `reason`.
 export type BackupState = 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted'
 
+export const BACKUP_NOTE_MAX_LENGTH = 500
+
 // A backup in the configured store (`storage_id`): the platform's, or a volume's (`application`), with the volume's id
 // and the name it had when it was taken, and the container and worker it was taken from. One per slot: the
-// schedule's (`automatic`) or a request's, and whether it is being deleted. A platform backup names the release and
-// database version that took it, and why it can't be restored, if it can't.
+// schedule's (`automatic`) or a request's, and whether it is being deleted or having its note saved. A platform backup
+// names the release and database version that took it, and why it can't be restored, if it can't.
 export interface Backup {
   id: string
   type: 'platform' | 'application'
@@ -22,6 +24,8 @@ export interface Backup {
   automatic: boolean
   status: BackupState
   deleting: boolean
+  saving_note: boolean
+  note: string | null
   reason: string | null
   created_at: string
   updated_at: string
@@ -42,7 +46,11 @@ export const fetchBackups = () => request<Backup[]>('GET', '/backups/')
 export const fetchBackupStatus = () =>
   request<BackupStatus>('GET', '/backups/platform_backup_status')
 
-export const createBackup = () => request<{ task_id: string }>('POST', '/backups/')
+export const createBackup = (note?: string | null) =>
+  request<{ task_id: string }>('POST', '/backups/', note ? { body: { note } } : undefined)
+
+export const updateBackupNote = (id: string, note: string | null) =>
+  request<{ task_id: string }>('PUT', `/backups/${id}`, { body: { note } })
 
 // Lists the backups in S3 that are not listed yet.
 export const discoverBackups = () => request<{ task_id: string }>('POST', '/backups/discover')
@@ -67,8 +75,28 @@ export const fetchVolumeBackups = (project: string, application: string, volume:
   request<Backup[]>('GET', `${volumeBackupsPath(project, application, volume)}/`)
 
 // A backup of the volume from each of the application's containers, all of them stopped: one task per container.
-export const createVolumeBackup = (project: string, application: string, volume: string) =>
-  request<{ task_ids: string[] }>('POST', `${volumeBackupsPath(project, application, volume)}/`)
+export const createVolumeBackup = (
+  project: string,
+  application: string,
+  volume: string,
+  note?: string | null
+) =>
+  request<{ task_ids: string[] }>(
+    'POST',
+    `${volumeBackupsPath(project, application, volume)}/`,
+    note ? { body: { note } } : undefined
+  )
+
+export const updateVolumeBackupNote = (
+  project: string,
+  application: string,
+  volume: string,
+  id: string,
+  note: string | null
+) =>
+  request<{ task_id: string }>('PUT', `${volumeBackupsPath(project, application, volume)}/${id}`, {
+    body: { note },
+  })
 
 export interface VolumeRef {
   project: string

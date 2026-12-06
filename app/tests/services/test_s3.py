@@ -322,3 +322,83 @@ class TestDeleteKey:
     with pytest.raises(Exception, match="Failed to delete backups/a: AccessDenied"):
       await s3.delete_key("old")
     assert sleeps == [1, 2]
+
+
+class TestObjectIO:
+  @pytest.fixture(autouse=True)
+  def lane(self):
+    pool = ThreadPoolExecutor(max_workers=1)
+    token = active_executor.set(pool)
+    yield
+    active_executor.reset(token)
+    pool.shutdown()
+
+  @pytest.fixture
+  def sleeps(self, monkeypatch):
+    delays = []
+
+    async def sleep(seconds):
+      delays.append(seconds)
+
+    monkeypatch.setattr(config, "S3_RETRY_DELAYS", (1, 2))
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    return delays
+
+  def client_error(self, code="SlowDown"):
+    return botocore.exceptions.ClientError({"Error": {"Code": code}}, "ObjectOp")
+
+  async def test_put_object_writes_and_retries_transient_errors(self, make_s3, sleeps):
+    s3 = make_s3().session()
+    calls = []
+
+    def put_object(**kwargs):
+      calls.append(kwargs)
+      if len(calls) == 1:
+        raise self.client_error()
+
+    s3._client = SimpleNamespace(put_object=put_object)
+    assert await s3.put_object("base/a.meta.json", b'{"note":"ok"}', content_type="application/json", raw_path=True) == "base/a.meta.json"
+    assert len(calls) == 2 and sleeps == [1]
+    assert calls[1] == {"Bucket": "bucket", "Key": "base/a.meta.json", "Body": b'{"note":"ok"}', "ContentType": "application/json"}
+
+  async def test_put_object_does_not_retry_invalid_credentials(self, make_s3, sleeps):
+    s3 = make_s3().session()
+    s3._client = SimpleNamespace(put_object=lambda **kwargs: (_ for _ in ()).throw(botocore.exceptions.NoCredentialsError()))
+    with pytest.raises(Exception, match="S3 credentials are not valid."):
+      await s3.put_object("a.meta.json", b"{}", raw_path=True)
+    assert sleeps == []
+
+  async def test_get_object_reads_bytes_and_returns_none_when_absent_without_retrying(self, make_s3, sleeps):
+    s3 = make_s3().session()
+    s3._client = SimpleNamespace(get_object=lambda Bucket, Key: {"Body": SimpleNamespace(read=lambda: b'{"note":"hi"}')})
+    assert await s3.get_object("base/a.meta.json", raw_path=True) == b'{"note":"hi"}'
+
+    s3._client = SimpleNamespace(get_object=lambda Bucket, Key: (_ for _ in ()).throw(self.client_error("NoSuchKey")))
+    assert await s3.get_object("base/missing.meta.json", raw_path=True) is None
+    assert sleeps == []
+
+  async def test_get_object_retries_transient_errors_then_raises(self, make_s3, sleeps):
+    s3 = make_s3().session()
+    s3._client = SimpleNamespace(get_object=lambda Bucket, Key: (_ for _ in ()).throw(self.client_error()))
+    with pytest.raises(Exception, match="Failed to read from S3 after 3 attempts"):
+      await s3.get_object("base/a.meta.json", raw_path=True)
+    assert sleeps == [1, 2]
+
+  async def test_delete_object_retries_transient_errors_and_not_credentials(self, make_s3, sleeps):
+    s3 = make_s3().session()
+    calls = []
+
+    def delete_object(**kwargs):
+      calls.append(kwargs)
+      if len(calls) == 1:
+        raise self.client_error()
+
+    s3._client = SimpleNamespace(delete_object=delete_object)
+    await s3.delete_object("base/a.meta.json", raw_path=True)
+    assert calls == [{"Bucket": "bucket", "Key": "base/a.meta.json"}] * 2 and sleeps == [1]
+
+    sleeps.clear()
+    s3._client = SimpleNamespace(delete_object=lambda **kwargs: (_ for _ in ()).throw(botocore.exceptions.NoCredentialsError()))
+    with pytest.raises(Exception, match="S3 credentials are not valid."):
+      await s3.delete_object("base/a.meta.json", raw_path=True)
+    assert sleeps == []

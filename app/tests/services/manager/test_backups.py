@@ -17,7 +17,7 @@ import config
 from services.applications.commands import delete_volume, patch_volume
 from services.applications.deploy_input import capture_deploy_config
 from services.backups.commands import add_backups, settle_backups
-from services.backups.keys import APPLICATIONS_PREFIX, archive_name, parse_volume_archive, taken_at, volume_archive_key
+from services.backups.keys import APPLICATIONS_PREFIX, archive_name, metadata_key, parse_volume_archive, taken_at, volume_archive_key
 from services.containers.placement import record_path, runtime_name, stop_leftovers_command, volume_dir
 from services.containers.record import Applied, Baseline, Operation, Settled, TargetRecord
 from services.db.models import Backup, Container, Volume
@@ -97,7 +97,7 @@ class Store:
   """The configured S3 store: a folder its presigned links name, under the base path `base`."""
 
   def __init__(self, root: Path, identity="s1"):
-    self.root, self.identity = root, identity
+    self.root, self.identity, self.meta_fails = root, identity, None
 
   def session(self):
     return self
@@ -110,6 +110,18 @@ class Store:
 
   def create_presigned_download_url(self, key, expires_in, raw_path=False, filename=None):
     return str(self.root / key)
+
+  async def put_object(self, s3_path, body: bytes, content_type="application/octet-stream", raw_path=False):
+    if self.meta_fails:
+      raise Exception(self.meta_fails)
+    key = s3_path.strip("/") if raw_path else self.get_full_path(s3_path)
+    (self.root / key).parent.mkdir(parents=True, exist_ok=True)
+    (self.root / key).write_bytes(body)
+    return key
+
+  async def delete_object(self, s3_path, raw_path=False):
+    key = s3_path.strip("/") if raw_path else self.get_full_path(s3_path)
+    (self.root / key).unlink(missing_ok=True)
 
   def archive(self, row) -> dict[str, bytes]:
     """The files the archive of `row` holds, by path, decrypted with the encryption key."""
@@ -1795,3 +1807,40 @@ class TestEarlierWorkStoppedFirst:
     assert worker_host.units() == [] and worker_record(container).settled.result == "succeeded"
     first_stop = next(index for index, command in enumerate(log) if command.startswith("systemctl stop"))
     assert first_stop < next(index for index, command in enumerate(log) if self.acts(command))
+
+
+class TestVolumeBackupNotes:
+  async def test_stopped_volume_backup_writes_sidecar_and_rolls_back_on_sidecar_failure(
+          self, manager, worker_host, store, container, volumes):
+    place(container, stopped(container))
+    Path(volume_dir(config.WORKER_HOME_DIR, container.id, volumes[0].id)).mkdir(parents=True, exist_ok=True)
+    (Path(volume_dir(config.WORKER_HOME_DIR, container.id, volumes[0].id)) / "a.txt").write_text("hello")
+    await manager.backup_volumes(container.id, [volumes[0].id], "s1", utcnow().isoformat(), note="Before fix")
+    row = Backup.get()
+    assert (row.status, row.note) == ("succeeded", "Before fix")
+    assert (store.root / metadata_key(row.s3_path)).read_bytes() == b'{"note": "Before fix"}'
+
+    store.meta_fails = "WriteDenied"
+    with pytest.raises(TaskFailed):
+      await manager.backup_volumes(container.id, [volumes[0].id], "s1", utcnow().isoformat(), note="Will fail")
+    failed = Backup.select().where(Backup.status == "failed").get()
+    assert not (store.root / failed.s3_path).exists()
+    assert not (store.root / metadata_key(failed.s3_path)).exists()
+    assert worker_record(container).settled.result == "failed"
+
+  async def test_live_volume_backup_writes_sidecar_and_rolls_back_on_sidecar_failure(
+          self, manager, worker_host, store, container, dump):
+    running(container, worker_host)
+    Path(volume_dir(config.WORKER_HOME_DIR, container.id, dump.id)).mkdir(parents=True, exist_ok=True)
+    await manager.backup_volumes(container.id, [dump.id], "s1", utcnow().isoformat(), note="Live dump")
+    row = Backup.get()
+    assert (row.status, row.note) == ("succeeded", "Live dump")
+    assert (store.root / metadata_key(row.s3_path)).read_bytes() == b'{"note": "Live dump"}'
+
+    store.meta_fails = "WriteDenied"
+    with pytest.raises(TaskFailed):
+      await manager.backup_volumes(container.id, [dump.id], "s1", utcnow().isoformat(), note="Will fail")
+    failed = Backup.select().where(Backup.status == "failed").get()
+    assert not (store.root / failed.s3_path).exists()
+    assert not (store.root / metadata_key(failed.s3_path)).exists()
+    assert worker_record(container).settled.result == "succeeded"

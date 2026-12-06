@@ -203,6 +203,7 @@ class Backup(BaseModel):
   automatic = BooleanField(default=False)
   status = ChoiceField(("running", "succeeded", "failed", "cancelled", "interrupted"), default="succeeded")
   reason = CharField(null=True)
+  note = CharField(null=True)
   # Deleted by the user: hidden, and its slot stays taken.
   deleted_at = DateTimeField(null=True)
 

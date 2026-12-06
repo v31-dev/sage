@@ -10,9 +10,11 @@ from functools import partial
 import config
 from services.applications.commands import delete_application, delete_volume
 from services.backups.catalog import UNFINISHED, CatalogPlan, CatalogRow, reconcile_catalog
-from services.backups.commands import apply_catalog, mark_deleted
+from services.backups.commands import apply_catalog, mark_deleted, set_backup_note
 from services.backups.download import download_link
-from services.backups.keys import APPLICATIONS_PREFIX, BACKUPS_PREFIX, PLATFORM_PREFIX, archive_scope, is_expired_backup_key, store_scope, taken_at
+from services.backups.keys import (APPLICATIONS_PREFIX, BACKUPS_PREFIX, PLATFORM_PREFIX, archive_scope, is_expired_backup_key, is_metadata_key,
+                                   metadata_key, parse_volume_archive, store_scope, taken_at, timestamp_from_key)
+from services.backups.metadata import decode_metadata, encode_metadata, validate_note
 from services.backups.payload import platform_backups, volume_backups
 from services.backups.updates import backups_changed
 from services.db.models import Backup, Container, Volume
@@ -21,8 +23,9 @@ from services.s3 import S3
 from services.updates import Fact
 from utils.common import utcnow
 from utils.errors import Conflict
+from utils.executor import run_in_executor_with_context
 from utils.logging import TaskFailed
-from utils.queue import OnConflict
+from utils.queue import OnConflict, Outcome
 
 from .backups import configured_session
 
@@ -36,25 +39,34 @@ class BackupCatalogMixin:
     return frozenset((task["key"][1], task["key"][2]) for task in (*snapshot["running"], *snapshot["queued"])
                      if task["name"] == "delete_archive")
 
+  def saving_notes(self) -> frozenset[tuple[str, str]]:
+    """The store identity and key of each archive whose note update is queued or running."""
+    snapshot = self.task_snapshot()
+    return frozenset((task["key"][1], task["key"][2]) for task in (*snapshot["running"], *snapshot["queued"])
+                     if task["name"] == "update_backup_note")
+
   def backup_catalog_queue_facts(self) -> list[Fact]:
-    """The archives being deleted: the lists that show one whose deletion is queued or ends are sent again."""
-    previous = frozenset()
+    """The archives being deleted or having their note saved: the lists showing them are sent again when that changes."""
+    def watch(reader):
+      previous = frozenset()
 
-    def changed(current):
-      nonlocal previous
-      if affected := current ^ previous:
-        rows = Backup.select(Backup.storage_id, Backup.s3_path, Backup.source_volume_id).where(
-            Backup.s3_path.in_([s3_path for _, s3_path in affected]))
-        backups_changed(row.source_volume_id for row in rows if (row.storage_id, row.s3_path) in affected)
-      previous = current
+      def changed(current):
+        nonlocal previous
+        if affected := current ^ previous:
+          rows = Backup.select(Backup.storage_id, Backup.s3_path, Backup.source_volume_id).where(
+              Backup.s3_path.in_([s3_path for _, s3_path in affected]))
+          backups_changed(row.source_volume_id for row in rows if (row.storage_id, row.s3_path) in affected)
+        previous = current
 
-    return [Fact(self.deleting_archives, on_change=changed)]
+      return Fact(reader, on_change=changed)
+
+    return [watch(self.deleting_archives), watch(self.saving_notes)]
 
   def platform_backup_list(self) -> list[dict]:
-    return platform_backups(self.deleting_archives())
+    return platform_backups(self.deleting_archives(), self.saving_notes())
 
   def volume_backup_list(self, volume_id: str) -> list[dict]:
-    return volume_backups(volume_id, self.deleting_archives())
+    return volume_backups(volume_id, self.deleting_archives(), self.saving_notes())
 
   def backup_download_link(self, backup_id: str) -> dict:
     """A link that downloads the backup (`download_link`); refused while its archive is being deleted."""
@@ -82,15 +94,75 @@ class BackupCatalogMixin:
                          params={"s3_path": backup.s3_path, "storage_id": backup.storage_id},
                          labels={"Backup of": backup.source_volume_name if backup.type == "application" else "the platform"}).task_id
 
+  def request_backup_note(self, backup_id: str, note: str | None) -> str:
+    """Queues writing or clearing the note sidecar for a completed backup in the configured store, then updating its
+    catalog row. Refused when not completed, in another store, or being deleted. The task's id."""
+    cleaned = validate_note(note)
+    session = S3().session()
+    backup = Backup.get_or_none((Backup.id == backup_id) & Backup.deleted_at.is_null())
+    if backup is None:
+      raise LookupError("Backup not found.")
+    if backup.status != "succeeded":
+      raise Conflict("Only a completed backup can have its note edited.")
+    if backup.storage_id != session.identity:
+      raise Conflict("This backup is not in the S3 storage set in Settings.")
+    added = self.add_task(
+        task=self.update_backup_note, key=("update_backup_note", backup.storage_id, backup.s3_path),
+        scopes={archive_scope(backup.storage_id, backup.s3_path)}, executor="main", on_conflict=OnConflict.REPLACE,
+        refused_by=(("delete_archive", ("delete_archive", backup.storage_id, backup.s3_path)),),
+        params={"s3_path": backup.s3_path, "storage_id": backup.storage_id, "note": cleaned},
+        labels={"Backup of": backup.source_volume_name if backup.type == "application" else "the platform"})
+    if added.outcome == Outcome.BLOCKED:
+      raise Conflict("A backup that is being deleted can't be edited.")
+    if added.outcome == Outcome.REFUSED:
+      raise Conflict("Sage is not running, so the backup note can't be saved now.")
+    return added.task_id
+
+  async def update_backup_note(self, s3_path: str, storage_id: str, note: str | None):
+    """Writes or deletes the archive's `.meta.json` sidecar in the configured store, then updates its Backup rows."""
+    cleaned = validate_note(note)
+    session = configured_session(storage_id)
+    if session is None:
+      logger.error(f"The archive {s3_path} is in a store that is no longer the configured one; its note was not saved.")
+      raise TaskFailed()
+    if not Backup.select().where((Backup.storage_id == storage_id) & (Backup.s3_path == s3_path)
+                                 & (Backup.status == "succeeded") & Backup.deleted_at.is_null()).exists():
+      logger.info(f"The backup {s3_path} was deleted before its note was saved; nothing to do.")
+      return
+    try:
+      exists = await run_in_executor_with_context(session.key_exists, s3_path, raw_path=True)
+    except Exception as error:
+      Notifications().notify(f"The note for the backup taken at {taken_at(s3_path)} could not be saved: {error}",
+                             "error", "/backups", ("update_backup_note", storage_id, s3_path))
+      raise TaskFailed()
+    if not exists:
+      logger.error(f"The backup file {s3_path} is no longer in S3; its note was not written.")
+      Notifications().notify(f"The note for the backup taken at {taken_at(s3_path)} could not be saved: "
+                             "the backup file is no longer in S3.", "error", "/backups",
+                             ("update_backup_note", storage_id, s3_path))
+      raise TaskFailed()
+    body = encode_metadata(cleaned)
+    try:
+      if body is None:
+        await session.delete_object(metadata_key(s3_path), raw_path=True)
+      else:
+        await session.put_object(metadata_key(s3_path), body, content_type="application/json", raw_path=True)
+    except Exception as error:
+      Notifications().notify(f"The note for the backup taken at {taken_at(s3_path)} could not be saved: {error}",
+                             "error", "/backups", ("update_backup_note", storage_id, s3_path))
+      raise TaskFailed()
+    set_backup_note(storage_id, s3_path, cleaned)
+    logger.info(f"{'Saved' if body is not None else 'Cleared'} the note for {s3_path}.")
+
   async def delete_archive(self, s3_path: str, storage_id: str):
-    """Deletes the archive and then marks its rows in that store deleted; refused when the store is no longer
-    configured."""
+    """Deletes the archive and its metadata sidecar, then marks its rows in that store deleted; refused when the store
+    is no longer configured."""
     session = configured_session(storage_id)
     if session is None:
       logger.error(f"The archive {s3_path} is in a store that is no longer the configured one; it was left there.")
       raise TaskFailed()
     try:
-      await session.delete_key(s3_path, filter=lambda key: key == s3_path, raw_path=True)
+      await session.delete_key(s3_path, filter=lambda key: key in (s3_path, metadata_key(s3_path)), raw_path=True)
     except Exception as error:
       Notifications().notify(f"The backup taken at {taken_at(s3_path)} could not be deleted from S3: {error}", "error", "/backups",
                              ("delete_archive", storage_id, s3_path))
@@ -195,21 +267,41 @@ class BackupCatalogMixin:
       logger.info("The configured store is not the one this discovery was asked for; nothing to do.")
       return
     try:
-      platform_keys = set(await session.get_keys(PLATFORM_PREFIX))
-      volume_keys = set(await session.get_keys(APPLICATIONS_PREFIX))
+      platform_objects = set(await session.get_keys(PLATFORM_PREFIX))
+      volume_objects = set(await session.get_keys(APPLICATIONS_PREFIX))
     except Exception as error:
       logger.error(f"The backups in the store could not be listed: {error}")
       raise TaskFailed()
+    meta_keys = {key for key in (platform_objects | volume_objects) if is_metadata_key(key)}
+    platform_keys, volume_keys = platform_objects - meta_keys, volume_objects - meta_keys
+    rows = [CatalogRow(row.id, row.s3_path, row.storage_id, row.status, row.deleted_at is not None, row.updated_at, row.note)
+            for row in Backup.select(Backup.id, Backup.s3_path, Backup.storage_id, Backup.status, Backup.deleted_at,
+                                     Backup.updated_at, Backup.note)]
+    volumes = {volume.id: (volume.application_id, volume.name)
+               for volume in Volume.select(Volume.id, Volume.application, Volume.name)}
+    workers = {container.id: container.worker_id for container in Container.select(Container.id, Container.worker)}
+    deleted_only = ({row.s3_path for row in rows if row.storage_id == session.identity and row.deleted}
+                    - {row.s3_path for row in rows if row.storage_id == session.identity and not row.deleted})
+    matched = ({key for key in platform_keys if timestamp_from_key(key)}
+               | {key for key in volume_keys if (parsed := parse_volume_archive(key, session.target.path)) and parsed[0] in volumes}
+               ) - deleted_only
+    notes: dict[str, str | None] = {}
+    for key in sorted(matched):
+      sidecar = metadata_key(key)
+      if sidecar not in meta_keys:
+        notes[key] = None
+        continue
+      try:
+        raw = await session.get_object(sidecar, raw_path=True)
+      except Exception as error:
+        logger.warning(f"Could not read backup metadata {sidecar}: {error}")
+        continue
+      notes[key] = decode_metadata(raw, sidecar).note if raw is not None else None
     plan = reconcile_catalog(
-        session.identity, session.target.path, platform_keys, volume_keys,
-        [CatalogRow(row.id, row.s3_path, row.storage_id, row.status, row.deleted_at is not None, row.updated_at)
-         for row in Backup.select(Backup.id, Backup.s3_path, Backup.storage_id, Backup.status, Backup.deleted_at,
-                                  Backup.updated_at)],
-        {volume.id: (volume.application_id, volume.name) for volume in Volume.select(Volume.id, Volume.application, Volume.name)},
-        self.started_at, {container.id: container.worker_id for container in Container.select(Container.id, Container.worker)})
+        session.identity, session.target.path, platform_keys, volume_keys, rows, volumes, self.started_at, workers, notes)
     apply_catalog(plan)
-    logger.info(f"Backups discovered: {len(plan.inserts)} added, {len(plan.settles)} settled, {len(plan.deletes)} dropped, "
-                f"{plan.unmatched} archive(s) of no configured volume left out.")
+    logger.info(f"Backups discovered: {len(plan.inserts)} added, {len(plan.settles)} settled, {len(plan.notes)} updated, "
+                f"{len(plan.deletes)} dropped, {plan.unmatched} archive(s) of no configured volume left out.")
 
   def request_backup_retention(self):
     """Queues the removal of the configured store's backups past the retention period; nothing without a store."""

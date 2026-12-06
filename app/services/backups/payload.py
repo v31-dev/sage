@@ -9,7 +9,7 @@ from services.s3 import S3
 from utils.errors import Conflict
 
 
-def backup_payload(backup: Backup, deleting: bool) -> dict:
+def backup_payload(backup: Backup, deleting: bool, saving_note: bool = False) -> dict:
   release, schema_version = platform_versions(backup.s3_path) or (None, None)
   return {
       "id": backup.id,
@@ -25,6 +25,8 @@ def backup_payload(backup: Backup, deleting: bool) -> dict:
       "automatic": backup.automatic,
       "status": backup.status,
       "deleting": deleting,
+      "saving_note": saving_note,
+      "note": backup.note,
       "reason": backup.reason,
       "created_at": backup.created_at,
       "updated_at": backup.updated_at,
@@ -41,17 +43,21 @@ def _configured_store() -> str | None:
     return None
 
 
-def platform_backups(deleting: frozenset[tuple[str, str]]) -> list[dict]:
+def platform_backups(deleting: frozenset[tuple[str, str]],
+                     saving_notes: frozenset[tuple[str, str]] = frozenset()) -> list[dict]:
   """The platform backups in the configured store, newest first."""
-  return [backup_payload(backup, (backup.storage_id, backup.s3_path) in deleting) for backup in
+  return [backup_payload(backup, (backup.storage_id, backup.s3_path) in deleting,
+                         (backup.storage_id, backup.s3_path) in saving_notes) for backup in
           Backup.select().where((Backup.type == "platform") & (Backup.storage_id == _configured_store())
                                 & Backup.deleted_at.is_null())
           .order_by(Backup.created_at.desc(), Backup.id.desc())]
 
 
-def volume_backups(volume_id: str, deleting: frozenset[tuple[str, str]]) -> list[dict]:
+def volume_backups(volume_id: str, deleting: frozenset[tuple[str, str]],
+                   saving_notes: frozenset[tuple[str, str]] = frozenset()) -> list[dict]:
   """The backups of the volume in the configured store, newest first, whatever its name was when each was taken."""
-  return [backup_payload(backup, (backup.storage_id, backup.s3_path) in deleting) for backup in
+  return [backup_payload(backup, (backup.storage_id, backup.s3_path) in deleting,
+                         (backup.storage_id, backup.s3_path) in saving_notes) for backup in
           Backup.select().where((Backup.type == "application") & (Backup.source_volume_id == volume_id)
                                 & (Backup.storage_id == _configured_store()) & Backup.deleted_at.is_null())
           .order_by(Backup.created_at.desc(), Backup.id.desc())]

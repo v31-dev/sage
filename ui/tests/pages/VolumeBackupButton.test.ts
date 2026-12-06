@@ -18,14 +18,27 @@ const stopped = container({
 const data = { id: 'v1', name: 'data', backup_command: null, restore_command: null } as Volume
 const dump = { id: 'v2', name: 'dump', backup_command: 'pg_dump', restore_command: null } as Volume
 
+const inline = { template: '<div><slot /></div>' }
+const dialogStubs = {
+  Dialog: inline,
+  DialogTrigger: inline,
+  DialogContent: inline,
+  DialogHeader: inline,
+  DialogTitle: inline,
+  DialogDescription: inline,
+  DialogFooter: inline,
+}
+
 function mountButton(volume: Volume, containers: Container[]) {
   const application = {
     name: 'web',
+    label: 'Web',
     project: { name: 'demo' },
     containers,
   } as unknown as Application
   return mount(VolumeBackupButton, {
     props: { application, volume, loadApplication: vi.fn(async () => {}) },
+    global: { stubs: dialogStubs },
   })
 }
 
@@ -57,13 +70,17 @@ describe('the Backup button of a volume', () => {
     expect(disabled(mountButton(volume, containers))).toBe(expected)
   })
 
-  it("of a volume with a backup command asks for the volume's backup", async () => {
+  it("of a volume with a backup command asks for the volume's backup, with an optional note", async () => {
     vi.mocked(createVolumeBackup).mockResolvedValue({ task_ids: ['t1'] })
     const wrapper = mountButton(dump, [running])
 
-    await wrapper.find('button').trigger('click')
+    await wrapper.get('form').trigger('submit')
     await flushPromises()
+    expect(createVolumeBackup).toHaveBeenCalledWith('demo', 'web', 'dump', undefined)
 
-    expect(createVolumeBackup).toHaveBeenCalledWith('demo', 'web', 'dump')
+    await wrapper.get('input').setValue('  Before migration  ')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(createVolumeBackup).toHaveBeenLastCalledWith('demo', 'web', 'dump', 'Before migration')
   })
 })

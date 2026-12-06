@@ -10,7 +10,7 @@ import config
 from services.db import encryption
 from services.db.database import Database
 from services.db.migration_log import migration_runs
-from services.db.models import Application
+from services.db.models import Application, Backup
 from services.db.models import db as database
 
 T = "2026-01-01 00:00:00"
@@ -26,6 +26,10 @@ ROWS = [
     "env, args, build_secrets, command, container_count, response_headers, health_check, memory_limit_mb, cpu_limit) "
     f"VALUES (4, '{T}', '{T}', 'shop', 'api', 'API', NULL, 'git', NULL, 'https://github.com/user/api.git', 'Dockerfile', "
     "NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL)",
+    "INSERT INTO backup (id, created_at, updated_at, type, s3_path, storage_id, source_volume_id, source_volume_name, "
+    "container_id, worker_hostname, application_id, slot_at, automatic, status, reason, deleted_at) "
+    f"VALUES ('bk1', '{T}', '{T}', 'platform', 'backups/platform/20260101_000000_bk1_0.2.2_5.db.enc', 'store1', "
+    f"NULL, NULL, NULL, NULL, NULL, '{T}', 0, 'succeeded', NULL, NULL)",
 ]
 
 
@@ -51,7 +55,14 @@ def test_every_application_comes_through_with_its_configuration_and_emergency_mo
       (3, "web", "serve", {"mode": "none"}, 256, 0.5, False), (4, "api", None, None, None, None, False)]
 
 
+def test_every_backup_comes_through_with_empty_note(migrated):
+  assert [(row.id, row.type, row.s3_path, row.status, row.note)
+          for row in Backup.select().order_by(Backup.id)] == [
+      ("bk1", "platform", "backups/platform/20260101_000000_bk1_0.2.2_5.db.enc", "succeeded", None)]
+
+
 def test_the_run_says_what_changed_and_leaves_nothing_to_do(migrated):
   [run] = migration_runs()
   assert any("Emergency mode, off for every application" in line["message"] for line in run["lines"])
+  assert any("note column" in line["message"] for line in run["lines"])
   assert not [line for line in run["lines"] if line["level"] == "CRITICAL"]
