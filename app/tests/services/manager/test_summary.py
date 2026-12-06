@@ -123,12 +123,12 @@ class TestDailyMessage:
 
   def test_containers_under_way_are_counted_together_and_what_is_not_online_is_named(self, summarised):
     summarised.workers = ("online", "not ready", "rebooting")
-    summarised.containers = ("active", "deploying", "stopping", "backup", "restoring", "checking")
+    summarised.containers = ("active", "deploying", "starting", "stopping", "backup", "restoring", "checking")
     summarised.domains = ()
     summarised.send_summary_notification()
     lines = summarised.sent[0]["content"].splitlines()
     assert lines[2] == "Workers: 1 of 3 online (1 rebooting, 1 not ready)"
-    assert lines[4:6] == ["Containers: 6 (1 active, 4 in progress, 1 checking)", "Domains: 0"]
+    assert lines[4:6] == ["Containers: 7 (1 active, 5 in progress, 1 checking)", "Domains: 0"]
 
   def test_a_container_in_emergency_mode_is_named(self, summarised):
     summarised.containers = ("active", "emergency", "inactive")

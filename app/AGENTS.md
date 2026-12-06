@@ -123,8 +123,11 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
   While a Stop or Delete is pending the container is `stopping` or `deleting` and refuses every request it outranks
   (a Delete outranks a Stop, a forced Delete a Delete); routing still follows the record and runtime alone.
 - Once a manual lifecycle action has started, its failure calls for a best-effort stop and headline error, which a
-  running observation does not erase. An unexpected exit or absence after a committed deployment is error, with no
-  automatic restart.
+  running observation does not erase. Application containers carry no Docker restart policy: an unexpected exit or
+  absence after a committed deployment is error, with no automatic restart on a crash. On a worker reboot (the worker's
+  reported `boot_id` differs from the container's `Settled.boot_id`), reconciliation starts each settled running
+  deployment (`reboot_start`, running `docker compose start` to keep its applied deployment unchanged); a failure
+  settles stopped/failed with no retry loop.
 - Docker health changes the headline and discovery, never routing or the runtime: a container running its deployment
   and reported unhealthy is error (`unhealthy`) until a report says otherwise, stays `routable` and is offline in
   discovery (`available`); nothing stops or restarts it. Keep the deployment command's `--wait` readiness check.
@@ -144,10 +147,10 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
 - A placement's runtime commands (Compose's `up`, `down`, `stop` and `start`, the backup and restore scripts) run as
   transient systemd units named from `placement_unit` (the stack's: Workers): one whose connection is lost, or whose
   task is cancelled, is stopped by its unit before its task ends, and one whose stop can't be confirmed may still run.
-  Every task that writes a placement (Deploy, Stop, Delete, a reset, recovery, orphan cleanup, every backup and
-  restore) first stops its leftover units and marked volume commands, then goes on at once, with no wait for old
-  work; a leftover stop not confirmed fails the task with nothing else run, leaving the record recovering where the
-  task writes one. A failed command that may still run leaves the record recovering the same way; a live backup or
+  Every task that writes a placement (Deploy, Stop, Delete, a reset, recovery, a start after reboot, orphan cleanup,
+  every backup and restore) first stops its leftover units and marked volume commands, then goes on at once, with no
+  wait for old work; a leftover stop not confirmed fails the task with nothing else run, leaving the record recovering
+  where the task writes one. A failed command that may still run leaves the record recovering the same way; a live backup or
   restore writes none, and the next writer stops what it left. Recovery may repeat containment stops; a new remote
   mutation on the target waits until old work has settled and the runtime is verified. A live task never releases its
   scope while its children still run.

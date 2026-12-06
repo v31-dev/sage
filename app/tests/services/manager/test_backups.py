@@ -842,6 +842,13 @@ class TestAutomaticBackup:
     record = worker_record(container)
     assert record.operation.baseline == Baseline("s0", "stopped", None, ()) and record.operation.outcome == "succeeded"
     assert worker_host.runtime(container) is None and record.settled == stopped(container).settled
+    assert record.settled.boot_id is None
+
+  async def test_resuming_on_another_boot_updates_the_settled_boot_id(self, manager, worker_host, container, volumes):
+    running(container, worker_host)
+    worker_host.boot_id = "00000000-0000-0000-0000-000000000002"
+    await take(manager.backup_automatic, container, volumes[:1])
+    assert worker_record(container).settled == replace(deployed(container).settled, boot_id=worker_host.boot_id)
 
   async def test_a_failed_archive_is_the_tasks_failure_and_the_runtime_comes_back(
           self, manager, worker_host, container, volumes, notices):
@@ -1269,11 +1276,13 @@ class TestInterruptedAutomaticBackup:
   async def test_what_it_left_running_is_stopped_then_it_is_brought_back_to_its_baseline(self, manager, worker_host, container):
     self.interrupted(container, worker_host)
     worker_host.leave_unit(container.id)
+    worker_host.boot_id = "00000000-0000-0000-0000-000000000002"
     await manager.recover_container(container.id, "b1")
     assert worker_host.units() == []
     record = worker_record(container)
     assert (record.operation.phase, record.operation.outcome, record.operation.recovery.result) == ("settled", "interrupted", "verified")
-    assert record.settled == deployed(container).settled and worker_host.runtime(container) == "running d0"
+    assert record.settled == replace(deployed(container).settled, boot_id=worker_host.boot_id)
+    assert worker_host.runtime(container) == "running d0"
     assert [transition for _, transition, _ in events(container)] == ["interrupted", "recovered"]
 
   async def test_one_that_does_not_come_back_is_stopped_and_settled_failed(self, manager, worker_host, container):

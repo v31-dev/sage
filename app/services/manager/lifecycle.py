@@ -77,7 +77,7 @@ REFUSALS = {
 NAMES = {"deploy": "Deploy", "stop": "Stop", "delete": "Delete", "force_delete": "Delete", "backup": "Backup",
          "backup_stopped": "Backup", "backup_live": "Backup", "backup_automatic": "Automatic backup",
          "backup_preserve": "Automatic backup", "backup_live_automatic": "Automatic backup", "restore": "Restore",
-         "restore_stopped": "Restore", "restore_live": "Restore", "reset": "Reset"}
+         "restore_stopped": "Restore", "restore_live": "Restore", "reset": "Reset", "reboot_start": "Start after reboot"}
 
 
 class Refused(Exception):
@@ -303,7 +303,7 @@ class LifecycleMixin:
     stopped, on the worker's clock. Raises when it was not stopped."""
     await Tailscale().exec_command(hostname, f"docker compose -p {runtime_name(container_id)} down {options}".strip(),
                                    timeout=config.CONTAINER_DOWN_TIMEOUT_SECONDS, unit=placement_unit(container_id))
-    reading, verified_at = await self.inspect_runtime(hostname, container_id)
+    reading, verified_at, _ = await self.inspect_runtime(hostname, container_id)
     if reading.state in RUNNING:
       raise Exception(f"The container is still {reading.state} after it was stopped.")
     logger.info("Stopped; verified on the worker.")
@@ -314,53 +314,54 @@ class LifecycleMixin:
     stopped."""
     await Tailscale().exec_command(hostname, f"docker compose -p {runtime_name(container_id)} stop",
                                    timeout=config.CONTAINER_DOWN_TIMEOUT_SECONDS, unit=placement_unit(container_id))
-    reading, _ = await self.inspect_runtime(hostname, container_id)
+    reading, _, _ = await self.inspect_runtime(hostname, container_id)
     if reading.state in RUNNING:
       raise Exception(f"The container is still {reading.state} after it was stopped.")
     logger.info("Paused for the backup.")
 
-  async def resume_runtime(self, hostname: str, container_id: str, baseline: Baseline) -> datetime:
+  async def resume_runtime(self, hostname: str, container_id: str, baseline: Baseline) -> tuple[datetime, str]:
     """Brings the container back to the runtime `baseline` holds: started again as it was, the same Docker containers
-    running the same deployment, or still stopped. When the worker verified it, on the worker's clock; raises when it
-    is not that runtime."""
+    running the same deployment, or still stopped. When the worker verified it, on the worker's clock, and the worker's
+    boot id; raises when it is not that runtime."""
     if baseline.runtime == "running":
       await Tailscale().exec_command(hostname, f"docker compose -p {runtime_name(container_id)} start",
                                      timeout=config.CONTAINER_DOWN_TIMEOUT_SECONDS, unit=placement_unit(container_id))
-    reading, verified_at = await self.inspect_runtime(hostname, container_id)
+    reading, verified_at, boot_id = await self.inspect_runtime(hostname, container_id)
     if baseline.runtime == "stopped":
       if reading.state in RUNNING:
         raise Exception(f"The container is {reading.state}, though it was stopped before the backup.")
       logger.info("Left stopped, as it was.")
-      return verified_at
+      return verified_at, boot_id
     if reading.state != "running" or reading.deployment_id != baseline.deployment_id:
       raise Exception(f"The container is {reading.state} with deployment {reading.deployment_id} after it was started again, "
                       f"not running {baseline.deployment_id}.")
     if await self.runtime_ids(hostname, container_id) != baseline.docker_ids:
       raise Exception("Other Docker containers run than those stopped for the backup.")
     logger.info("Started again as before the backup.")
-    return verified_at
+    return verified_at, boot_id
 
   async def runtime_ids(self, hostname: str, container_id: str) -> tuple[str, ...]:
     """Docker's ids of the containers of the runtime that run, sorted."""
     _, lines = await Tailscale().exec_command(hostname, f"docker compose -p {runtime_name(container_id)} ps -q", timeout=30, listing=True)
     return tuple(sorted(line.strip() for line in lines if line.strip()))
 
-  async def inspect_runtime(self, hostname: str, container_id: str) -> tuple[RuntimeReading, datetime]:
+  async def inspect_runtime(self, hostname: str, container_id: str) -> tuple[RuntimeReading, datetime, str]:
     """The runtime as Docker has it now (absent without one: its state, deployment and the authority its labels name),
-    and the worker's time just before it looked, rounded up to the second so a report gathered before the look never
-    counts as after it."""
+    the worker's time just before it looked (rounded up to the second so a report gathered before the look never counts
+    as after it), and the worker's boot id."""
     labels = (LABEL_DEPLOYMENT, LABEL_INSTANCE, LABEL_GENERATION, LABEL_CONTAINER)
     fields = "|".join(["{{.State.Status}}", *(f'{{{{index .Config.Labels "{label}"}}}}' for label in labels)])
     _, answer = await Tailscale().exec_command(
-        hostname, f"date -u +%s; docker inspect --format '{fields}' {runtime_name(container_id)} 2>/dev/null || echo absent",
+        hostname, f"date -u +%s; cat /proc/sys/kernel/random/boot_id; "
+        f"docker inspect --format '{fields}' {runtime_name(container_id)} 2>/dev/null || echo absent",
         timeout=30, listing=True)
     # Docker prints an empty line for a missing object before it fails.
     lines = [line for line in answer if line.strip()]
-    parts = lines[1].strip().split("|") if len(lines) == 2 else []
-    if len(lines) != 2 or not lines[0].strip().isdigit() or len(parts) not in (1, len(labels) + 1) or not parts[0]:
+    parts = lines[2].strip().split("|") if len(lines) == 3 else []
+    if len(lines) != 3 or not lines[0].strip().isdigit() or not lines[1].strip() or len(parts) not in (1, len(labels) + 1) or not parts[0]:
       raise Exception(f"Unexpected answer from the worker: {lines}")
-    verified_at = datetime(1970, 1, 1) + timedelta(seconds=int(lines[0]) + 1)
+    verified_at, boot_id = datetime(1970, 1, 1) + timedelta(seconds=int(lines[0]) + 1), lines[1].strip()
     if parts == ["absent"]:
-      return RuntimeReading("absent"), verified_at
+      return RuntimeReading("absent"), verified_at, boot_id
     values = dict(zip(labels, (None if value in ("", "<no value>") else value for value in parts[1:])))
-    return RuntimeReading(parts[0], values[LABEL_DEPLOYMENT], authority=labels_authority(values)), verified_at
+    return RuntimeReading(parts[0], values[LABEL_DEPLOYMENT], authority=labels_authority(values)), verified_at, boot_id

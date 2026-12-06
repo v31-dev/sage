@@ -616,6 +616,7 @@ class WorkersMixin:
       raise TaskFailed()
     record_worker_event(hostname, "reboot", "verified")
     Notifications().notify(f"Worker {hostname} restarted.", "success", f"/workers/{hostname}", ("reboot_worker", hostname))
+    self.request_container_observation()
 
   def worker_subdomain_changed(self, hostname: str):
     """After the worker's subdomain changed (its command): its `*.<subdomain>.int` record moves with its convergence,

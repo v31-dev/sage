@@ -14,7 +14,7 @@ from services.applications.payload import application_payload, application_summa
 from services.applications.updates import container_changed
 from services.backups.commands import cancel_unfinished_backups
 from services.containers.commands import settle_intent
-from services.containers.decisions import PROGRESS, TAKE_OVER, Runtime, correction, cpu_limit_refusal, health_change
+from services.containers.decisions import PROGRESS, TAKE_OVER, Runtime, correction, cpu_limit_refusal, health_change, outranked
 from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placement_unit,
                                            placements_command, records_command, runtime_name, runtime_owner, volume_dir)
 from services.containers.record import Applied, Authority, Operation, Recovery, Settled, TargetRead, TargetRecord, parse_record_listing
@@ -33,7 +33,7 @@ from utils.common import OPAQUE_ID, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
 
-from .lifecycle import NAMES, REQUESTS, Refused, mark
+from .lifecycle import NAMES, REQUESTS, Refused, mark, precedence
 
 logger = logging.getLogger(__name__)
 
@@ -206,12 +206,15 @@ class ContainersMixin:
       if container is None:
         continue
       if container.worker_id not in reporting:
-        reporting[container.worker_id] = WorkerReports().current(container.worker_id) is not None
+        reporting[container.worker_id] = WorkerReports().current(container.worker_id)
+      received = reporting[container.worker_id]
       found = correction(state.target, state.runtime, state.live,
-                         Authority(instance.id, instance.state_generation, container.id), reporting[container.worker_id])
-      # A Stop or Delete not done yet takes over whatever correction is due, so it is asked again first.
-      if found is None or container.intent in TAKE_OVER:
-        if container.intent is not None and reporting[container.worker_id] and not any(
+                         Authority(instance.id, instance.state_generation, container.id), received is not None,
+                         received.snapshot.boot_id if received is not None else None)
+      # A Stop or Delete not done yet takes over whatever correction is due; a pending Deploy takes precedence over
+      # starting the old deployment after a reboot.
+      if found is None or container.intent in TAKE_OVER or (container.intent == "deploy" and found.kind == "reboot_start"):
+        if container.intent is not None and received is not None and not any(
                 self.has_task((slot, container.id)) for slot, _ in REQUESTS.values()):
           resume = {"deploy": self.request_deploy, "stop": self.request_stop, "delete": self.request_delete}[container.intent]
           try:
@@ -229,6 +232,9 @@ class ContainersMixin:
         self.request_record_read(container)
       elif found.kind == "reset":
         self.request_reset(container, found.cause)
+      elif found.kind == "reboot_start":
+        if not self.has_task(("lifecycle", container.id)):
+          self.request_reboot_start(container)
       else:
         operation = state.target.record.operation if state.target.record is not None else None
         self.request_recovery(container, operation.id if operation is not None else "unreadable")
@@ -255,6 +261,15 @@ class ContainersMixin:
     self.add_task(task=self.reset_container, key=("reset", container.id),
                   scopes={placement_scope(container.worker_id, container.id)}, executor="main",
                   params={"container_id": container.id, "cause": cause}, labels=self.container_labels(container))
+
+  def request_reboot_start(self, container: Container):
+    """Queues the start of a container whose worker rebooted since its deployment ran."""
+    if outranked("reboot_start", container.intent) is not None:
+      return
+    self.add_task(task=self.reboot_start, key=("reboot_start", container.id),
+                  scopes={placement_scope(container.worker_id, container.id)}, executor="main",
+                  params={"container_id": container.id}, labels=self.container_labels(container),
+                  **precedence("reboot_start", container))
 
   async def recover_container(self, container_id: str, incident: str):
     """Recovers from an operation on the container that never settled, or from its unreadable record, once no task
@@ -290,12 +305,12 @@ class ContainersMixin:
                             task_ref=task_id.get() or None)
     record_container_event(container, operation.contract, "interrupted", operation.id,
                            dedupe_key=f"{operation.id}:interrupted")
-    resumed_at = resume_failure = None
+    resumed_at = boot_id = resume_failure = None
     try:
       await self.stop_leftovers(container.worker_id, container.id)
       if baseline is not None:
         try:
-          resumed_at = await self.resume_runtime(container.worker_id, container.id, baseline)
+          resumed_at, boot_id = await self.resume_runtime(container.worker_id, container.id, baseline)
         except Exception as error:
           if still_running(error):
             raise
@@ -307,7 +322,9 @@ class ContainersMixin:
       logger.error(f"The recovery could not stop the container: {error}")
       raise TaskFailed()
     if resumed_at is not None:
-      await Containers().write(container, replace(record, operation=replace(
+      settled = (replace(record.settled, boot_id=boot_id)
+                 if baseline.runtime == "running" and record.settled is not None else record.settled)
+      await Containers().write(container, replace(record, settled=settled, operation=replace(
           operation, phase="settled", outcome=operation.outcome or "interrupted", finished_at=utcnow(),
           verified_on_worker_at=resumed_at, recovery=Recovery("verified"))))
       record_container_event(container, operation.contract, "recovered", operation.id, dedupe_key=f"{operation.id}:recovered")
@@ -337,7 +354,7 @@ class ContainersMixin:
     instance = Instance.get()
     authority = Authority(instance.id, instance.state_generation, container.id)
     target = await Containers().read(container)
-    reading, _ = await self.inspect_runtime(container.worker_id, container.id)
+    reading, _, _ = await self.inspect_runtime(container.worker_id, container.id)
     found = correction(target, Runtime("known", reading), None, authority, True)
     if found is None or found.kind != "reset":
       logger.info(f"Container {container.id} no longer needs a reset; nothing to do.")
@@ -364,6 +381,58 @@ class ContainersMixin:
     await mark(container, f"Stopped: {RESETS[found.cause]}")
     name, page = self.container_notice(container)
     Notifications().notify(f"{name} was stopped: {RESETS[found.cause]}.", "warning", page, ("reset", container.id))
+
+  async def reboot_start(self, container_id: str):
+    """Starts a container whose worker rebooted since its settled running outcome, keeping its applied deployment,
+    once its record and runtime, read again now, still call for it."""
+    container = Container.get_or_none(Container.id == container_id)
+    if container is None:
+      logger.info(f"Container {container_id} was deleted before its start after reboot; nothing to do.")
+      return
+    if container.intent is not None:
+      logger.info(f"Container {container.id} has a pending {NAMES[container.intent].lower()}; skipping start after reboot.")
+      return
+    instance = Instance.get()
+    authority = Authority(instance.id, instance.state_generation, container.id)
+    target = await Containers().read(container)
+    if target.kind != "present":
+      logger.info(f"Container {container.id}'s record is {target.kind}; nothing to start after reboot.")
+      return
+    reading, _, boot_id = await self.inspect_runtime(container.worker_id, container.id)
+    found = correction(target, Runtime("known", reading), None, authority, True, boot_id)
+    if found is None or found.kind != "reboot_start":
+      logger.info(f"Container {container.id} no longer needs a start after reboot; nothing to do.")
+      return
+    record = target.record
+    operation = Operation(new_id(), "reboot_start", "executing", utcnow(), task_ref=task_id.get() or None)
+    executing = replace(record, operation=operation)
+    record_container_event(container, "reboot_start", "admitted", operation.id, reason={"boot_id": boot_id},
+                           dedupe_key=f"{operation.id}:admitted")
+    logger.info(f"Worker rebooted ({record.settled.boot_id} -> {boot_id}); starting deployment {record.applied.deployment_id}.")
+    try:
+      await Containers().write(container, executing)
+      await self.stop_leftovers(container.worker_id, container.id)
+      await Tailscale().exec_command(
+          container.worker_id, f"docker compose -p {runtime_name(container.id)} start",
+          timeout=config.CONTAINER_DOWN_TIMEOUT_SECONDS, unit=placement_unit(container.id))
+      reading, verified_at, boot_id = await self.inspect_runtime(container.worker_id, container.id)
+      if reading.state != "running":
+        raise Exception(f"The container is {reading.state} after it was started.")
+      if reading.authority != authority or reading.deployment_id != record.applied.deployment_id:
+        raise Exception(f"The container runs deployment {reading.deployment_id}, not {record.applied.deployment_id}.")
+      logger.info(f"Running deployment {record.applied.deployment_id} on boot {boot_id}, verified.")
+      now = utcnow()
+      await Containers().write(container, replace(
+          executing, settled=Settled(operation.id, "running", "succeeded", now, boot_id=boot_id),
+          operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
+                            verified_on_worker_at=verified_at)))
+    except Exception as error:
+      await self.fail_lifecycle(container, executing, error)
+    record_container_event(container, "reboot_start", "succeeded", operation.id, reason={"boot_id": boot_id},
+                           dedupe_key=f"{operation.id}:succeeded")
+    await mark(container, "Started after worker reboot")
+    self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
+    self.request_traefik_networks(container.worker_id)
 
   def request_record_read(self, container: Container):
     """Queues a read of the container's record from its worker, under its scope so it never crosses a write."""
@@ -431,7 +500,7 @@ class ContainersMixin:
     instance_id = Instance.get().id
     _, lines = await Tailscale().exec_command(hostname, records_command(config.WORKER_HOME_DIR, container_id), timeout=30, listing=True)
     target = parse_record_listing(lines).get(container_id, TargetRead("absent"))
-    reading, _ = await self.inspect_runtime(hostname, container_id)
+    reading, _, _ = await self.inspect_runtime(hostname, container_id)
     if any(authority is not None and authority.instance_id != instance_id
            for authority in (target.record.authority if target.record else None, reading.authority)):
       logger.info(f"The placement of {container_id} on {hostname} is another Sage's; it is left alone.")
@@ -551,7 +620,7 @@ class ContainersMixin:
       await Tailscale().exec_command(
           host, f"docker compose -f {directory}/docker-compose.yml up -d --wait --remove-orphans --quiet-pull --build",
           timeout=config.CONTAINER_UP_TIMEOUT_SECONDS, unit=placement_unit(container.id))
-      reading, verified_at = await self.inspect_runtime(container.worker_id, container.id)
+      reading, verified_at, boot_id = await self.inspect_runtime(container.worker_id, container.id)
       if reading.state != "running":
         raise Exception(f"The container is {reading.state} after the deploy.")
       if reading.deployment_id != operation.id:
@@ -560,7 +629,7 @@ class ContainersMixin:
       now = utcnow()
       await Containers().write(container, replace(
           record, applied=Applied(operation.id, deployment_hash(deploy), now, deploy.emergency_mode),
-          settled=Settled(operation.id, "running", "succeeded", now),
+          settled=Settled(operation.id, "running", "succeeded", now, boot_id=boot_id),
           operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
                             verified_on_worker_at=verified_at)))
     except Exception as error:

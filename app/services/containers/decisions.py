@@ -4,12 +4,12 @@ from dataclasses import dataclass, replace
 
 from services.containers.record import Applied, Authority, Operation, Settled, TargetRead
 
-HEADLINES = ("active", "emergency", "inactive", "deploying", "stopping", "deleting", "backup", "restoring", "recovering", "error",
+HEADLINES = ("active", "emergency", "inactive", "deploying", "starting", "stopping", "deleting", "backup", "restoring", "recovering", "error",
              "checking")
 CONFIG = ("current", "dirty", "not_deployed", "unknown")
 KNOWLEDGE = ("unobserved", "known", "stale", "unreachable")
-PROGRESS = {"deploy": "deploying", "stop": "stopping", "delete": "deleting", "force_delete": "deleting", "backup": "backup",
-            "backup_automatic": "backup", "restore": "restoring"}
+PROGRESS = {"deploy": "deploying", "reboot_start": "starting", "stop": "stopping", "delete": "deleting", "force_delete": "deleting",
+            "backup": "backup", "backup_automatic": "backup", "restore": "restoring"}
 RUNNING = ("running", "paused", "restarting")
 # The views of a container running its deployment, healthy or not, and of one stopped as its record says: what a
 # maintenance operation that needs it running or stopped takes.
@@ -81,7 +81,7 @@ class Precedence:
 
 
 # Every task that works on the container, which a Stop takes over.
-_STOPPED = ("deploy", "backup", "restore", "backup_automatic", "recover", "reset", "read_record")
+_STOPPED = ("deploy", "backup", "restore", "backup_automatic", "recover", "reset", "reboot_start", "read_record")
 _OUTRANKED = Precedence(refused_by=("stop", "delete", "force_delete"))
 # By task name: a Stop or a Delete outranks every other request on the container, a Delete outranks a Stop, and a
 # forced Delete a Delete. A task named nowhere here is never refused or superseded by them.
@@ -90,6 +90,7 @@ PRECEDENCE = {
     "backup": _OUTRANKED,
     "restore": _OUTRANKED,
     "backup_automatic": _OUTRANKED,
+    "reboot_start": _OUTRANKED,
     "stop": Precedence(refused_by=("delete", "force_delete"), cancels=_STOPPED),
     "delete": Precedence(refused_by=("force_delete",), cancels=(*_STOPPED, "stop")),
     "force_delete": Precedence(cancels=(*_STOPPED, "stop", "delete")),
@@ -202,17 +203,19 @@ def maintenance_refusal(contract: str, settled: Settled | None, applied: Applied
 @dataclass(frozen=True)
 class Correction:
   """What reconciliation does about a container: `read` its record, `recover` from an operation that never settled,
-  or `reset` a runtime that contradicts its record, with the cause."""
+  `reset` a runtime that contradicts its record, or `reboot_start` a deployed container after its worker rebooted, with
+  the cause."""
   kind: str
   cause: str | None = None
 
 
 def correction(target: TargetRead, runtime: Runtime, live: str | None, expected: Authority,
-               reporting: bool) -> Correction | None:
-  """What to do about a container no operation is running on, from its record as last read, its runtime and whether
-  its worker reports. A record never read is read; one whose read failed is read again while the worker reports, and
-  only then is anything else done. Only a current runtime counts, and only one labelled as this Sage's; a reset only
-  stops, and another Sage's record or runtime is left alone."""
+               reporting: bool, boot_id: str | None = None) -> Correction | None:
+  """What to do about a container no operation is running on, from its record as last read, its runtime, whether its
+  worker reports and the worker's current boot id. A record never read is read; one whose read failed is read again
+  while the worker reports, and only then is anything else done. Only a current runtime counts, and another Sage's
+  record or runtime is left alone: a reset stops a runtime that contradicts its record, and a reboot start starts a
+  settled running deployment whose worker has rebooted since its settled boot id."""
   if live is not None:
     return None
   if target.kind == "unobserved":
@@ -236,11 +239,15 @@ def correction(target: TargetRead, runtime: Runtime, live: str | None, expected:
     return Correction("recover", "interrupted")
   if record.authority != expected:
     return Correction("reset", "restored")
+  settled = record.settled
   if not (running and ours):
+    if (reading is not None and not running and reading.authority in (None, expected) and settled is not None
+            and settled.runtime_goal == "running" and settled.result == "succeeded" and record.applied is not None
+            and settled.boot_id is not None and boot_id is not None and settled.boot_id != boot_id):
+      return Correction("reboot_start", "worker_reboot")
     return None
   if reading.authority != expected:
     return Correction("reset", "restored")
-  settled = record.settled
   if settled is None or settled.runtime_goal == "stopped":
     return Correction("reset", "unexpected_running")
   if record.applied is None or reading.deployment_id != record.applied.deployment_id:

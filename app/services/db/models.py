@@ -157,7 +157,7 @@ class BaseEvent(BaseModel):
 class ContainerEvent(BaseEvent):
   container = ForeignKeyField(Container, backref="events", null=True, on_delete="SET NULL")
   action = ChoiceField(("deploy", "stop", "delete", "backup_stopped", "backup_live", "backup_preserve",
-                        "backup_live_automatic", "restore_stopped", "restore_live", "reset", "health"))
+                        "backup_live_automatic", "restore_stopped", "restore_live", "reset", "health", "reboot_start"))
   application_name = CharField()
   worker_hostname = CharField()
 

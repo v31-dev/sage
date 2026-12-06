@@ -20,7 +20,6 @@ services:
       sage.container: "2222222222222222"
       sage.deployment: "5555555555555e55"
       sage.application: "shop-api"
-    restart: unless-stopped
     cap_drop:
       - NET_RAW
     security_opt:
