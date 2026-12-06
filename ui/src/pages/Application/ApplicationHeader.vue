@@ -16,9 +16,10 @@ import { Label } from '@/components/ui/label'
 
 import DeployApplicationButton from './DeployApplicationButton.vue'
 import StopApplicationButton from './StopApplicationButton.vue'
-import EditApplicationButton from './EditApplicationButton.vue'
+import EditApplicationButton, { EMERGENCY_MODE_DESCRIPTION } from './EditApplicationButton.vue'
 import ApplicationMenu from './ApplicationMenu.vue'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
+import FieldHelp from '@/components/FieldHelp.vue'
 import { type Application, deleteApplication } from '@/services/api'
 import SectionTitle from '@/components/SectionTitle.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
@@ -175,6 +176,15 @@ const repoURL = computed(() => {
       <div v-if="limits">
         <Label>Limits</Label>
         <p class="text-sm text-muted-foreground">{{ limits }}</p>
+      </div>
+      <div v-if="props.application.emergency_mode" data-emergency-mode>
+        <div class="flex items-center gap-1.5">
+          <Label>Emergency Mode</Label>
+          <FieldHelp :text="EMERGENCY_MODE_DESCRIPTION" />
+        </div>
+        <div class="mt-1">
+          <StateIndicator state="warning" label="Enabled" show-label />
+        </div>
       </div>
     </CardContent>
     <CardFooter

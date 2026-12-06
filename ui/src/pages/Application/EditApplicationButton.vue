@@ -1,3 +1,9 @@
+<script lang="ts">
+export const EMERGENCY_MODE_DESCRIPTION =
+  'Containers deploy idle, without starting the application, so you can open a shell and fix their files.\n' +
+  'Nothing is served meanwhile. Needs an image that includes the sleep command.'
+</script>
+
 <script setup lang="ts">
 import { ref } from 'vue'
 import { Input } from '@/components/ui/input'
@@ -324,11 +330,7 @@ async function handleUpdateApplication() {
             <Checkbox id="emergency-mode" v-model="editFormData.emergency_mode" />
             <FieldContent>
               <FieldLabel for="emergency-mode">Emergency mode</FieldLabel>
-              <FieldDescription>
-                Containers deploy idle, without starting the application, so you can open a shell
-                and fix their files. Nothing is served meanwhile. Needs an image that includes the
-                sleep command.
-              </FieldDescription>
+              <FieldDescription>{{ EMERGENCY_MODE_DESCRIPTION }}</FieldDescription>
             </FieldContent>
           </Field>
           <Field>
