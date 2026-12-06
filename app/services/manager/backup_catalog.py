@@ -274,14 +274,10 @@ class BackupCatalogMixin:
       raise TaskFailed()
     meta_keys = {key for key in (platform_objects | volume_objects) if is_metadata_key(key)}
     platform_keys, volume_keys = platform_objects - meta_keys, volume_objects - meta_keys
-    rows = [CatalogRow(row.id, row.s3_path, row.storage_id, row.status, row.deleted_at is not None, row.updated_at, row.note)
-            for row in Backup.select(Backup.id, Backup.s3_path, Backup.storage_id, Backup.status, Backup.deleted_at,
-                                     Backup.updated_at, Backup.note)]
-    volumes = {volume.id: (volume.application_id, volume.name)
-               for volume in Volume.select(Volume.id, Volume.application, Volume.name)}
-    workers = {container.id: container.worker_id for container in Container.select(Container.id, Container.worker)}
-    deleted_only = ({row.s3_path for row in rows if row.storage_id == session.identity and row.deleted}
-                    - {row.s3_path for row in rows if row.storage_id == session.identity and not row.deleted})
+    rows = list(Backup.select(Backup.s3_path, Backup.deleted_at).where(Backup.storage_id == session.identity))
+    volumes = set(Volume.select(Volume.id).scalars())
+    deleted_only = ({row.s3_path for row in rows if row.deleted_at is not None}
+                    - {row.s3_path for row in rows if row.deleted_at is None})
     matched = ({key for key in platform_keys if timestamp_from_key(key)}
                | {key for key in volume_keys if (parsed := parse_volume_archive(key, session.target.path)) and parsed[0] in volumes}
                ) - deleted_only
@@ -297,9 +293,25 @@ class BackupCatalogMixin:
         logger.warning(f"Could not read backup metadata {sidecar}: {error}")
         continue
       notes[key] = decode_metadata(raw, sidecar).note if raw is not None else None
-    plan = reconcile_catalog(
-        session.identity, session.target.path, platform_keys, volume_keys, rows, volumes, self.started_at, workers, notes)
-    apply_catalog(plan)
+    if configured_session(storage_id) is None:
+      logger.info("The configured store changed during discovery; nothing to apply.")
+      return
+    plan = None
+
+    def build() -> CatalogPlan:
+      nonlocal plan
+      current_rows = [
+          CatalogRow(row.id, row.s3_path, row.storage_id, row.status, row.deleted_at is not None, row.updated_at, row.note)
+          for row in Backup.select(Backup.id, Backup.s3_path, Backup.storage_id, Backup.status, Backup.deleted_at,
+                                   Backup.updated_at, Backup.note)]
+      current_volumes = {volume.id: (volume.application_id, volume.name)
+                         for volume in Volume.select(Volume.id, Volume.application, Volume.name)}
+      current_workers = {container.id: container.worker_id for container in Container.select(Container.id, Container.worker)}
+      plan = reconcile_catalog(session.identity, session.target.path, platform_keys, volume_keys, current_rows,
+                               current_volumes, self.started_at, current_workers, notes)
+      return plan
+
+    apply_catalog(build)
     logger.info(f"Backups discovered: {len(plan.inserts)} added, {len(plan.settles)} settled, {len(plan.notes)} updated, "
                 f"{len(plan.deletes)} dropped, {plan.unmatched} archive(s) of no configured volume left out.")
 

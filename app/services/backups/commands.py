@@ -1,5 +1,6 @@
 """The Backup table's writes: the backups of a slot recorded and settled, backups deleted by the user and a catalog
 plan applied."""
+from collections.abc import Callable
 from datetime import datetime
 
 from services.backups.catalog import UNFINISHED, CatalogPlan
@@ -75,23 +76,25 @@ def set_backup_note(storage_id: str, s3_path: str, note: str | None) -> bool:
   return bool(updated)
 
 
-def apply_catalog(plan: CatalogPlan) -> bool:
-  """Adds, settles, updates notes and drops the rows of `plan` in one transaction; whether anything changed."""
+def apply_catalog(plan: CatalogPlan | Callable[[], CatalogPlan]) -> bool:
+  """Adds, settles, updates notes and drops the rows of `plan` (built inside the transaction when callable) in one
+  transaction; whether anything changed."""
   now, settled, noted = utcnow(), 0, 0
   with write():
-    volume_ids = [insert.get("source_volume_id") for insert in plan.inserts] + list(Backup.select(
-        Backup.source_volume_id).where(Backup.id.in_([*plan.settles, *plan.notes, *plan.deletes])).scalars())
-    if plan.inserts:
+    built = plan() if callable(plan) else plan
+    volume_ids = [insert.get("source_volume_id") for insert in built.inserts] + list(Backup.select(
+        Backup.source_volume_id).where(Backup.id.in_([*built.settles, *built.notes, *built.deletes])).scalars())
+    if built.inserts:
       # One insert takes its columns from the first row, and a platform backup has no volume.
-      fields = sorted({name for insert in plan.inserts for name in insert})
-      Backup.insert_many([{name: insert.get(name) for name in fields} for insert in plan.inserts]).execute()
-    for status in set(plan.settles.values()):
+      fields = sorted({name for insert in built.inserts for name in insert})
+      Backup.insert_many([{name: insert.get(name) for name in fields} for insert in built.inserts]).execute()
+    for status in set(built.settles.values()):
       settled += Backup.update(status=status, updated_at=now).where(
-          Backup.id.in_([backup_id for backup_id, value in plan.settles.items() if value == status])).execute()
-    for backup_id, note in plan.notes.items():
+          Backup.id.in_([backup_id for backup_id, value in built.settles.items() if value == status])).execute()
+    for backup_id, note in built.notes.items():
       noted += Backup.update(note=note, updated_at=now).where(Backup.id == backup_id).execute()
-    deleted = Backup.delete().where(Backup.id.in_(plan.deletes)).execute() if plan.deletes else 0
-  changed = bool(plan.inserts) or bool(settled) or bool(noted) or bool(deleted)
+    deleted = Backup.delete().where(Backup.id.in_(built.deletes)).execute() if built.deletes else 0
+  changed = bool(built.inserts) or bool(settled) or bool(noted) or bool(deleted)
   if changed:
     backups_changed(volume_ids)
   return changed

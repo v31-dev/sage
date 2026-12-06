@@ -804,3 +804,70 @@ class TestMetadataAndNotes:
     signals.clear()
     await manager.run()
     assert (UpdateSource.BACKUPS, None) in signals and (UpdateSource.VOLUME_BACKUPS, volume.id) in signals
+
+  async def test_update_backup_note_holds_archive_scope_against_clear_and_delete(self, manager, stores, volume):
+    backup = row(stores.a, archive_key(volume), volume)
+    stores.a.put(backup.s3_path, full=True)
+    entered, release = asyncio.Event(), asyncio.Event()
+    original_put = stores.a.put_object
+
+    async def slow_put(*args, **kwargs):
+      entered.set()
+      await release.wait()
+      return await original_put(*args, **kwargs)
+
+    stores.a.put_object = slow_put
+    manager.request_backup_note(backup.id, "Pinned")
+    part = hashlib.sha256(backup.s3_path.encode()).hexdigest()[:16]
+    assert queued(manager)[0][1] == [f"backup:store:sa:archive:{part}"]
+    manager.task_queue.dispatch_tick()
+    try:
+      await asyncio.wait_for(entered.wait(), 5)
+      manager.request_backup_deletion(backup.id)
+      manager.request_store_clear()
+      manager.task_queue.dispatch_tick()
+      assert [task["name"] for task in manager.task_queue.snapshot()["running"]] == ["update_backup_note"]
+      assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["delete_archive", "clear_store"]
+    finally:
+      release.set()
+      await manager.run()
+    assert stores.a.keys() == set() and Backup.select().count() == 0
+
+  async def test_discover_ignores_application_and_volume_deleted_during_sidecar_reads(self, manager, stores, application, volume):
+    plat = stores.a.put(f"backups/platform/{named()}_0.2.0_1.db.enc")
+    stores.a.put(metadata_key(plat), full=True, content='{"note": "Platform note"}')
+    stores.a.put(archive_key(volume))
+    original_get = stores.a.get_object
+
+    async def delete_app_during_get(path, raw_path=False):
+      manager.request_application_deletion(application.id)
+      return await original_get(path, raw_path=raw_path)
+
+    stores.a.get_object = delete_app_during_get
+    await manager.discover_backups("sa")
+    assert [(b.s3_path, b.note) for b in Backup.select()] == [(plat, "Platform note")]
+
+  async def test_discover_ignores_volume_deleted_and_store_switched_during_sidecar_reads(self, manager, stores, volume):
+    plat = stores.a.put(f"backups/platform/{named()}_0.2.0_1.db.enc")
+    stores.a.put(metadata_key(plat), full=True, content='{"note": "Platform note"}')
+    stores.a.put(archive_key(volume))
+    original_get = stores.a.get_object
+
+    async def delete_volume_during_get(path, raw_path=False):
+      manager.request_volume_deletion(volume.id)
+      return await original_get(path, raw_path=raw_path)
+
+    stores.a.get_object = delete_volume_during_get
+    await manager.discover_backups("sa")
+    assert [(b.s3_path, b.note) for b in Backup.select()] == [(plat, "Platform note")]
+    assert not Backup.select().where(Backup.source_volume_id == volume.id).exists()
+
+    Backup.delete().execute()
+
+    async def switch_store_during_get(path, raw_path=False):
+      stores.configured = stores.b
+      return await original_get(path, raw_path=raw_path)
+
+    stores.a.get_object = switch_store_during_get
+    await manager.discover_backups("sa")
+    assert Backup.select().count() == 0
