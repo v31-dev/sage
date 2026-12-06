@@ -26,6 +26,7 @@ services:
     security_opt:
       - no-new-privileges:true
     command: ${COMMAND}
+${EMERGENCY_MODE}
 ${HEALTHCHECK}
 ${LIMITS}
     volumes: [ ${VOLUMES} ]

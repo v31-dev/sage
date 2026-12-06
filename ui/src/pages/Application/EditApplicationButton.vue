@@ -1,3 +1,9 @@
+<script lang="ts">
+export const EMERGENCY_MODE_DESCRIPTION =
+  'Containers deploy idle, without starting the application, so you can open a shell and fix their files.\n' +
+  'Nothing is served meanwhile. Needs an image that includes the sleep command.'
+</script>
+
 <script setup lang="ts">
 import { ref } from 'vue'
 import { Input } from '@/components/ui/input'
@@ -12,7 +18,16 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
-import { Field, FieldGroup, FieldLabel, FieldSet, FieldError } from '@/components/ui/field'
+import { Checkbox } from '@/components/ui/checkbox'
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+  FieldSet,
+  FieldError,
+} from '@/components/ui/field'
 import { Spinner } from '@/components/ui/spinner'
 import { toast } from 'vue-sonner'
 import {
@@ -75,6 +90,7 @@ const editFormData = ref({
   memory: '' as number | '',
   memoryUnit: 'MB' as 'MB' | 'GB',
   cpus: '' as number | '',
+  emergency_mode: false,
 })
 const editDialogErrorMessage = ref('')
 const isClickedEditConfirm = ref(false)
@@ -101,6 +117,7 @@ function openEditDialog() {
   editFormData.value.memory =
     memory == null ? '' : editFormData.value.memoryUnit === 'GB' ? memory / 1024 : memory
   editFormData.value.cpus = props.application.cpu_limit ?? ''
+  editFormData.value.emergency_mode = props.application.emergency_mode
   editDialogErrorMessage.value = ''
   isEditDialogOpen.value = true
 }
@@ -134,6 +151,7 @@ async function handleUpdateApplication() {
               editFormData.value.memory * (editFormData.value.memoryUnit === 'GB' ? 1024 : 1)
             ),
       cpu_limit: editFormData.value.cpus === '' ? null : editFormData.value.cpus,
+      emergency_mode: editFormData.value.emergency_mode,
     })
     await props.loadApplication()
     isEditDialogOpen.value = false
@@ -307,6 +325,13 @@ async function handleUpdateApplication() {
               v-model="editFormData.build_secrets"
               class="resize-none"
             />
+          </Field>
+          <Field orientation="horizontal" data-emergency-mode>
+            <Checkbox id="emergency-mode" v-model="editFormData.emergency_mode" />
+            <FieldContent>
+              <FieldLabel for="emergency-mode">Emergency mode</FieldLabel>
+              <FieldDescription>{{ EMERGENCY_MODE_DESCRIPTION }}</FieldDescription>
+            </FieldContent>
           </Field>
           <Field>
             <FieldError v-if="editDialogErrorMessage">{{ editDialogErrorMessage }}</FieldError>

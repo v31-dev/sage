@@ -353,18 +353,33 @@ describe('Delete', () => {
 })
 
 describe('a volume backup', () => {
-  const volume = { name: 'data' } as Volume
+  const volume = { id: 'v1', name: 'data' } as Volume
+  const inline = { template: '<div><slot /></div>' }
+  const dialogStubs = {
+    Dialog: inline,
+    DialogTrigger: inline,
+    DialogContent: inline,
+    DialogHeader: inline,
+    DialogTitle: inline,
+    DialogDescription: inline,
+    DialogFooter: inline,
+  }
 
   it('asks for a backup of the volume, then loads the page again', async () => {
-    const { wrapper, loadApplication } = mountButton(VolumeBackupButton, {
-      application: application([stopped('c1'), stopped('c2')]),
-      volume,
+    const loadApplication = vi.fn(async () => {})
+    const wrapper = mount(VolumeBackupButton, {
+      props: {
+        application: application([stopped('c1'), stopped('c2')]),
+        volume,
+        loadApplication,
+      },
+      global: { stubs: dialogStubs },
     })
 
-    await wrapper.get('button').trigger('click')
+    await wrapper.get('form').trigger('submit')
     await flushPromises()
 
-    expect(createVolumeBackup).toHaveBeenCalledWith('demo', 'web', 'data')
+    expect(createVolumeBackup).toHaveBeenCalledWith('demo', 'web', 'data', undefined)
     expect(loadApplication).toHaveBeenCalledOnce()
   })
 

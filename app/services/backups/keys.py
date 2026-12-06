@@ -13,6 +13,7 @@ PLATFORM_PREFIX = f"{BACKUPS_PREFIX}/platform"
 APPLICATIONS_PREFIX = f"{BACKUPS_PREFIX}/applications"
 PLATFORM_BACKUP_SUFFIX = ".db.enc"
 VOLUME_ARCHIVE_SUFFIX = ".tar.gz.enc"
+METADATA_SUFFIX = ".meta.json"
 ARCHIVE_NAME = rf"(\d{{8}}_\d{{6}})_{OPAQUE_ID}"
 PLATFORM_VERSIONS = r"_(\d+\.\d+\.\d+)_(\d+)"
 
@@ -74,8 +75,23 @@ def is_expired_timestamp(timestamp_str: str, cutoff: datetime) -> bool:
     return False
 
 
+def metadata_key(archive_key: str) -> str:
+  """The metadata sidecar key beside `archive_key`."""
+  return f"{archive_key}{METADATA_SUFFIX}"
+
+
+def is_metadata_key(key: str) -> bool:
+  """Whether `key` is a backup metadata sidecar."""
+  return key.endswith(METADATA_SUFFIX)
+
+
+def archive_key_of(key: str) -> str:
+  """The archive key `key` names, stripping its metadata suffix when present."""
+  return key.removesuffix(METADATA_SUFFIX)
+
+
 def is_expired_backup_key(key: str, cutoff: datetime) -> bool:
-  timestamp_str = timestamp_from_key(key)
+  timestamp_str = timestamp_from_key(archive_key_of(key))
   return bool(timestamp_str) and is_expired_timestamp(timestamp_str, cutoff)
 
 

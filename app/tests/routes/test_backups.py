@@ -50,11 +50,17 @@ class TestReads:
 
 
 class TestBackupAndDiscovery:
-  @pytest.mark.parametrize("path, request_name", [("/", "request_platform_backup"), ("/discover", "request_backup_discovery")])
-  def test_each_answers_its_task(self, client, store, manager, path, request_name):
-    manager.answers[request_name] = "t1"
-    assert client.post(f"{URL}{path}").json() == {"task_id": "t1"}
-    assert manager.called(request_name) == [((), {})]
+  def test_backup_passes_optional_note_and_rejects_unknown_fields(self, client, store, manager):
+    manager.answers["request_platform_backup"] = "t1"
+    assert client.post(f"{URL}/").json() == {"task_id": "t1"}
+    assert client.post(f"{URL}/", json={"note": "Before upgrade"}).json() == {"task_id": "t1"}
+    assert manager.called("request_platform_backup") == [((), {"note": None}), ((), {"note": "Before upgrade"})]
+    assert client.post(f"{URL}/", json={"extra": 1}).status_code == 400
+
+  def test_discover_answers_its_task(self, client, store, manager):
+    manager.answers["request_backup_discovery"] = "t1"
+    assert client.post(f"{URL}/discover").json() == {"task_id": "t1"}
+    assert manager.called("request_backup_discovery") == [((), {})]
 
   @pytest.mark.parametrize("path", ["/", "/discover"])
   def test_without_s3_each_is_refused_and_asks_for_nothing(self, client, no_store, manager, path):
@@ -87,9 +93,17 @@ class TestOneBackup:
     assert client.post(f"{URL}/{platform.id}/restore").json() == {"task_id": "task-1"}
     assert manager.called("request_platform_restore") == [((platform.id,), {})]
 
+  def test_a_note_update_asks_for_it_and_rejects_bad_bodies(self, client, platform, manager):
+    assert client.put(f"{URL}/{platform.id}", json={"note": "Ready"}).json() == {"task_id": "task-1"}
+    assert client.put(f"{URL}/{platform.id}", json={"note": None}).json() == {"task_id": "task-2"}
+    assert manager.called("request_backup_note") == [((platform.id, "Ready"), {}), ((platform.id, None), {})]
+    assert client.put(f"{URL}/{platform.id}", json={}).status_code == 400
+    assert client.put(f"{URL}/{platform.id}", json={"note": "x", "extra": 1}).status_code == 400
+
   def test_a_volumes_backup_or_none_is_not_found_here_and_asks_for_nothing(self, client, archive, store, manager):
     for backup in (archive.id, "missing"):
       assert client.delete(f"{URL}/{backup}").status_code == 404
       assert client.get(f"{URL}/{backup}/download").status_code == 404
+      assert client.put(f"{URL}/{backup}", json={"note": "x"}).status_code == 404
     assert manager.calls == [] and store.links == []
     assert Backup.select().count() == 1

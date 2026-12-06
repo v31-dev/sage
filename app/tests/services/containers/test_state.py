@@ -27,7 +27,8 @@ def test_a_container_is_its_placement_and_its_decided_state_with_what_it_was_dec
       "deploy", True, False, [{"id": "domain"}])
   assert payload["shell_command"] == shell_command("w1", container.id)
   assert payload["target"]["kind"] == "present"
-  assert payload["target"]["record"]["applied"] == {"deployment_id": "d1", "config_hash": "h1", "committed_at": AT}
+  assert payload["target"]["record"]["applied"] == {"deployment_id": "d1", "config_hash": "h1", "committed_at": AT,
+                                                    "emergency_mode": False}
   assert payload["runtime"]["knowledge"] == "known"
   assert (payload["runtime"]["reading"]["state"], payload["runtime"]["reading"]["health"]) == ("running", "healthy")
 

@@ -26,6 +26,7 @@ const summary: HomeSummary = {
   containers: {
     total: 5,
     active: 1,
+    emergency: 0,
     inactive: 1,
     error: 1,
     checking: 1,

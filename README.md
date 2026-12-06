@@ -271,6 +271,8 @@ from the Backups page (platform) or a volume's Restore dialog (volume): a link t
 for a minute, straight from S3. The files are encrypted; Settings → S3 shows how to open one.
 [Backing up volumes](docs/volume-backups.md) explains when a volume's backup stops its container and when a backup
 command keeps it running, with example commands for databases.
+When an application can't start because of its data, [Emergency mode](docs/volume-backups.md#fixing-a-volume-in-emergency-mode)
+keeps its containers up without it, so you can open a shell and fix the files.
 
 To change `TS_NAME` or the Cloudflare details, edit the env and restart:
 Sage brings the workers in line on start. A new `TS_NAME` renames the manager's tailnet

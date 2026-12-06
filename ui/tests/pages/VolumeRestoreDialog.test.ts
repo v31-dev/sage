@@ -6,10 +6,15 @@ import { watchState } from '@/lib/updates'
 import VolumeRestoreDialog from '@/pages/Application/VolumeRestoreDialog.vue'
 import {
   deleteVolumeBackup,
+  downloadVolumeBackup,
+  fetchApplication,
+  fetchProjects,
   fetchVolumeBackups,
   restoreVolumeBackup,
+  updateVolumeBackupNote,
   type Application,
   type Backup,
+  type ProjectPage,
   type Volume,
 } from '@/services/api'
 import { container } from '../helpers/containers'
@@ -19,9 +24,13 @@ vi.mock('@/lib/updates', () => ({ watchState: vi.fn(), watchFeed: vi.fn() }))
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/services/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
+  fetchProjects: vi.fn(),
+  fetchApplication: vi.fn(),
   fetchVolumeBackups: vi.fn(),
   restoreVolumeBackup: vi.fn(),
   deleteVolumeBackup: vi.fn(),
+  downloadVolumeBackup: vi.fn(),
+  updateVolumeBackupNote: vi.fn(),
 }))
 
 const inline = { template: '<div><slot /></div>' }
@@ -79,10 +88,19 @@ const loaded = {
 const application = (containers = [stopped]) =>
   ({
     name: 'web',
-    project: { name: 'demo' },
+    label: 'Web',
+    project: { name: 'demo', label: 'Demo' },
     containers,
     volumes: [data, { id: 'v2', name: 'logs' }, dump, loaded],
   }) as unknown as Application
+
+const defaultProjects = [
+  {
+    name: 'demo',
+    label: 'Demo',
+    applications: [{ name: 'web', label: 'Web' }],
+  },
+] as unknown as ProjectPage[]
 
 const backup = (id: string, fields: Partial<Backup> = {}) =>
   ({
@@ -93,13 +111,21 @@ const backup = (id: string, fields: Partial<Backup> = {}) =>
     automatic: true,
     status: 'succeeded',
     deleting: false,
+    saving_note: false,
+    note: null,
     reason: null,
     created_at: '2026-01-01T12:00:00',
     ...fields,
   }) as Backup
 
-async function mountDialog(containers = [stopped], backups = [backup('b7')], volume = data) {
+async function mountDialog(
+  containers = [stopped],
+  backups = [backup('b7')],
+  volume = data,
+  projects = defaultProjects
+) {
   const topics = followTopics()
+  vi.mocked(fetchProjects).mockResolvedValue(projects)
   vi.mocked(fetchVolumeBackups).mockResolvedValue(backups)
   const loadApplication = vi.fn(async () => {})
   const wrapper = mount(VolumeRestoreDialog, {
@@ -114,7 +140,7 @@ async function mountDialog(containers = [stopped], backups = [backup('b7')], vol
   const followed = topics.topic(`volume-backups:${volume.id}`)
   followed.push(await followed.load())
   await flushPromises()
-  return { wrapper, loadApplication, followed }
+  return { wrapper, loadApplication, followed, topics }
 }
 
 type Wrapper = Awaited<ReturnType<typeof mountDialog>>['wrapper']
@@ -136,9 +162,12 @@ async function openRestore(wrapper: Wrapper, id: string) {
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  vi.mocked(fetchProjects).mockReset()
+  vi.mocked(fetchApplication).mockReset()
   vi.mocked(fetchVolumeBackups).mockReset()
   vi.mocked(restoreVolumeBackup).mockReset()
   vi.mocked(deleteVolumeBackup).mockReset()
+  vi.mocked(downloadVolumeBackup).mockReset()
   vi.mocked(toast.success).mockReset()
   vi.mocked(toast.error).mockReset()
 })
@@ -169,7 +198,7 @@ describe('what the dialog follows', () => {
     await flushPromises()
 
     expect(row(wrapper, 'b8').text()).not.toContain('In progress')
-    expect(buttons(wrapper, 'b8')).toEqual(['Download', 'Restore', 'Delete'])
+    expect(buttons(wrapper, 'b8')).toEqual(['Note', 'Download', 'Restore', 'Delete'])
   })
 })
 
@@ -180,10 +209,37 @@ describe('each backup', () => {
     expect(row(wrapper, 'b7').text()).toContain('Volume data · on request · from w1')
   })
 
-  it('that was taken can be downloaded, restored and deleted', async () => {
+  it('that was taken can have its note edited, be downloaded, restored and deleted', async () => {
     const { wrapper } = await mountDialog()
 
-    expect(buttons(wrapper, 'b7')).toEqual(['Download', 'Restore', 'Delete'])
+    expect(buttons(wrapper, 'b7')).toEqual(['Note', 'Download', 'Restore', 'Delete'])
+  })
+
+  it('shows its note, edits it inline, and closes Restore when Note opens', async () => {
+    vi.mocked(updateVolumeBackupNote).mockReset()
+    vi.mocked(updateVolumeBackupNote).mockResolvedValue({ task_id: 't9' })
+    const { wrapper } = await mountDialog([stopped], [backup('b7', { note: 'Before fix' })])
+    expect(row(wrapper, 'b7').find('[data-note]').text()).toBe('Before fix')
+
+    await button(wrapper, 'b7', 'Restore').trigger('click')
+    expect(row(wrapper, 'b7').find('[data-restore]').exists()).toBe(true)
+
+    await button(wrapper, 'b7', 'Note').trigger('click')
+    expect(row(wrapper, 'b7').find('[data-restore]').exists()).toBe(false)
+    expect(row(wrapper, 'b7').find('[data-note-editor]').exists()).toBe(true)
+
+    await row(wrapper, 'b7').get('[data-note-editor] input').setValue('Fixed')
+    await row(wrapper, 'b7').get('[data-note-editor] form').trigger('submit')
+    await flushPromises()
+
+    expect(updateVolumeBackupNote).toHaveBeenCalledWith('demo', 'web', 'data', 'b7', 'Fixed')
+    expect(row(wrapper, 'b7').find('[data-note-editor]').exists()).toBe(false)
+  })
+
+  it('shows Saving note and disables Note while saving', async () => {
+    const { wrapper } = await mountDialog([stopped], [backup('b7', { saving_note: true })])
+    expect(row(wrapper, 'b7').text()).toContain('Saving note')
+    expect(button(wrapper, 'b7', 'Note').attributes('disabled')).toBeDefined()
   })
 
   it('that was not taken says why and can only be deleted, at once', async () => {
@@ -322,7 +378,10 @@ describe('a volume restore', () => {
     const { wrapper } = await mountDialog([stopped])
     await openRestore(wrapper, 'b7')
 
-    wrapper.findAllComponents(select)[1]!.vm.$emit('update:modelValue', 'loaded')
+    wrapper
+      .find('[data-restore]')
+      .findAllComponents(select)[1]!
+      .vm.$emit('update:modelValue', 'loaded')
     await flushPromises()
 
     expect(button(wrapper, 'b7', 'Restore here').attributes('disabled')).toBeDefined()
@@ -353,5 +412,182 @@ describe('a volume restore', () => {
 
     expect(toast.error).toHaveBeenCalledWith('This container is busy with another action.')
     expect(loadApplication).not.toHaveBeenCalled()
+  })
+})
+
+describe('picking another volume', () => {
+  const twoProjects = [
+    {
+      name: 'demo',
+      label: 'Demo',
+      applications: [{ name: 'web', label: 'Web' }],
+    },
+    {
+      name: 'ops',
+      label: 'Ops',
+      applications: [
+        { name: 'postgres', label: 'Postgres' },
+        { name: 'stateless', label: 'Stateless' },
+      ],
+    },
+  ] as unknown as ProjectPage[]
+
+  const picker = (wrapper: Wrapper, which: 'project' | 'application' | 'volume') =>
+    wrapper.find('[data-source-picker]').findAllComponents(select)[
+      { project: 0, application: 1, volume: 2 }[which]
+    ]!
+
+  it('defaults to this project, application and volume', async () => {
+    const { wrapper } = await mountDialog([stopped], [backup('b7')], data, twoProjects)
+
+    expect(picker(wrapper, 'project').props('modelValue')).toBe('demo')
+    expect(picker(wrapper, 'application').props('modelValue')).toBe('web')
+    expect(picker(wrapper, 'volume').props('modelValue')).toBe('data')
+  })
+
+  it('switches to another volume of the same application and restores, downloads and deletes from it', async () => {
+    vi.mocked(restoreVolumeBackup).mockResolvedValue({ task_id: 't1' })
+    vi.mocked(deleteVolumeBackup).mockResolvedValue({ task_id: null })
+    const { wrapper, followed, topics } = await mountDialog(
+      [stopped],
+      [backup('b7')],
+      data,
+      twoProjects
+    )
+    const logsBackup = backup('b8', { source_volume_name: 'logs' })
+    vi.mocked(fetchVolumeBackups).mockResolvedValue([logsBackup])
+
+    picker(wrapper, 'volume').vm.$emit('update:modelValue', 'logs')
+    await flushPromises()
+    const next = topics.topic('volume-backups:v2')
+    next.push(await next.load())
+    await flushPromises()
+
+    expect(followed.stop).toHaveBeenCalledOnce()
+    expect(fetchVolumeBackups).toHaveBeenLastCalledWith('demo', 'web', 'logs')
+
+    await button(wrapper, 'b8', 'Download').trigger('click')
+    expect(downloadVolumeBackup).toHaveBeenCalledWith('demo', 'web', 'logs', 'b8')
+
+    await button(wrapper, 'b8', 'Delete').trigger('click')
+    expect(deleteVolumeBackup).toHaveBeenCalledWith('demo', 'web', 'logs', 'b8')
+
+    await openRestore(wrapper, 'b8')
+    await button(wrapper, 'b8', 'Restore here').trigger('click')
+    await flushPromises()
+
+    expect(restoreVolumeBackup).toHaveBeenCalledWith('demo', 'web', 'data', 'b8', 'c1', 'data', {
+      project: 'demo',
+      application: 'web',
+      volume: 'logs',
+    })
+  })
+
+  it('switches to another project and application, lists its volume backups and restores into this application', async () => {
+    vi.mocked(restoreVolumeBackup).mockResolvedValue({ task_id: 't1' })
+    vi.mocked(fetchApplication).mockResolvedValue({
+      name: 'postgres',
+      volumes: [{ id: 'v9', name: 'pgdata' }],
+    } as unknown as Application)
+    const { wrapper, followed, topics } = await mountDialog(
+      [stopped],
+      [backup('b7')],
+      data,
+      twoProjects
+    )
+    const pgBackup = backup('b9', { source_volume_name: 'pgdata' })
+    vi.mocked(fetchVolumeBackups).mockResolvedValue([pgBackup])
+
+    picker(wrapper, 'project').vm.$emit('update:modelValue', 'ops')
+    await flushPromises()
+    const next = topics.topic('volume-backups:v9')
+    next.push(await next.load())
+    await flushPromises()
+
+    expect(followed.stop).toHaveBeenCalledOnce()
+    expect(fetchApplication).toHaveBeenCalledWith('ops', 'postgres')
+    expect(fetchVolumeBackups).toHaveBeenLastCalledWith('ops', 'postgres', 'pgdata')
+
+    await openRestore(wrapper, 'b9')
+    await button(wrapper, 'b9', 'Restore here').trigger('click')
+    await flushPromises()
+
+    expect(restoreVolumeBackup).toHaveBeenCalledWith('demo', 'web', 'data', 'b9', 'c1', 'data', {
+      project: 'ops',
+      application: 'postgres',
+      volume: 'pgdata',
+    })
+  })
+
+  it('edits the note of a backup listed from another volume using the chosen source', async () => {
+    vi.mocked(updateVolumeBackupNote).mockReset()
+    vi.mocked(updateVolumeBackupNote).mockResolvedValue({ task_id: 't10' })
+    vi.mocked(fetchApplication).mockResolvedValue({
+      name: 'postgres',
+      volumes: [{ id: 'v9', name: 'pgdata' }],
+    } as unknown as Application)
+    const { wrapper, topics } = await mountDialog([stopped], [backup('b7')], data, twoProjects)
+
+    picker(wrapper, 'project').vm.$emit('update:modelValue', 'ops')
+    await flushPromises()
+    topics.topic('volume-backups:v9').push([backup('b9', { source_volume_name: 'pgdata' })])
+    await flushPromises()
+
+    await button(wrapper, 'b9', 'Note').trigger('click')
+    await row(wrapper, 'b9').get('[data-note-editor] input').setValue('From postgres')
+    await row(wrapper, 'b9').get('[data-note-editor] form').trigger('submit')
+    await flushPromises()
+
+    expect(updateVolumeBackupNote).toHaveBeenCalledWith(
+      'ops',
+      'postgres',
+      'pgdata',
+      'b9',
+      'From postgres'
+    )
+  })
+
+  it('says so when the chosen application has no volumes', async () => {
+    vi.mocked(fetchApplication).mockResolvedValue({
+      name: 'stateless',
+      volumes: [],
+    } as unknown as Application)
+    const { wrapper, followed } = await mountDialog([stopped], [backup('b7')], data, twoProjects)
+
+    picker(wrapper, 'project').vm.$emit('update:modelValue', 'ops')
+    await flushPromises()
+    picker(wrapper, 'application').vm.$emit('update:modelValue', 'stateless')
+    await flushPromises()
+
+    expect(followed.stop).toHaveBeenCalledOnce()
+    expect(wrapper.text()).toContain('This application has no volumes.')
+  })
+
+  it('ignores a late volume list when the user switches back before it arrives', async () => {
+    let resolveSlow!: (value: Application) => void
+    vi.mocked(fetchApplication).mockReturnValue(
+      new Promise<Application>(resolve => {
+        resolveSlow = resolve
+      })
+    )
+    const { wrapper, topics } = await mountDialog([stopped], [backup('b7')], data, twoProjects)
+
+    picker(wrapper, 'project').vm.$emit('update:modelValue', 'ops')
+    await flushPromises()
+    picker(wrapper, 'project').vm.$emit('update:modelValue', 'demo')
+    await flushPromises()
+    const back = topics.followed[topics.followed.length - 1]!
+    expect(back.topic).toBe('volume-backups:v1')
+    back.push(await back.load())
+    await flushPromises()
+
+    resolveSlow({
+      name: 'postgres',
+      volumes: [{ id: 'v9', name: 'pgdata' }],
+    } as unknown as Application)
+    await flushPromises()
+
+    expect(picker(wrapper, 'volume').props('modelValue')).toBe('data')
+    expect(row(wrapper, 'b7').exists()).toBe(true)
   })
 })

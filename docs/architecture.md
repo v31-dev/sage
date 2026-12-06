@@ -454,6 +454,8 @@ writers. The [flow diagrams](operations.md) show how scheduler, route and startu
 A platform backup is the configuration: the database without its history (container and worker events,
 notifications, tasks) and without the Backup rows, whose completed backups are rebuilt from the store's listing. It is
 taken twice a day and from the Backups page, while other work goes on, and is encrypted into the configured S3 store.
+An optional single-line note (entered with a manual backup or edited on a completed one) is stored beside the archive as
+plain JSON (`<archive>.meta.json`), omitted when blank, so it survives platform restores and store discovery.
 
 A restore puts a backup's configuration in place of the current one:
 

@@ -130,12 +130,18 @@ class TestDailyMessage:
     assert lines[2] == "Workers: 1 of 3 online (1 rebooting, 1 not ready)"
     assert lines[4:6] == ["Containers: 6 (1 active, 4 in progress, 1 checking)", "Domains: 0"]
 
+  def test_a_container_in_emergency_mode_is_named(self, summarised):
+    summarised.containers = ("active", "emergency", "inactive")
+    summarised.send_summary_notification()
+    assert summarised.sent[0]["content"].splitlines()[4] == "Containers: 3 (1 active, 1 emergency, 1 inactive)"
+
   @pytest.mark.parametrize("change, severity", [
       ({"containers": ("active", "error")}, "error"),
       ({"domains": ("synced", "error")}, "error"),
       ({"workers": ("online", "offline")}, "error"),
       ({"workers": ("online", "not ready")}, "warning"),
       ({"workers": ("online", "checking")}, "warning"),
+      ({"containers": ("active", "emergency")}, "warning"),
       ({"domains": ("pending",), "containers": ("inactive", "deploying")}, "info"),
   ])
   def test_its_severity_follows_what_is_wrong_now(self, summarised, change, severity, caplog):

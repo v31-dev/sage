@@ -17,6 +17,7 @@ const application = (containerCount: number, healthCheck: HealthCheck | null = n
     image: 'nginx',
     container_count: containerCount,
     active_count: 0,
+    emergency_mode: false,
     project: { name: 'demo', label: 'Demo' },
     containers: [],
     volumes: [],
@@ -110,4 +111,39 @@ it('shows the limits set, memory in GB when it is whole, and nothing when none i
   expect(card(512, null)).toContain('Limits512 MB memory')
   expect(card(2048, 0.5)).toContain('Limits2 GB memory · 0.5 CPUs')
   expect(card(null, 1)).toContain('Limits1 CPU')
+})
+
+it('shows Emergency Mode with its help tooltip only when it is enabled', async () => {
+  const mountHeader = (emergencyMode: boolean) =>
+    mount(ApplicationHeader, {
+      props: {
+        application: { ...application(0), emergency_mode: emergencyMode },
+        loadApplication: async () => {},
+      },
+      global: {
+        stubs: {
+          DeployApplicationButton: true,
+          StopApplicationButton: true,
+          EditApplicationButton: true,
+        },
+      },
+      attachTo: document.body,
+    })
+
+  const off = mountHeader(false)
+  expect(off.find('[data-emergency-mode]').exists()).toBe(false)
+  off.unmount()
+
+  const on = mountHeader(true)
+  const section = on.get('[data-emergency-mode]')
+  expect(section.text()).toContain('Emergency Mode')
+  expect(section.text()).toContain('Enabled')
+
+  await section.get('button[aria-label="Help"]').trigger('click')
+  await on.vm.$nextTick()
+  expect(document.body.querySelector('[role="tooltip"]')?.textContent?.trim()).toContain(
+    'Containers deploy idle, without starting the application'
+  )
+  on.unmount()
+  document.body.innerHTML = ''
 })

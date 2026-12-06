@@ -76,3 +76,14 @@ def test_a_platform_backup_shows_the_release_that_took_it_and_whether_it_restore
   shown = {backup["id"]: (backup["release"], backup["schema_version"], backup["restore_refusal"]) for backup in platform_backups(frozenset())}
   assert shown == {ours.id: ("0.2.0", len(migrations.STEPS), None),
                    later.id: ("9.0.0", len(migrations.STEPS) + 1, "A backup from a later version of Sage can't be restored.")}
+
+
+def test_backups_show_their_note_and_saving_note_state(application):
+  volume = Volume.create(application=application, name="data", path="/data")
+  plat = backup(datetime(2026, 1, 1), type="platform", note="Before upgrade")
+  vol = backup(datetime(2026, 1, 2), type="application", source_volume_id=volume.id, application=application, note="Clean")
+  saving = frozenset({("store-a", vol.s3_path)})
+  [plat_item] = platform_backups(frozenset(), saving)
+  [vol_item] = volume_backups(volume.id, frozenset(), saving)
+  assert (plat_item["note"], plat_item["saving_note"]) == ("Before upgrade", False)
+  assert (vol_item["note"], vol_item["saving_note"]) == ("Clean", True)

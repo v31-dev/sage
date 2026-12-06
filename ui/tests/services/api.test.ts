@@ -456,6 +456,22 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
     undefined,
   ],
   ['createBackup', () => api.createBackup(), 'POST', '/api/backups/', {}, undefined],
+  [
+    'createBackup, with a note',
+    () => api.createBackup('Before upgrade'),
+    'POST',
+    '/api/backups/',
+    {},
+    { note: 'Before upgrade' },
+  ],
+  [
+    'updateBackupNote',
+    () => api.updateBackupNote('b7', 'Pinned'),
+    'PUT',
+    '/api/backups/b7',
+    {},
+    { note: 'Pinned' },
+  ],
   ['discoverBackups', () => api.discoverBackups(), 'POST', '/api/backups/discover', {}, undefined],
   ['clearBackups', () => api.clearBackups(), 'POST', '/api/backups/clear', {}, undefined],
   ['deleteBackup', () => api.deleteBackup('b7'), 'DELETE', '/api/backups/b7', {}, undefined],
@@ -492,12 +508,45 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
     undefined,
   ],
   [
+    'createVolumeBackup, with a note',
+    () => api.createVolumeBackup('demo', 'web', 'data', 'Pre-fix'),
+    'POST',
+    `${APP}/volumes/data/backups/`,
+    {},
+    { note: 'Pre-fix' },
+  ],
+  [
+    'updateVolumeBackupNote',
+    () => api.updateVolumeBackupNote('demo', 'web', 'data', 'b7', null),
+    'PUT',
+    `${APP}/volumes/data/backups/b7`,
+    {},
+    { note: null },
+  ],
+  [
     'restoreVolumeBackup',
     () => api.restoreVolumeBackup('demo', 'web', 'data', 'b7', 'c1', 'logs'),
     'POST',
     `${APP}/volumes/data/backups/b7/restore`,
     {},
     { container: 'c1', volume: 'logs' },
+  ],
+  [
+    'restoreVolumeBackup, from another volume',
+    () =>
+      api.restoreVolumeBackup('demo', 'web', 'data', 'b7', 'c1', 'data', {
+        project: 'ops',
+        application: 'postgres',
+        volume: 'pgdata',
+      }),
+    'POST',
+    `${APP}/volumes/data/backups/b7/restore`,
+    {},
+    {
+      container: 'c1',
+      volume: 'data',
+      source: { project: 'ops', application: 'postgres', volume: 'pgdata' },
+    },
   ],
 ]
 

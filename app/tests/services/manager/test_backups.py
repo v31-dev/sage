@@ -17,7 +17,7 @@ import config
 from services.applications.commands import delete_volume, patch_volume
 from services.applications.deploy_input import capture_deploy_config
 from services.backups.commands import add_backups, settle_backups
-from services.backups.keys import APPLICATIONS_PREFIX, archive_name, parse_volume_archive, taken_at, volume_archive_key
+from services.backups.keys import APPLICATIONS_PREFIX, archive_name, metadata_key, parse_volume_archive, taken_at, volume_archive_key
 from services.containers.placement import record_path, runtime_name, stop_leftovers_command, volume_dir
 from services.containers.record import Applied, Baseline, Operation, Settled, TargetRecord
 from services.db.models import Backup, Container, Volume
@@ -97,7 +97,7 @@ class Store:
   """The configured S3 store: a folder its presigned links name, under the base path `base`."""
 
   def __init__(self, root: Path, identity="s1"):
-    self.root, self.identity = root, identity
+    self.root, self.identity, self.meta_fails = root, identity, None
 
   def session(self):
     return self
@@ -110,6 +110,18 @@ class Store:
 
   def create_presigned_download_url(self, key, expires_in, raw_path=False, filename=None):
     return str(self.root / key)
+
+  async def put_object(self, s3_path, body: bytes, content_type="application/octet-stream", raw_path=False):
+    if self.meta_fails:
+      raise Exception(self.meta_fails)
+    key = s3_path.strip("/") if raw_path else self.get_full_path(s3_path)
+    (self.root / key).parent.mkdir(parents=True, exist_ok=True)
+    (self.root / key).write_bytes(body)
+    return key
+
+  async def delete_object(self, s3_path, raw_path=False):
+    key = s3_path.strip("/") if raw_path else self.get_full_path(s3_path)
+    (self.root / key).unlink(missing_ok=True)
 
   def archive(self, row) -> dict[str, bytes]:
     """The files the archive of `row` holds, by path, decrypted with the encryption key."""
@@ -202,6 +214,12 @@ def stopped(container, at=VERIFIED):
   """A record of a stop that succeeded after a deploy."""
   return TargetRecord(authority(container), Applied("d0", "a" * 64, at), Settled("s0", "stopped", "succeeded", at),
                       Operation("s0", "stop", "settled", at, at, outcome="succeeded", verified_on_worker_at=at))
+
+
+def in_emergency_mode(container):
+  """A record of a deploy in Emergency mode that succeeded."""
+  record = deployed(container)
+  return replace(record, applied=replace(record.applied, emergency_mode=True))
 
 
 def running(container, worker_host):
@@ -402,11 +420,15 @@ class TestLiveBackup:
     assert level == "error" and text.startswith("Backup of dump from Demo / Web on w1 failed: volume dump:")
 
   @pytest.mark.parametrize("setup, refusal", [("stopped", "not_running"), ("failed", "failed"),
-                                              ("another deployment", "unexpected_runtime"), ("never deployed", "not_deployed")])
+                                              ("another deployment", "unexpected_runtime"), ("never deployed", "not_deployed"),
+                                              ("in emergency mode", "emergency")])
   async def test_it_is_refused_with_the_container_untouched_and_the_command_not_run(
           self, manager, worker_host, container, dump, setup, refusal):
     if setup == "stopped":
       place(container, stopped(container))
+    elif setup == "in emergency mode":
+      place(container, in_emergency_mode(container))
+      worker_host.run(container, "running d0")
     elif setup == "failed":
       place(container, replace(deployed(container), settled=Settled("d0", "running", "failed", VERIFIED, "pull")))
       worker_host.run(container, "running d0")
@@ -518,6 +540,14 @@ class TestAutomaticLiveBackup:
           self, manager, worker_host, container, dump, notices, setup):
     if setup == "stopped":
       place(container, stopped(container))
+    await self.take(manager, container, dump)
+    assert outcomes() == [] and events(container) == [] and notices() == []
+    assert not (Path(volume_dir(config.WORKER_HOME_DIR, container.id, dump.id)) / "db.sql").exists()
+
+  async def test_a_container_in_emergency_mode_is_skipped_with_nothing_recorded_or_told(
+          self, manager, worker_host, container, dump, notices):
+    place(container, in_emergency_mode(container))
+    worker_host.run(container, "running d0")
     await self.take(manager, container, dump)
     assert outcomes() == [] and events(container) == [] and notices() == []
     assert not (Path(volume_dir(config.WORKER_HOME_DIR, container.id, dump.id)) / "db.sql").exists()
@@ -705,6 +735,27 @@ class TestManualRequests:
     manager.request_backup(container.application_id, [dump.id])
     assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["backup"]
 
+  async def test_backup_and_restore_are_refused_while_a_container_is_in_emergency_mode(
+          self, manager, worker_host, store, container, volumes, dump):
+    await self.held(container, in_emergency_mode(container))
+    assert manager.container_states([container])[container.id].view.headline == "emergency"
+    with pytest.raises(Conflict, match="^A container of this application can't be backed up: it is not stopped.$"):
+      manager.request_backup(container.application_id, [volumes[0].id])
+    with pytest.raises(Conflict, match="^A container of this application can't be backed up: it is in Emergency mode.$"):
+      manager.request_backup(container.application_id, [dump.id])
+    [backup_id] = add_backups(store.identity, utcnow(), False, [store.get_full_path(volume_archive_key(
+        volumes[0].id, container.id, archive_name(utcnow())))], [volumes[0]], container)
+    Backup.update(status="succeeded").where(Backup.id == backup_id).execute()
+    with pytest.raises(Conflict, match="^This container can't receive a restore: it is not stopped.$"):
+      manager.request_restore(container.id, backup_id, volumes[0].id)
+    with pytest.raises(Conflict, match="^This container can't receive a restore: it is in Emergency mode.$"):
+      manager.request_restore(container.id, backup_id, dump.id)
+    dump.restore_command = "true"
+    dump.save()
+    with pytest.raises(Conflict, match="^This container can't receive a restore: it is in Emergency mode.$"):
+      manager.request_restore(container.id, backup_id, dump.id)
+    assert manager.task_queue.snapshot()["queued"] == []
+
   async def test_a_backup_of_volumes_with_a_command_is_refused_while_a_container_is_stopped(
           self, manager, worker_host, container, others, dump):
     await self.held(container, deployed(container))
@@ -733,6 +784,15 @@ class TestManualRequests:
 
 
 class TestAutomaticBackup:
+  async def test_a_container_in_emergency_mode_is_skipped_with_nothing_recorded_stopped_or_told(
+          self, manager, worker_host, container, volumes, notices):
+    place(container, in_emergency_mode(container))
+    worker_host.run(container, "running d0")
+    before = worker_record(container)
+    await take(manager.backup_automatic, container, volumes[:1])
+    assert outcomes() == [] and events(container) == [] and notices() == []
+    assert worker_host.runtime(container) == "running d0" and worker_record(container) == before
+
   async def test_a_running_container_is_stopped_as_it_is_archived_and_started_again_the_same(
           self, manager, worker_host, store, container, volumes):
     running(container, worker_host)
@@ -1352,6 +1412,17 @@ class TestRestore:
     assert self.files(container, volumes[0]) == {"data.txt": f"data of {container.id}"}
     assert notices()[-1][1].startswith("Volume logs of Demo / Web on w1 restored from the backup of data taken at ")
 
+  async def test_a_backup_of_another_projects_volume_is_restored_into_this_applications_volume(
+          self, manager, worker_host, container, worker, volumes, archived):
+    from services.db.models import Application, Project
+    other_project = Project.create(name="ops", label="Ops")
+    other_app = Application.create(project=other_project, name="tools", label="Tools", image="ubuntu")
+    target = Volume.create(application=other_app, name="work", path="/work")
+    receiver = Container.create(application=other_app, worker=worker)
+    await manager.restore_volume(receiver.id, archived["data"].id, target.id, "s1")
+    assert self.files(receiver, target) == {"data.txt": f"data of {container.id}"}
+    assert worker_record(receiver).settled.result == "succeeded"
+
   async def test_a_deploy_after_it_keeps_the_restored_data(self, manager, worker_host, container, other, volumes, archived):
     await manager.restore_volume(other.id, archived["logs"].id, volumes[1].id, "s1")
     await manager.deploy_container(other.id, capture_deploy_config(other.application_id))
@@ -1360,7 +1431,7 @@ class TestRestore:
   @pytest.mark.parametrize("setup, refusal", [
       ("running", "running"), ("runs though stopped", "running"), ("failed", "failed"), ("another store", "store_changed"),
       ("backup in another store", "store_changed"), ("backup gone", "no_backup"), ("backup deleted", "no_backup"),
-      ("volume gone", "no_volumes")])
+      ("source volume gone", "no_backup"), ("platform backup", "no_backup"), ("volume gone", "no_volumes")])
   async def test_it_is_refused_with_the_container_untouched(self, manager, worker_host, container, volumes, archived, setup, refusal):
     store_id, backup = "s1", archived["data"]
     if setup == "running":
@@ -1377,6 +1448,10 @@ class TestRestore:
       Backup.delete().where(Backup.id == backup.id).execute()
     elif setup == "backup deleted":
       Backup.update(deleted_at=utcnow()).where(Backup.id == backup.id).execute()
+    elif setup == "source volume gone":
+      Volume.delete().where(Volume.id == volumes[0].id).execute()
+    elif setup == "platform backup":
+      Backup.update(type="platform").where(Backup.id == backup.id).execute()
     else:
       Volume.delete().where(Volume.id == volumes[1].id).execute()
     before = worker_record(container)
@@ -1617,15 +1692,27 @@ class TestRestoreRequests:
     with pytest.raises(LookupError):
       manager.request_restore(container.id, backup.id, volumes[0].id)
 
-  def test_a_backup_or_volume_of_another_application_is_refused(self, manager, container, volumes, backup, project):
+  async def test_a_backup_of_another_applications_volume_is_admitted_while_a_foreign_target_or_missing_source_is_refused(
+          self, manager, worker_host, container, volumes, backup, project):
+    from services.containers.targets import Containers
     from services.db.models import Application
+    place(container, stopped(container))
+    await Containers().read(container)
     elsewhere = Application.create(project=project, name="api", label="API", image="nginx")
-    foreign = Volume.create(application=elsewhere, name="data", path="/data")
+    foreign = Volume.create(application=elsewhere, name="pgdata", path="/pgdata")
+    foreign_backup = Backup.create(s3_path="base/backups/applications/z", storage_id="s1", type="application",
+                                   source_volume_id=foreign.id, source_volume_name="pgdata", application=elsewhere.id)
     with pytest.raises(ValueError):
       manager.request_restore(container.id, backup.id, foreign.id)
-    Backup.update(application=elsewhere).where(Backup.id == backup.id).execute()
+    platform = Backup.create(s3_path="base/backups/platform/p", storage_id="s1", type="platform")
     with pytest.raises(ValueError):
-      manager.request_restore(container.id, backup.id, volumes[0].id)
+      manager.request_restore(container.id, platform.id, volumes[0].id)
+    manager.request_restore(container.id, foreign_backup.id, volumes[0].id)
+    [task] = manager.task_queue.snapshot()["queued"]
+    assert (task["params"]["backup_id"], task["params"]["volume_id"]) == (foreign_backup.id, volumes[0].id)
+    Volume.delete().where(Volume.id == foreign.id).execute()
+    with pytest.raises(ValueError):
+      manager.request_restore(container.id, foreign_backup.id, volumes[0].id)
 
   async def test_a_container_deleted_before_its_restore_runs_is_a_quiet_no_op(self, manager, worker_host, container, volumes, backup):
     Container.delete().where(Container.id == container.id).execute()
@@ -1720,3 +1807,40 @@ class TestEarlierWorkStoppedFirst:
     assert worker_host.units() == [] and worker_record(container).settled.result == "succeeded"
     first_stop = next(index for index, command in enumerate(log) if command.startswith("systemctl stop"))
     assert first_stop < next(index for index, command in enumerate(log) if self.acts(command))
+
+
+class TestVolumeBackupNotes:
+  async def test_stopped_volume_backup_writes_sidecar_and_rolls_back_on_sidecar_failure(
+          self, manager, worker_host, store, container, volumes):
+    place(container, stopped(container))
+    Path(volume_dir(config.WORKER_HOME_DIR, container.id, volumes[0].id)).mkdir(parents=True, exist_ok=True)
+    (Path(volume_dir(config.WORKER_HOME_DIR, container.id, volumes[0].id)) / "a.txt").write_text("hello")
+    await manager.backup_volumes(container.id, [volumes[0].id], "s1", utcnow().isoformat(), note="Before fix")
+    row = Backup.get()
+    assert (row.status, row.note) == ("succeeded", "Before fix")
+    assert (store.root / metadata_key(row.s3_path)).read_bytes() == b'{"note": "Before fix"}'
+
+    store.meta_fails = "WriteDenied"
+    with pytest.raises(TaskFailed):
+      await manager.backup_volumes(container.id, [volumes[0].id], "s1", utcnow().isoformat(), note="Will fail")
+    failed = Backup.select().where(Backup.status == "failed").get()
+    assert not (store.root / failed.s3_path).exists()
+    assert not (store.root / metadata_key(failed.s3_path)).exists()
+    assert worker_record(container).settled.result == "failed"
+
+  async def test_live_volume_backup_writes_sidecar_and_rolls_back_on_sidecar_failure(
+          self, manager, worker_host, store, container, dump):
+    running(container, worker_host)
+    Path(volume_dir(config.WORKER_HOME_DIR, container.id, dump.id)).mkdir(parents=True, exist_ok=True)
+    await manager.backup_volumes(container.id, [dump.id], "s1", utcnow().isoformat(), note="Live dump")
+    row = Backup.get()
+    assert (row.status, row.note) == ("succeeded", "Live dump")
+    assert (store.root / metadata_key(row.s3_path)).read_bytes() == b'{"note": "Live dump"}'
+
+    store.meta_fails = "WriteDenied"
+    with pytest.raises(TaskFailed):
+      await manager.backup_volumes(container.id, [dump.id], "s1", utcnow().isoformat(), note="Will fail")
+    failed = Backup.select().where(Backup.status == "failed").get()
+    assert not (store.root / failed.s3_path).exists()
+    assert not (store.root / metadata_key(failed.s3_path)).exists()
+    assert worker_record(container).settled.result == "succeeded"

@@ -6,8 +6,8 @@ import pytest
 
 from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING, RUNNING_VIEWS, ContainerFacts, ContainerView, Correction, Runtime,
                                            RuntimeReading, available, container_refusal, correction, cpu_limit_refusal, decide_container,
-                                           health_change, inherited_failure, lifecycle_refusal, maintenance_refusal, outranked, routable,
-                                           stopped_by_intent)
+                                           emergency_by_intent, health_change, inherited_failure, lifecycle_refusal, maintenance_refusal, outranked,
+                                           routable, stopped_by_intent)
 from services.containers.record import CONTRACTS, PHASES, READS, Applied, Authority, Operation, Settled, TargetRead, TargetRecord
 
 AT = datetime(2026, 1, 1, 12)
@@ -15,6 +15,7 @@ OURS = Authority("instance1", "generation1", "container1")
 RESTORED = Authority("instance1", "generation2", "container1")
 FOREIGN = Authority("instance2", "generation1", "container1")
 APPLIED = Applied("d1", "h1", AT)
+EMERGENCY = Applied("d1", "h1", AT, emergency_mode=True)
 RUNNING_OK = Settled("d1", "running", "succeeded", AT)
 STOPPED_OK = Settled("s1", "stopped", "succeeded", AT)
 FAILED = Settled("d2", "stopped", "failed", AT, "pull: timeout")
@@ -41,6 +42,7 @@ def decide(target, runtime, live=None, desired="h1", intent=None, queued=()):
 
 
 DEPLOYED = present(applied=APPLIED, settled=RUNNING_OK)
+IN_EMERGENCY = present(applied=EMERGENCY, settled=RUNNING_OK)
 
 SCENARIOS = {
     "freshly loaded, nothing read yet": (TargetRead("unobserved"), Runtime("unobserved"), None, "h1", "checking", "unknown", None),
@@ -104,6 +106,12 @@ SCENARIOS = {
                                                         "current", None),
     "no record yet and the worker cannot be read": (TargetRead("unreachable"), known(), None, "h1", "checking", "unknown", None),
     "no saved fingerprint": (DEPLOYED, known(), None, None, "active", "unknown", None),
+    "running a deployment applied in Emergency mode": (IN_EMERGENCY, known(), None, "h1", "emergency", "current", None),
+    "in Emergency mode, its health not counted": (IN_EMERGENCY, known(health="unhealthy"), None, "h1", "emergency", "current",
+                                                  None),
+    "stopped after Emergency mode": (present(applied=EMERGENCY, settled=STOPPED_OK), known("exited"), None, "h1", "inactive",
+                                     "current", None),
+    "exited in Emergency mode": (IN_EMERGENCY, known("exited"), None, "h1", "error", "current", "unexpected_exit"),
 }
 
 
@@ -126,7 +134,7 @@ def test_a_known_runtime_needs_a_reading():
 def every_record():
   operations = [None] + [Operation("o1", contract, phase, AT) for contract, phase in itertools.product(CONTRACTS, PHASES)]
   for authority, applied, settled, operation in itertools.product(
-          (OURS, RESTORED, FOREIGN), (None, APPLIED), (None, RUNNING_OK, STOPPED_OK, FAILED, Settled("d2", "running", "failed", AT)),
+          (OURS, RESTORED, FOREIGN), (None, APPLIED, EMERGENCY), (None, RUNNING_OK, STOPPED_OK, FAILED, Settled("d2", "running", "failed", AT)),
           operations):
     yield TargetRecord(authority, applied, settled, operation)
 
@@ -200,10 +208,12 @@ def test_every_combination_of_facts_keeps_the_invariants():
       assert (view.headline, view.reason) == ("error", "failed"), facts
     elif target.kind != "invalid" and not orphaned and runtime.knowledge == "unreachable":
       assert (view.headline, view.reason) == ("error", "unreachable"), facts
-    if view.headline == "active":
+    if view.headline in ("active", "emergency"):
       assert not others and live not in PROGRESS and not pending and not orphaned and settled == RUNNING_OK, facts
       assert runtime.knowledge == "known" and runtime.reading.state == "running", facts
       assert runtime.reading.deployment_id == record.applied.deployment_id, facts
+      assert record.applied.emergency_mode is (view.headline == "emergency"), facts
+    if view.headline == "active":
       assert runtime.reading.health != "unhealthy", facts
     if view.reason == "unhealthy":
       assert runtime.knowledge == "known" and runtime.reading.health == "unhealthy", facts
@@ -241,8 +251,9 @@ def test_every_combination_of_facts_keeps_the_invariants():
     (DEPLOYED, Runtime("stale", known().reading), None, None),
     (TargetRead("unobserved"), Runtime("unobserved"), None, None),
     (DEPLOYED, known(health="unhealthy"), None, True),
+    (IN_EMERGENCY, known(), None, False),
 ], ids=["active", "a deploy before it records that it began", "a deploy that began", "stopped", "failed", "exited",
-        "its worker unreachable", "its report stale", "never read", "unhealthy"])
+        "its worker unreachable", "its report stale", "never read", "unhealthy", "in emergency mode"])
 @pytest.mark.parametrize("intent, queued", [(None, ()), ("stop", ()), ("delete", ()), (None, ("stop",)), (None, ("force_delete",))])
 def test_a_container_is_routable_by_its_record_and_runtime_whatever_is_asked_of_it(target, runtime, live, expected, intent,
                                                                                    queued):
@@ -413,6 +424,15 @@ MAINTENANCE = {
                                                 "unexpected_runtime"),
     "a restore in place into one running another deployment": ("restore_live", RUNNING_OK, APPLIED,
                                                                RuntimeReading("running", "d0"), "unexpected_runtime"),
+    "a backup by commands of one in Emergency mode": ("backup_live", RUNNING_OK, EMERGENCY, RuntimeReading("running", "d1"),
+                                                      "emergency"),
+    "an automatic backup of one in Emergency mode": ("backup_preserve", RUNNING_OK, EMERGENCY, RuntimeReading("running", "d1"),
+                                                     "emergency"),
+    "a restore in place into one in Emergency mode": ("restore_live", RUNNING_OK, EMERGENCY, RuntimeReading("running", "d1"),
+                                                      "emergency"),
+    "a backup of one stopped after Emergency mode": ("backup_stopped", STOPPED_OK, EMERGENCY, RuntimeReading("absent"), None),
+    "a restore in place into one stopped after Emergency mode": ("restore_live", STOPPED_OK, EMERGENCY, RuntimeReading("absent"),
+                                                                 None),
 }
 
 
@@ -426,8 +446,9 @@ def test_every_combination_gets_the_backup_refusal_its_rules_give():
   for contract, settled, applied, reading in itertools.product(
           ("backup_stopped", "backup_live", "backup_preserve", "restore_stopped", "restore_live"),
           (None, RUNNING_OK, STOPPED_OK, FAILED, Settled("d1", "running", "failed", AT)),
-          (None, APPLIED), readings):
+          (None, APPLIED, EMERGENCY), readings):
     result = maintenance_refusal(contract, settled, applied, reading)
+    emergency = applied is not None and applied.emergency_mode
     running = reading is not None and reading.state in RUNNING
     facts = (contract, settled, applied, reading)
     if contract in ("restore_stopped", "restore_live") and settled is None:
@@ -438,13 +459,16 @@ def test_every_combination_gets_the_backup_refusal_its_rules_give():
       assert result == "not_running", facts
     elif contract == "backup_live":
       kept = applied is not None and reading.deployment_id == applied.deployment_id
-      assert result == ("failed" if settled.result == "failed" else None if kept else "unexpected_runtime"), facts
+      assert result == ("failed" if settled.result == "failed" else "emergency" if emergency
+                        else None if kept else "unexpected_runtime"), facts
     elif contract not in ("backup_preserve", "restore_live") and (settled.runtime_goal == "running" or running):
       assert result == "running", facts
     elif contract not in ("backup_preserve", "restore_live"):
       assert result == ("failed" if settled.result == "failed" else None), facts
     elif settled.result == "failed":
       assert result == "failed", facts
+    elif settled.runtime_goal == "running" and emergency:
+      assert result == "emergency", facts
     else:
       kept = (running and applied is not None and reading.deployment_id == applied.deployment_id if settled.runtime_goal == "running"
               else reading is not None and not running)
@@ -470,6 +494,24 @@ STOPPED_BY_INTENT = {
 @pytest.mark.parametrize("target, expected", STOPPED_BY_INTENT.values(), ids=STOPPED_BY_INTENT.keys())
 def test_a_container_is_meant_to_be_stopped_only_by_its_own_current_record_or_none(target, expected):
   assert stopped_by_intent(target, OURS) is expected
+
+
+EMERGENCY_BY_INTENT = {
+    "running in Emergency mode by its last outcome": (IN_EMERGENCY, True),
+    "running out of Emergency mode": (DEPLOYED, False),
+    "stopped after Emergency mode": (present(applied=EMERGENCY, settled=STOPPED_OK), False),
+    "a deploy in Emergency mode that failed": (present(applied=EMERGENCY, settled=Settled("d2", "running", "failed", AT)), False),
+    "a record of before a restore": (TargetRead("present", record(authority=RESTORED, applied=EMERGENCY, settled=RUNNING_OK)),
+                                     False),
+    "another Sage's record": (TargetRead("present", record(authority=FOREIGN, applied=EMERGENCY, settled=RUNNING_OK)), False),
+    "a worker that can't be asked": (TargetRead("unreachable", IN_EMERGENCY.record), False),
+    "no record": (TargetRead("absent"), False),
+}
+
+
+@pytest.mark.parametrize("target, expected", EMERGENCY_BY_INTENT.values(), ids=EMERGENCY_BY_INTENT.keys())
+def test_a_container_is_meant_to_run_in_emergency_mode_only_by_its_own_current_record(target, expected):
+  assert emergency_by_intent(target, OURS) is expected
 
 
 class TestInheritedFailure:

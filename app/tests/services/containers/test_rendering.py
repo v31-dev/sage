@@ -39,6 +39,7 @@ def test_a_deployments_hash_follows_its_inputs_and_the_compose_templates(monkeyp
   assert deployment_hash(dataclasses.replace(DOCKER, health_check=(("mode", "none"),))) != before
   assert deployment_hash(dataclasses.replace(DOCKER, memory_limit_mb=512)) != before
   assert deployment_hash(dataclasses.replace(DOCKER, cpu_limit=0.5)) != before
+  assert deployment_hash(dataclasses.replace(DOCKER, emergency_mode=True)) != before
   monkeypatch.setattr(rendering, "COMPOSE_DIGEST", "changed")
   assert deployment_hash(DOCKER) != before
 
@@ -84,6 +85,24 @@ def test_a_health_check_is_left_to_the_image_turned_off_or_run_in_the_containers
                       "timeout": 5, "retries": 2, "start_period": 0}) == {
       "test": ["CMD-SHELL", 'curl -f "http://localhost:$${PORT}/health" || exit 1'], "interval": "10s", "timeout": "5s",
       "retries": 2, "start_period": "0s"}
+
+
+@pytest.mark.parametrize("deploy", [DOCKER, GIT], ids=["docker", "git"])
+@pytest.mark.parametrize("check", [None, {"mode": "none"}, {"mode": "custom", "command": "true", "interval": 10, "timeout": 5,
+                                                            "retries": 2, "start_period": 0}], ids=["image", "none", "custom"])
+def test_emergency_mode_runs_sleep_alone_with_no_health_check_and_keeps_the_rest(deploy, check):
+  def service(emergency_mode):
+    [value] = yaml.safe_load(render(dataclasses.replace(
+        deploy, health_check=tuple(check.items()) if check else None, memory_limit_mb=512, emergency_mode=emergency_mode))[
+        "docker-compose.yml"][0])["services"].values()
+    return value
+
+  on, off = service(True), service(False)
+  assert (on["entrypoint"], on["init"], on["command"], on["healthcheck"]) == (["sleep", "infinity"], True, None,
+                                                                              {"disable": True})
+  assert "entrypoint" not in off and "init" not in off
+  assert {key: value for key, value in on.items() if key not in ("entrypoint", "init", "command", "healthcheck")} == {
+      key: value for key, value in off.items() if key not in ("command", "healthcheck")}
 
 
 @pytest.mark.parametrize("deploy", [DOCKER, GIT], ids=["docker", "git"])
