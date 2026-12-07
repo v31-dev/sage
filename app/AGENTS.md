@@ -115,7 +115,8 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
 
 - Headline status and runtime knowledge are separate. When the worker is unreachable and no usable current
   observation remains, the headline is error, the runtime unknown or unreachable, and the last observation is kept,
-  never taken as proof that the process stopped or still runs.
+  never taken as proof that the process stopped or still runs. When the worker answers but its report is stale, the
+  headline is checking for as long as that lasts, and routing and discovery stay as they were.
 - A Deploy whose worker is unavailable is refused without a stop, a restart or invalidating target proof. The intent
   on the Container row (`Container.intent`) is what was asked: a Deploy's lasts until its outcome, success, failure
   or refusal, and is resumed only when a restart cut it off; a Stop's or Delete's lasts until it succeeds, and the
@@ -153,7 +154,8 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
   where the task writes one. A failed command that may still run leaves the record recovering the same way; a live backup or
   restore writes none, and the next writer stops what it left. Recovery may repeat containment stops; a new remote
   mutation on the target waits until old work has settled and the runtime is verified. A live task never releases its
-  scope while its children still run.
+  scope while its children still run, except for an effect that operations.md's [Writers without a
+  scope](../docs/operations.md#writers-without-a-scope) declares, with its bound.
 
 ### Workers
 
