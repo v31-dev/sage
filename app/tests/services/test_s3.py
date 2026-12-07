@@ -323,6 +323,62 @@ class TestDeleteKey:
       await s3.delete_key("old")
     assert sleeps == [1, 2]
 
+  class Bucket:
+    """Objects at their keys, deleted as S3 answers DeleteObjects: every key asked for is reported deleted, one it
+    doesn't find too. `script` holds what each call does instead, in turn: "lose" deletes then loses the reply, an
+    exception is raised, a key is reported in Errors instead of being deleted."""
+
+    def __init__(self, keys, script=()):
+      self.keys, self.script, self.calls = set(keys), list(script), 0
+
+    def delete_objects(self, Bucket, Delete):
+      self.calls += 1
+      step = self.script.pop(0) if self.script else None
+      if isinstance(step, Exception):
+        raise step
+      asked = [item["Key"] for item in Delete["Objects"]]
+      refused = [key for key in asked if key == step]
+      self.keys -= set(asked) - set(refused)
+      if step == "lose":
+        raise botocore.exceptions.EndpointConnectionError(endpoint_url="https://s3.example")
+      return {"Deleted": [{"Key": key} for key in asked if key not in refused],
+              "Errors": [{"Key": key, "Message": "InternalError"} for key in refused]}
+
+  def keys(self, count):
+    return [f"backups/k{n:04}" for n in range(count)]
+
+  async def test_a_reply_lost_after_deleting_a_batch_is_sent_again_and_every_key_comes_back_with_one_listing(
+          self, make_s3, sleeps):
+    keys = self.keys(1500)
+    s3 = self.with_listing(make_s3().session(), [keys])
+    s3._client = self.Bucket(keys, script=[None, "lose"])
+    assert await s3.delete_key("old") == keys
+    assert (s3._client.keys, s3._client.calls, s3.attempts, sleeps) == (set(), 3, 1, [1])
+
+  async def test_a_batch_that_reports_a_key_in_errors_is_sent_again(self, make_s3, sleeps):
+    keys = self.keys(3)
+    s3 = self.with_listing(make_s3().session(), [keys])
+    s3._client = self.Bucket(keys, script=[keys[1]])
+    assert await s3.delete_key("old") == [keys[0], keys[2], keys[1]]
+    assert (s3._client.keys, sleeps) == (set(), [1])
+
+  async def test_a_batch_that_keeps_failing_raises_with_every_key_deleted_until_then(self, make_s3, sleeps):
+    keys = self.keys(1003)
+    s3 = self.with_listing(make_s3().session(), [keys])
+    s3._client = self.Bucket(keys, script=[None, keys[1001], keys[1001], keys[1001]])
+    with pytest.raises(s3_module.DeletionFailed, match=f"Failed to delete {keys[1001]}: InternalError") as failed:
+      await s3.delete_key("old")
+    assert failed.value.deleted == [*keys[:1001], keys[1002]]
+    assert s3._client.keys == {keys[1001]}
+
+  async def test_invalid_credentials_on_a_batch_are_not_retried_and_say_what_was_deleted(self, make_s3, sleeps):
+    keys = self.keys(1001)
+    s3 = self.with_listing(make_s3().session(), [keys])
+    s3._client = self.Bucket(keys, script=[None, botocore.exceptions.NoCredentialsError()])
+    with pytest.raises(s3_module.DeletionFailed, match="S3 credentials are not valid.") as failed:
+      await s3.delete_key("old")
+    assert (failed.value.deleted, s3._client.calls, sleeps) == (keys[:1000], 2, [])
+
 
 class TestObjectIO:
   @pytest.fixture(autouse=True)

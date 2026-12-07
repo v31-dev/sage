@@ -101,7 +101,9 @@ here and are not repeated. How the backend works (the queue's modes, each workfl
 - Times are naive UTC, the way the UI reads a timestamp without a zone; read the clock through
   `utils.common.utcnow()` (ruff's `DTZ003` and `DTZ005` reject the others). Retry with backoff goes through
   `utils.retry` (`retry`, `retry_async`, and `is_transient` as the one meaning of transient); a provider's minimum
-  wait is the error's numeric `retry_after_seconds`, which both helpers honor without adding attempts.
+  wait is the error's numeric `retry_after_seconds`, which both helpers honor without adding attempts. A retry repeats
+  its whole unit of work, and finding its goal reached is success: a key already gone was deleted, a record already
+  there was created, and the result says so.
 - Metrics are per-host SQLite files; logs are a SQLite file per application with FTS5 search, Traefik's access lines
   as requests in columns (`logs/requests.db`) and a queued task's lines in `logs/tasks.db`, read by task id. The
   manager's other lines are in stdout only (`docker logs`).
