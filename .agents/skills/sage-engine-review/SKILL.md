@@ -32,7 +32,11 @@ shows. A review records findings; fixing one is a separate change the user appro
   hunting bugs or auditing the rest of the code, the UI and payloads, docs drift beyond the contract and the queue
   docs below, a resource's lifecycle rules beyond its locks, how long a task waits, a lane's
   size, and scaling: a cost that shows only beyond the envelope in [Core
-  Context](../../../AGENTS.md#core-context-to-preserve) is not a finding. Something out of scope met on the way gets
+  Context](../../../AGENTS.md#core-context-to-preserve) is not a finding, and neither is a user's request a Manager
+  restart drops before it started, which wrote nothing, with what that leaves standing (root working rule 10's
+  accepted loss, left to the user); work that started is still checked for its resumption or recovery. Nor is a
+  run of housekeeping, notification or telemetry work lost, delayed or repeated with nothing corrupted (Core
+  Context's integrity line). Something out of scope met on the way gets
   one line in the hand-off, not an investigation.
 - Say the subject (the engine, a change against its baseline commit, or a planned design) and the commit at the start.
   A planned design's open choices stay open.
@@ -146,8 +150,7 @@ commands of other tasks on it.
    and then those rows is traced across it. A row a request writes for its task (an intent, a row recorded queued) is
    settled on every way that task can end: run to its outcome, refused, cancelled, superseded by a REVISE or REPLACE
    while waiting, absorbed by a DEDUP, or dropped by a restore. A way that leaves the row standing is traced to
-   whatever reads it next — including a running task cancelled by a superseding request (`cancels`) when a shutdown
-   drops the queued successor before it starts, leaving the cancelled task's intent standing for restart. Each cancel, by key or by scope, is followed to every task it can remove, not only the ones
+   whatever reads it next. Each cancel, by key or by scope, is followed to every task it can remove, not only the ones
    its caller means: a task of several subjects goes with it, and a removed task's rows are settled by whoever removed
    it or not at all. Rows written around an admission are checked against a second request crossing the first between
    its writes and its `add_task`, or between its `add_task` and the settlement that follows: a settlement of others'
@@ -184,12 +187,17 @@ commands of other tasks on it.
   `PYTHONDONTWRITEBYTECODE=1 pytest --no-cov -p no:cacheprovider` from `app/`.
 - Grade each finding: source-proven, reproduced or live-verified. A passing suite or a bounded review does not prove
   the absence of races.
-- Give each finding a priority by its worst reachable outcome, apart from its grade: P0 loses or corrupts data or
-  committed state, or deadlocks the manager; P1 leaves a wrong state that lasts until someone acts (a second writer,
-  a row stuck, a refusal held for good, a stalled event loop); P2 loses or delays work that a pass or a later request
-  brings back, or needs a narrow window; P3 is a gap in the rules or an unguarded edge no reachable interleaving
-  shows yet. A finding with several variants (a backup, a restore, a deploy) is one finding, with the priority of its
-  worst variant; a finding whose trigger was not shown reachable is P3 whatever its outcome.
+- A finding needs an integrity outcome ([Core Context](../../../AGENTS.md#core-context-to-preserve)): data or
+  committed state lost or corrupted, a target left contradicting its record, two writers on one resource, the
+  Manager deadlocked or stuck until someone acts, or a gap in the rules that allows one. A run only lost, delayed,
+  repeated or reported failed, with nothing corrupted (housekeeping, a notification, a failure a pass corrects, a
+  stall that clears), is not a finding: one line in Out of scope.
+- Give each finding a priority, apart from its grade, in this order: a trigger not shown reachable through an entry
+  point is P3, whatever its outcome; otherwise P0 loses or corrupts data or committed state, or deadlocks the
+  Manager; P1 leaves an integrity fault until someone acts (a second writer, a target contradicting its record, a
+  row pointing at nothing, a refusal held for good, the Manager stuck); P2 is a P0 or P1 that needs a narrow window
+  or that a pass corrects; P3 is a gap in the rules or an unguarded edge. A finding with several variants (a backup,
+  a restore, a deploy) is one finding, with the priority of its worst variant.
 
 ## Record and hand off
 

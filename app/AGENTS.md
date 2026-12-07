@@ -119,7 +119,8 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
   headline is checking for as long as that lasts, and routing and discovery stay as they were.
 - A Deploy whose worker is unavailable is refused without a stop, a restart or invalidating target proof. The intent
   on the Container row (`Container.intent`) is what was asked: a Deploy's lasts until its outcome, success, failure
-  or refusal, and is resumed only when a restart cut it off; a Stop's or Delete's lasts until it succeeds, and the
+  or refusal, and a restart that finds it standing resumes it, whether the restart cut it off or dropped the queued
+  Stop or Delete that cancelled it (an accepted loss, root rule 10); a Stop's or Delete's lasts until it succeeds, and the
   minutely look asks it again once its worker reports, before any correction, with a notice on every failure.
   While a Stop or Delete is pending the container is `stopping` or `deleting` and refuses every request it outranks
   (a Delete outranks a Stop, a forced Delete a Delete); routing still follows the record and runtime alone.
