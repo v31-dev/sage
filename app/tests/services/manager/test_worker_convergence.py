@@ -35,8 +35,8 @@ class Hosts:
   """The tailnet and the workers on it as convergence sees them: each worker's SSH fact and address, its files by path,
   the commands run on it, a command that fails (`fails`, a part of it), the stack's services that run (`running`), the
   resolvers Docker recorded for its containers (`resolvers`, None for none recorded), its applications' networks
-  (`networks`, a line each as Docker lists them) with Traefik's aliases on them (`traefik_aliases`), and the machine's
-  hostname by what names it (`machines`)."""
+  (`networks`, a line each as Docker lists them) with Traefik's aliases on them (`traefik_aliases`), and the machines the
+  tailnet listed (`listed`, hostname to address; None while not known)."""
 
   def __init__(self):
     self.found, self.addresses, self.files, self.fails = {}, {}, {}, None
@@ -44,10 +44,10 @@ class Hosts:
     self.edge_subnets, self.edge_network, self.resolvers = ["172.22.0.0/16"], True, "1.1.1.1 8.8.8.8"
     self.networks, self.traefik_aliases = [], []
     self.answering, self.boots, self.commands, self.forgotten, self.on_boot = set(), [], [], [], None
-    self.machines = {}
+    self.listed = {}
 
-  def find_peer(self, query):
-    return SimpleNamespace(hostname=self.machines[query]) if query in self.machines else None
+  def listed_peers(self):
+    return None if self.listed is None else dict(self.listed)
 
   async def observe_workers(self, hostnames):
     pass
@@ -926,15 +926,20 @@ class TestRequests:
 
 class TestAdd:
   def test_the_request_writes_the_row_of_the_hostname_the_tailnet_gives_and_queues_its_add(self, manager, hosts, db):
-    hosts.machines["100.64.0.7"] = "w7"
+    hosts.listed["w7"] = "100.64.0.7"
     hostname, task_id = manager.request_add_worker(" 100.64.0.7 ", "red")
     assert (hostname, Worker.get_by_id("w7").subdomain) == ("w7", "red")
     assert [(task["name"], task["key"], task["scopes"], task["task_id"], task["quiet"]) for task in manager.task_queue.snapshot()["queued"]] == [
         ("add_worker", ["add_worker", "w7"], [worker_scope("w7")], task_id, False)]
 
-  @pytest.mark.parametrize("host", ["w9", "", None])
+  @pytest.mark.parametrize("host", [" W7 ", "w7"])
+  def test_a_machine_is_found_by_its_hostname_in_any_case(self, manager, hosts, db, host):
+    hosts.listed["w7"] = "100.64.0.7"
+    assert manager.request_add_worker(host, "red")[0] == "w7"
+
+  @pytest.mark.parametrize("host", ["w9", "100.64.0.9", "", None])
   def test_a_machine_the_tailnet_does_not_list_is_not_found_and_nothing_is_written(self, manager, hosts, db, host):
-    hosts.machines["w1"] = "w1"
+    hosts.listed["w1"] = "100.64.0.2"
     with pytest.raises(LookupError, match="No machine with hostname or IP"):
       manager.request_add_worker(host, "red")
     assert not Worker.select().exists() and requested(manager) == []
@@ -943,14 +948,21 @@ class TestAdd:
   def test_the_managers_own_name_is_refused(self, manager, hosts, db, monkeypatch, ts_name):
     from utils.errors import Conflict
     monkeypatch.setenv("TS_NAME", ts_name)
-    hosts.machines["100.64.0.9"] = "manager"
+    hosts.listed["manager"] = "100.64.0.9"
     with pytest.raises(Conflict, match="the manager's name"):
       manager.request_add_worker("100.64.0.9", "red")
     assert not Worker.select().exists() and requested(manager) == []
 
+  def test_while_the_tailnets_machines_are_not_known_the_add_is_refused_and_nothing_is_written(self, manager, hosts, db):
+    from utils.errors import Conflict
+    hosts.listed = None
+    with pytest.raises(Conflict, match="The tailnet's machines aren't known yet."):
+      manager.request_add_worker("w7", "red")
+    assert not Worker.select().exists() and requested(manager) == []
+
   def test_a_worker_already_added_is_refused(self, manager, hosts, worker):
     from utils.errors import Conflict
-    hosts.machines["w1"] = "w1"
+    hosts.listed["w1"] = "100.64.0.2"
     with pytest.raises(Conflict):
       manager.request_add_worker("w1", "green")
     assert requested(manager) == []

@@ -1004,14 +1004,6 @@ class TestPeers:
     monkeypatch.setattr(tailscale, "status", lambda timeout: {})
     assert tailscale.peers() == []
 
-  @pytest.mark.parametrize("query", ["worker-2", "WORKER-2", " Worker-2 ", "100.64.0.3"])
-  def test_a_machine_is_found_by_hostname_in_any_case_or_by_address(self, peers, query):
-    assert peers.find_peer(query).hostname == "worker-2"
-
-  @pytest.mark.parametrize("query", ["worker-3", "100.64.0.9", "", "pending", "fd7a::2"])
-  def test_a_machine_that_is_not_listed_is_not_found(self, peers, query):
-    assert peers.find_peer(query) is None
-
 
 class TestObserveWorkers:
   @pytest.fixture
@@ -1109,6 +1101,23 @@ class TestObserveWorkers:
     answers.listed, answers.connected = {}, False
     assert self.observe(tailscale, "a") == {"a": "unknown"}
 
+  def test_every_machine_the_tailnet_lists_is_kept_whether_a_worker_or_not_and_none_before_a_first_look(self, tailscale, answers):
+    assert tailscale.listed_peers() is None
+    self.observe(tailscale, "a")
+    assert tailscale.listed_peers() == {"a": "100.64.0.2", "b": "100.64.0.3", "c": "100.64.0.4"}
+    answers.listed = {"d": "100.64.0.5"}
+    self.observe(tailscale)
+    assert tailscale.listed_peers() == {"d": "100.64.0.5"}
+
+  def test_while_the_manager_is_cut_off_the_listing_is_not_known(self, tailscale, answers):
+    self.observe(tailscale, "a")
+    answers.connected = False
+    self.observe(tailscale, "a")
+    assert tailscale.listed_peers() is None
+    answers.up, answers.connected, answers.listed = {"a"}, True, {"a": "100.64.0.2"}
+    self.observe(tailscale, "a")
+    assert tailscale.listed_peers() == {"a": "100.64.0.2"}
+
   def fail(self, tailscale, *hostnames):
     with pytest.raises(Exception, match="timed out"):
       asyncio.run(tailscale.observe_workers(list(hostnames)))
@@ -1122,6 +1131,14 @@ class TestObserveWorkers:
     assert self.fail(tailscale, "a", "b") == {"a": "reachable", "b": "unobserved"}
     assert self.fail(tailscale, "a", "b") == {"a": "unknown", "b": "unknown"}
     assert tailscale.address("a") == "100.64.0.2"
+
+  def test_a_failed_observation_keeps_the_listing_until_the_manager_is_cut_off(self, tailscale, answers):
+    self.observe(tailscale, "a")
+    answers.listed, answers.failing = {}, "peers"
+    self.fail(tailscale, "a")
+    assert tailscale.listed_peers() == {"a": "100.64.0.2", "b": "100.64.0.3", "c": "100.64.0.4"}
+    self.fail(tailscale, "a")
+    assert tailscale.listed_peers() is None
 
   def test_after_the_failures_what_was_found_before_and_the_misses_carry_on(self, tailscale, answers):
     answers.up = {"a"}

@@ -83,6 +83,9 @@ class Tailscale(Base):
     # What the last `observe_workers` found of each worker: its SSH server's answer and its address in the tailnet.
     self._ssh: dict[str, str] = {}
     self._addresses: dict[str, str] = {}
+    # Every machine with an address the tailnet listed at the last `observe_workers`, hostname to address; None until
+    # a first listing.
+    self._peers: dict[str, str] | None = None
     # Whether the manager's own node was connected to the tailnet (None until known), and the observations failed in a
     # row since it was last known.
     self._connected: bool | None = None
@@ -214,9 +217,10 @@ class Tailscale(Base):
     observation that fails is a miss of the manager's own node: everything stays as it was, and once
     OFFLINE_AFTER_MISSED_CHECKS in a row have failed the manager is cut off; the failure is raised. Only the workers
     it was given are written, so another's answer found meanwhile (`observe_worker`) stays; a worker's entries go with
-    `forget` or `retain`."""
+    `forget` or `retain`. Every machine the tailnet listed is kept too (`listed_peers`)."""
     try:
-      addresses = {peer.hostname: peer.ip for peer in await run_in_executor_with_context(self.peers) if peer.hostname in hostnames}
+      machines = {peer.hostname: peer.ip for peer in await run_in_executor_with_context(self.peers)}
+      addresses = {hostname: machines[hostname] for hostname in hostnames if hostname in machines}
       listed = [hostname for hostname in hostnames if hostname in addresses]
       answers = dict(zip(listed, await asyncio.gather(*(self.reachable(hostname) for hostname in listed))))
       cut_off = bool(hostnames) and not any(answers.values()) and not await run_in_executor_with_context(self.connected)
@@ -227,7 +231,7 @@ class Tailscale(Base):
     if cut_off:
       logger.warning("The manager is not connected to the tailnet; nothing is known of the workers.")
     with self.lock:
-      self._connected, self._failures = not cut_off, 0
+      self._connected, self._failures, self._peers = not cut_off, 0, machines
       for hostname in hostnames:
         if hostname in addresses:
           self._addresses[hostname] = addresses[hostname]
@@ -288,10 +292,11 @@ class Tailscale(Base):
         if peer.get("TailscaleIPs")
     ]
 
-  def find_peer(self, query: str):
-    """The machine with that hostname (any case) or Tailscale IP, or None."""
-    query = query.strip().lower()
-    return next((peer for peer in self.peers() if query in (peer.hostname, peer.ip)), None)
+  def listed_peers(self) -> dict[str, str] | None:
+    """Every machine with an address the tailnet listed at the last observation, its hostname in lowercase to its
+    Tailscale IP; None before a first listing and while the manager is cut off."""
+    with self.lock:
+      return None if self._connected is False or self._peers is None else dict(self._peers)
 
   async def _stop_unit(self, hostname, name):
     """Stops the unit `name` on the worker; raises unless it is confirmed stopped."""

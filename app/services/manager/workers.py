@@ -450,18 +450,22 @@ class WorkersMixin:
     logger.info("Temp folder cleaned.")
 
   def request_add_worker(self, host: str | None, subdomain: str | None) -> tuple[str, str]:
-    """Adds the machine of the tailnet with that hostname (any case) or Tailscale IP as a worker, named by its hostname
-    in lowercase, with its subdomain: its row now, then a queued add that sets it up. Its hostname and the task's id."""
+    """Adds the machine the tailnet listed at the last observation (`Tailscale.listed_peers`) with that hostname (any
+    case) or Tailscale IP as a worker, named by its hostname in lowercase, with its subdomain: its row now, then a
+    queued add that sets it up. Its hostname and the task's id. Refused while that listing isn't known."""
     host = str(host or "").strip()
-    peer = Tailscale().find_peer(host) if host else None
-    if peer is None:
+    machines = Tailscale().listed_peers() if host else {}
+    if machines is None:
+      raise Conflict("The tailnet's machines aren't known yet.")
+    query = host.lower()
+    hostname = next((name for name, ip in machines.items() if query in (name, ip)), None)
+    if hostname is None:
       raise LookupError(f"No machine with hostname or IP '{host}' in the tailnet.")
-    if peer.hostname == get_env("TS_NAME").lower():
+    if hostname == get_env("TS_NAME").lower():
       raise Conflict("A worker with the manager's name is not allowed.")
-    commands.add_worker(peer.hostname, subdomain)
-    return peer.hostname, self.add_task(task=self.add_worker, key=("add_worker", peer.hostname),
-                                        scopes={worker_scope(peer.hostname)}, executor="main",
-                                        params={"hostname": peer.hostname}, labels={"Worker": peer.hostname}).task_id
+    commands.add_worker(hostname, subdomain)
+    return hostname, self.add_task(task=self.add_worker, key=("add_worker", hostname), scopes={worker_scope(hostname)},
+                                   executor="main", params={"hostname": hostname}, labels={"Worker": hostname}).task_id
 
   async def add_worker(self, hostname: str):
     """Sets a worker just added up: its first convergence is part of the add. A worker whose first setup fails stays,

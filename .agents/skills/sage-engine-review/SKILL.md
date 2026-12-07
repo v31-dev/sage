@@ -154,8 +154,9 @@ commands of other tasks on it.
    its caller means: a task of several subjects goes with it, and a removed task's rows are settled by whoever removed
    it or not at all. Rows written around an admission are checked against a second request crossing the first between
    its writes and its `add_task`, or between its `add_task` and the settlement that follows: a settlement of others'
-   rows covers exactly the tasks its admission superseded. Check every mutating route for blocking provider I/O before
-   its database write: one that waits on a provider before writing can commit after a concurrent restore's install. A
+   rows covers exactly the tasks its admission superseded. Check every mutating route for what it waits on before its
+   database write: a provider call there breaks the rule: the fact comes from its owner's observed memory, or the work
+   goes to a task; and an await needs a check for a restore again right before the write; either can commit after a concurrent restore's install. A
    task that reads database rows before an `await` (provider I/O) and then writes a batch or plan built from them is
    traced across that `await` against concurrent direct route CRUD (no queue scope), which can delete or alter rows
    between the read and the commit.
@@ -228,7 +229,9 @@ commands of other tasks on it.
 - A finding file: `# NN — <the claim in one line>`, then `Priority: P<n>. Question: <n. name>. Grade: <grade>
   (<how>).`, then `## Locations`, `## Interleaving` (or `## Wait cycle`), `## Why the protection doesn't hold`,
   `## Contract` (the line it drifts from, or the gap), `## Direction` and `## Evidence and limits`, which names the `evidence/` file and test that shows it and
-  what it does not show. Probe code lives in `probes.py`, not in a finding; a few quoted lines are fine.
+  what it does not show. A direction prefers, in order: reading what an owner already observes, when its lag stays
+  within [Core Context](../../../AGENTS.md#core-context-to-preserve)'s allowance; the resource's existing pattern;
+  then new machinery. Probe code lives in `probes.py`, not in a finding; a few quoted lines are fine.
 - `evidence/` holds only files the run produced and leaves out one with nothing in it. `probes.py` runs from an
   extracted copy of `app/` in scratch space, with its command in its docstring.
 - Report by the five questions, the map first, then races and deadlocks, then what was not verified.

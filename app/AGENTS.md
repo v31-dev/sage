@@ -47,6 +47,9 @@ here and are not repeated. How the backend works (the queue's modes, each workfl
   a reader of that memory on the loop never waits on the network. Work that must not overlap itself runs as one task.
 - In-memory state derived from the DB or settings (setting values, the S3 client, notification config, the worker
   list) is refreshed wherever that data is replaced: a settings save, a restore.
+- A route or a request decides from what the owners hold in memory, kept by their observations, and never calls a
+  provider for a fact one of them observes; a fact not observed yet is added to the observation that already makes
+  the call, rather than looked up, guarded or moved into a task.
 - A topic is computed again when one of its sources fires, and an owner fires a source only when what it holds
   differs, so every state a topic shows needs a source.
 - A Fact's callback runs under the Fact's lock: it publishes or requests work and never checks a Fact. An owner checks
@@ -322,7 +325,9 @@ Stop](../docs/backend.md#pause-and-stop).
 - Sage never restarts or upgrades itself. Pause, restore and stop are queue states. While not running, `app/api.py`
   refuses changes with 503 (every method but GET, HEAD and OPTIONS, except pause and resume), so a route that only
   reads is a GET. A change route writes straight after that check and anything that calls a provider goes in a task,
-  so no change lands after a restore's install. A change during which another request starts a restore gets the
+  so no change lands after a restore's install; a route that awaits before its database write checks for a restore
+  again right before it (the Telegraf report), since a check made before the wait can't see a restore that started
+  during it. A change during which another request starts a restore gets the
   same 503 after it ran, since the restore replaces what it wrote; a pause or stop meanwhile leaves its answer. Pause comes only before a shutdown or an upgrade, so nothing else has
   to work while paused.
 - When touching orchestration, verify the task flow, the logging flow and the async boundaries, including overlapping
