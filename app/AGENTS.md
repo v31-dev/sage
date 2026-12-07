@@ -153,12 +153,13 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
   restores them too; an incomplete automatic backup is not handled as an interrupted deploy.
 - A placement's runtime commands (Compose's `up`, `down`, `stop` and `start`, the backup and restore scripts) run as
   transient systemd units named from `placement_unit` (the stack's: Workers): one whose connection is lost, or whose
-  task is cancelled, is stopped by its unit before its task ends, and one whose stop can't be confirmed may still run.
+  task is cancelled, is stopped by its unit before its task ends, as far as that gets (a second cancel, or a cancel
+  while it starts, can leave it running: a declared exception), and one whose stop can't be confirmed may still run.
   Every task that writes a placement (Deploy, Stop, Delete, a reset, recovery, a start after reboot, orphan cleanup,
-  every backup and restore) first stops its leftover units and marked volume commands, then goes on at once, with no
-  wait for old work; a leftover stop not confirmed fails the task with nothing else run, leaving the record recovering
-  where the task writes one. A failed command that may still run leaves the record recovering the same way; a live backup or
-  restore writes none, and the next writer stops what it left. Recovery may repeat containment stops; a new remote
+  every backup and restore) first stops its leftover units and marked volume commands, whatever it observed, then goes
+  on at once, with no wait for old work; a leftover stop not confirmed fails the task with nothing else run, leaving
+  the record recovering where the task writes one. A failed command that may still run leaves the record recovering
+  the same way; a live backup or restore writes none, and the next writer stops what it left. Recovery may repeat containment stops; a new remote
   mutation on the target waits until old work has settled and the runtime is verified. A live task never releases its
   scope while its children still run, except for an effect that operations.md's [Writers without a
   scope](../docs/operations.md#writers-without-a-scope) declares, with its bound.

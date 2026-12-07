@@ -491,9 +491,9 @@ class ContainersMixin:
 
   async def cleanup_orphan(self, hostname: str, container_id: str):
     """Removes what this Sage left on the worker for a container it has no row for: its runtime and its placement,
-    volume data included, after what its runtime commands left running. Nothing is done while the row is there, when
-    its record or runtime is another Sage's, or when nothing of it is left (what asked for it saw the worker before the
-    container's Delete ended)."""
+    volume data included, after what its runtime commands left running, which is stopped whatever is found. Nothing is
+    done while the row is there or when its record or runtime is another Sage's, and nothing but that stop when nothing
+    of it is left (what asked for it saw the worker before the container's Delete ended)."""
     if Container.select().where((Container.id == container_id) & (Container.worker == hostname)).exists():
       logger.info(f"Container {container_id} is on {hostname} again; nothing to clean up.")
       return
@@ -509,8 +509,8 @@ class ContainersMixin:
     directory = placement_dir(config.WORKER_HOME_DIR, container_id)
     logger.info(f"Removing the runtime and placement of {container_id} on {hostname}, volume data included.")
     try:
+      await self.stop_leftovers(hostname, container_id)
       if left:
-        await self.stop_leftovers(hostname, container_id)
         await self.stop_runtime(hostname, container_id, "--volumes --rmi local --remove-orphans")
       _, removed = await Tailscale().exec_command(
           hostname, f"if [ -d {directory} ]; then rm -rf {directory}; echo removed; fi", timeout=30)
