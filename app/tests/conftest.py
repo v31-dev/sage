@@ -1,7 +1,9 @@
 import os
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from cryptography.fernet import Fernet
@@ -41,6 +43,21 @@ def _reset_singletons():
   yield
   Singleton._instances.clear()
   Singleton._locks.clear()
+
+
+@pytest.fixture(autouse=True)
+def tailnet_address(monkeypatch):
+  """What `tailscale ip -4` prints for the real `Tailscale`, which runs it when built (`stdout`); other commands run as
+  they are."""
+  answer, run = SimpleNamespace(stdout="100.64.0.1\n"), subprocess.run
+
+  def fake(command, *args, **kwargs):
+    if command == ["tailscale", "ip", "-4"]:
+      return subprocess.CompletedProcess(command, 0, answer.stdout, "")
+    return run(command, *args, **kwargs)
+
+  monkeypatch.setattr(subprocess, "run", fake)
+  return answer
 
 
 @pytest.fixture

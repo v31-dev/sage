@@ -996,6 +996,18 @@ class TestPingPath:
     assert ping_path(output) == expected
 
 
+class TestOwnAddress:
+  def test_the_address_found_when_built_is_read_without_asking_again(self, tailnet_address):
+    tailscale = Tailscale()
+    tailnet_address.stdout = "100.64.0.9\n"
+    assert tailscale.ip() == "100.64.0.1"
+
+  def test_a_node_with_no_address_cannot_be_built(self, tailnet_address):
+    tailnet_address.stdout = ""
+    with pytest.raises(Exception, match="Failed to get Tailscale IP address"):
+      Tailscale()
+
+
 class TestPeers:
   @pytest.fixture
   def peers(self, tailscale, monkeypatch):

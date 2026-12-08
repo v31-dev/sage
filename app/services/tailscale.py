@@ -90,6 +90,16 @@ class Tailscale(Base):
     # row since it was last known.
     self._connected: bool | None = None
     self._failures = 0
+    # The manager's own address in the tailnet, which can't change while it runs: the entrypoint starts it only once
+    # the node has one.
+    try:
+      result = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired:
+      raise Exception("Tailscale ip timed out after 10s (tailscaled unresponsive?).")
+    self._ip = result.stdout.strip()
+    if not self._ip:
+      raise Exception("Failed to get Tailscale IP address.")
+    logger.info(f"Tailscale IP address: {self._ip}")
 
   async def _get_conn(self, hostname):
     """Return a live pooled SSH connection to `hostname`, connecting if needed."""
@@ -267,20 +277,8 @@ class Tailscale(Base):
     with self.lock:
       return self._addresses.get(hostname)
 
-  def ip(self):
-    if not getattr(self, "_ip", ""):
-      try:
-        result = subprocess.run(
-            ["tailscale", "ip", "-4"],
-            capture_output=True, text=True, timeout=10,
-        )
-      except subprocess.TimeoutExpired:
-        raise Exception("Tailscale ip timed out after 10s (tailscaled unresponsive?).")
-      ip = str(result.stdout).strip()
-      if ip == "":
-        raise Exception("Failed to get Tailscale IP address.")
-      self._ip = ip
-      logger.info(f"Tailscale IP address: {self._ip}")
+  def ip(self) -> str:
+    """The manager's own address in the tailnet, found when the service was built."""
     return self._ip
 
   def peers(self, timeout: float = 10):

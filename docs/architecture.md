@@ -19,7 +19,9 @@ are checked at startup and daily; valid certificates outside that window stay in
 
 The container entrypoint (`app/entrypoint.sh`) first brings up the manager's own tailnet
 node — `tailscaled` in userspace networking mode, state under `/app/data/tailscale` — and
-then starts the manager process. Tailnet connections to the node's IP are delivered to
+then starts the manager process once the node has its tailnet address. The manager reads that address once as it
+starts (`Tailscale`), before anything serves, and a failure stops the start; it can't change while the manager runs.
+Tailnet connections to the node's IP are delivered to
 the same port on `127.0.0.1` inside the container, so `:443`, `:80` and `:9001` need no published
 ports — and anything listening there is reachable from the tailnet wherever the tailnet
 policy allows. The manager's servers listen on `127.0.0.1` only (`config.LISTEN_HOST`), so nothing on the

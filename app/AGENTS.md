@@ -63,7 +63,7 @@ here and are not repeated. How the backend works (the queue's modes, each workfl
   baseline (its `previous`, what it has recorded) only after the effects that baseline covers, and anything it repeats
   on that call is safe to repeat.
 - `GET /api` is the `info` topic, and the pause banner and the restore overlay rely on it, so it reads memory only: no
-  network, no database.
+  network, no database, no local process.
 - A Socket.IO topic is for a change the page did not make, so name that change before proposing one; a page's own
   action is shown by the page. The REST API stays complete: a route keeps every field whether or not a topic carries
   it. The rule with examples: [Pushed Updates](../docs/architecture.md#pushed-updates).
