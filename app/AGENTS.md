@@ -107,7 +107,8 @@ here and are not repeated. How the backend works (the queue's modes, each workfl
   `utils.retry` (`retry`, `retry_async`, and `is_transient` as the one meaning of transient); a provider's minimum
   wait is the error's numeric `retry_after_seconds`, which both helpers honor without adding attempts. A retry repeats
   its whole unit of work, and finding its goal reached is success: a key already gone was deleted, a record already
-  there was created, and the result says so.
+  there was created, and the result says so. A provider's reply lost after it acted is not designed for: a single
+  call's own retry (`Cloudflare.request`) re-sends that call.
 - Metrics are per-host SQLite files; logs are a SQLite file per application with FTS5 search, Traefik's access lines
   as requests in columns (`logs/requests.db`) and a queued task's lines in `logs/tasks.db`, read by task id. The
   manager's other lines are in stdout only (`docker logs`).

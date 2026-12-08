@@ -36,7 +36,8 @@ shows. A review records findings; fixing one is a separate change the user appro
   restart drops before it started, which wrote nothing, with what that leaves standing (root working rule 10's
   accepted loss, left to the user); work that started is still checked for its resumption or recovery. Nor is a
   run of housekeeping, notification or telemetry work lost, delayed or repeated with nothing corrupted (Core
-  Context's integrity line). Something out of scope met on the way gets
+  Context's integrity line), nor a provider's reply lost after it acted, so that a re-sent call is refused (not
+  designed for, app/AGENTS' retry line). Something out of scope met on the way gets
   one line in the hand-off, not an investigation.
 - Say the subject (the engine, a change against its baseline commit, or a planned design) and the commit at the start.
   A planned design's open choices stay open.
