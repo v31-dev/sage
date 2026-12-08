@@ -769,10 +769,11 @@ in Cloudflare.
 The `Setting` table holds S3 and notifications only; every field is optional and set from
 the UI. A database, or a restored backup, can hold rows for keys that aren't defined; they
 are dropped whenever the settings load (`Settings.load_all`), and `routes/settings.py` only
-serves defined keys. A Save (`PUT /settings/{section}`) puts the fields sent over the saved values,
-checks them locally (`validate_section`: only the section's fields, text or nothing in each, S3's all or none), saves
-them (`Settings().set`) and hands on to `settings_saved`, which installs the consumer from the saved snapshot, asks a
-saved store for its backup discovery and queues a visible check.
+serves defined keys. A Save (`PUT /settings/{section}`) passes the submitted fields to `Settings().set`, which merges
+them over the saved values, checks the merged section locally (`validate_section`: only the section's fields, text or
+nothing in each, S3's all or none), and persists atomically under `Settings.lock` and a write transaction, then hands on
+to `settings_saved`, which installs the consumer from the saved snapshot, asks a saved store for its backup discovery
+and queues a visible check.
 
 A worker's resync is its forced setup (`converge_worker` with `force`, its own visible task), one worker at a time.
 It is the one manual repair, for what Sage keeps on the worker that looks right to its stamps

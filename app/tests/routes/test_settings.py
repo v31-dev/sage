@@ -1,5 +1,10 @@
+import asyncio
+import threading
+
+import httpx
 import pytest
 
+from services.db.models import Setting
 from services.settings import Settings
 from utils.errors import Conflict
 
@@ -38,6 +43,56 @@ class TestSave:
     assert client.put(f"{URL}/{section}", json={"value": value}).status_code == status
     assert settings.get("s3") == dict.fromkeys(STORE)
     assert manager.calls == []
+
+  async def test_concurrent_partial_saves_keep_both_fields(self, manager, settings, thread_connections, monkeypatch):
+    from api import app
+    settings.set("s3", STORE)
+    both = threading.Barrier(2)
+    original_set = Settings.set
+
+    def synchronized_set(self, key, value):
+      both.wait(timeout=5)
+      return original_set(self, key, value)
+
+    monkeypatch.setattr(Settings, "set", synchronized_set)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as async_client:
+      first, second = await asyncio.gather(
+          async_client.put(f"{URL}/s3", json={"value": {"bucket": "b1"}}),
+          async_client.put(f"{URL}/s3", json={"value": {"path": "p1"}}),
+      )
+
+    expected = {**STORE, "bucket": "b1", "path": "p1"}
+    assert (first.status_code, second.status_code) == (200, 200)
+    assert settings.get("s3") == expected
+    assert Setting.get_by_id("s3").value == expected
+
+  async def test_partial_save_racing_a_clear_is_refused_and_does_not_resurrect_fields(
+          self, manager, settings, thread_connections, monkeypatch):
+    from api import app
+    settings.set("s3", STORE)
+    both, cleared = threading.Barrier(2), threading.Event()
+    original_set = Settings.set
+
+    def ordered_set(self, key, value):
+      both.wait(timeout=5)
+      if value.get("access_key") is None and "access_key" in value:
+        try:
+          return original_set(self, key, value)
+        finally:
+          cleared.set()
+      assert cleared.wait(timeout=5)
+      return original_set(self, key, value)
+
+    monkeypatch.setattr(Settings, "set", ordered_set)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as async_client:
+      clear_resp, partial_resp = await asyncio.gather(
+          async_client.put(f"{URL}/s3", json={"value": dict.fromkeys(STORE)}),
+          async_client.put(f"{URL}/s3", json={"value": {"bucket": "b1"}}),
+      )
+
+    assert (clear_resp.status_code, partial_resp.status_code) == (200, 400)
+    assert settings.get("s3") == dict.fromkeys(STORE)
+    assert Setting.get_by_id("s3").value == dict.fromkeys(STORE)
 
 
 class TestTest:
