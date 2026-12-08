@@ -14,7 +14,7 @@ from services.applications.payload import application_payload, application_summa
 from services.applications.updates import container_changed
 from services.backups.commands import cancel_unfinished_backups
 from services.containers.commands import settle_intent
-from services.containers.decisions import PROGRESS, TAKE_OVER, Runtime, correction, cpu_limit_refusal, health_change, outranked
+from services.containers.decisions import PROGRESS, Runtime, correction, cpu_limit_refusal, health_change, outranked, reconciliation
 from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placement_unit,
                                            placements_command, records_command, runtime_name, runtime_owner, volume_dir)
 from services.containers.record import Applied, Authority, Operation, Recovery, Settled, TargetRead, TargetRecord, parse_record_listing
@@ -208,14 +208,14 @@ class ContainersMixin:
       if container.worker_id not in reporting:
         reporting[container.worker_id] = WorkerReports().current(container.worker_id)
       received = reporting[container.worker_id]
-      found = correction(state.target, state.runtime, state.live,
-                         Authority(instance.id, instance.state_generation, container.id), received is not None,
-                         received.snapshot.boot_id if received is not None else None)
-      # A Stop or Delete not done yet takes over whatever correction is due; a pending Deploy takes precedence over
-      # starting the old deployment after a reboot.
-      if found is None or container.intent in TAKE_OVER or (container.intent == "deploy" and found.kind == "reboot_start"):
-        if container.intent is not None and received is not None and not any(
-                self.has_task((slot, container.id)) for slot, _ in REQUESTS.values()):
+      found = reconciliation(correction(state.target, state.runtime, state.live,
+                                        Authority(instance.id, instance.state_generation, container.id), received is not None,
+                                        received.snapshot.boot_id if received is not None else None),
+                             container.intent, received is not None)
+      if found is None:
+        continue
+      if found.kind == "resume":
+        if not any(self.has_task((slot, container.id)) for slot, _ in REQUESTS.values()):
           resume = {"deploy": self.request_deploy, "stop": self.request_stop, "delete": self.request_delete}[container.intent]
           try:
             resume(container.id, resume=True)
@@ -227,14 +227,12 @@ class ContainersMixin:
                                    f"{refusal}", "error", page, (container.intent, container.id))
           except Conflict as refusal:
             logger.info(f"The {NAMES[container.intent]} of container {container.id} was not asked again: {refusal}")
-        continue
-      if found.kind == "read":
+      elif found.kind == "read":
         self.request_record_read(container)
       elif found.kind == "reset":
         self.request_reset(container, found.cause)
       elif found.kind == "reboot_start":
-        if not self.has_task(("lifecycle", container.id)):
-          self.request_reboot_start(container)
+        self.request_reboot_start(container)
       else:
         operation = state.target.record.operation if state.target.record is not None else None
         self.request_recovery(container, operation.id if operation is not None else "unreadable")

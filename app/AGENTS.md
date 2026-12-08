@@ -35,6 +35,8 @@ here and are not repeated. How the backend works (the queue's modes, each workfl
 - The Manager mixins (`services/manager/`) are the workflows: the `request_*` functions (admission and enqueue), the
   task bodies (effects in order, follow-up requests) and the readers (`*_states`, `*_payloads`, `*_page`, `*_list`,
   `*_graphs`) that gather the owners' facts for a decision. They call the resource's rules, never restate them.
+- A workflow may read a decided view to trigger work; overriding a decision's output, or combining owners' raw facts
+  into one, belongs in the package's `decisions.py`, like which of a container's intent and its correction goes first.
 - A question several tasks or readers ask of a resource (whether a container can be routed to, whether Sage can act
   on a worker) is one decision in its package, which every gate and reader uses; none composes it again from the
   owners' raw facts.

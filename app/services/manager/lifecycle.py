@@ -64,6 +64,7 @@ REFUSALS = {
     "no_volumes": "none of these volumes exists any more",
     "no_backup": "the backup no longer exists",
     "mixed_volumes": "some of these volumes have a backup command and others don't",
+    "being_deployed": "it is being deployed",
     "being_stopped": "it is being stopped",
     "being_deleted": "it is being deleted",
     "busy": "it is busy with another action",

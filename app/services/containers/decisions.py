@@ -65,8 +65,8 @@ TAKE_OVER = ("stop", "delete")
 # The intent each request leaves on the container from its task's start until it reaches its outcome, so a restart
 # resumes it; a resumed Delete is never forced.
 INTENTS = {"deploy": "deploy", "stop": "stop", "delete": "delete", "force_delete": "delete"}
-# The intents of the requests that outrank the container's others, and the refusal of a request while one is pending.
-BLOCKING = {"stop": "being_stopped", "delete": "being_deleted"}
+# The intents of the requests that outrank another on the container, and the refusal of a request while one is pending.
+BLOCKING = {"deploy": "being_deployed", "stop": "being_stopped", "delete": "being_deleted"}
 # The container's own operations, each in its slot: while one runs, every request but a Stop is refused (behind an
 # automatic backup a request waits its turn).
 BUSY = ("deploy", "backup", "restore")
@@ -83,14 +83,15 @@ class Precedence:
 # Every task that works on the container, which a Stop takes over.
 _STOPPED = ("deploy", "backup", "restore", "backup_automatic", "recover", "reset", "reboot_start", "read_record")
 _OUTRANKED = Precedence(refused_by=("stop", "delete", "force_delete"))
-# By task name: a Stop or a Delete outranks every other request on the container, a Delete outranks a Stop, and a
-# forced Delete a Delete. A task named nowhere here is never refused or superseded by them.
+# By task name: a Stop or a Delete outranks every other request on the container, a Delete outranks a Stop, a forced
+# Delete a Delete, and a Deploy a start after reboot, which would start the deployment it replaces. A task named nowhere
+# here is never refused or superseded by them.
 PRECEDENCE = {
     "deploy": _OUTRANKED,
     "backup": _OUTRANKED,
     "restore": _OUTRANKED,
     "backup_automatic": _OUTRANKED,
-    "reboot_start": _OUTRANKED,
+    "reboot_start": Precedence(refused_by=("deploy", *_OUTRANKED.refused_by)),
     "stop": Precedence(refused_by=("delete", "force_delete"), cancels=_STOPPED),
     "delete": Precedence(refused_by=("force_delete",), cancels=(*_STOPPED, "stop")),
     "force_delete": Precedence(cancels=(*_STOPPED, "stop", "delete")),
@@ -203,8 +204,8 @@ def maintenance_refusal(contract: str, settled: Settled | None, applied: Applied
 @dataclass(frozen=True)
 class Correction:
   """What reconciliation does about a container: `read` its record, `recover` from an operation that never settled,
-  `reset` a runtime that contradicts its record, or `reboot_start` a deployed container after its worker rebooted, with
-  the cause."""
+  `reset` a runtime that contradicts its record, `reboot_start` a deployed container after its worker rebooted, or
+  `resume` the request of its intent (`reconciliation`), with the cause: for `resume`, the intent."""
   kind: str
   cause: str | None = None
 
@@ -253,6 +254,16 @@ def correction(target: TargetRead, runtime: Runtime, live: str | None, expected:
   if record.applied is None or reading.deployment_id != record.applied.deployment_id:
     return Correction("reset", "unexpected_deployment")
   return None
+
+
+def reconciliation(found: Correction | None, intent: str | None, reporting: bool) -> Correction | None:
+  """What reconciliation does about a container, given its `correction` and its intent: `resume` asks that intent's
+  request again (its cause) when no correction is due, when it is a Stop or a Delete, which takes the record over, or
+  when it is a Deploy and the correction a start after reboot; nothing while its worker does not report. Otherwise
+  the correction."""
+  if intent is not None and (found is None or intent in TAKE_OVER or (intent == "deploy" and found.kind == "reboot_start")):
+    return Correction("resume", intent) if reporting else None
+  return found
 
 
 def decide_container(facts: ContainerFacts) -> ContainerView:
