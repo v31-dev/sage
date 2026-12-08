@@ -387,7 +387,7 @@ class ContainersMixin:
     if container is None:
       logger.info(f"Container {container_id} was deleted before its start after reboot; nothing to do.")
       return
-    if container.intent is not None:
+    if outranked("reboot_start", container.intent) is not None:
       logger.info(f"Container {container.id} has a pending {NAMES[container.intent].lower()}; skipping start after reboot.")
       return
     instance = Instance.get()

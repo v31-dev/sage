@@ -11,7 +11,7 @@ import pytest
 import config
 from services.certs import Certs
 from services.cloudflare import Cloudflare
-from services.containers.placement import placement_scope, stop_units_command
+from services.containers.placement import networks_command, placement_scope, stop_leftovers_command, stop_units_command
 from services.db.models import Application, Container, Domain, DomainCaller, Instance, Worker, WorkerEvent
 from services.manager.domains import DomainsMixin
 from services.manager.lifecycle import LifecycleMixin
@@ -656,6 +656,21 @@ class TestTraefikNetworks:
     (command,) = self.changes(hosts)
     assert f"docker network connect sage-{placed.id} traefik" in command and f"sage-{other.id}" not in command
     assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False)]
+
+  async def test_the_change_stops_the_leftovers_of_each_container_it_holds_before_touching_a_network(
+          self, manager, hosts, placed, other):
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    await manager.attach_traefik_networks("w1", [placed.id, other.id])
+    first_network = next(index for index, command in enumerate(hosts.commands) if "docker network" in command
+                         or command == networks_command())
+    assert hosts.commands[:first_network] == [LEFTOVERS, stop_leftovers_command(placed.id), stop_leftovers_command(other.id)]
+
+  async def test_the_change_whose_container_leftovers_cannot_be_stopped_changes_no_network(self, manager, hosts, placed):
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    hosts.fails = stop_leftovers_command(placed.id)
+    with pytest.raises(CommandError) as error:
+      await manager.attach_traefik_networks("w1", [placed.id])
+    assert error.value.running and hosts.commands == [LEFTOVERS, stop_leftovers_command(placed.id)]
 
   async def test_the_change_holding_every_network_due_asks_for_nothing_more(self, manager, hosts, placed, other):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")

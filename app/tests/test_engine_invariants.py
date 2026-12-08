@@ -418,17 +418,17 @@ def _task_name(keywords: dict[str, ast.AST]) -> set[str]:
   return _constant_names(key.elts[0]) if isinstance(key, ast.Tuple) and key.elts else set()
 
 
-def test_tasks_a_request_cancels_are_coroutines():
-  """The queue cancels only running coroutine tasks (`admit`), so a sync body named in a `cancels` of `PRECEDENCE`
-  would be left running and its Stop or Delete would wait behind it instead of taking it over."""
-  _, functions, *_ = _codebase()
-  cancellable = {name for rule in PRECEDENCE.values() for name in rule.cancels}
-  manager = defaultdict(list)
-  for fn in functions:
-    if fn.module.manager and fn.owner and fn.parent is None:
-      manager[fn.node.name].append(fn)
+def _holds_placement(expr: ast.AST | None) -> bool:
+  return expr is not None and any(isinstance(node, ast.Call) and _dotted(node.func)[-1:] == ["placement_scope"]
+                                  for node in ast.walk(expr))
 
-  # Request builders: manager methods returning `dict(task=<param>, key=..., name=<param>)`, whose callers pass both.
+
+@cache
+def _task_sites() -> list[tuple[str, frozenset[str], ast.AST | None, bool]]:
+  """Each enqueue site in the manager: where it is, the task names it can queue, its task expression and whether its
+  scopes hold a `placement_scope`. A request builder (a manager method returning `dict(task=<param>, key=...,
+  name=<param>)`) is read at its callers, bound to its parameters, and holds a placement when its own body builds one."""
+  _, functions, *_ = _codebase()
   builders = {}
   for fn in functions:
     if not fn.module.manager:
@@ -441,9 +441,9 @@ def test_tasks_a_request_cancels_are_coroutines():
         task, name = keywords.get("task"), keywords.get("name")
         if (isinstance(task, ast.Name) and task.id in parameters and isinstance(name, ast.Name)
                 and name.id in parameters and "key" in keywords):
-          builders[fn.node.name] = (parameters, task.id, name.id)
+          builders[fn.node.name] = (parameters, task.id, name.id, _holds_placement(fn.node))
 
-  sites = []  # (where, task names, task expression)
+  sites = []
   for fn in functions:
     if not fn.module.manager:
       continue
@@ -453,20 +453,35 @@ def test_tasks_a_request_cancels_are_coroutines():
       called = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id if isinstance(node.func, ast.Name) else ""
       keywords = {k.arg: k.value for k in node.keywords if k.arg}
       if called in ENQUEUE_CALLS and "task" in keywords:
-        sites.append((f"{fn.module.path}:{node.lineno}", _task_name(keywords), keywords["task"]))
+        sites.append((f"{fn.module.path}:{node.lineno}", frozenset(_task_name(keywords)), keywords["task"],
+                      _holds_placement(keywords.get("scopes"))))
       elif called in builders:
-        parameters, task_parameter, name_parameter = builders[called]
+        parameters, task_parameter, name_parameter, placement = builders[called]
         bound = {**dict(zip(parameters, node.args)), **keywords}
-        sites.append((f"{fn.module.path}:{node.lineno}", _constant_names(bound.get(name_parameter)), bound.get(task_parameter)))
+        sites.append((f"{fn.module.path}:{node.lineno}", frozenset(_constant_names(bound.get(name_parameter))),
+                      bound.get(task_parameter), placement))
+  return sites
 
+
+def _task_bodies(task: ast.AST | None) -> list[_Function]:
+  """The manager methods a site's task expression (`self.<method>`) names."""
+  if not (isinstance(task, ast.Attribute) and isinstance(task.value, ast.Name) and task.value.id == "self"):
+    return []
+  _, functions, *_ = _codebase()
+  return [fn for fn in functions if fn.module.manager and fn.owner and fn.parent is None and fn.node.name == task.attr]
+
+
+def test_tasks_a_request_cancels_are_coroutines():
+  """The queue cancels only running coroutine tasks (`admit`), so a sync body named in a `cancels` of `PRECEDENCE`
+  would be left running and its Stop or Delete would wait behind it instead of taking it over."""
+  cancellable = {name for rule in PRECEDENCE.values() for name in rule.cancels}
   found, violations = set(), []
-  for where, names, task in sites:
+  for where, names, task, _ in _task_sites():
     names &= cancellable
     if not names:
       continue
     found |= names
-    bodies = (manager.get(task.attr, []) if isinstance(task, ast.Attribute) and isinstance(task.value, ast.Name)
-              and task.value.id == "self" else [])
+    bodies = _task_bodies(task)
     if not bodies:
       violations.append(f"{where}: task of {sorted(names)} not resolved: {ast.unparse(task) if task else None}")
     for body in bodies:
@@ -475,6 +490,44 @@ def test_tasks_a_request_cancels_are_coroutines():
   missing = cancellable - found
   assert not missing, f"No enqueue site found for tasks PRECEDENCE cancels: {sorted(missing)}"
   assert not violations, "Tasks a Stop or Delete cancels must be coroutines:\n" + "\n".join(violations)
+
+
+def test_placement_writers_stop_their_leftovers():
+  """A unit a cancel couldn't stop is contained only by the next writer of its placement stopping what earlier work
+  there left running (`stop_leftovers` with the container) before its runtime, volume or network steps. So every task
+  holding a `placement_scope` that reaches a worker command other than a read-only listing (`listing=True`) must reach
+  that stop. Reached, not ordered: where the stop comes in the body is the body's."""
+  _, _, _, resolve_calls, *_ = _codebase()
+  checked, violations = set(), []
+  for where, names, task, placement in _task_sites():
+    if not placement:
+      continue
+    bodies = _task_bodies(task)
+    if not bodies:
+      violations.append(f"{where}: task of {sorted(names)} not resolved: {ast.unparse(task) if task else None}")
+    for body in bodies:
+      checked.add(body.name)
+      commands, stops, seen, stack = [], False, set(), [body]
+      while stack:
+        fn = stack.pop()
+        if fn in seen or fn.module.path == "services/tailscale.py" or fn.node.name == "stop_leftovers":
+          continue
+        seen.add(fn)
+        for node in _own_nodes(fn.node):
+          if not isinstance(node, ast.Call):
+            continue
+          called = (_dotted(node.func) or [""])[-1]
+          if called == "stop_leftovers" and (len(node.args) >= 2 or any(k.arg == "container_id" for k in node.keywords)):
+            stops = True
+          elif called == "exec_command" and not any(
+                  k.arg == "listing" and isinstance(k.value, ast.Constant) and k.value.value is True for k in node.keywords):
+            commands.append(f"{fn.module.path}:{node.lineno}")
+        stack.extend(resolve_calls(fn))
+      if commands and not stops:
+        violations.append(f"{where}: {body.name} ({body.where}) runs {', '.join(sorted(set(commands)))} without stopping "
+                          "its containers' leftovers")
+  assert checked, "No task holding a placement_scope was found."
+  assert not violations, "Placement writers must stop their leftovers (`stop_leftovers(host, container)`):\n" + "\n".join(violations)
 
 
 def test_no_queue_readers_read_identity_from_params():

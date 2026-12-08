@@ -377,12 +377,14 @@ class WorkersMixin:
 
   async def attach_traefik_networks(self, hostname: str, container_ids: list[str]):
     """Changes Traefik's attachment to the networks of `container_ids`, holding their scopes, so that no Deploy, Stop
-    or Delete of theirs runs Compose on a network while Traefik joins it. Changes due on others since the check have it
-    run again."""
+    or Delete of theirs, and nothing their earlier work left running, runs Compose on a network while Traefik joins it.
+    Changes due on others since the check have it run again."""
     if not is_workable(hostname):
       logger.info(f"Worker {hostname} is not there to attach Traefik on; nothing to do.")
       return
     await self.stop_leftovers(hostname)
+    for container_id in container_ids:
+      await self.stop_leftovers(hostname, container_id)
     if await self._attach_traefik(hostname, held=set(container_ids)):
       self.request_traefik_networks(hostname)
 
