@@ -98,7 +98,10 @@ container (`DomainDialog`, the container fixed). Each domain is a `DomainCard`, 
 application and worker: its type, service, pool, the applications allowed to call it and, for an internal or TCP name,
 its worker's certificate, then its address with Edit and Delete. `DomainDialog` chooses those applications, for an
 internal or TCP name only, from every project's applications (`fetchProjects`). The card reads `container.domains` from the application's pushed data. A domain stays
-on its container: moving a name is deleting it and adding it on another container.
+on its container: moving a name is deleting it and adding it on another container. A blank CORS origins field is
+an active default: the dialog leaves it blank and describes the Domain's current own origin. An explicit origin is
+maintained by hand, so the dialog never writes the computed default into the stored field, and a rename never
+rewrites another Domain's references.
 
 The Home summary reads project and application counts, worker/container/Domain state counts, succeeded and failed
 deploys, platform and volume archives, and recent error/warning notices. Its minute refresh waits for the previous
