@@ -30,7 +30,6 @@ from services.settings import Settings
 from services.tailscale import Tailscale
 from services.updates import Fact, UpdateSource
 from services.workers.state import Workers
-from utils.api import CHANGES
 from utils.archive import decrypt_file, encrypt_file
 from utils.common import get_env, utcnow
 from utils.errors import Conflict
@@ -210,7 +209,7 @@ class PlatformMixin:
     (`Database.install`: the configuration replaced, the history and the Backup rows started empty), keeps the
     configured S3 settings, installs the other settings' consumers, and clears what is held in memory of the old
     configuration; then the restoring state ends and what runs at startup is requested. A failure before the install
-    leaves everything as it was."""
+    leaves the database as it was and still runs the startup requests to reconcile any follow-ups refused while draining."""
     restored = False
     try:
       session = configured_session(storage_id)
@@ -222,7 +221,6 @@ class PlatformMixin:
         await session.download_key(s3_path, str(encrypted), raw_path=True)
         await run_in_executor_with_context(decrypt_file, encrypted, plain)
         logger.info(f"Downloaded and decrypted the backup taken at {taken_at(s3_path)}.")
-        await CHANGES.drained()
         run = await run_in_executor_with_context(Database().install, plain, {"s3": store})
       restored = True
       Settings().load_all()
@@ -241,8 +239,7 @@ class PlatformMixin:
       raise TaskFailed()
     finally:
       self.end_restore()
-      if restored:
-        self.request_startup()
+      self.request_startup()
     Notifications().notify(f"Platform restored from the backup taken at {taken_at(s3_path)}.", "success", "/backups",
                            ("restore_platform",))
     self.notify_migration(run)

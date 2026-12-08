@@ -198,12 +198,12 @@ class WorkersMixin:
       owner.retain(configured)
     await Tailscale().retain(configured)
 
-  def request_convergence(self, hostname: str, force: bool = False, changed: bool = False) -> str:
+  def request_convergence(self, hostname: str, force: bool = False, changed: bool = False) -> str | None:
     """Queues the convergence of the worker's stack with Sage; with `force` (the worker's resync), as a visible task
     of its own, its files are written and its stack restarted whatever its infra stamp says, and everything else Sage
     keeps on it is written again: its certificates, its Domains' routes and its discovery files. With `changed` (the
     worker's configuration changed), it runs after a convergence already running, which read the configuration before.
-    The task's id."""
+    The task's id, or None when refused."""
     return self.add_task(task=self.converge_worker, key=("converge_worker", hostname, *(("force",) if force else ())),
                          scopes={worker_scope(hostname)}, executor="main", params={"hostname": hostname, "force": force},
                          labels={"Worker": hostname}, on_conflict=OnConflict.REPLACE if changed else OnConflict.DEDUP).task_id
@@ -349,7 +349,8 @@ class WorkersMixin:
     # Its new subnet is what Traefik must trust: the worker's setup writes that.
     if EDGE_NETWORK_CREATED in {line.strip() for line in networks}:
       logger.info(f"Worker {hostname}'s edge network was missing and is created again; its setup follows.")
-      self.request_convergence(hostname)
+      if self.request_convergence(hostname) is None:
+        Workers().record_setup(hostname, None)
 
   def request_traefik_networks(self, hostname: str | None = None):
     """Queues the check of Traefik's attachment to the applications' networks on `hostname` or on every worker reachable

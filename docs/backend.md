@@ -211,10 +211,10 @@ the `TaskQueue` (`QueueState`: `running`, `paused`, `restoring`, `stopping`), ex
   record; the tasks queued before it start as usual, and the restore starts once nothing runs or
   waits, so it runs alone. The UI shows a blocking overlay (`RestoreOverlay`) from `GET /api` — the
   state and `restoring_from`, the backup's timestamp — so a refreshed page shows the same. The
-  restore ends the state with `Manager().end_restore()` in a `finally`, whatever its outcome;
-  nothing waits behind it. When it took effect, what runs at startup is requested
-  (`request_startup`) and the UI reloads. A stop signal cancels a restore that hasn't started; one
-  that is running finishes first.
+  restore ends the state with `Manager().end_restore()` in a `finally` and requests what runs at
+  startup (`request_startup`), whatever its outcome (reconciling any follow-ups refused while
+  draining); nothing waits behind it. When it took effect, the UI reloads. A stop signal cancels
+  a restore that hasn't started; one that is running finishes first.
 - **Stop signal** (`app/main.py`). The first SIGTERM/SIGINT shuts the scheduler down and
   stops the queue: queued tasks, and any added later (e.g. a follow-up queued by a
   finishing task), are recorded as `cancelled`. A user's request among them never started and wrote nothing, so it
@@ -227,12 +227,11 @@ the `TaskQueue` (`QueueState`: `running`, `paused`, `restoring`, `stopping`), ex
   worker logs keep arriving until the process exits.
 
 `GET /api` reports that `state` and the `settings` status; the workers are the `workers` topic's, not part of it. It reads memory only (the certificate expiry too: `Certificate.load` reads the PEM at startup and after each write), because the pause banner and the restore overlay depend on it while the database is being replaced; if building the settings status fails, that part is `null` and the rest is still returned. While it isn't `running`,
-`api.py` refuses changes with 503: every method but GET/HEAD/OPTIONS, except pause/resume. A change that was let in
-while another request started a restore answers the same 503 once it has run: the restore waits, right before it
-replaces the database, until every change let in while Sage was running has returned (`CHANGES` in `utils/api.py`,
-counted by that middleware in the same step as its check), so it replaces what the change wrote, and the queue refused
-any task it asked for. A pause or a stop meanwhile leaves its answer alone: its write stays, and its
-task waits for resume or is recorded as cancelled.
+`api.py` refuses changes with 503: every method but GET/HEAD/OPTIONS, except pause/resume. The middleware counts each
+change it lets in (`CHANGES` in `utils/api.py`, in the same step as its check), and `POST /api/backups/{backup}/restore`
+(`async def`, on the event loop with no await before `add_restore`) refuses with 409 while any other change is in
+flight, so zero other main-API changes are running once `restoring` begins. A pause or a stop meanwhile leaves an
+in-flight change's answer alone: its write stays, and its task waits for resume or is recorded as cancelled.
 A read is a GET. Pause comes only before a shutdown or an upgrade, so the settings test (a POST, since it takes the
 values to check in its body) is refused too.
 

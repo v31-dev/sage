@@ -1,4 +1,3 @@
-import asyncio
 import contextlib
 import logging
 import zlib
@@ -34,9 +33,9 @@ async def read_body(request: Request, max_bytes: int, too_large: str) -> bytes:
 
 
 class ChangesInFlight:
-  """The changes the main API let in that haven't returned yet, so that the platform restore replaces the database
-  only once none is left to write into it. Used on the event loop only: the API's gate counts a change in the same step
-  as it finds Sage running, and a change returns only once its handler's thread has ended."""
+  """The changes the main API let in that haven't returned yet, so that a platform restore is refused while any other
+  change is in flight. Used on the event loop only: the API's gate counts a change in the same step as it finds Sage
+  running, and a change returns only once its handler's thread has ended."""
 
   def __init__(self):
     self.count = 0
@@ -48,13 +47,6 @@ class ChangesInFlight:
       yield
     finally:
       self.count -= 1
-
-  async def drained(self):
-    """Returns once no change is running. New ones are refused while restoring, so the count only goes down."""
-    if self.count:
-      logger.info(f"Waiting for {self.count} change(s) let in before the restore to finish.")
-    while self.count:
-      await asyncio.sleep(0.05)
 
 
 CHANGES = ChangesInFlight()

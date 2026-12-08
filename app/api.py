@@ -11,7 +11,6 @@ from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
 
 import config
-from routes.backups import restore_backup
 from routes.backups import router as backups_router
 from routes.domains import router as domains_router
 from routes.info import router as info_router
@@ -49,14 +48,9 @@ async def refuse_changes_unless_running(request: Request, call_next):
     return await call_next(request)
   if (state := Manager().task_state()) != "running":
     return JSONResponse(status_code=503, content={"detail": _REFUSALS[state]})
-  # Counted in the same step as the check above: the restore waits for every change let in while Sage ran.
+  # Counted in the same step as the check above: a platform restore is refused while any other change is in flight.
   with CHANGES.running():
-    response = await call_next(request)
-  # Sage started restoring while this change ran: the restore, waiting for it, overwrites what it wrote, and any task
-  # it asked for was not queued.
-  if Manager().task_state() == "restoring" and request.scope.get("endpoint") is not restore_backup:
-    return JSONResponse(status_code=503, content={"detail": _REFUSALS["restoring"]})
-  return response
+    return await call_next(request)
 
 
 @app.middleware("http")

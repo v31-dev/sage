@@ -1,5 +1,3 @@
-import asyncio
-
 import pytest
 from fastapi.testclient import TestClient
 from starlette.applications import Starlette
@@ -148,20 +146,3 @@ class TestChangesInFlight:
     with pytest.raises(RuntimeError), changes.running():
       raise RuntimeError("the handler failed")
     assert changes.count == 0
-
-  async def test_drained_returns_once_the_last_change_ends(self):
-    changes, ended = ChangesInFlight(), []
-
-    async def change():
-      with changes.running():
-        await asyncio.sleep(0.2)
-        ended.append(True)
-
-    running = asyncio.create_task(change())
-    await asyncio.sleep(0)
-    await changes.drained()
-    assert ended == [True] and changes.count == 0
-    await running
-
-  async def test_drained_returns_at_once_with_none_running(self):
-    await asyncio.wait_for(ChangesInFlight().drained(), 0.01)

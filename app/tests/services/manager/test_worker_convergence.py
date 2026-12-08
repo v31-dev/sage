@@ -568,8 +568,23 @@ class TestStackRepair:
     hosts.edge_network = False
     await manager.repair_worker_stack("w1")
     assert hosts.edge_network and hosts.running == set(config.WORKER_STACK_SERVICES)
+    assert Workers().setup("w1") == "succeeded"
     assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False),
                                   ("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
+
+  async def test_a_repair_that_created_the_edge_network_drops_only_its_setup_when_convergence_is_refused(
+          self, manager, hosts, worker):
+    Worker.create(hostname="w2", subdomain="w2")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    Workers().record_setup("w2", "succeeded", "100.64.0.3")
+    hosts.edge_network = False
+    manager.add_restore(task=asyncio.sleep, name="restore_platform", executor="main", params={"delay": 0})
+    await manager.repair_worker_stack("w1")
+    assert (Workers().setup("w1"), Workers().setup("w2")) == (None, "succeeded")
+    manager.end_restore()
+    await manager.observe_workers()
+    assert [name for name, key, *_ in requested(manager) if key == ["converge_worker", "w1"]] == ["converge_worker"]
+    assert [name for name, key, *_ in requested(manager) if key == ["converge_worker", "w2"]] == []
 
   async def test_a_repair_whose_edge_network_is_there_asks_for_no_setup(self, manager, hosts, worker):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")

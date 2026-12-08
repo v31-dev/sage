@@ -73,7 +73,7 @@ Mechanics and tables live in [Operation Queue](../docs/backend.md#operation-queu
   - Pass IDs/flags in `params` and frozen snapshots/sessions in `inputs` (never ORM objects). Re-fetch rows and re-check observations at task start (missing rows/stale observations return quietly; refused pre-checks record as rejected).
   - Use `DEDUP` for identical repeats or work backed by a periodic pass; use `REPLACE` when a change must run after an in-flight task.
   - Trigger follow-ups from task completion, state `Fact` callbacks, or scheduled passes — never queue facts.
-- **Pause, restore & stop:** while not `running`, `app/api.py` rejects non-GET mutations with 503 (except pause/resume). Any mutating route that awaits before writing must re-check for a concurrent restore right before the DB write.
+- **Pause, restore & stop:** while not `running`, `app/api.py` rejects non-GET mutations with 503 (except pause/resume), and `POST /api/backups/{backup}/restore` refuses with 409 while any other change is in flight (`CHANGES`). Any mutating route outside `app/api.py`'s gate (e.g. `api_ingest.py`) that awaits before writing must re-check for a concurrent restore right before the DB write.
 - **Scheduler traps:** budget recurring external calls (list once, write on drift). APScheduler `from_crontab` uses `0 = Monday`, while `croniter` volume crons use `0 = Sunday`. Keep `dispatch_tick` `async`.
 
 ## Async & `task_id`
