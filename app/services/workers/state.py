@@ -102,6 +102,14 @@ class Workers(Base):
       self._certificates.pop(hostname, None)
       self._networks.pop(hostname, None)
 
+  def retain(self, hostnames):
+    """Drops what is held of every worker but `hostnames`, the rows there are."""
+    kept = set(hostnames)
+    with self.lock:
+      for held in (self._setups, self._certificates, self._networks):
+        for hostname in held.keys() - kept:
+          del held[hostname]
+
   def clear(self):
     """Drops what is held of every worker, as when the Manager starts: after a platform restore."""
     with self.lock:

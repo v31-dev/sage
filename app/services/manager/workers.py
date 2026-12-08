@@ -162,8 +162,8 @@ class WorkersMixin:
 
   async def observe_workers(self):
     """Asks every configured worker's SSH server, tells the pages of the workers whose state changed, then asks for each
-    worker's `correction`: its removal, its convergence or its stack's repair. A look that fails tells the pages of the
-    workers whose state changed and fails."""
+    worker's `correction`: its removal, its convergence or its stack's repair, and drops what is held of the workers no
+    longer configured. A look that fails tells the pages of the workers whose state changed and fails."""
     hostnames = [worker.hostname for worker in Worker.select(Worker.hostname)]
     try:
       await Tailscale().observe_workers(hostnames)
@@ -189,9 +189,14 @@ class WorkersMixin:
       elif wanted == "repair":
         self.stack_repairs[hostname] = now
         self.request_stack_repair(hostname)
-    for held in (self.setup_failures, self.removal_failures):
-      for hostname in held.keys() - set(hostnames):
+    # Read again: a worker added during the look is kept, and what a write crossing a removal put back goes.
+    configured = {worker.hostname for worker in Worker.select(Worker.hostname)}
+    for held in (self.setup_failures, self.removal_failures, self.stack_repairs):
+      for hostname in held.keys() - configured:
         held.pop(hostname, None)
+    for owner in (Workers(), WorkerReports(), Metrics()):
+      owner.retain(configured)
+    await Tailscale().retain(configured)
 
   def request_convergence(self, hostname: str, force: bool = False, changed: bool = False) -> str:
     """Queues the convergence of the worker's stack with Sage; with `force` (the worker's resync), as a visible task

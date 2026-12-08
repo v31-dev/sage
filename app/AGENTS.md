@@ -171,7 +171,9 @@ Each resource's own rules, on top of the root's working rules 9–13. The workfl
 - `Workers` owns configured membership, infrastructure facts and writes, and the read model. Observed address,
   reachability and path are source-owned memory; the Worker row holds hostname, subdomain and the removal mark,
   which keeps the row until its removal has cleaned up and keeps every other workflow off it. A worker's projection
-  reads certificate state and never changes desired identities or material.
+  reads certificate state and never changes desired identities or material. An owner holding memory per worker
+  drops it at the removal and is swept by `observe_workers` to the configured workers (`retain`), which drops what a
+  write that crossed a removal put back.
 - Readiness needs a fresh coherent report and positive Traefik evidence; the startup grace never grants it alone.
 - A reboot succeeds only on a changed host boot id and a ready worker. A missed deadline stays a failed task; later
   proof of that reboot and readiness returns the worker online, with the failure kept and no automatic second reboot.

@@ -52,6 +52,11 @@ class Hosts:
   async def observe_workers(self, hostnames):
     pass
 
+  async def retain(self, hostnames):
+    for held in (self.found, self.addresses):
+      for hostname in held.keys() - set(hostnames):
+        del held[hostname]
+
   async def observe_worker(self, hostname):
     if hostname in self.answering:
       self.found[hostname] = "reachable"

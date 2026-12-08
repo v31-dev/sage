@@ -29,15 +29,22 @@ from utils.queue import TaskQueue
 class Tailnet:
   """The workers' observation: `answers` is what each worker's SSH server will be found to be at the next observation,
   `addresses` each worker's address; the paths asked for are kept. With `failure`, the observation finds the answers
-  and then raises it."""
+  and then raises it; `during` runs while it looks."""
 
   def __init__(self):
-    self.answers, self.addresses, self.found, self.pinged, self.failure = {}, {}, {}, [], None
+    self.answers, self.addresses, self.found, self.pinged, self.failure, self.during = {}, {}, {}, [], None, None
 
   async def observe_workers(self, hostnames):
     self.found = {hostname: self.answers.get(hostname, "unobserved") for hostname in hostnames}
+    if self.during is not None:
+      self.during()
     if self.failure is not None:
       raise self.failure
+
+  async def retain(self, hostnames):
+    for held in (self.found, self.addresses):
+      for hostname in held.keys() - set(hostnames):
+        del held[hostname]
 
   def ssh(self, hostname):
     return self.found.get(hostname, "unobserved")
@@ -132,6 +139,35 @@ class TestObservation:
     tailnet.answers = {"w1": "reachable"}
     await manager.observe_workers()
     assert (manager.worker_states()["w1"].view.status, manager.worker_states()["w1"].view.reason) == ("checking", "unobserved")
+
+  async def test_what_writes_crossing_a_removal_put_back_goes_at_the_next_look(self, manager, tailnet, workers):
+    for hostname in ("w1", "w9"):
+      ready(hostname)
+      Workers().record_networks(hostname, {"c1": ("10.0.0.0/24",)}, utcnow())
+      Metrics().ingest(hostname, [Snapshot(at=datetime(2026, 1, 1, 9), host=HostReading(*([None] * 13)), containers={},
+                                           traefik_reachable=True)])
+      tailnet.addresses[hostname] = "100.64.0.2"
+      manager.setup_failures[hostname] = manager.removal_failures[hostname] = manager.stack_repairs[hostname] = 0.0
+
+    def held(hostname):
+      return (Workers().setup(hostname) is not None, Workers().networks(hostname) is not None,
+              WorkerReports().latest(hostname) is not None, hostname in Metrics()._workers, tailnet.address(hostname) is not None,
+              *(hostname in failures for failures in (manager.setup_failures, manager.removal_failures, manager.stack_repairs)))
+
+    tailnet.answers = {"w1": "reachable"}
+    await manager.observe_workers()
+    assert held("w1") == (True,) * 8
+    assert held("w9") == (False,) * 8
+
+  async def test_a_worker_added_during_the_look_keeps_what_is_held_of_it(self, manager, tailnet, workers):
+    def add():
+      Worker.create(hostname="w3", subdomain="green")
+      ready("w3")
+      manager.setup_failures["w3"] = 0.0
+
+    tailnet.during = add
+    await manager.observe_workers()
+    assert (Workers().setup("w3"), WorkerReports().latest("w3") is not None, "w3" in manager.setup_failures) == ("succeeded", True, True)
 
   async def test_paths_are_asked_only_of_reachable_workers_with_an_address(self, manager, tailnet, workers):
     tailnet.answers = {"w1": "reachable", "w2": "unreachable"}
