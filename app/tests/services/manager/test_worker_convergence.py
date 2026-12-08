@@ -869,6 +869,18 @@ class TestTmpCleanup:
     await manager.cleanup_worker_tmp("w1")
     assert [path.name for path in (tmp_path / "home" / "tmp").iterdir()] == [staged.name]
 
+  async def test_it_runs_as_a_unit_of_the_stack_so_a_lost_connection_stops_it_before_its_task_ends(
+          self, manager, hosts, shell, monkeypatch):
+    units = []
+
+    async def exec_command(hostname, command, timeout=300, unit=None, listing=False):
+      units.append(unit)
+      return await shell.exec_command(hostname, command, timeout=timeout, unit=unit, listing=listing)
+
+    monkeypatch.setattr(hosts, "exec_command", exec_command)
+    await manager.cleanup_worker_tmp("w1")
+    assert units == [WORKER_UNIT]
+
   async def test_a_folder_not_there_yet_is_no_failure(self, manager, shell, tmp_path):
     await manager.cleanup_worker_tmp("w1")
     assert list((tmp_path / "home" / "tmp").iterdir()) == []

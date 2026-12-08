@@ -436,8 +436,8 @@ class WorkersMixin:
   def request_worker_tmp_cleanup(self):
     """Queues, for each worker reachable and set up, the removal of what its temp folder (`WORKER_TMP_DIR`) held when
     the cleanup started, once nothing the placements' runtime commands left runs. It holds the whole worker, so no work
-    of this Sage writes there meanwhile, and a cleanup that outlives its task never removes what later work stages
-    there."""
+    of this Sage writes there meanwhile, and it runs as a `sage-worker` unit, which a lost connection stops before its
+    task ends (or fails it as possibly still running), so what later work starts there is left alone."""
     for worker in Worker.select(Worker.hostname):
       if is_workable(worker.hostname):
         self.add_task(task=self.cleanup_worker_tmp, key=("cleanup_worker_tmp", worker.hostname),
@@ -451,7 +451,8 @@ class WorkersMixin:
     # The marker is not newer than itself, so it goes too.
     await Tailscale().exec_command(
         hostname, f"{stop_units_command(UNIT_PREFIX)} && mkdir -p {config.WORKER_TMP_DIR} && mark=$(mktemp -p {config.WORKER_TMP_DIR}) "
-        f"&& find {config.WORKER_TMP_DIR} -mindepth 1 -maxdepth 1 ! -newer \"$mark\" -exec rm -rf {{}} +", timeout=120)
+        f"&& find {config.WORKER_TMP_DIR} -mindepth 1 -maxdepth 1 ! -newer \"$mark\" -exec rm -rf {{}} +", timeout=120,
+        unit=WORKER_UNIT)
     logger.info("Temp folder cleaned.")
 
   def request_add_worker(self, host: str | None, subdomain: str | None) -> tuple[str, str]:
