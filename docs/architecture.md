@@ -434,7 +434,7 @@ Its sensitive fields are encrypted with `ENCRYPTION_KEY` (Fernet, `services/db/e
 Bootstrap initializes the cipher explicitly before encrypted storage access; importing value rules or
 DB fields does not read the key or open storage. The
 same key encrypts every backup, platform and volume alike, in one format (`utils/archive.py`
-on the manager, `backup.sh` and `restore.sh` on workers): `openssl enc -aes-256-cbc
+on the manager, `backup.sh` and `restore_stage.sh` on workers): `openssl enc -aes-256-cbc
 -pbkdf2`, then a 32-byte HMAC-SHA256 trailer that is checked before anything is decrypted.
 Files stream through the `openssl` in the image, so memory stays flat however large a
 backup is. The key can't change after the first boot: the settings rows are written on the first boot and decrypted on every

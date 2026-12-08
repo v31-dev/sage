@@ -17,11 +17,13 @@ from services.backups.commands import add_backups, settle_backups
 from services.backups.decisions import slot_due
 from services.backups.keys import VOLUME_ARCHIVE_SUFFIX, archive_name, archive_scope, archive_write_scope, taken_at, volume_archive_key
 from services.backups.metadata import validate_note, write_backup_metadata
-from services.containers.decisions import RUNNING_VIEWS, STOPPED_VIEWS, emergency_by_intent, maintenance_refusal, outranked, stopped_by_intent
+from services.containers.decisions import (RUNNING, RUNNING_VIEWS, STOPPED_VIEWS, emergency_by_intent, maintenance_refusal, outranked,
+                                           stopped_by_intent)
 from services.containers.placement import COMMAND_MARKER, placement_dir, placement_scope, placement_unit, runtime_name
 from services.containers.record import Authority, Baseline, Settled
 from services.containers.targets import Containers
 from services.db.models import Application, Backup, Container, Instance, Project, Volume
+from services.domains.callers import allowing
 from services.history import record_container_event
 from services.notification import Notifications
 from services.s3 import S3, S3Session
@@ -381,9 +383,10 @@ class BackupsMixin:
   async def restore_container(self, container_id: str, backup_id: str, volume: Volume | None, storage_id: str):
     """Replaces the container's copy of the volume with the backup, read from the store it was requested for, and
     commits the container stopped and succeeded. Refused while it runs or after a failed action, once the configured
-    store is another, or when the selected backup or the volume is gone; a failed restore leaves it stopped and in
-    error, the volume possibly part replaced, and a Deploy or Stop allowed. What earlier work left running in it is
-    stopped first."""
+    store is another, or when the selected backup or the volume is gone. Download, verification, decryption, unpack,
+    re-checks and stopping leftovers run before the record is written, leaving the container untouched on failure or
+    cancellation; once the executing record is written and the restore starts, a failure leaves it stopped and in
+    error, the volume possibly part replaced, and a Deploy or Stop allowed."""
     session = configured_session(storage_id)
     backup = Backup.get_or_none((Backup.id == backup_id) & Backup.deleted_at.is_null() & (Backup.status == "succeeded"))
     begun = await self.begin_lifecycle(container_id, "restore_stopped",
@@ -392,16 +395,18 @@ class BackupsMixin:
       return
     container, record = begun
     operation = record.operation
+    run = await self._prepare_restore(container, record, session, backup, volume, "restore_stopped")
     try:
       await Containers().write(container, record)
-      await self.stop_leftovers(container.worker_id, container.id)
-      await self._restore_files(container, session, backup, volume)
+      await self._apply_restore(container, run, backup, volume)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
       now = utcnow()
       await Containers().write(container, replace(
           record, settled=Settled(operation.id, "stopped", "succeeded", now),
           operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now, verified_on_worker_at=verified_at)))
     except Exception as error:
+      if not still_running(error):
+        await self._cleanup_run(container.worker_id, run)
       await self.fail_lifecycle(container, record, error)
     record_container_event(container, "restore_stopped", "succeeded", operation.id,
                            reason={"volume": volume.name, "backup_of": backup.source_volume_name}, dedupe_key=f"{operation.id}:succeeded")
@@ -412,11 +417,13 @@ class BackupsMixin:
 
   async def restore_container_live(self, container_id: str, backup_id: str, volume: Volume, storage_id: str):
     """Puts the backup, read from the store it was requested for, in place of the files of the container's copy of a
-    volume with a backup command, whether the container runs or not, then runs the volume's restore command in it. It never acts on the runtime: it begins no
-    operation on the worker, leaves the container's record as it is, and its failure leaves the container as it was.
-    What earlier work left running in it is stopped first, and again after a failure. Refused unless the container is
-    as the volume's restore needs (`_restore_rule`), once the configured store is another, or when the selected backup
-    or the volume is gone."""
+    volume with a backup command, whether the container runs or not, then runs the volume's restore command in it.
+    Refused unless the container is as the volume's restore needs (`_restore_rule`), once the configured store is
+    another, or when the selected backup or the volume is gone. Download, verification, decryption, unpack, re-checks
+    and stopping leftovers run before the record is written, leaving the container untouched on failure or cancellation.
+    Once the executing record is written and the restore starts, a success settles the operation keeping the
+    container's last outcome (and re-applies its domains), while any failure or interruption stops the container and
+    settles it stopped and failed."""
     session = configured_session(storage_id)
     backup = Backup.get_or_none((Backup.id == backup_id) & Backup.deleted_at.is_null() & (Backup.status == "succeeded"))
     begun = await self.begin_lifecycle(container_id, "restore_live",
@@ -424,27 +431,34 @@ class BackupsMixin:
     if begun is None:
       return
     container, record = begun
-    operation, failure = record.operation, None
-    name, page = self.container_notice(container)
+    operation = record.operation
+    run = await self._prepare_restore(container, record, session, backup, volume, "restore_live")
     try:
-      await self.stop_leftovers(container.worker_id, container.id)
-      await self._restore_files(container, session, backup, volume)
+      await Containers().write(container, record)
+      await self._apply_restore(container, run, backup, volume)
+      reading, verified_at, _ = await self.inspect_runtime(container.worker_id, container.id)
+      if record.settled is not None and record.settled.runtime_goal == "running":
+        if reading.state != "running" or record.applied is None or reading.deployment_id != record.applied.deployment_id:
+          raise Exception(f"the container is {reading.state} after the restore")
+      elif reading.state in RUNNING:
+        raise Exception(f"the container is {reading.state} after the restore")
+      now = utcnow()
+      await Containers().write(container, replace(
+          record, operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
+                                    verified_on_worker_at=verified_at)))
     except Exception as error:
-      failure = str(error) or type(error).__name__
-    if failure is not None:
-      try:
-        await self.stop_leftovers(container.worker_id, container.id)
-      except Exception as error:
-        logger.warning(f"A restore command may still run in the container: {error}")
-      record_container_event(container, "restore_live", "failed", operation.id, reason={"error": failure},
-                             dedupe_key=f"{operation.id}:failed")
-      await mark(container, f"Restore failed: {failure}")
-      Notifications().notify(f"Restore of volume {volume.name} of {name} failed: {failure}", "error", page,
-                             ("restore_live", container.id))
-      raise TaskFailed(failure)
+      if not still_running(error):
+        await self._cleanup_run(container.worker_id, run)
+        try:
+          await self.stop_leftovers(container.worker_id, container.id)
+        except Exception as stop_error:
+          error = CommandError(f"{error}; {stop_error}", running=True)
+      await self.fail_lifecycle(container, record, error)
     record_container_event(container, "restore_live", "succeeded", operation.id,
                            reason={"volume": volume.name, "backup_of": backup.source_volume_name}, dedupe_key=f"{operation.id}:succeeded")
     await mark(container, f"Volume {volume.name} restored from a backup of {backup.source_volume_name}")
+    self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
+    name, page = self.container_notice(container)
     Notifications().notify(f"Volume {volume.name} of {name} restored from the backup of {backup.source_volume_name} taken at "
                            f"{taken_at(backup.s3_path)}.", "success", page, ("restore_live", container.id))
 
@@ -479,29 +493,73 @@ class BackupsMixin:
         raise Refused(refusal)
     return prepare
 
-  async def _restore_files(self, container: Container, session: S3Session, backup: Backup, volume: Volume):
-    """Puts the backup's files in place of those of the container's copy of the volume, with `restore.sh`, then runs
-    the restore command `volume` has, as the task read it as it started, in the container. Raises before any of it
-    when the volume is gone or its commands are no longer the ones read then."""
-    current = Volume.get_or_none((Volume.id == volume.id) & (Volume.application == container.application_id))
-    if current is None:
-      raise Exception("its volume was deleted during the restore")
-    if (current.backup_command, current.restore_command) != (volume.backup_command, volume.restore_command):
-      raise Exception("the volume's commands were changed during the restore")
+  async def _prepare_restore(self, container: Container, record, session: S3Session, backup: Backup,
+                             volume: Volume, contract: str) -> str:
+    """Pre-effect staging for a volume restore: downloads, verifies, decrypts and unpacks the archive into a private
+    temp folder, stops earlier leftovers, and re-verifies the volume's commands and the container's runtime. A failure
+    cleans up the temp folder, records the failure and notifies without touching the record, volume or runtime. Returns
+    the staged temp folder path."""
+    run = f"{config.WORKER_TMP_DIR}/restore-{new_id()}"
+    try:
+      await self._stage_restore(container, run, session, backup, volume)
+      await self.stop_leftovers(container.worker_id, container.id)
+      current = Volume.get_or_none((Volume.id == volume.id) & (Volume.application == container.application_id))
+      if current is None:
+        raise Exception("its volume was deleted during the restore")
+      if (current.backup_command, current.restore_command) != (volume.backup_command, volume.restore_command):
+        raise Exception("the volume's commands were changed during the restore")
+      reading, _, _ = await self.inspect_runtime(container.worker_id, container.id)
+      rule = "restore_stopped" if contract == "restore_stopped" else self._restore_rule(volume)
+      refusal = maintenance_refusal(rule, record.settled, record.applied, reading)
+      if refusal is not None:
+        raise Exception(REFUSALS[refusal])
+    except Exception as error:
+      reason = str(error) or type(error).__name__
+      if not still_running(error):
+        await self._cleanup_run(container.worker_id, run)
+      record_container_event(container, contract, "failed", record.operation.id, reason={"error": reason},
+                             dedupe_key=f"{record.operation.id}:failed")
+      await mark(container, f"Restore failed: {reason}")
+      name, page = self.container_notice(container)
+      Notifications().notify(f"Restore of volume {volume.name} of {name} failed: {reason}", "error", page,
+                             (contract, container.id))
+      raise TaskFailed(reason)
+    return run
+
+  async def _stage_restore(self, container: Container, run: str, session: S3Session, backup: Backup, volume: Volume):
+    """Downloads, authenticates, decrypts and unpacks the backup into `run/unpacked` on the worker with
+    `restore_stage.sh`, removing its secrets and script before returning."""
     logger.info(f"Restoring volume {volume.name} from the backup of {backup.source_volume_name} taken at "
                 f"{taken_at(backup.s3_path)}.")
-    run = f"{config.WORKER_TMP_DIR}/restore-{new_id()}"
-    script = f"{run}/restore.sh"
-    await Tailscale().sync_file(container.worker_id, config.TEMPLATES_DIR / "worker/application/restore.sh", script, {
-        "RUN_DIR": run, "PLACEMENT_DIR": placement_dir(config.WORKER_HOME_DIR, container.id), "ARCHIVED_VOLUME_ID": backup.source_volume_id,
-        "VOLUME_ID": volume.id, "ENCRYPTION_KEY": get_env("ENCRYPTION_KEY"),
+    script = f"{run}/restore_stage.sh"
+    await Tailscale().sync_file(container.worker_id, config.TEMPLATES_DIR / "worker/application/restore_stage.sh", script, {
+        "RUN_DIR": run, "ARCHIVED_VOLUME_ID": backup.source_volume_id, "ENCRYPTION_KEY": get_env("ENCRYPTION_KEY"),
         "DOWNLOAD_URL": session.create_presigned_download_url(backup.s3_path, config.WORKER_LINK_SECONDS, raw_path=True),
+    }, mode=0o700)
+    await Tailscale().exec_command(container.worker_id, script, timeout=config.BACKUP_TIMEOUT_SECONDS,
+                                   unit=placement_unit(container.id))
+
+  async def _apply_restore(self, container: Container, run: str, backup: Backup, volume: Volume):
+    """Replaces the container's copy of `volume` with the files staged in `run` using `restore_apply.sh`, then runs
+    the restore command `volume` has, as the task read it as it started, in the container."""
+    script = f"{run}/restore_apply.sh"
+    await Tailscale().sync_file(container.worker_id, config.TEMPLATES_DIR / "worker/application/restore_apply.sh", script, {
+        "RUN_DIR": run, "PLACEMENT_DIR": placement_dir(config.WORKER_HOME_DIR, container.id),
+        "ARCHIVED_VOLUME_ID": backup.source_volume_id, "VOLUME_ID": volume.id,
         "RUNTIME_NAME": runtime_name(container.id), "COMMAND_MARKER": COMMAND_MARKER,
     }, mode=0o700,
         # After the keys are filled, so a placeholder in the command is never filled.
         formatter=lambda text: text.replace("${RESTORE_COMMAND}", volume.restore_command or ""))
     await Tailscale().exec_command(container.worker_id, script, timeout=config.BACKUP_TIMEOUT_SECONDS,
                                    unit=placement_unit(container.id))
+
+  @staticmethod
+  async def _cleanup_run(hostname: str, run: str):
+    """Best-effort removal of a restore staging folder on the worker."""
+    try:
+      await Tailscale().exec_command(hostname, f"rm -rf {run}", timeout=30)
+    except Exception:
+      pass
 
   @staticmethod
   def _slot_taken(container_id: str, volume_id: str, storage_id: str, slot_at: datetime) -> bool:

@@ -571,8 +571,11 @@ def test_a_container_is_meant_to_run_in_emergency_mode_only_by_its_own_current_r
 
 class TestInheritedFailure:
   @pytest.mark.parametrize("contract, interrupted, expected", [
-      ("stop", "restore_stopped", "its restore was interrupted"), ("stop", "deploy", None), ("stop", "backup_stopped", None),
-      ("stop", "backup_preserve", None), ("stop", None, None), ("delete", "restore_stopped", None)])
+      ("stop", "restore_stopped", "its restore was interrupted"),
+      ("stop", "restore_live", "its restore was interrupted"),
+      ("stop", "deploy", None), ("stop", "backup_stopped", None),
+      ("stop", "backup_preserve", None), ("stop", None, None),
+      ("delete", "restore_stopped", None), ("delete", "restore_live", None)])
   def test_only_a_stop_over_an_interrupted_restore_inherits_a_failure(self, contract, interrupted, expected):
     operation = Operation("o1", interrupted, "executing", AT) if interrupted else None
     assert inherited_failure(contract, operation) == expected

@@ -68,7 +68,7 @@ openssl enc -aes-256-cbc -pbkdf2 -salt \
   -pass file:"$PASSPHRASE_PATH"
 
 # openssl enc has no integrity check, so append an HMAC-SHA256 of the ciphertext
-# (encrypt-then-MAC). restore.sh checks it before decrypting.
+# (encrypt-then-MAC). restore_stage.sh checks it before decrypting.
 # The MAC key is derived from the passphrase over stdin, so the passphrase never appears
 # in a command line.
 MAC_KEY="$({ printf 'sage-archive-mac:'; cat "$PASSPHRASE_PATH"; } \

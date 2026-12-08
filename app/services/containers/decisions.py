@@ -144,7 +144,7 @@ def lifecycle_refusal(target: TargetRead, expected: Authority, contract: str) ->
 def inherited_failure(contract: str, interrupted: Operation | None) -> str | None:
   """The failure an operation that takes old work over inherits from the one it interrupted: a Stop that takes over a
   volume restore, which may have left the volume part replaced."""
-  if contract == "stop" and interrupted is not None and interrupted.contract == "restore_stopped":
+  if contract == "stop" and interrupted is not None and interrupted.contract in ("restore_stopped", "restore_live"):
     return "its restore was interrupted"
   return None
 

@@ -48,8 +48,10 @@ def test_a_record_survives_its_encoding_on_one_line_with_its_format_version():
     TargetRecord(AUTHORITY, Applied("d4", HASH, AT, emergency_mode=True), Settled("d4", "running", "succeeded", AT, boot_id="boot-1")),
     TargetRecord(AUTHORITY, Applied("d4", HASH, AT), Settled("r1", "running", "succeeded", AT, boot_id="boot-2"),
                  Operation("r1", "reboot_start", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)),
+    TargetRecord(AUTHORITY, Applied("d4", HASH, AT), Settled("d4", "running", "succeeded", AT, boot_id="boot-1"),
+                 Operation("l1", "restore_live", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)),
 ], ids=["new", "a deploy running", "a deploy committed", "a failed deploy recovered", "a stop", "in emergency mode",
-        "a reboot start"])
+        "a reboot start", "a live restore"])
 def test_each_shape_of_record_survives_its_encoding(record):
   assert decode_record(encode_record(record)) == record
 
