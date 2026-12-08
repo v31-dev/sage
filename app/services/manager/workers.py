@@ -27,7 +27,7 @@ from services.workers.decisions import (TASKS, addressable, alias_changes, corre
 from services.workers.rendering import (DEFAULT_DNS_CONTAINER, EDGE_NETWORK_CREATED, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH,
                                         TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, edge_network_command,
                                         firewall_fingerprint, infra_fingerprint, remove_edge_network_command, render_firewall, render_infrastructure,
-                                        stack_scope, traefik_files_command, worker_scope)
+                                        stack_scope, tmp_cleanup_command, traefik_files_command, worker_scope)
 from services.workers.state import Workers, WorkerState, is_addressable, is_workable, worker_payload, worker_state
 from utils.common import get_env, utcnow
 from utils.errors import Conflict
@@ -235,6 +235,7 @@ class WorkersMixin:
         self.setup_failures[hostname] = monotonic()
         return
       await self.stop_leftovers(hostname)
+      await Tailscale().exec_command(hostname, stop_units_command(UNIT_PREFIX), timeout=30)
       if revisions.get("owner") != f"{instance_id} {cloudflare.domain}":
         await Workers().write_revision(hostname, "owner", f"{instance_id} {cloudflare.domain}")
         logger.info("Claimed for this Sage.")
@@ -437,9 +438,10 @@ class WorkersMixin:
 
   def request_worker_tmp_cleanup(self):
     """Queues, for each worker reachable and set up, the removal of what its temp folder (`WORKER_TMP_DIR`) held when
-    the cleanup started, once nothing the placements' runtime commands left runs. It holds the whole worker, so no work
-    of this Sage writes there meanwhile, and it runs as a `sage-worker` unit, which a lost connection stops before its
-    task ends (or fails it as possibly still running), so what later work starts there is left alone."""
+    the cleanup started, taking its marker before stopping what placements' runtime commands left running. It holds the
+    whole worker, so no work of this Sage writes there meanwhile, and it runs as a `sage-worker` unit, which a lost
+    connection stops before its task ends so later work is left alone — unless that stop can't be confirmed, which
+    fails the task as possibly still running (bounded by its 120 + 5 s timeout)."""
     for worker in Worker.select(Worker.hostname):
       if is_workable(worker.hostname):
         self.add_task(task=self.cleanup_worker_tmp, key=("cleanup_worker_tmp", worker.hostname),
@@ -450,11 +452,9 @@ class WorkersMixin:
     if not is_workable(hostname):
       logger.info(f"Worker {hostname} is not there to clean up; nothing to do.")
       return
-    # The marker is not newer than itself, so it goes too.
     await Tailscale().exec_command(
-        hostname, f"{stop_units_command(UNIT_PREFIX)} && mkdir -p {config.WORKER_TMP_DIR} && mark=$(mktemp -p {config.WORKER_TMP_DIR}) "
-        f"&& find {config.WORKER_TMP_DIR} -mindepth 1 -maxdepth 1 ! -newer \"$mark\" -exec rm -rf {{}} +", timeout=120,
-        unit=WORKER_UNIT)
+        hostname, tmp_cleanup_command(config.WORKER_TMP_DIR, stop_units_command(UNIT_PREFIX)),
+        timeout=120, unit=WORKER_UNIT)
     logger.info("Temp folder cleaned.")
 
   def request_add_worker(self, host: str | None, subdomain: str | None) -> tuple[str, str]:

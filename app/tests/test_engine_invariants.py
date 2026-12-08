@@ -418,16 +418,19 @@ def _task_name(keywords: dict[str, ast.AST]) -> set[str]:
   return _constant_names(key.elts[0]) if isinstance(key, ast.Tuple) and key.elts else set()
 
 
-def _holds_placement(expr: ast.AST | None) -> bool:
-  return expr is not None and any(isinstance(node, ast.Call) and _dotted(node.func)[-1:] == ["placement_scope"]
-                                  for node in ast.walk(expr))
+def _scope_builders(expr: ast.AST | None) -> frozenset[str]:
+  if expr is None:
+    return frozenset()
+  return frozenset(name for node in ast.walk(expr) if isinstance(node, ast.Call)
+                   and (name := (_dotted(node.func) or [""])[-1]) in ("placement_scope", "worker_scope"))
 
 
 @cache
-def _task_sites() -> list[tuple[str, frozenset[str], ast.AST | None, bool]]:
-  """Each enqueue site in the manager: where it is, the task names it can queue, its task expression and whether its
-  scopes hold a `placement_scope`. A request builder (a manager method returning `dict(task=<param>, key=...,
-  name=<param>)`) is read at its callers, bound to its parameters, and holds a placement when its own body builds one."""
+def _task_sites() -> list[tuple[str, frozenset[str], ast.AST | None, frozenset[str]]]:
+  """Each enqueue site in the manager: where it is, the task names it can queue, its task expression and which of
+  `placement_scope` / `worker_scope` its scopes hold. A request builder (a manager method returning
+  `dict(task=<param>, key=..., name=<param>)`) is read at its callers, bound to its parameters, and holds the scopes
+  its own body builds."""
   _, functions, *_ = _codebase()
   builders = {}
   for fn in functions:
@@ -441,7 +444,7 @@ def _task_sites() -> list[tuple[str, frozenset[str], ast.AST | None, bool]]:
         task, name = keywords.get("task"), keywords.get("name")
         if (isinstance(task, ast.Name) and task.id in parameters and isinstance(name, ast.Name)
                 and name.id in parameters and "key" in keywords):
-          builders[fn.node.name] = (parameters, task.id, name.id, _holds_placement(fn.node))
+          builders[fn.node.name] = (parameters, task.id, name.id, _scope_builders(fn.node))
 
   sites = []
   for fn in functions:
@@ -454,12 +457,12 @@ def _task_sites() -> list[tuple[str, frozenset[str], ast.AST | None, bool]]:
       keywords = {k.arg: k.value for k in node.keywords if k.arg}
       if called in ENQUEUE_CALLS and "task" in keywords:
         sites.append((f"{fn.module.path}:{node.lineno}", frozenset(_task_name(keywords)), keywords["task"],
-                      _holds_placement(keywords.get("scopes"))))
+                      _scope_builders(keywords.get("scopes"))))
       elif called in builders:
-        parameters, task_parameter, name_parameter, placement = builders[called]
+        parameters, task_parameter, name_parameter, scopes = builders[called]
         bound = {**dict(zip(parameters, node.args)), **keywords}
         sites.append((f"{fn.module.path}:{node.lineno}", frozenset(_constant_names(bound.get(name_parameter))),
-                      bound.get(task_parameter), placement))
+                      bound.get(task_parameter), scopes))
   return sites
 
 
@@ -494,20 +497,19 @@ def test_tasks_a_request_cancels_are_coroutines():
 
 def test_placement_writers_stop_their_leftovers():
   """A unit a cancel couldn't stop is contained only by the next writer of its placement stopping what earlier work
-  there left running (`stop_leftovers` with the container) before its runtime, volume or network steps. So every task
-  holding a `placement_scope` that reaches a worker command other than a read-only listing (`listing=True`) must reach
-  that stop. Reached, not ordered: where the stop comes in the body is the body's."""
+  there left running (`stop_leftovers` with the container) before its runtime, volume or network steps, and by a
+  `worker_scope` task reaching `_attach_traefik` stopping all leftover placement units (`stop_units_command(UNIT_PREFIX)`).
+  Reached, not ordered: where the stop comes in the body is the body's."""
   _, _, _, resolve_calls, *_ = _codebase()
-  checked, violations = set(), []
-  for where, names, task, placement in _task_sites():
-    if not placement:
+  checked, checked_worker, violations = set(), set(), []
+  for where, names, task, scopes in _task_sites():
+    if not scopes:
       continue
     bodies = _task_bodies(task)
     if not bodies:
       violations.append(f"{where}: task of {sorted(names)} not resolved: {ast.unparse(task) if task else None}")
     for body in bodies:
-      checked.add(body.name)
-      commands, stops, seen, stack = [], False, set(), [body]
+      commands, stops, attaches, stops_all_units, seen, stack = [], False, False, False, set(), [body]
       while stack:
         fn = stack.pop()
         if fn in seen or fn.module.path == "services/tailscale.py" or fn.node.name == "stop_leftovers":
@@ -519,15 +521,29 @@ def test_placement_writers_stop_their_leftovers():
           called = (_dotted(node.func) or [""])[-1]
           if called == "stop_leftovers" and (len(node.args) >= 2 or any(k.arg == "container_id" for k in node.keywords)):
             stops = True
+          elif called == "_attach_traefik":
+            attaches = True
+          elif called == "stop_units_command" and (
+                  (node.args and isinstance(node.args[0], ast.Name) and node.args[0].id == "UNIT_PREFIX")
+                  or any(k.arg == "prefix" and isinstance(k.value, ast.Name) and k.value.id == "UNIT_PREFIX" for k in node.keywords)):
+            stops_all_units = True
           elif called == "exec_command" and not any(
                   k.arg == "listing" and isinstance(k.value, ast.Constant) and k.value.value is True for k in node.keywords):
             commands.append(f"{fn.module.path}:{node.lineno}")
         stack.extend(resolve_calls(fn))
-      if commands and not stops:
-        violations.append(f"{where}: {body.name} ({body.where}) runs {', '.join(sorted(set(commands)))} without stopping "
-                          "its containers' leftovers")
+      if "placement_scope" in scopes:
+        checked.add(body.name)
+        if commands and not stops:
+          violations.append(f"{where}: {body.name} ({body.where}) runs {', '.join(sorted(set(commands)))} without stopping "
+                            "its containers' leftovers")
+      if "worker_scope" in scopes and attaches:
+        checked_worker.add(body.name)
+        if not stops_all_units:
+          violations.append(f"{where}: {body.name} ({body.where}) reaches _attach_traefik without stopping placement "
+                            "leftovers (`stop_units_command(UNIT_PREFIX)`)")
   assert checked, "No task holding a placement_scope was found."
-  assert not violations, "Placement writers must stop their leftovers (`stop_leftovers(host, container)`):\n" + "\n".join(violations)
+  assert checked_worker, "No task holding a worker_scope reaching _attach_traefik was found."
+  assert not violations, "Placement writers must stop their leftovers:\n" + "\n".join(violations)
 
 
 def test_no_queue_readers_read_identity_from_params():

@@ -11,8 +11,8 @@ import pytest
 import config
 from services.certs import Certs
 from services.cloudflare import Cloudflare
-from services.containers.placement import networks_command, placement_scope, stop_leftovers_command, stop_units_command
-from services.db.models import Application, Container, Domain, DomainCaller, Instance, Worker, WorkerEvent
+from services.containers.placement import UNIT_PREFIX, networks_command, placement_scope, stop_leftovers_command, stop_units_command
+from services.db.models import Application, Container, Domain, DomainCaller, Instance, Project, Worker, WorkerEvent
 from services.manager.domains import DomainsMixin
 from services.manager.lifecycle import LifecycleMixin
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
@@ -784,6 +784,7 @@ class TestTraefikNetworks:
 
 
 LEFTOVERS = stop_units_command(WORKER_UNIT)
+PLACEMENT_LEFTOVERS = stop_units_command(UNIT_PREFIX)
 
 
 class TestLeftovers:
@@ -794,6 +795,24 @@ class TestLeftovers:
       await manager.converge_worker("w1")
     assert hosts.commands[1:] == [LEFTOVERS] and hosts.commands[0].startswith("grep -H . ")
     assert (hosts.stamp("w1", "owner"), hosts.stack("w1"), provider.tunnels, Workers().setup("w1")) == (None, {}, [], "failed")
+
+  async def test_a_setup_stops_placement_leftovers_and_touches_no_network_when_that_fails(
+          self, manager, hosts, provider, worker, notices):
+    project = Project.create(name="shop", label="Shop")
+    application = Application.create(project=project, name="web", label="Web", source="dockerhub", image="nginx:latest")
+    container = Container.create(application=application, worker=worker)
+    hosts.networks = [f"sage-{container.id} {container.id} 172.20.0.0/24 "]
+    hosts.fails = PLACEMENT_LEFTOVERS
+    with pytest.raises(TaskFailed):
+      await manager.converge_worker("w1")
+    assert PLACEMENT_LEFTOVERS in hosts.commands
+    assert not any("docker network connect" in command or "docker network disconnect" in command
+                   or "docker network rm" in command for command in hosts.commands)
+    assert Workers().setup("w1") == "failed"
+
+  async def test_a_setup_stops_placement_leftovers_on_its_own_worker(self, manager, hosts, worker):
+    await manager.converge_worker("w1")
+    assert PLACEMENT_LEFTOVERS in hosts.commands
 
   @pytest.mark.parametrize("task", ["repair_worker_stack", "sync_traefik_networks", "attach_traefik_networks"])
   async def test_a_stack_task_whose_leftovers_cannot_be_stopped_runs_nothing_else(self, manager, hosts, worker, task):
@@ -824,7 +843,7 @@ class TestLeftovers:
     if task == "remove_worker":
       commands.mark_removal("w1")
     await getattr(manager, task)("w1")
-    assert LEFTOVERS not in hosts.commands
+    assert LEFTOVERS not in hosts.commands and PLACEMENT_LEFTOVERS not in hosts.commands
 
 
 class TestTmpCleanup:
