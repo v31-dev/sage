@@ -216,7 +216,7 @@ async def test_exit_124_long_before_the_deadline_is_the_commands_own_failure(tai
     await run(tailscale, FakeProcess(status=124), timeout=300)
 
 
-async def test_a_worker_that_answers_nothing_is_given_up_on_after_the_grace(tailscale, monkeypatch):
+async def test_a_worker_that_answers_nothing_is_given_up_on_after_the_grace_and_the_connection_kept(tailscale, monkeypatch):
   monkeypatch.setattr(config, "COMMAND_WAIT_GRACE_SECONDS", 0)
   process = FakeProcess(["working\n"], gate=asyncio.Event())
   conn = FakeConn(process)
@@ -226,7 +226,18 @@ async def test_a_worker_that_answers_nothing_is_given_up_on_after_the_grace(tail
     async with asyncio.timeout(2):  # the configured grace applies, not the default one
       await tailscale.exec_command(HOST, "docker ps", timeout=0.05)
 
-  assert tailscale.evicted == [HOST]
+  assert tailscale.evicted == []
+  assert process.closed
+
+
+async def test_an_ssh_error_that_is_not_a_lost_connection_ends_only_the_command(tailscale):
+  process = FakeProcess(["started\n"], error=asyncssh.Error(2, "channel failure"))
+  use(tailscale, FakeConn(process))
+
+  with pytest.raises(CommandError, match=f"Error executing command on {HOST}: channel failure"):
+    await tailscale.exec_command(HOST, "docker ps")
+
+  assert tailscale.evicted == []
   assert process.closed
 
 

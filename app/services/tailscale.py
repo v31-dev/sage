@@ -355,10 +355,13 @@ class Tailscale(Base):
     A command whose channel closes before it reports how it ended (another task closed the shared connection, or the
     worker dropped the channel) is one whose connection was lost, with nothing evicted.
 
+    A connection is evicted only when it is lost (`LOST`): a timeout or another SSH error ends only this command's
+    channel, and a connection that died is closed by its keepalive, after which the next command reconnects.
+
     With `unit`, a name prefix, the command runs as a transient systemd unit of that prefix, which stops it whole: once
-    its connection is lost or its worker answers nothing, the unit is stopped over a fresh connection before this
-    raises, or, when its start was cut off, before the start is retried (`_start_command`), and a stop that can't be
-    confirmed makes the error `running`. Cancelled, it stops the unit over the same
+    its connection is lost or its worker answers nothing, the unit is stopped before this raises (over a fresh
+    connection, or over the same one until its keepalive closes it), or, when its start was cut off, before the start
+    is retried (`_start_command`), and a stop that can't be confirmed makes the error `running`. Cancelled, it stops the unit over the same
     connection before the cancellation goes on; a stop that fails is logged, and the unit is left to its placement's
     next cleanup of leftover units.
     """
@@ -388,7 +391,10 @@ class Tailscale(Base):
               logger.info(f"[{hostname}] {line}")
         result = await process.wait()
     except (TimeoutError, OSError, asyncssh.Error) as e:
-      await self._evict(hostname, conn)  # the worker is not answering or the connection is likely dead; do not reuse it
+      # Other tasks' commands share the connection: only a lost one goes, and the keepalive closes one that died. The
+      # deadline's TimeoutError is an OSError, which LOST counts.
+      if isinstance(e, LOST) and not isinstance(e, TimeoutError):
+        await self._evict(hostname, conn)
       lost = (Exception(f"Command on {hostname} timed out after {timeout}s: {command}") if isinstance(e, TimeoutError)
               else CommandError(f"Error executing command on {hostname}: {e}", transient=True))
       cause = e

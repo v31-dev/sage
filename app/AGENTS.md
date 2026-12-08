@@ -12,6 +12,8 @@ here and are not repeated. How the backend works (the queue's modes, each workfl
 - The container has no route into the tailnet: SSH to workers goes through `tailscale nc` (asyncssh `proxy_command`),
   and for HTTP the workers reach the manager (Telegraf's reports and Vector's logs on 9001), not the other way round.
   Internet calls (Cloudflare, S3, ACME, GitHub) go direct.
+- A worker's pooled SSH connection serves every task on that worker: it is dropped only when it is lost (`LOST`); a
+  timeout or another error ends only its own command, and the keepalive closes a connection that went dead.
 - `sync_file` creates every file with its mode under a temporary name in `config.WORKER_TMP_DIR` and renames it into
   place, so a reader never finds a partial file. Anything else temporary on a worker goes in that folder too: the
   daily cleanup removes what it held when the cleanup started, so a late one never removes what was staged after. A
