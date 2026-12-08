@@ -173,7 +173,7 @@ class WorkersMixin:
     for hostname in hostnames:
       Workers().ssh_observed(hostname, Tailscale().ssh(hostname))
     self.worker_state.check()
-    now = monotonic()
+    now, platform_tunnel = monotonic(), Cloudflare().get_tunnel_id(required=False)
     for hostname, state in self.worker_state.last.items():
       since_setup_failure, since_removal_failure, since_stack_repair = (
           None if (at := held.get(hostname)) is None else now - at
@@ -181,7 +181,8 @@ class WorkersMixin:
       wanted = correction(removing=state.removing, ssh=state.ssh, setup=state.setup, address=state.address,
                           setup_address=Workers().setup_address(hostname), reason=state.view.reason,
                           silent_seconds=WorkerReports().silent_for(hostname), since_setup_failure=since_setup_failure,
-                          since_removal_failure=since_removal_failure, since_stack_repair=since_stack_repair)
+                          since_removal_failure=since_removal_failure, since_stack_repair=since_stack_repair,
+                          platform_tunnel=platform_tunnel, setup_platform_tunnel=Workers().setup_platform_tunnel(hostname))
       if wanted == "remove":
         self.request_removal(hostname)
       elif wanted == "converge":
@@ -222,7 +223,7 @@ class WorkersMixin:
     if worker is None or worker.removing or not addressable(Tailscale().ssh(hostname), address):
       logger.info(f"Worker {hostname} is not there to set up, or is being removed; nothing to do.")
       return
-    home, cloudflare = config.WORKER_HOME_DIR, Cloudflare()
+    home, cloudflare, platform_tunnel = config.WORKER_HOME_DIR, Cloudflare(), None
     try:
       revisions = await Workers().read_revisions(hostname)
       instance_id = Instance.get().id
@@ -231,7 +232,7 @@ class WorkersMixin:
         if Workers().setup(hostname) != "refused":
           record_worker_event(hostname, "ownership", "rejected", reason={"refusal": refusal})
         logger.warning(f"Worker {hostname} is not set up: {refusal}.")
-        Workers().record_setup(hostname, "refused", address)
+        Workers().record_setup(hostname, "refused", address, cloudflare.get_tunnel_id(required=False))
         self.setup_failures[hostname] = monotonic()
         return
       await self.stop_leftovers(hostname)
@@ -245,14 +246,15 @@ class WorkersMixin:
       tunnel = await run_in_executor_with_context(cloudflare.create_tunnel, cloudflare.worker_tunnel_name(hostname))
       await run_in_executor_with_context(cloudflare.sync_worker_records, hostname, worker.subdomain, address)
       _, networks = await Tailscale().exec_command(hostname, edge_network_command(), timeout=30)
-      inputs = InfraInputs(hostname, address, Tailscale().ip(), cloudflare.domain, cloudflare.get_tunnel_id(), tunnel, config.VERSION,
+      platform_tunnel = cloudflare.get_tunnel_id()
+      inputs = InfraInputs(hostname, address, Tailscale().ip(), cloudflare.domain, platform_tunnel, tunnel, config.VERSION,
                            config.REPORT_INTERVAL_SECONDS, edge_subnets(networks))
       fingerprint = infra_fingerprint(inputs)
       if force or revisions.get("infra") != fingerprint:
         logger.info(f"Its stack is out of date ({'forced' if force else 'changed'}): writing its files and restarting it.")
         record_worker_event(hostname, "infrastructure", "admitted", reason={"force": force})
         tunnel_token = (await run_in_executor_with_context(cloudflare.get_tunnel_token, tunnel)).token
-        discovery_token = (await run_in_executor_with_context(cloudflare.get_tunnel_token)).token
+        discovery_token = (await run_in_executor_with_context(cloudflare.get_tunnel_token, platform_tunnel)).token
         _, group = await Tailscale().exec_command(hostname, "stat -c %g /var/run/docker.sock", timeout=30, listing=True)
         for file in render_infrastructure(inputs, tunnel_token, discovery_token, group[-1].strip(), home):
           await Tailscale().sync_file(hostname, config.TEMPLATES_DIR / "worker/file", f"{home}/{file.path}",
@@ -304,7 +306,7 @@ class WorkersMixin:
         logger.info("Its certificates aren't copied yet: their copy requested.")
         self.request_certificate_distribution(hostname)
       moved = Workers().setup_address(hostname) != address
-      Workers().record_setup(hostname, "succeeded", address)
+      Workers().record_setup(hostname, "succeeded", address, platform_tunnel)
       self.setup_failures.pop(hostname, None)
       if moved:
         logger.info("Its address changed: Traefik's networks on every worker follow.")
@@ -318,7 +320,8 @@ class WorkersMixin:
         self.request_discovery(hostname, force=True)
       logger.info(f"Set up at {address}.")
     except Exception as error:
-      Workers().record_setup(hostname, "failed", address)
+      Workers().record_setup(hostname, "failed", address,
+                             platform_tunnel if platform_tunnel is not None else cloudflare.get_tunnel_id(required=False))
       self.setup_failures[hostname] = monotonic()
       record_worker_event(hostname, "infrastructure", "failed", reason={"error": str(error)})
       Notifications().notify(f"Worker {hostname} could not be set up: {error}", "error", f"/workers/{hostname}",

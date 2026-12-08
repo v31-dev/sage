@@ -62,10 +62,11 @@ class TestWorkers:
 
   @pytest.mark.parametrize("ssh, kept", [("unreachable", False), ("reachable", True), ("unknown", True), ("unobserved", True)])
   def test_a_setup_outcome_is_dropped_only_once_its_ssh_server_stops_answering(self, ssh, kept):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform")
     Workers().record_setup("w2", "failed")
     Workers().ssh_observed("w1", ssh)
-    assert (Workers().setup("w1"), Workers().setup_address("w1")) == (("succeeded", "100.64.0.2") if kept else (None, None))
+    assert (Workers().setup("w1"), Workers().setup_address("w1"), Workers().setup_platform_tunnel("w1")) == (
+        ("succeeded", "100.64.0.2", "tunnel-platform") if kept else (None, None, None))
     assert Workers().setup("w2") == "failed"
 
   def test_the_certificates_a_worker_applied_are_none_until_recorded_and_a_removal_forgets_them_with_its_setup(self):

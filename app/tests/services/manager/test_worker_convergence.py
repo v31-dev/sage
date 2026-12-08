@@ -301,7 +301,8 @@ class TestConvergence:
     assert "DOCKER_GID=998" in stack[".env"][0]
     assert hosts.stamp("w1", "infra") == fingerprint()
     assert hosts.stamp("w1", "firewall") == firewall_fingerprint(render_firewall((), HOME))
-    assert (Workers().setup("w1"), Workers().setup_address("w1")) == ("succeeded", "100.64.0.2")
+    assert (Workers().setup("w1"), Workers().setup_address("w1"), Workers().setup_platform_tunnel("w1")) == (
+        "succeeded", "100.64.0.2", "tunnel-platform")
     assert events() == [("infrastructure", "admitted"), ("infrastructure", "succeeded")]
     steps = ["Claimed for this Sage.", "Its stack is out of date (changed): writing its files and restarting it.",
              "Firewall installed (changed).", "Set up at 100.64.0.2."]
@@ -448,7 +449,7 @@ class TestConvergence:
     await manager.converge_worker("w1")
     await manager.converge_worker("w1")
     assert (hosts.stack("w1"), provider.tunnels, hosts.stamp("w1", "owner")) == ({}, [], "ffffffffffffffff other.test")
-    assert Workers().setup("w1") == "refused" and "w1" in manager.setup_failures
+    assert Workers().setup("w1") == "refused" and Workers().setup_platform_tunnel("w1") == "tunnel-platform" and "w1" in manager.setup_failures
     assert events() == [("ownership", "rejected")]
 
   async def test_a_setup_that_fails_records_it_and_writes_no_stamp(self, manager, hosts, worker, notices):
@@ -456,7 +457,8 @@ class TestConvergence:
     with pytest.raises(TaskFailed):
       await manager.converge_worker("w1")
     assert notices() == [("error", "Worker w1 could not be set up: Error executing command on w1: exit code 1", WORKER_PAGE)]
-    assert (Workers().setup("w1"), hosts.stamp("w1", "infra")) == ("failed", None)
+    assert (Workers().setup("w1"), Workers().setup_platform_tunnel("w1"), hosts.stamp("w1", "infra")) == (
+        "failed", "tunnel-platform", None)
     assert "w1" in manager.setup_failures
     assert events() == [("infrastructure", "admitted"), ("infrastructure", "failed")]
 
@@ -575,8 +577,8 @@ class TestStackRepair:
   async def test_a_repair_that_created_the_edge_network_drops_only_its_setup_when_convergence_is_refused(
           self, manager, hosts, worker):
     Worker.create(hostname="w2", subdomain="w2")
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
-    Workers().record_setup("w2", "succeeded", "100.64.0.3")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform")
+    Workers().record_setup("w2", "succeeded", "100.64.0.3", "tunnel-platform")
     hosts.edge_network = False
     manager.add_restore(task=asyncio.sleep, name="restore_platform", executor="main", params={"delay": 0})
     await manager.repair_worker_stack("w1")
@@ -944,7 +946,7 @@ class TestRequests:
     assert requested(manager) == [("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
 
   async def test_a_failed_setup_is_tried_again_only_after_the_retry_time(self, manager, hosts, worker, monotonic):
-    Workers().record_setup("w1", "failed", "100.64.0.2")
+    Workers().record_setup("w1", "failed", "100.64.0.2", "tunnel-platform")
     manager.setup_failures["w1"] = monotonic.now
     monotonic.now += config.WORKER_SETUP_RETRY_SECONDS - 1
     await manager.observe_workers()
@@ -954,14 +956,45 @@ class TestRequests:
     assert [name for name, *_ in requested(manager)] == ["converge_worker"]
 
   async def test_a_worker_whose_address_changed_is_converged(self, manager, hosts, worker, monotonic):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform")
     report()
     hosts.addresses["w1"] = "100.64.0.9"
     await manager.observe_workers()
     assert [name for name, *_ in requested(manager)] == ["converge_worker"]
 
+  async def test_a_worker_whose_platform_tunnel_changed_is_converged_once_addressable(
+          self, manager, hosts, provider, worker, monotonic):
+    await manager.converge_worker("w1")
+    manager.task_queue.cancel(scope="worker")
+    report()
+    provider._tunnel_id = "tunnel-recreated"
+    hosts.found["w1"] = "unknown"
+    await manager.observe_workers()
+    assert requested(manager) == []
+    hosts.found["w1"] = "reachable"
+    await manager.observe_workers()
+    assert requested(manager) == [("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
+    manager.task_queue.cancel(scope="worker")
+    await manager.converge_worker("w1")
+    assert "DISCOVERY_TUNNEL_TOKEN=token-tunnel-recreated" in hosts.stack("w1")[".env"][0]
+    assert Workers().setup_platform_tunnel("w1") == "tunnel-recreated"
+    await manager.observe_workers()
+    assert requested(manager) == []
+
+  async def test_a_setup_that_failed_before_cloudflare_connected_is_converged_once_the_platform_tunnel_is_known(
+          self, manager, hosts, provider, worker, monotonic, notices):
+    provider._tunnel_id = None
+    with pytest.raises(TaskFailed):
+      await manager.converge_worker("w1")
+    assert (Workers().setup("w1"), Workers().setup_platform_tunnel("w1")) == ("failed", None)
+    await manager.observe_workers()
+    assert requested(manager) == []
+    provider._tunnel_id = "tunnel-platform"
+    await manager.observe_workers()
+    assert requested(manager) == [("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
+
   async def test_a_set_up_worker_with_its_stack_down_gets_it_repaired_once_per_cooldown(self, manager, hosts, worker, monotonic):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform")
     report(running=config.WORKER_STACK_SERVICES[1:])
     await manager.observe_workers()
     assert requested(manager) == [("repair_worker_stack", ["repair_worker_stack", "w1"], ["worker:w1:stack"], False)]
@@ -974,7 +1007,7 @@ class TestRequests:
     assert [name for name, *_ in requested(manager)] == ["repair_worker_stack"]
 
   async def test_a_worker_silent_for_less_than_a_minute_is_not_repaired(self, manager, hosts, worker, monotonic, clock):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform")
     report()
     clock.advance(timedelta(seconds=config.REPORT_STALE_SECONDS + 1))
     await manager.observe_workers()

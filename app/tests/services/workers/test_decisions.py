@@ -193,7 +193,8 @@ def test_discovery_leaves_out_a_worker_being_removed_whatever_else_is_known():
 def corrected(**facts):
   return correction(**{"removing": False, "ssh": "reachable", "setup": "succeeded", "address": "100.64.0.2",
                        "setup_address": "100.64.0.2", "reason": None, "silent_seconds": 0, "since_setup_failure": None,
-                       "since_removal_failure": None, "since_stack_repair": None, **facts})
+                       "since_removal_failure": None, "since_stack_repair": None,
+                       "platform_tunnel": "t1", "setup_platform_tunnel": "t1", **facts})
 
 
 def test_a_worker_set_up_at_its_address_and_ready_needs_nothing():
@@ -217,10 +218,16 @@ def test_a_worker_not_addressable_is_left_alone(ssh, address):
   assert corrected(ssh=ssh, address=address, setup=None, setup_address=None, reason="stack_down") is None
 
 
-@pytest.mark.parametrize("facts", [{"setup": None, "setup_address": None}, {"setup_address": "100.64.0.9"}],
-                         ids=["not set up", "a new address"])
-def test_a_worker_not_set_up_or_at_a_new_address_is_converged_before_any_repair(facts):
+@pytest.mark.parametrize("facts", [{"setup": None, "setup_address": None}, {"setup_address": "100.64.0.9"},
+                                   {"setup_platform_tunnel": "t0"}, {"setup_platform_tunnel": None}],
+                         ids=["not set up", "a new address", "a new platform tunnel", "no platform tunnel applied"])
+def test_a_worker_not_set_up_or_at_a_new_address_or_platform_tunnel_is_converged_before_any_repair(facts):
   assert corrected(**facts, reason="stack_down") == "converge"
+
+
+def test_an_unknown_platform_tunnel_triggers_no_convergence():
+  assert corrected(platform_tunnel=None, setup_platform_tunnel="t1") is None
+  assert corrected(setup="failed", since_setup_failure=0, platform_tunnel=None, setup_platform_tunnel=None) is None
 
 
 @pytest.mark.parametrize("setup", ["failed", "refused"])
@@ -228,6 +235,7 @@ def test_a_failed_or_refused_setup_is_tried_again_after_the_retry_time(setup):
   retry = config.WORKER_SETUP_RETRY_SECONDS
   assert [corrected(setup=setup, since_setup_failure=since) for since in (None, retry - 1, retry)] == [
       "converge", None, "converge"]
+  assert corrected(setup=setup, since_setup_failure=0, setup_platform_tunnel=None) == "converge"
 
 
 @pytest.mark.parametrize("reason", REPAIRED)

@@ -26,8 +26,8 @@ class Workers(Base):
 
   def __init__(self):
     super().__init__()
-    # By hostname: the outcome and the address the setup applied.
-    self._setups: dict[str, tuple[str, str | None]] = {}
+    # By hostname: the outcome, the address and the platform tunnel id the setup applied.
+    self._setups: dict[str, tuple[str, str | None, str | None]] = {}
     self._certificates: dict[str, dict[str, str]] = {}
     # By hostname: when the newest listing of its applications' networks started, and their subnets by container id.
     self._networks: dict[str, tuple[datetime, dict[str, tuple[str, ...]]]] = {}
@@ -49,19 +49,25 @@ class Workers(Base):
 
   def setup(self, hostname: str) -> str | None:
     with self.lock:
-      return self._setups.get(hostname, (None, None))[0]
+      return self._setups.get(hostname, (None, None, None))[0]
 
   def setup_address(self, hostname: str) -> str | None:
     """The worker's address its last setup applied."""
     with self.lock:
-      return self._setups.get(hostname, (None, None))[1]
+      return self._setups.get(hostname, (None, None, None))[1]
 
-  def record_setup(self, hostname: str, outcome: str | None, address: str | None = None):
+  def setup_platform_tunnel(self, hostname: str) -> str | None:
+    """The platform tunnel id the worker's last setup applied."""
+    with self.lock:
+      return self._setups.get(hostname, (None, None, None))[2]
+
+  def record_setup(self, hostname: str, outcome: str | None, address: str | None = None,
+                   platform_tunnel: str | None = None):
     with self.lock:
       if outcome is None:
         self._setups.pop(hostname, None)
       else:
-        self._setups[hostname] = (outcome, address)
+        self._setups[hostname] = (outcome, address, platform_tunnel)
 
   def ssh_observed(self, hostname: str, ssh: str):
     """Drops the worker's setup outcome once its SSH server stops answering (`unreachable`), since it is set up again
