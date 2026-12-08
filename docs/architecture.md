@@ -462,7 +462,7 @@ plain JSON (`<archive>.meta.json`), omitted when blank, so it survives platform 
 A restore puts a backup's configuration in place of the current one:
 
 - From the request on, Sage refuses every other change and the workers' reports, and the UI shows an overlay. The
-  tasks queued before it finish first; then the restore runs alone.
+  tasks queued before it, and the changes already being saved, finish first; then the restore runs alone.
 - It installs the backup with a fresh state generation, keeps the S3 settings in use (every other setting comes from
   the backup) and starts the history and the backup list empty. Sage then starts its work as it does at startup, which
   lists the store's backups again. A backup that can't be installed leaves the database as it was.

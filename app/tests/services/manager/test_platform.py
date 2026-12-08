@@ -35,6 +35,7 @@ from services.s3 import S3
 from services.settings import Settings
 from services.tailscale import Tailscale
 from services.workers.state import Workers
+from utils.api import CHANGES
 from utils.archive import decrypt_file
 from utils.common import utcnow
 from utils.errors import Conflict
@@ -478,6 +479,16 @@ class TestRestore:
     assert steps[0] == f"Downloaded and decrypted the backup taken at {taken_at(backup.s3_path)}."
     assert steps[1].startswith("Installed it (migration run ") and steps[1].endswith("); settings and memory reloaded.")
     assert len(steps) == 2
+
+  async def test_it_replaces_the_database_only_once_the_changes_let_in_before_it_have_ended(self, manager, stores, backup):
+    with CHANGES.running():
+      manager.request_platform_restore(backup.id)
+      restoring = asyncio.create_task(manager.run())
+      await asyncio.sleep(0.3)
+      assert sorted(worker.hostname for worker in Worker.select()) == ["w1", "w2"], "installed under a change in flight"
+      assert manager.task_state() == "restoring"
+    await restoring
+    assert [worker.hostname for worker in Worker.select()] == ["w1"] and manager.task_state() == "running"
 
   async def test_a_failed_download_changes_nothing(self, manager, stores, backup, caplog):
     caplog.set_level("INFO")

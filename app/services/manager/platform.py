@@ -30,6 +30,7 @@ from services.settings import Settings
 from services.tailscale import Tailscale
 from services.updates import Fact, UpdateSource
 from services.workers.state import Workers
+from utils.api import CHANGES
 from utils.archive import decrypt_file, encrypt_file
 from utils.common import get_env, utcnow
 from utils.errors import Conflict
@@ -221,6 +222,7 @@ class PlatformMixin:
         await session.download_key(s3_path, str(encrypted), raw_path=True)
         await run_in_executor_with_context(decrypt_file, encrypted, plain)
         logger.info(f"Downloaded and decrypted the backup taken at {taken_at(s3_path)}.")
+        await CHANGES.drained()
         run = await run_in_executor_with_context(Database().install, plain, {"s3": store})
       restored = True
       Settings().load_all()

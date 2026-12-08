@@ -1,6 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from utils.api import CHANGES
 from utils.errors import Conflict
 
 MESSAGES = {
@@ -76,3 +77,50 @@ class TestRunning:
   def test_any_other_error_is_a_500(self, lenient, manager, error):
     manager.answers["request_release_check"] = error
     assert lenient.post("/api/release/refresh").status_code == 500
+
+
+class TestChangesInFlight:
+  """What the platform restore waits for before it replaces the database: each change let in, while its handler runs."""
+
+  def counting(self, answer="task-1", error=None):
+    seen = []
+
+    def handler(*args, **kwargs):
+      seen.append(CHANGES.count)
+      if error is not None:
+        raise error
+      return answer
+
+    return seen, handler
+
+  def test_a_change_let_in_counts_while_its_handler_runs_and_not_after(self, client, manager):
+    seen, manager.answers["request_release_check"] = self.counting()
+    assert client.post("/api/release/refresh").status_code == 200
+    assert (seen, CHANGES.count) == ([1], 0)
+
+  @pytest.mark.parametrize("error", [Conflict("busy"), RuntimeError("boom")])
+  def test_a_change_that_fails_counts_no_more(self, lenient, manager, error):
+    seen, manager.answers["request_release_check"] = self.counting(error=error)
+    assert lenient.post("/api/release/refresh").status_code in (409, 500)
+    assert (seen, CHANGES.count) == ([1], 0)
+
+  def test_a_change_that_starts_a_restore_counts_no_more_once_answered(self, client, manager):
+    def restore(*args, **kwargs):
+      manager.state = "restoring"
+      return "r1"
+
+    manager.answers["request_platform_restore"] = restore
+    assert client.post("/api/backups/7/restore").status_code == 200
+    assert CHANGES.count == 0
+
+  @pytest.mark.parametrize("state", ["paused", "restoring", "stopping"])
+  def test_a_refused_change_is_not_counted(self, client, manager, state):
+    manager.state = state
+    assert client.post("/api/release/refresh").status_code == 503
+    assert CHANGES.count == 0
+
+  def test_a_read_is_not_counted(self, client, manager):
+    seen = []
+    manager.answers["task_snapshot"] = lambda: seen.append(CHANGES.count) or {"running": [], "queued": []}
+    client.get("/api/tasks/")
+    assert seen == [0]
