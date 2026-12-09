@@ -3,6 +3,8 @@ from fastapi import APIRouter, Body
 from services.backups.payload import platform_backup
 from services.manager import Manager
 from services.s3 import S3
+from utils.api import CHANGES
+from utils.errors import Conflict
 
 router = APIRouter()
 
@@ -61,5 +63,8 @@ def delete_backup(backup: str):
 
 
 @router.post("/{backup}/restore")
-def restore_backup(backup: str):
+async def restore_backup(backup: str):
+  # On the event loop with no await before `add_restore`, so no other change can slip in between the check and restoring.
+  if CHANGES.count > 1:
+    raise Conflict("Another change is in progress; try again.")
   return {"task_id": Manager().request_platform_restore(backup)}

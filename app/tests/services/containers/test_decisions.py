@@ -7,7 +7,7 @@ import pytest
 from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING, RUNNING_VIEWS, ContainerFacts, ContainerView, Correction, Runtime,
                                            RuntimeReading, available, container_refusal, correction, cpu_limit_refusal, decide_container,
                                            emergency_by_intent, health_change, inherited_failure, lifecycle_refusal, maintenance_refusal, outranked,
-                                           routable, stopped_by_intent)
+                                           reconciliation, routable, stopped_by_intent)
 from services.containers.record import CONTRACTS, PHASES, READS, Applied, Authority, Operation, Settled, TargetRead, TargetRecord
 
 AT = datetime(2026, 1, 1, 12)
@@ -371,6 +371,29 @@ def test_the_reboot_correction_table(target, runtime, boot_id, expected):
   assert correction(target, runtime, None, OURS, True, boot_id) == expected
 
 
+READ, RECOVER, RESET, REBOOT = (Correction("read"), Correction("recover", "interrupted"), Correction("reset", "restored"),
+                                Correction("reboot_start", "worker_reboot"))
+
+
+@pytest.mark.parametrize("found, intent, reporting, expected", [
+    (None, None, True, None),
+    (READ, None, True, READ),
+    (REBOOT, None, True, REBOOT),
+    (None, "deploy", True, Correction("resume", "deploy")),
+    (None, "deploy", False, None),
+    (READ, "deploy", True, READ),
+    (RECOVER, "deploy", True, RECOVER),
+    (RESET, "deploy", True, RESET),
+    (REBOOT, "deploy", True, Correction("resume", "deploy")),
+    (RESET, "stop", True, Correction("resume", "stop")),
+    (REBOOT, "stop", True, Correction("resume", "stop")),
+    (READ, "delete", True, Correction("resume", "delete")),
+    (READ, "stop", False, None),
+])
+def test_the_reconciliation_table(found, intent, reporting, expected):
+  assert reconciliation(found, intent, reporting) == expected
+
+
 def test_every_combination_of_facts_gets_the_correction_its_rules_give():
   seen = set()
   for target, runtime, live, reporting, boot_id in itertools.product(
@@ -548,8 +571,11 @@ def test_a_container_is_meant_to_run_in_emergency_mode_only_by_its_own_current_r
 
 class TestInheritedFailure:
   @pytest.mark.parametrize("contract, interrupted, expected", [
-      ("stop", "restore_stopped", "its restore was interrupted"), ("stop", "deploy", None), ("stop", "backup_stopped", None),
-      ("stop", "backup_preserve", None), ("stop", None, None), ("delete", "restore_stopped", None)])
+      ("stop", "restore_stopped", "its restore was interrupted"),
+      ("stop", "restore_live", "its restore was interrupted"),
+      ("stop", "deploy", None), ("stop", "backup_stopped", None),
+      ("stop", "backup_preserve", None), ("stop", None, None),
+      ("delete", "restore_stopped", None), ("delete", "restore_live", None)])
   def test_only_a_stop_over_an_interrupted_restore_inherits_a_failure(self, contract, interrupted, expected):
     operation = Operation("o1", interrupted, "executing", AT) if interrupted else None
     assert inherited_failure(contract, operation) == expected
@@ -582,10 +608,11 @@ class TestContainerRefusal:
   def test_the_refusal_table(self, name, intent, live, queued, view, expected):
     assert container_refusal(name, intent, live, queued, view) == expected
 
-  @pytest.mark.parametrize("name", ["backup_automatic", "reboot_start"])
+  @pytest.mark.parametrize("name, outranking", [("backup_automatic", ("stop", "delete")), ("reboot_start", ("deploy", "stop", "delete"))])
   @pytest.mark.parametrize("intent", [None, "deploy", "stop", "delete"])
-  def test_background_container_work_is_outranked_only_by_a_pending_stop_or_delete(self, name, intent):
-    assert (outranked(name, intent) is not None) is (intent in ("stop", "delete"))
+  def test_background_container_work_is_outranked_by_a_pending_stop_or_delete_and_a_start_after_reboot_by_a_deploy(
+          self, name, outranking, intent):
+    assert (outranked(name, intent) is not None) is (intent in outranking)
 
 
 ACTIVE, UNHEALTHY = ContainerView("active", "current"), ContainerView("error", "current", "unhealthy")

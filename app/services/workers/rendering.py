@@ -46,6 +46,16 @@ def traefik_files_command(home: str) -> str:
   return f"cd {home} && find {' '.join(TRAEFIK_FOLDERS)} -mindepth 1 -maxdepth 1 2>/dev/null; true"
 
 
+def tmp_cleanup_command(tmp_dir: str, stop_command: str) -> str:
+  """Takes a timestamp marker in `tmp_dir`, runs `stop_command` to stop leftover units, and removes every entry of
+  `tmp_dir` not newer than the marker. Removes only the marker and leaves `tmp_dir` untouched when `stop_command`
+  fails."""
+  # The marker is not newer than itself, so it goes on success; the trap removes it if the stop fails.
+  return (f"mkdir -p {tmp_dir} && mark=$(mktemp -p {tmp_dir}) && trap 'rm -f \"$mark\"' EXIT "
+          f"&& {{ {stop_command}; }} "
+          f"&& find {tmp_dir} -mindepth 1 -maxdepth 1 ! -newer \"$mark\" -exec rm -rf {{}} +")
+
+
 # What every application bridge's interface name starts with, and no other interface's: the firewall matches them by it.
 APPLICATION_BRIDGE_PREFIX = "sage"
 # What the application bridges may not reach: the tailnet, other private networks and link-local addresses (cloud

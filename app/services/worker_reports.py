@@ -304,3 +304,11 @@ class WorkerReports(Base):
     with self.lock:
       self._history.pop(hostname, None)
       self._open.pop(hostname, None)
+
+  def retain(self, hostnames):
+    """Drops what is held of every worker but `hostnames`, the rows there are."""
+    kept = set(hostnames)
+    with self.lock:
+      for held in (self._history, self._open):
+        for hostname in held.keys() - kept:
+          del held[hostname]

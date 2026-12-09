@@ -1,3 +1,4 @@
+import contextlib
 import logging
 import zlib
 from collections.abc import Callable
@@ -29,6 +30,26 @@ async def read_body(request: Request, max_bytes: int, too_large: str) -> bytes:
     if len(body) > max_bytes:
       raise HTTPException(status_code=413, detail=too_large)
   return body
+
+
+class ChangesInFlight:
+  """The changes the main API let in that haven't returned yet, so that a platform restore is refused while any other
+  change is in flight. Used on the event loop only: the API's gate counts a change in the same step as it finds Sage
+  running, and a change returns only once its handler's thread has ended."""
+
+  def __init__(self):
+    self.count = 0
+
+  @contextlib.contextmanager
+  def running(self):
+    self.count += 1
+    try:
+      yield
+    finally:
+      self.count -= 1
+
+
+CHANGES = ChangesInFlight()
 
 
 class RefuseOtherSites:

@@ -2,7 +2,7 @@
 
 A backup is `openssl enc -aes-256-cbc -pbkdf2 -salt` of the file, followed by the 32 bytes
 of an HMAC-SHA256 of that ciphertext (encrypt-then-MAC), both from ENCRYPTION_KEY. The
-worker scripts `backup.sh` and `restore.sh` write and read the same format for volumes.
+worker scripts `backup.sh` and `restore_stage.sh` write and read the same format for volumes.
 The files stream through openssl, so memory stays flat however large they are, and any
 machine with openssl can read one (see the commands on Settings → S3).
 """

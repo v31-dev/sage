@@ -115,12 +115,7 @@ class TestConnectCloudflare:
       def request_domain_reconciliation(self):
         state.requested.append("domains")
 
-      def request_convergence(self, hostname, force=False, changed=False):
-        state.requested.append(("convergence", hostname, force, changed))
-
     register(Cloudflare, SimpleNamespace(connect=connect))
-    for hostname, removing in (("w1", False), ("w2", False), ("w3", True)):
-      Worker.create(hostname=hostname, subdomain=hostname, removing=removing)
     pool = ThreadPoolExecutor(max_workers=1)
     token = active_executor.set(pool)
     state.run = lambda: asyncio.run(Connecting().connect_cloudflare())
@@ -128,10 +123,10 @@ class TestConnectCloudflare:
     active_executor.reset(token)
     pool.shutdown(wait=False)
 
-  def test_a_changed_id_asks_for_the_work_that_reads_it_after_any_running_convergence(self, connecting):
+  def test_a_changed_id_asks_for_the_certificates_and_domains_passes(self, connecting):
     connecting.changed = True
     connecting.run()
-    assert connecting.requested == ["renewal", "domains", ("convergence", "w1", False, True), ("convergence", "w2", False, True)]
+    assert connecting.requested == ["renewal", "domains"]
 
   def test_nothing_changed_asks_for_nothing(self, connecting):
     connecting.run()

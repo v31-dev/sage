@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Body
 
 from services.manager import Manager
-from services.settings import Settings, setting_payload, validate_section
+from services.settings import Settings, setting_payload
 
 router = APIRouter()
 
@@ -20,14 +20,6 @@ def resume():
   return {"state": Manager().task_state()}
 
 
-def candidate(section: str, data: dict) -> dict:
-  """The section's saved values with the fields sent (`value`) over them."""
-  sent = data.get("value")
-  if not isinstance(sent, dict):
-    raise ValueError("value must hold the section's fields.")
-  return {**setting_payload(section)["value"], **sent}
-
-
 @router.get("/{section}")
 def get_setting(section: str):
   return setting_payload(section)
@@ -36,9 +28,7 @@ def get_setting(section: str):
 @router.put("/{section}")
 def save_setting(section: str, data: dict = Body(...)):
   """Saves the fields sent once the values pass the section's local rules; its provider is checked after, by a task."""
-  values = candidate(section, data)
-  validate_section(section, values)
-  Settings().set(section, values)
+  Settings().set(section, data.get("value"))
   Manager().settings_saved(section)
   return setting_payload(section)
 
@@ -48,4 +38,4 @@ def test_setting(section: str, data: dict = Body(...)):
   """Queues a check of the values against the provider with the test's effects (S3 writes and deletes a marker
   object, notifications send a message), saving nothing; one Test of a section at a time. Its outcome is pushed on
   `setting-tests:<section>`. The task's id."""
-  return {"task_id": Manager().request_test(section, candidate(section, data))}
+  return {"task_id": Manager().request_test(section, Settings().merged(section, data.get("value")))}

@@ -27,7 +27,7 @@ from services.workers.decisions import (TASKS, addressable, alias_changes, corre
 from services.workers.rendering import (DEFAULT_DNS_CONTAINER, EDGE_NETWORK_CREATED, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH,
                                         TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, edge_network_command,
                                         firewall_fingerprint, infra_fingerprint, remove_edge_network_command, render_firewall, render_infrastructure,
-                                        stack_scope, traefik_files_command, worker_scope)
+                                        stack_scope, tmp_cleanup_command, traefik_files_command, worker_scope)
 from services.workers.state import Workers, WorkerState, is_addressable, is_workable, worker_payload, worker_state
 from utils.common import get_env, utcnow
 from utils.errors import Conflict
@@ -162,8 +162,8 @@ class WorkersMixin:
 
   async def observe_workers(self):
     """Asks every configured worker's SSH server, tells the pages of the workers whose state changed, then asks for each
-    worker's `correction`: its removal, its convergence or its stack's repair. A look that fails tells the pages of the
-    workers whose state changed and fails."""
+    worker's `correction`: its removal, its convergence or its stack's repair, and drops what is held of the workers no
+    longer configured. A look that fails tells the pages of the workers whose state changed and fails."""
     hostnames = [worker.hostname for worker in Worker.select(Worker.hostname)]
     try:
       await Tailscale().observe_workers(hostnames)
@@ -173,7 +173,7 @@ class WorkersMixin:
     for hostname in hostnames:
       Workers().ssh_observed(hostname, Tailscale().ssh(hostname))
     self.worker_state.check()
-    now = monotonic()
+    now, platform_tunnel = monotonic(), Cloudflare().get_tunnel_id(required=False)
     for hostname, state in self.worker_state.last.items():
       since_setup_failure, since_removal_failure, since_stack_repair = (
           None if (at := held.get(hostname)) is None else now - at
@@ -181,7 +181,8 @@ class WorkersMixin:
       wanted = correction(removing=state.removing, ssh=state.ssh, setup=state.setup, address=state.address,
                           setup_address=Workers().setup_address(hostname), reason=state.view.reason,
                           silent_seconds=WorkerReports().silent_for(hostname), since_setup_failure=since_setup_failure,
-                          since_removal_failure=since_removal_failure, since_stack_repair=since_stack_repair)
+                          since_removal_failure=since_removal_failure, since_stack_repair=since_stack_repair,
+                          platform_tunnel=platform_tunnel, setup_platform_tunnel=Workers().setup_platform_tunnel(hostname))
       if wanted == "remove":
         self.request_removal(hostname)
       elif wanted == "converge":
@@ -189,16 +190,21 @@ class WorkersMixin:
       elif wanted == "repair":
         self.stack_repairs[hostname] = now
         self.request_stack_repair(hostname)
-    for held in (self.setup_failures, self.removal_failures):
-      for hostname in held.keys() - set(hostnames):
+    # Read again: a worker added during the look is kept, and what a write crossing a removal put back goes.
+    configured = {worker.hostname for worker in Worker.select(Worker.hostname)}
+    for held in (self.setup_failures, self.removal_failures, self.stack_repairs):
+      for hostname in held.keys() - configured:
         held.pop(hostname, None)
+    for owner in (Workers(), WorkerReports(), Metrics()):
+      owner.retain(configured)
+    await Tailscale().retain(configured)
 
-  def request_convergence(self, hostname: str, force: bool = False, changed: bool = False) -> str:
+  def request_convergence(self, hostname: str, force: bool = False, changed: bool = False) -> str | None:
     """Queues the convergence of the worker's stack with Sage; with `force` (the worker's resync), as a visible task
     of its own, its files are written and its stack restarted whatever its infra stamp says, and everything else Sage
     keeps on it is written again: its certificates, its Domains' routes and its discovery files. With `changed` (the
     worker's configuration changed), it runs after a convergence already running, which read the configuration before.
-    The task's id."""
+    The task's id, or None when refused."""
     return self.add_task(task=self.converge_worker, key=("converge_worker", hostname, *(("force",) if force else ())),
                          scopes={worker_scope(hostname)}, executor="main", params={"hostname": hostname, "force": force},
                          labels={"Worker": hostname}, on_conflict=OnConflict.REPLACE if changed else OnConflict.DEDUP).task_id
@@ -217,7 +223,7 @@ class WorkersMixin:
     if worker is None or worker.removing or not addressable(Tailscale().ssh(hostname), address):
       logger.info(f"Worker {hostname} is not there to set up, or is being removed; nothing to do.")
       return
-    home, cloudflare = config.WORKER_HOME_DIR, Cloudflare()
+    home, cloudflare, platform_tunnel = config.WORKER_HOME_DIR, Cloudflare(), None
     try:
       revisions = await Workers().read_revisions(hostname)
       instance_id = Instance.get().id
@@ -226,10 +232,11 @@ class WorkersMixin:
         if Workers().setup(hostname) != "refused":
           record_worker_event(hostname, "ownership", "rejected", reason={"refusal": refusal})
         logger.warning(f"Worker {hostname} is not set up: {refusal}.")
-        Workers().record_setup(hostname, "refused", address)
+        Workers().record_setup(hostname, "refused", address, cloudflare.get_tunnel_id(required=False))
         self.setup_failures[hostname] = monotonic()
         return
       await self.stop_leftovers(hostname)
+      await Tailscale().exec_command(hostname, stop_units_command(UNIT_PREFIX), timeout=30)
       if revisions.get("owner") != f"{instance_id} {cloudflare.domain}":
         await Workers().write_revision(hostname, "owner", f"{instance_id} {cloudflare.domain}")
         logger.info("Claimed for this Sage.")
@@ -239,14 +246,15 @@ class WorkersMixin:
       tunnel = await run_in_executor_with_context(cloudflare.create_tunnel, cloudflare.worker_tunnel_name(hostname))
       await run_in_executor_with_context(cloudflare.sync_worker_records, hostname, worker.subdomain, address)
       _, networks = await Tailscale().exec_command(hostname, edge_network_command(), timeout=30)
-      inputs = InfraInputs(hostname, address, Tailscale().ip(), cloudflare.domain, cloudflare.get_tunnel_id(), tunnel, config.VERSION,
+      platform_tunnel = cloudflare.get_tunnel_id()
+      inputs = InfraInputs(hostname, address, Tailscale().ip(), cloudflare.domain, platform_tunnel, tunnel, config.VERSION,
                            config.REPORT_INTERVAL_SECONDS, edge_subnets(networks))
       fingerprint = infra_fingerprint(inputs)
       if force or revisions.get("infra") != fingerprint:
         logger.info(f"Its stack is out of date ({'forced' if force else 'changed'}): writing its files and restarting it.")
         record_worker_event(hostname, "infrastructure", "admitted", reason={"force": force})
         tunnel_token = (await run_in_executor_with_context(cloudflare.get_tunnel_token, tunnel)).token
-        discovery_token = (await run_in_executor_with_context(cloudflare.get_tunnel_token)).token
+        discovery_token = (await run_in_executor_with_context(cloudflare.get_tunnel_token, platform_tunnel)).token
         _, group = await Tailscale().exec_command(hostname, "stat -c %g /var/run/docker.sock", timeout=30, listing=True)
         for file in render_infrastructure(inputs, tunnel_token, discovery_token, group[-1].strip(), home):
           await Tailscale().sync_file(hostname, config.TEMPLATES_DIR / "worker/file", f"{home}/{file.path}",
@@ -298,7 +306,7 @@ class WorkersMixin:
         logger.info("Its certificates aren't copied yet: their copy requested.")
         self.request_certificate_distribution(hostname)
       moved = Workers().setup_address(hostname) != address
-      Workers().record_setup(hostname, "succeeded", address)
+      Workers().record_setup(hostname, "succeeded", address, platform_tunnel)
       self.setup_failures.pop(hostname, None)
       if moved:
         logger.info("Its address changed: Traefik's networks on every worker follow.")
@@ -312,7 +320,8 @@ class WorkersMixin:
         self.request_discovery(hostname, force=True)
       logger.info(f"Set up at {address}.")
     except Exception as error:
-      Workers().record_setup(hostname, "failed", address)
+      Workers().record_setup(hostname, "failed", address,
+                             platform_tunnel if platform_tunnel is not None else cloudflare.get_tunnel_id(required=False))
       self.setup_failures[hostname] = monotonic()
       record_worker_event(hostname, "infrastructure", "failed", reason={"error": str(error)})
       Notifications().notify(f"Worker {hostname} could not be set up: {error}", "error", f"/workers/{hostname}",
@@ -343,7 +352,8 @@ class WorkersMixin:
     # Its new subnet is what Traefik must trust: the worker's setup writes that.
     if EDGE_NETWORK_CREATED in {line.strip() for line in networks}:
       logger.info(f"Worker {hostname}'s edge network was missing and is created again; its setup follows.")
-      self.request_convergence(hostname)
+      if self.request_convergence(hostname) is None:
+        Workers().record_setup(hostname, None)
 
   def request_traefik_networks(self, hostname: str | None = None):
     """Queues the check of Traefik's attachment to the applications' networks on `hostname` or on every worker reachable
@@ -372,12 +382,14 @@ class WorkersMixin:
 
   async def attach_traefik_networks(self, hostname: str, container_ids: list[str]):
     """Changes Traefik's attachment to the networks of `container_ids`, holding their scopes, so that no Deploy, Stop
-    or Delete of theirs runs Compose on a network while Traefik joins it. Changes due on others since the check have it
-    run again."""
+    or Delete of theirs, and nothing their earlier work left running, runs Compose on a network while Traefik joins it.
+    Changes due on others since the check have it run again."""
     if not is_workable(hostname):
       logger.info(f"Worker {hostname} is not there to attach Traefik on; nothing to do.")
       return
     await self.stop_leftovers(hostname)
+    for container_id in container_ids:
+      await self.stop_leftovers(hostname, container_id)
     if await self._attach_traefik(hostname, held=set(container_ids)):
       self.request_traefik_networks(hostname)
 
@@ -430,9 +442,10 @@ class WorkersMixin:
 
   def request_worker_tmp_cleanup(self):
     """Queues, for each worker reachable and set up, the removal of what its temp folder (`WORKER_TMP_DIR`) held when
-    the cleanup started, once nothing the placements' runtime commands left runs. It holds the whole worker, so no work
-    of this Sage writes there meanwhile, and a cleanup that outlives its task never removes what later work stages
-    there."""
+    the cleanup started, taking its marker before stopping what placements' runtime commands left running. It holds the
+    whole worker, so no work of this Sage writes there meanwhile, and it runs as a `sage-worker` unit, which a lost
+    connection stops before its task ends so later work is left alone — unless that stop can't be confirmed, which
+    fails the task as possibly still running (bounded by its 120 + 5 s timeout)."""
     for worker in Worker.select(Worker.hostname):
       if is_workable(worker.hostname):
         self.add_task(task=self.cleanup_worker_tmp, key=("cleanup_worker_tmp", worker.hostname),
@@ -443,25 +456,28 @@ class WorkersMixin:
     if not is_workable(hostname):
       logger.info(f"Worker {hostname} is not there to clean up; nothing to do.")
       return
-    # The marker is not newer than itself, so it goes too.
     await Tailscale().exec_command(
-        hostname, f"{stop_units_command(UNIT_PREFIX)} && mkdir -p {config.WORKER_TMP_DIR} && mark=$(mktemp -p {config.WORKER_TMP_DIR}) "
-        f"&& find {config.WORKER_TMP_DIR} -mindepth 1 -maxdepth 1 ! -newer \"$mark\" -exec rm -rf {{}} +", timeout=120)
+        hostname, tmp_cleanup_command(config.WORKER_TMP_DIR, stop_units_command(UNIT_PREFIX)),
+        timeout=120, unit=WORKER_UNIT)
     logger.info("Temp folder cleaned.")
 
   def request_add_worker(self, host: str | None, subdomain: str | None) -> tuple[str, str]:
-    """Adds the machine of the tailnet with that hostname (any case) or Tailscale IP as a worker, named by its hostname
-    in lowercase, with its subdomain: its row now, then a queued add that sets it up. Its hostname and the task's id."""
+    """Adds the machine the tailnet listed at the last observation (`Tailscale.listed_peers`) with that hostname (any
+    case) or Tailscale IP as a worker, named by its hostname in lowercase, with its subdomain: its row now, then a
+    queued add that sets it up. Its hostname and the task's id. Refused while that listing isn't known."""
     host = str(host or "").strip()
-    peer = Tailscale().find_peer(host) if host else None
-    if peer is None:
+    machines = Tailscale().listed_peers() if host else {}
+    if machines is None:
+      raise Conflict("The tailnet's machines aren't known yet.")
+    query = host.lower()
+    hostname = next((name for name, ip in machines.items() if query in (name, ip)), None)
+    if hostname is None:
       raise LookupError(f"No machine with hostname or IP '{host}' in the tailnet.")
-    if peer.hostname == get_env("TS_NAME").lower():
+    if hostname == get_env("TS_NAME").lower():
       raise Conflict("A worker with the manager's name is not allowed.")
-    commands.add_worker(peer.hostname, subdomain)
-    return peer.hostname, self.add_task(task=self.add_worker, key=("add_worker", peer.hostname),
-                                        scopes={worker_scope(peer.hostname)}, executor="main",
-                                        params={"hostname": peer.hostname}, labels={"Worker": peer.hostname}).task_id
+    commands.add_worker(hostname, subdomain)
+    return hostname, self.add_task(task=self.add_worker, key=("add_worker", hostname), scopes={worker_scope(hostname)},
+                                   executor="main", params={"hostname": hostname}, labels={"Worker": hostname}).task_id
 
   async def add_worker(self, hostname: str):
     """Sets a worker just added up: its first convergence is part of the add. A worker whose first setup fails stays,

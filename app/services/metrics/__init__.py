@@ -162,6 +162,14 @@ class Metrics(Base):
       self._workers.pop(hostname, None)
       self._newest.pop(hostname, None)
 
+  def retain(self, hostnames):
+    """Drops what every worker but `hostnames`, the rows there are, has not yet flushed, and its newest minute."""
+    kept = set(hostnames)
+    with self.lock:
+      for held in (self._workers, self._newest):
+        for hostname in held.keys() - kept:
+          del held[hostname]
+
   def _sample_loop(self):
     """Background thread: read the manager container's own usage every few seconds (`sampler`) and fold it into the
     current minute's peak. The minutely flush (`collect_self`) drains it to the shard."""

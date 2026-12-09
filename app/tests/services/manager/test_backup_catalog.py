@@ -10,7 +10,7 @@ import pytest
 import config
 from services.backups.catalog import CatalogRow, reconcile_catalog
 from services.backups.commands import apply_catalog
-from services.backups.keys import BACKUP_TIMESTAMP_FORMAT, archive_write_scope, full_key, metadata_key, volume_archive_key
+from services.backups.keys import APPLICATIONS_PREFIX, BACKUP_TIMESTAMP_FORMAT, archive_write_scope, full_key, metadata_key, volume_archive_key
 from services.db.models import Backup, Volume
 from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
@@ -655,6 +655,22 @@ class TestRetention:
                           f"{MANAGER}/backups")]
     assert catalog() == [next(entry for entry in [("sa", platform.s3_path, "platform", None), ("sa", archive.s3_path, "application", "data")]
                               if failing.split("/")[1] in entry[1])]
+
+  async def test_the_rows_of_what_a_failed_folder_deleted_before_its_failure_go_too(self, manager, stores, volume, notices):
+    from services.s3 import DeletionFailed
+    gone, left = (row(stores.a, archive_key(volume, config.RETENTION_DAYS + days), volume) for days in (1, 2))
+    for backup in (gone, left):
+      stores.a.put(backup.s3_path, full=True)
+
+    async def delete_key(s3_path, filter=None, raw_path=False):
+      if s3_path != APPLICATIONS_PREFIX:
+        return []
+      (stores.a.root / gone.s3_path).unlink()
+      raise DeletionFailed(f"Failed to delete {left.s3_path}: AccessDenied", [gone.s3_path])
+    stores.a.delete_key = delete_key
+    with pytest.raises(TaskFailed):
+      await manager.prune_backups("sa")
+    assert catalog() == [("sa", left.s3_path, "application", "data")]
 
   async def test_nothing_is_done_once_the_store_changed(self, manager, stores, volume):
     old = row(stores.a, archive_key(volume, config.RETENTION_DAYS + 1), volume)

@@ -83,10 +83,23 @@ class Tailscale(Base):
     # What the last `observe_workers` found of each worker: its SSH server's answer and its address in the tailnet.
     self._ssh: dict[str, str] = {}
     self._addresses: dict[str, str] = {}
+    # Every machine with an address the tailnet listed at the last `observe_workers`, hostname to address; None until
+    # a first listing.
+    self._peers: dict[str, str] | None = None
     # Whether the manager's own node was connected to the tailnet (None until known), and the observations failed in a
     # row since it was last known.
     self._connected: bool | None = None
     self._failures = 0
+    # The manager's own address in the tailnet, which can't change while it runs: the entrypoint starts it only once
+    # the node has one.
+    try:
+      result = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired:
+      raise Exception("Tailscale ip timed out after 10s (tailscaled unresponsive?).")
+    self._ip = result.stdout.strip()
+    if not self._ip:
+      raise Exception("Failed to get Tailscale IP address.")
+    logger.info(f"Tailscale IP address: {self._ip}")
 
   async def _get_conn(self, hostname):
     """Return a live pooled SSH connection to `hostname`, connecting if needed."""
@@ -214,9 +227,10 @@ class Tailscale(Base):
     observation that fails is a miss of the manager's own node: everything stays as it was, and once
     OFFLINE_AFTER_MISSED_CHECKS in a row have failed the manager is cut off; the failure is raised. Only the workers
     it was given are written, so another's answer found meanwhile (`observe_worker`) stays; a worker's entries go with
-    `forget` or `retain`."""
+    `forget` or `retain`. Every machine the tailnet listed is kept too (`listed_peers`)."""
     try:
-      addresses = {peer.hostname: peer.ip for peer in await run_in_executor_with_context(self.peers) if peer.hostname in hostnames}
+      machines = {peer.hostname: peer.ip for peer in await run_in_executor_with_context(self.peers)}
+      addresses = {hostname: machines[hostname] for hostname in hostnames if hostname in machines}
       listed = [hostname for hostname in hostnames if hostname in addresses]
       answers = dict(zip(listed, await asyncio.gather(*(self.reachable(hostname) for hostname in listed))))
       cut_off = bool(hostnames) and not any(answers.values()) and not await run_in_executor_with_context(self.connected)
@@ -227,7 +241,7 @@ class Tailscale(Base):
     if cut_off:
       logger.warning("The manager is not connected to the tailnet; nothing is known of the workers.")
     with self.lock:
-      self._connected, self._failures = not cut_off, 0
+      self._connected, self._failures, self._peers = not cut_off, 0, machines
       for hostname in hostnames:
         if hostname in addresses:
           self._addresses[hostname] = addresses[hostname]
@@ -263,20 +277,8 @@ class Tailscale(Base):
     with self.lock:
       return self._addresses.get(hostname)
 
-  def ip(self):
-    if not getattr(self, "_ip", ""):
-      try:
-        result = subprocess.run(
-            ["tailscale", "ip", "-4"],
-            capture_output=True, text=True, timeout=10,
-        )
-      except subprocess.TimeoutExpired:
-        raise Exception("Tailscale ip timed out after 10s (tailscaled unresponsive?).")
-      ip = str(result.stdout).strip()
-      if ip == "":
-        raise Exception("Failed to get Tailscale IP address.")
-      self._ip = ip
-      logger.info(f"Tailscale IP address: {self._ip}")
+  def ip(self) -> str:
+    """The manager's own address in the tailnet, found when the service was built."""
     return self._ip
 
   def peers(self, timeout: float = 10):
@@ -288,10 +290,11 @@ class Tailscale(Base):
         if peer.get("TailscaleIPs")
     ]
 
-  def find_peer(self, query: str):
-    """The machine with that hostname (any case) or Tailscale IP, or None."""
-    query = query.strip().lower()
-    return next((peer for peer in self.peers() if query in (peer.hostname, peer.ip)), None)
+  def listed_peers(self) -> dict[str, str] | None:
+    """Every machine with an address the tailnet listed at the last observation, its hostname in lowercase to its
+    Tailscale IP; None before a first listing and while the manager is cut off."""
+    with self.lock:
+      return None if self._connected is False or self._peers is None else dict(self._peers)
 
   async def _stop_unit(self, hostname, name):
     """Stops the unit `name` on the worker; raises unless it is confirmed stopped."""
@@ -350,10 +353,13 @@ class Tailscale(Base):
     A command whose channel closes before it reports how it ended (another task closed the shared connection, or the
     worker dropped the channel) is one whose connection was lost, with nothing evicted.
 
+    A connection is evicted only when it is lost (`LOST`): a timeout or another SSH error ends only this command's
+    channel, and a connection that died is closed by its keepalive, after which the next command reconnects.
+
     With `unit`, a name prefix, the command runs as a transient systemd unit of that prefix, which stops it whole: once
-    its connection is lost or its worker answers nothing, the unit is stopped over a fresh connection before this
-    raises, or, when its start was cut off, before the start is retried (`_start_command`), and a stop that can't be
-    confirmed makes the error `running`. Cancelled, it stops the unit over the same
+    its connection is lost or its worker answers nothing, the unit is stopped before this raises (over a fresh
+    connection, or over the same one until its keepalive closes it), or, when its start was cut off, before the start
+    is retried (`_start_command`), and a stop that can't be confirmed makes the error `running`. Cancelled, it stops the unit over the same
     connection before the cancellation goes on; a stop that fails is logged, and the unit is left to its placement's
     next cleanup of leftover units.
     """
@@ -383,7 +389,10 @@ class Tailscale(Base):
               logger.info(f"[{hostname}] {line}")
         result = await process.wait()
     except (TimeoutError, OSError, asyncssh.Error) as e:
-      await self._evict(hostname, conn)  # the worker is not answering or the connection is likely dead; do not reuse it
+      # Other tasks' commands share the connection: only a lost one goes, and the keepalive closes one that died. The
+      # deadline's TimeoutError is an OSError, which LOST counts.
+      if isinstance(e, LOST) and not isinstance(e, TimeoutError):
+        await self._evict(hostname, conn)
       lost = (Exception(f"Command on {hostname} timed out after {timeout}s: {command}") if isinstance(e, TimeoutError)
               else CommandError(f"Error executing command on {hostname}: {e}", transient=True))
       cause = e

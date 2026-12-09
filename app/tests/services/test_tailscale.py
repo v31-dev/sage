@@ -216,7 +216,7 @@ async def test_exit_124_long_before_the_deadline_is_the_commands_own_failure(tai
     await run(tailscale, FakeProcess(status=124), timeout=300)
 
 
-async def test_a_worker_that_answers_nothing_is_given_up_on_after_the_grace(tailscale, monkeypatch):
+async def test_a_worker_that_answers_nothing_is_given_up_on_after_the_grace_and_the_connection_kept(tailscale, monkeypatch):
   monkeypatch.setattr(config, "COMMAND_WAIT_GRACE_SECONDS", 0)
   process = FakeProcess(["working\n"], gate=asyncio.Event())
   conn = FakeConn(process)
@@ -226,7 +226,18 @@ async def test_a_worker_that_answers_nothing_is_given_up_on_after_the_grace(tail
     async with asyncio.timeout(2):  # the configured grace applies, not the default one
       await tailscale.exec_command(HOST, "docker ps", timeout=0.05)
 
-  assert tailscale.evicted == [HOST]
+  assert tailscale.evicted == []
+  assert process.closed
+
+
+async def test_an_ssh_error_that_is_not_a_lost_connection_ends_only_the_command(tailscale):
+  process = FakeProcess(["started\n"], error=asyncssh.Error(2, "channel failure"))
+  use(tailscale, FakeConn(process))
+
+  with pytest.raises(CommandError, match=f"Error executing command on {HOST}: channel failure"):
+    await tailscale.exec_command(HOST, "docker ps")
+
+  assert tailscale.evicted == []
   assert process.closed
 
 
@@ -985,6 +996,18 @@ class TestPingPath:
     assert ping_path(output) == expected
 
 
+class TestOwnAddress:
+  def test_the_address_found_when_built_is_read_without_asking_again(self, tailnet_address):
+    tailscale = Tailscale()
+    tailnet_address.stdout = "100.64.0.9\n"
+    assert tailscale.ip() == "100.64.0.1"
+
+  def test_a_node_with_no_address_cannot_be_built(self, tailnet_address):
+    tailnet_address.stdout = ""
+    with pytest.raises(Exception, match="Failed to get Tailscale IP address"):
+      Tailscale()
+
+
 class TestPeers:
   @pytest.fixture
   def peers(self, tailscale, monkeypatch):
@@ -1003,14 +1026,6 @@ class TestPeers:
   def test_a_tailnet_without_peers_lists_none(self, tailscale, monkeypatch):
     monkeypatch.setattr(tailscale, "status", lambda timeout: {})
     assert tailscale.peers() == []
-
-  @pytest.mark.parametrize("query", ["worker-2", "WORKER-2", " Worker-2 ", "100.64.0.3"])
-  def test_a_machine_is_found_by_hostname_in_any_case_or_by_address(self, peers, query):
-    assert peers.find_peer(query).hostname == "worker-2"
-
-  @pytest.mark.parametrize("query", ["worker-3", "100.64.0.9", "", "pending", "fd7a::2"])
-  def test_a_machine_that_is_not_listed_is_not_found(self, peers, query):
-    assert peers.find_peer(query) is None
 
 
 class TestObserveWorkers:
@@ -1109,6 +1124,23 @@ class TestObserveWorkers:
     answers.listed, answers.connected = {}, False
     assert self.observe(tailscale, "a") == {"a": "unknown"}
 
+  def test_every_machine_the_tailnet_lists_is_kept_whether_a_worker_or_not_and_none_before_a_first_look(self, tailscale, answers):
+    assert tailscale.listed_peers() is None
+    self.observe(tailscale, "a")
+    assert tailscale.listed_peers() == {"a": "100.64.0.2", "b": "100.64.0.3", "c": "100.64.0.4"}
+    answers.listed = {"d": "100.64.0.5"}
+    self.observe(tailscale)
+    assert tailscale.listed_peers() == {"d": "100.64.0.5"}
+
+  def test_while_the_manager_is_cut_off_the_listing_is_not_known(self, tailscale, answers):
+    self.observe(tailscale, "a")
+    answers.connected = False
+    self.observe(tailscale, "a")
+    assert tailscale.listed_peers() is None
+    answers.up, answers.connected, answers.listed = {"a"}, True, {"a": "100.64.0.2"}
+    self.observe(tailscale, "a")
+    assert tailscale.listed_peers() == {"a": "100.64.0.2"}
+
   def fail(self, tailscale, *hostnames):
     with pytest.raises(Exception, match="timed out"):
       asyncio.run(tailscale.observe_workers(list(hostnames)))
@@ -1122,6 +1154,14 @@ class TestObserveWorkers:
     assert self.fail(tailscale, "a", "b") == {"a": "reachable", "b": "unobserved"}
     assert self.fail(tailscale, "a", "b") == {"a": "unknown", "b": "unknown"}
     assert tailscale.address("a") == "100.64.0.2"
+
+  def test_a_failed_observation_keeps_the_listing_until_the_manager_is_cut_off(self, tailscale, answers):
+    self.observe(tailscale, "a")
+    answers.listed, answers.failing = {}, "peers"
+    self.fail(tailscale, "a")
+    assert tailscale.listed_peers() == {"a": "100.64.0.2", "b": "100.64.0.3", "c": "100.64.0.4"}
+    self.fail(tailscale, "a")
+    assert tailscale.listed_peers() is None
 
   def test_after_the_failures_what_was_found_before_and_the_misses_carry_on(self, tailscale, answers):
     answers.up = {"a"}

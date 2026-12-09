@@ -209,7 +209,7 @@ class PlatformMixin:
     (`Database.install`: the configuration replaced, the history and the Backup rows started empty), keeps the
     configured S3 settings, installs the other settings' consumers, and clears what is held in memory of the old
     configuration; then the restoring state ends and what runs at startup is requested. A failure before the install
-    leaves everything as it was."""
+    leaves the database as it was and still runs the startup requests to reconcile any follow-ups refused while draining."""
     restored = False
     try:
       session = configured_session(storage_id)
@@ -239,8 +239,7 @@ class PlatformMixin:
       raise TaskFailed()
     finally:
       self.end_restore()
-      if restored:
-        self.request_startup()
+      self.request_startup()
     Notifications().notify(f"Platform restored from the backup taken at {taken_at(s3_path)}.", "success", "/backups",
                            ("restore_platform",))
     self.notify_migration(run)

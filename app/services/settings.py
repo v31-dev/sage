@@ -3,7 +3,9 @@ from dataclasses import dataclass
 
 from services.base import Base
 from services.db.models import Setting
+from services.db.writes import write
 from services.notification import CHANNELS
+from utils.common import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -162,28 +164,23 @@ class Settings(Base):
     else:
       return dict(self.values[key])
 
-  def set(self, key: str, value: dict):
-    '''
-    Value can be a subset of fields for the key. Missing keys will be ignored.
-    '''
+  def merged(self, key: str, value) -> dict:
+    """`value`, a subset of `key`'s fields, over the saved values."""
     if key not in SETTING_DEFINITIONS:
-      raise KeyError(f"Unknown setting key: {key}")
-
+      raise LookupError("Setting not found.")
     if not isinstance(value, dict):
       raise ValueError(f"Value for key {key} must be a dict with fields from: {list(SETTING_DEFINITIONS[key])}")
-
-    subset_value = {k: v for k, v in value.items() if k in SETTING_DEFINITIONS[key]}
-
     with self.lock:
-      setting = Setting.get(Setting.key == key)
-      # Reassign rather than mutate in place: with only_save_dirty a nested
-      # mutation isn't tracked and would not be persisted.
-      new_value = dict(setting.value or {})
-      for field, field_value in subset_value.items():
-        new_value[field] = field_value
-      setting.value = new_value
-      setting.save()
-      self.values[key] = setting.value
+      return {**self.values[key], **value}
+
+  def set(self, key: str, value):
+    """Saves `value` (a subset of `key`'s fields) over the saved values once the merged section passes its local rules."""
+    with self.lock:
+      new_value = self.merged(key, value)
+      validate_section(key, new_value)
+      with write():
+        Setting.update(value=new_value, updated_at=utcnow()).where(Setting.key == key).execute()
+      self.values[key] = new_value
       self.revisions[key] = self.revisions.get(key, 0) + 1
 
   def snapshot(self, key: str) -> SettingsSnapshot:

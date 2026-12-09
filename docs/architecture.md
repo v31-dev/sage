@@ -19,7 +19,9 @@ are checked at startup and daily; valid certificates outside that window stay in
 
 The container entrypoint (`app/entrypoint.sh`) first brings up the manager's own tailnet
 node — `tailscaled` in userspace networking mode, state under `/app/data/tailscale` — and
-then starts the manager process. Tailnet connections to the node's IP are delivered to
+then starts the manager process once the node has its tailnet address. The manager reads that address once as it
+starts (`Tailscale`), before anything serves, and a failure stops the start; it can't change while the manager runs.
+Tailnet connections to the node's IP are delivered to
 the same port on `127.0.0.1` inside the container, so `:443`, `:80` and `:9001` need no published
 ports — and anything listening there is reachable from the tailnet wherever the tailnet
 policy allows. The manager's servers listen on `127.0.0.1` only (`config.LISTEN_HOST`), so nothing on the
@@ -67,7 +69,7 @@ The manager process starts these concurrent services from `app/main.py`:
 Startup is service-driven:
 
 - `Manager()` initializes the platform services.
-- Before serving, with only the health check up, startup sets up the domain (`Manager.setup_domain`, on the `main` lane): connect to Cloudflare (zone, tunnel, the manager's record) and get the manager's certificate, retrying a failure that clears by itself (a network error, HTTP 5xx or 429) after 1, 4 and 16 minutes and then exiting; any other failure, such as a rejected token, and a rate limit exit at once, and a still-valid certificate lets startup continue. The `connect_cloudflare` task then connects every 2 minutes; until it has, every call to Cloudflare fails at once. Once connected, it repairs the platform tunnel, its ingress and the manager's record when they drift, and a new tunnel id brings the certificates, the Domains and every worker up to date. Other startup work that touches the network (release check, worker and discovery certificates, S3 backup discovery, settings checks, each reachable worker's setup, by its stamps) runs as queued tasks once the servers are up. S3 and notifications are optional.
+- Before serving, with only the health check up, startup sets up the domain (`Manager.setup_domain`, on the `main` lane): connect to Cloudflare (zone, tunnel, the manager's record) and get the manager's certificate, retrying a failure that clears by itself (a network error, HTTP 5xx or 429) after 1, 4 and 16 minutes and then exiting; any other failure, such as a rejected token, and a rate limit exit at once, and a still-valid certificate lets startup continue. The `connect_cloudflare` task then connects every 2 minutes; until it has, every call to Cloudflare fails at once. Once connected, it repairs the platform tunnel, its ingress and the manager's record when they drift; a changed id requests certificate renewal and Domain reconciliation, and worker observation converges every worker whose applied platform tunnel id differs. Other startup work that touches the network (release check, worker and discovery certificates, S3 backup discovery, settings checks, each reachable worker's setup, by its stamps) runs as queued tasks once the servers are up. S3 and notifications are optional.
 - If service initialization fails, the process exits.
 
 ## Worker Runtime
@@ -432,7 +434,7 @@ Its sensitive fields are encrypted with `ENCRYPTION_KEY` (Fernet, `services/db/e
 Bootstrap initializes the cipher explicitly before encrypted storage access; importing value rules or
 DB fields does not read the key or open storage. The
 same key encrypts every backup, platform and volume alike, in one format (`utils/archive.py`
-on the manager, `backup.sh` and `restore.sh` on workers): `openssl enc -aes-256-cbc
+on the manager, `backup.sh` and `restore_stage.sh` on workers): `openssl enc -aes-256-cbc
 -pbkdf2`, then a 32-byte HMAC-SHA256 trailer that is checked before anything is decrypted.
 Files stream through the `openssl` in the image, so memory stays flat however large a
 backup is. The key can't change after the first boot: the settings rows are written on the first boot and decrypted on every
@@ -459,11 +461,13 @@ plain JSON (`<archive>.meta.json`), omitted when blank, so it survives platform 
 
 A restore puts a backup's configuration in place of the current one:
 
-- From the request on, Sage refuses every other change and the workers' reports, and the UI shows an overlay. The
-  tasks queued before it finish first; then the restore runs alone.
+- A restore is refused while another change is being saved. From the request on, Sage refuses every other change and
+  the workers' reports, and the UI shows an overlay. The tasks queued before it finish first; then the restore runs
+  alone.
 - It installs the backup with a fresh state generation, keeps the S3 settings in use (every other setting comes from
   the backup) and starts the history and the backup list empty. Sage then starts its work as it does at startup, which
-  lists the store's backups again. A backup that can't be installed leaves the database as it was.
+  lists the store's backups again. A backup that can't be installed leaves the database as it was and still runs the
+  startup checks to reconcile any follow-ups refused while waiting.
 - Each container with a record on its worker from before the restore, running or not, is stopped once its worker
   reports, and shows an error until it is deployed again. This includes recovering onto a new volume while the workers
   kept serving: the applications are down until they are deployed.

@@ -479,25 +479,28 @@ class TestRestore:
     assert steps[1].startswith("Installed it (migration run ") and steps[1].endswith("); settings and memory reloaded.")
     assert len(steps) == 2
 
-  async def test_a_failed_download_changes_nothing(self, manager, stores, backup, caplog):
+  async def test_a_failed_download_changes_nothing_and_reconciles(self, manager, stores, backup, caplog):
     caplog.set_level("INFO")
     manager.request_platform_restore(backup.id)
     stores.a.fails = "AccessDenied"
     await manager.run()
     assert not any(message.startswith(("Downloaded and decrypted", "Installed it")) for message in caplog.messages)
     assert sorted(worker.hostname for worker in Worker.select()) == ["w1", "w2"] and Settings().get("s3") == STORE_B
-    assert Workers().setup("w1") == "succeeded" and manager.requested == []
+    assert Workers().setup("w1") == "succeeded"
+    assert manager.requested == STARTUP and manager.fetched == [True]
     assert manager.task_state() == "running"
     assert manager.notices[-1] == (f"The platform restore from the backup taken at {taken_at(backup.s3_path)} failed; nothing changed: "
                                    "AccessDenied", "error", "/backups")
 
-  async def test_a_restore_refused_once_the_store_changed_changes_nothing(self, manager, stores, backup):
+  async def test_a_restore_refused_once_the_store_changed_changes_nothing_and_reconciles(self, manager, stores, backup):
     (stores.b.root / backup.s3_path).parent.mkdir(parents=True)
     shutil.copy(stores.a.root / backup.s3_path, stores.b.root / backup.s3_path)
     stores.configured = stores.b
     with pytest.raises(TaskFailed):
       await manager.restore_platform(backup.s3_path, "sa")
-    assert Worker.select().count() == 2 and manager.requested == []
+    assert Worker.select().count() == 2 and Workers().setup("w1") == "succeeded"
+    assert manager.requested == STARTUP
+    assert queued(manager) == [(("refresh_latest_release",), [], "main", False)]
 
   async def test_the_history_starts_empty(self, manager, stores, worker, application):
     from services.db.models import Container

@@ -11,8 +11,8 @@ import pytest
 import config
 from services.certs import Certs
 from services.cloudflare import Cloudflare
-from services.containers.placement import placement_scope, stop_units_command
-from services.db.models import Application, Container, Domain, DomainCaller, Instance, Worker, WorkerEvent
+from services.containers.placement import UNIT_PREFIX, networks_command, placement_scope, stop_leftovers_command, stop_units_command
+from services.db.models import Application, Container, Domain, DomainCaller, Instance, Project, Worker, WorkerEvent
 from services.manager.domains import DomainsMixin
 from services.manager.lifecycle import LifecycleMixin
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
@@ -35,8 +35,8 @@ class Hosts:
   """The tailnet and the workers on it as convergence sees them: each worker's SSH fact and address, its files by path,
   the commands run on it, a command that fails (`fails`, a part of it), the stack's services that run (`running`), the
   resolvers Docker recorded for its containers (`resolvers`, None for none recorded), its applications' networks
-  (`networks`, a line each as Docker lists them) with Traefik's aliases on them (`traefik_aliases`), and the machine's
-  hostname by what names it (`machines`)."""
+  (`networks`, a line each as Docker lists them) with Traefik's aliases on them (`traefik_aliases`), and the machines the
+  tailnet listed (`listed`, hostname to address; None while not known)."""
 
   def __init__(self):
     self.found, self.addresses, self.files, self.fails = {}, {}, {}, None
@@ -44,13 +44,18 @@ class Hosts:
     self.edge_subnets, self.edge_network, self.resolvers = ["172.22.0.0/16"], True, "1.1.1.1 8.8.8.8"
     self.networks, self.traefik_aliases = [], []
     self.answering, self.boots, self.commands, self.forgotten, self.on_boot = set(), [], [], [], None
-    self.machines = {}
+    self.listed = {}
 
-  def find_peer(self, query):
-    return SimpleNamespace(hostname=self.machines[query]) if query in self.machines else None
+  def listed_peers(self):
+    return None if self.listed is None else dict(self.listed)
 
   async def observe_workers(self, hostnames):
     pass
+
+  async def retain(self, hostnames):
+    for held in (self.found, self.addresses):
+      for hostname in held.keys() - set(hostnames):
+        del held[hostname]
 
   async def observe_worker(self, hostname):
     if hostname in self.answering:
@@ -296,7 +301,8 @@ class TestConvergence:
     assert "DOCKER_GID=998" in stack[".env"][0]
     assert hosts.stamp("w1", "infra") == fingerprint()
     assert hosts.stamp("w1", "firewall") == firewall_fingerprint(render_firewall((), HOME))
-    assert (Workers().setup("w1"), Workers().setup_address("w1")) == ("succeeded", "100.64.0.2")
+    assert (Workers().setup("w1"), Workers().setup_address("w1"), Workers().setup_platform_tunnel("w1")) == (
+        "succeeded", "100.64.0.2", "tunnel-platform")
     assert events() == [("infrastructure", "admitted"), ("infrastructure", "succeeded")]
     steps = ["Claimed for this Sage.", "Its stack is out of date (changed): writing its files and restarting it.",
              "Firewall installed (changed).", "Set up at 100.64.0.2."]
@@ -443,7 +449,7 @@ class TestConvergence:
     await manager.converge_worker("w1")
     await manager.converge_worker("w1")
     assert (hosts.stack("w1"), provider.tunnels, hosts.stamp("w1", "owner")) == ({}, [], "ffffffffffffffff other.test")
-    assert Workers().setup("w1") == "refused" and "w1" in manager.setup_failures
+    assert Workers().setup("w1") == "refused" and Workers().setup_platform_tunnel("w1") == "tunnel-platform" and "w1" in manager.setup_failures
     assert events() == [("ownership", "rejected")]
 
   async def test_a_setup_that_fails_records_it_and_writes_no_stamp(self, manager, hosts, worker, notices):
@@ -451,7 +457,8 @@ class TestConvergence:
     with pytest.raises(TaskFailed):
       await manager.converge_worker("w1")
     assert notices() == [("error", "Worker w1 could not be set up: Error executing command on w1: exit code 1", WORKER_PAGE)]
-    assert (Workers().setup("w1"), hosts.stamp("w1", "infra")) == ("failed", None)
+    assert (Workers().setup("w1"), Workers().setup_platform_tunnel("w1"), hosts.stamp("w1", "infra")) == (
+        "failed", "tunnel-platform", None)
     assert "w1" in manager.setup_failures
     assert events() == [("infrastructure", "admitted"), ("infrastructure", "failed")]
 
@@ -563,8 +570,23 @@ class TestStackRepair:
     hosts.edge_network = False
     await manager.repair_worker_stack("w1")
     assert hosts.edge_network and hosts.running == set(config.WORKER_STACK_SERVICES)
+    assert Workers().setup("w1") == "succeeded"
     assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False),
                                   ("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
+
+  async def test_a_repair_that_created_the_edge_network_drops_only_its_setup_when_convergence_is_refused(
+          self, manager, hosts, worker):
+    Worker.create(hostname="w2", subdomain="w2")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform")
+    Workers().record_setup("w2", "succeeded", "100.64.0.3", "tunnel-platform")
+    hosts.edge_network = False
+    manager.add_restore(task=asyncio.sleep, name="restore_platform", executor="main", params={"delay": 0})
+    await manager.repair_worker_stack("w1")
+    assert (Workers().setup("w1"), Workers().setup("w2")) == (None, "succeeded")
+    manager.end_restore()
+    await manager.observe_workers()
+    assert [name for name, key, *_ in requested(manager) if key == ["converge_worker", "w1"]] == ["converge_worker"]
+    assert [name for name, key, *_ in requested(manager) if key == ["converge_worker", "w2"]] == []
 
   async def test_a_repair_whose_edge_network_is_there_asks_for_no_setup(self, manager, hosts, worker):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
@@ -651,6 +673,21 @@ class TestTraefikNetworks:
     (command,) = self.changes(hosts)
     assert f"docker network connect sage-{placed.id} traefik" in command and f"sage-{other.id}" not in command
     assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False)]
+
+  async def test_the_change_stops_the_leftovers_of_each_container_it_holds_before_touching_a_network(
+          self, manager, hosts, placed, other):
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    await manager.attach_traefik_networks("w1", [placed.id, other.id])
+    first_network = next(index for index, command in enumerate(hosts.commands) if "docker network" in command
+                         or command == networks_command())
+    assert hosts.commands[:first_network] == [LEFTOVERS, stop_leftovers_command(placed.id), stop_leftovers_command(other.id)]
+
+  async def test_the_change_whose_container_leftovers_cannot_be_stopped_changes_no_network(self, manager, hosts, placed):
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    hosts.fails = stop_leftovers_command(placed.id)
+    with pytest.raises(CommandError) as error:
+      await manager.attach_traefik_networks("w1", [placed.id])
+    assert error.value.running and hosts.commands == [LEFTOVERS, stop_leftovers_command(placed.id)]
 
   async def test_the_change_holding_every_network_due_asks_for_nothing_more(self, manager, hosts, placed, other):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
@@ -764,6 +801,7 @@ class TestTraefikNetworks:
 
 
 LEFTOVERS = stop_units_command(WORKER_UNIT)
+PLACEMENT_LEFTOVERS = stop_units_command(UNIT_PREFIX)
 
 
 class TestLeftovers:
@@ -774,6 +812,24 @@ class TestLeftovers:
       await manager.converge_worker("w1")
     assert hosts.commands[1:] == [LEFTOVERS] and hosts.commands[0].startswith("grep -H . ")
     assert (hosts.stamp("w1", "owner"), hosts.stack("w1"), provider.tunnels, Workers().setup("w1")) == (None, {}, [], "failed")
+
+  async def test_a_setup_stops_placement_leftovers_and_touches_no_network_when_that_fails(
+          self, manager, hosts, provider, worker, notices):
+    project = Project.create(name="shop", label="Shop")
+    application = Application.create(project=project, name="web", label="Web", source="dockerhub", image="nginx:latest")
+    container = Container.create(application=application, worker=worker)
+    hosts.networks = [f"sage-{container.id} {container.id} 172.20.0.0/24 "]
+    hosts.fails = PLACEMENT_LEFTOVERS
+    with pytest.raises(TaskFailed):
+      await manager.converge_worker("w1")
+    assert PLACEMENT_LEFTOVERS in hosts.commands
+    assert not any("docker network connect" in command or "docker network disconnect" in command
+                   or "docker network rm" in command for command in hosts.commands)
+    assert Workers().setup("w1") == "failed"
+
+  async def test_a_setup_stops_placement_leftovers_on_its_own_worker(self, manager, hosts, worker):
+    await manager.converge_worker("w1")
+    assert PLACEMENT_LEFTOVERS in hosts.commands
 
   @pytest.mark.parametrize("task", ["repair_worker_stack", "sync_traefik_networks", "attach_traefik_networks"])
   async def test_a_stack_task_whose_leftovers_cannot_be_stopped_runs_nothing_else(self, manager, hosts, worker, task):
@@ -804,7 +860,7 @@ class TestLeftovers:
     if task == "remove_worker":
       commands.mark_removal("w1")
     await getattr(manager, task)("w1")
-    assert LEFTOVERS not in hosts.commands
+    assert LEFTOVERS not in hosts.commands and PLACEMENT_LEFTOVERS not in hosts.commands
 
 
 class TestTmpCleanup:
@@ -864,6 +920,18 @@ class TestTmpCleanup:
     await manager.cleanup_worker_tmp("w1")
     assert [path.name for path in (tmp_path / "home" / "tmp").iterdir()] == [staged.name]
 
+  async def test_it_runs_as_a_unit_of_the_stack_so_a_lost_connection_stops_it_before_its_task_ends(
+          self, manager, hosts, shell, monkeypatch):
+    units = []
+
+    async def exec_command(hostname, command, timeout=300, unit=None, listing=False):
+      units.append(unit)
+      return await shell.exec_command(hostname, command, timeout=timeout, unit=unit, listing=listing)
+
+    monkeypatch.setattr(hosts, "exec_command", exec_command)
+    await manager.cleanup_worker_tmp("w1")
+    assert units == [WORKER_UNIT]
+
   async def test_a_folder_not_there_yet_is_no_failure(self, manager, shell, tmp_path):
     await manager.cleanup_worker_tmp("w1")
     assert list((tmp_path / "home" / "tmp").iterdir()) == []
@@ -878,7 +946,7 @@ class TestRequests:
     assert requested(manager) == [("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
 
   async def test_a_failed_setup_is_tried_again_only_after_the_retry_time(self, manager, hosts, worker, monotonic):
-    Workers().record_setup("w1", "failed", "100.64.0.2")
+    Workers().record_setup("w1", "failed", "100.64.0.2", "tunnel-platform")
     manager.setup_failures["w1"] = monotonic.now
     monotonic.now += config.WORKER_SETUP_RETRY_SECONDS - 1
     await manager.observe_workers()
@@ -888,14 +956,45 @@ class TestRequests:
     assert [name for name, *_ in requested(manager)] == ["converge_worker"]
 
   async def test_a_worker_whose_address_changed_is_converged(self, manager, hosts, worker, monotonic):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform")
     report()
     hosts.addresses["w1"] = "100.64.0.9"
     await manager.observe_workers()
     assert [name for name, *_ in requested(manager)] == ["converge_worker"]
 
+  async def test_a_worker_whose_platform_tunnel_changed_is_converged_once_addressable(
+          self, manager, hosts, provider, worker, monotonic):
+    await manager.converge_worker("w1")
+    manager.task_queue.cancel(scope="worker")
+    report()
+    provider._tunnel_id = "tunnel-recreated"
+    hosts.found["w1"] = "unknown"
+    await manager.observe_workers()
+    assert requested(manager) == []
+    hosts.found["w1"] = "reachable"
+    await manager.observe_workers()
+    assert requested(manager) == [("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
+    manager.task_queue.cancel(scope="worker")
+    await manager.converge_worker("w1")
+    assert "DISCOVERY_TUNNEL_TOKEN=token-tunnel-recreated" in hosts.stack("w1")[".env"][0]
+    assert Workers().setup_platform_tunnel("w1") == "tunnel-recreated"
+    await manager.observe_workers()
+    assert requested(manager) == []
+
+  async def test_a_setup_that_failed_before_cloudflare_connected_is_converged_once_the_platform_tunnel_is_known(
+          self, manager, hosts, provider, worker, monotonic, notices):
+    provider._tunnel_id = None
+    with pytest.raises(TaskFailed):
+      await manager.converge_worker("w1")
+    assert (Workers().setup("w1"), Workers().setup_platform_tunnel("w1")) == ("failed", None)
+    await manager.observe_workers()
+    assert requested(manager) == []
+    provider._tunnel_id = "tunnel-platform"
+    await manager.observe_workers()
+    assert requested(manager) == [("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
+
   async def test_a_set_up_worker_with_its_stack_down_gets_it_repaired_once_per_cooldown(self, manager, hosts, worker, monotonic):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform")
     report(running=config.WORKER_STACK_SERVICES[1:])
     await manager.observe_workers()
     assert requested(manager) == [("repair_worker_stack", ["repair_worker_stack", "w1"], ["worker:w1:stack"], False)]
@@ -908,7 +1007,7 @@ class TestRequests:
     assert [name for name, *_ in requested(manager)] == ["repair_worker_stack"]
 
   async def test_a_worker_silent_for_less_than_a_minute_is_not_repaired(self, manager, hosts, worker, monotonic, clock):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform")
     report()
     clock.advance(timedelta(seconds=config.REPORT_STALE_SECONDS + 1))
     await manager.observe_workers()
@@ -926,15 +1025,20 @@ class TestRequests:
 
 class TestAdd:
   def test_the_request_writes_the_row_of_the_hostname_the_tailnet_gives_and_queues_its_add(self, manager, hosts, db):
-    hosts.machines["100.64.0.7"] = "w7"
+    hosts.listed["w7"] = "100.64.0.7"
     hostname, task_id = manager.request_add_worker(" 100.64.0.7 ", "red")
     assert (hostname, Worker.get_by_id("w7").subdomain) == ("w7", "red")
     assert [(task["name"], task["key"], task["scopes"], task["task_id"], task["quiet"]) for task in manager.task_queue.snapshot()["queued"]] == [
         ("add_worker", ["add_worker", "w7"], [worker_scope("w7")], task_id, False)]
 
-  @pytest.mark.parametrize("host", ["w9", "", None])
+  @pytest.mark.parametrize("host", [" W7 ", "w7"])
+  def test_a_machine_is_found_by_its_hostname_in_any_case(self, manager, hosts, db, host):
+    hosts.listed["w7"] = "100.64.0.7"
+    assert manager.request_add_worker(host, "red")[0] == "w7"
+
+  @pytest.mark.parametrize("host", ["w9", "100.64.0.9", "", None])
   def test_a_machine_the_tailnet_does_not_list_is_not_found_and_nothing_is_written(self, manager, hosts, db, host):
-    hosts.machines["w1"] = "w1"
+    hosts.listed["w1"] = "100.64.0.2"
     with pytest.raises(LookupError, match="No machine with hostname or IP"):
       manager.request_add_worker(host, "red")
     assert not Worker.select().exists() and requested(manager) == []
@@ -943,14 +1047,21 @@ class TestAdd:
   def test_the_managers_own_name_is_refused(self, manager, hosts, db, monkeypatch, ts_name):
     from utils.errors import Conflict
     monkeypatch.setenv("TS_NAME", ts_name)
-    hosts.machines["100.64.0.9"] = "manager"
+    hosts.listed["manager"] = "100.64.0.9"
     with pytest.raises(Conflict, match="the manager's name"):
       manager.request_add_worker("100.64.0.9", "red")
     assert not Worker.select().exists() and requested(manager) == []
 
+  def test_while_the_tailnets_machines_are_not_known_the_add_is_refused_and_nothing_is_written(self, manager, hosts, db):
+    from utils.errors import Conflict
+    hosts.listed = None
+    with pytest.raises(Conflict, match="The tailnet's machines aren't known yet."):
+      manager.request_add_worker("w7", "red")
+    assert not Worker.select().exists() and requested(manager) == []
+
   def test_a_worker_already_added_is_refused(self, manager, hosts, worker):
     from utils.errors import Conflict
-    hosts.machines["w1"] = "w1"
+    hosts.listed["w1"] = "100.64.0.2"
     with pytest.raises(Conflict):
       manager.request_add_worker("w1", "green")
     assert requested(manager) == []

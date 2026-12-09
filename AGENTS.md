@@ -1,141 +1,77 @@
 # AGENTS
 
-This is a living project-context file for AI coding agents. Keep it concise, current, and focused on durable rules that should survive across sessions, handoffs, and context compaction.
+Concise, repo-wide context for AI agents. Module traps live in [app/AGENTS.md](app/AGENTS.md) / [ui/AGENTS.md](ui/AGENTS.md); detailed specs and tables live in [docs/](docs/).
 
 ## Start Here
 
-- Read [README.md](README.md) in full, and [app/AGENTS.md](app/AGENTS.md) and [ui/AGENTS.md](ui/AGENTS.md), at the start of every session.
-- Read the relevant files under [docs/](docs/) before proposing or making changes.
-- Treat `README.md` plus the focused docs as the primary project context.
+- Read [README.md](README.md) when you need the product overview or deployment setup.
+- Read [app/AGENTS.md](app/AGENTS.md) for backend work and [ui/AGENTS.md](ui/AGENTS.md) for UI work.
+- Read the relevant [docs/](docs/) sections before proposing or making changes in their area, and re-read them after context compaction.
 
 ## Project Summary
 
-Sage is a lightweight manager-and-workers micro-PaaS that uses Tailscale for node connectivity, Cloudflare (required) for the domain, DNS and tunnels, Traefik for ingress, Vector for worker logs (the manager stores its queued tasks' lines in-process; its other lines are in stdout, for `docker logs`), Telegraf for worker metrics and container state (the manager self-collects its own container metrics in-process), SQLite for persistence, APScheduler as a cron/interval trigger feeding an in-memory operation queue, and Vue 3 for the UI.
+Sage is a single-manager + workers micro-PaaS using Tailscale for node connectivity, Cloudflare (required) for domain/DNS/tunnels, Traefik for ingress, Vector for worker logs (manager task logs in-process; other manager logs to stdout), Telegraf for worker metrics/container state (manager self-collects its own metrics), SQLite for persistence, APScheduler feeding an in-memory operation queue, and Vue 3 for the UI.
 
-"Other products" or "competitors" means Dokploy, Coolify, Dockhand, Dockge, CapRover and the cloud PaaS offerings (Railway, Render, Heroku, Fly.io and the like): when planning a feature, look at how they do it.
+"Other products" / "competitors" means Dokploy, Coolify, Dockhand, Dockge, CapRover, and cloud PaaS platforms (Railway, Render, Heroku, Fly.io): compare against them when planning features.
 
 ## Core Context To Preserve
 
-These facts hold on every task:
-
-- Manager plus workers over Tailscale is the core architecture.
-- Where things run: the manager runs anywhere Docker runs (a laptop, a PaaS, a VM) and needs nothing else; keep it free of host dependencies. A worker is a hardened, bare VM with Docker, dedicated to Sage with no other applications on it, so don't design for workers shared with other software.
-- Sage is sized for one customer and one domain: about 10 workers and 50 applications, on machines from 1 core and 1 GB up to about 4 cores and 8 GB. Another landscape runs another Sage; replicas and horizontal scaling are not a goal, and no design is built for beyond this.
-- Authentication is out of scope for now: the tailnet and the hosts are assumed secure. The manager API/UI has no login and is reached only over the tailnet, whose policy is the only gate. Don't add login or access control, secret masking, ingestion or agent tokens, agent authentication or SSH host-key pinning unless asked, and keep the README stating that there is no login. Hardening that is not authentication (least-privilege containers, file modes, network isolation) is fine.
-- The manager is a single container with its own userspace Tailscale node (`app/entrypoint.sh`). Required env vars: `TS_AUTH_KEY`, `TS_NAME`, `ENCRYPTION_KEY` (can't change after the first boot: startup refuses a different one), `DOMAIN`, `CLOUDFLARE_API_TOKEN` (the Cloudflare account is the one holding `DOMAIN`'s active zone); changing them is a restart, and startup converges workers by stamp. Workers are added by hand (hostname or Tailscale IP); each records the owning instance (`Instance` row) in its `revisions/owner` stamp, and another Sage's worker is refused (it has to be deleted from that Sage first). S3 and notifications are optional UI settings (`Setting` table). Startup sets up the domain and the manager's certificate before serving (retries, then exits); the UI is only at `https://<TS_NAME>.core.<DOMAIN>`.
-- Configuration split: required env vars are cold config the core depends on (Tailscale, Cloudflare, `ENCRYPTION_KEY`) — changing one is a restart. Optional services that don't break the core when missing or wrong (S3, notifications) are hot config, edited in the UI and applied at runtime.
-- Long or remote-touching operations run through the Manager's in-memory operation queue (`app/utils/queue.py`); entity CRUD is an instant route-side model write, except where it needs the remote side: `add_worker`, `remove_worker` and `delete_container` are queued, and `delete_backup`, `delete_volume` and `delete_application` queue their S3 cleanup.
-- Upgrades are automatic from 0.1.3 on: a change an existing install can't take as it is ships with its migration (database steps by `PRAGMA user_version`, convergence for what Sage keeps on workers, in the store and in Cloudflare), and release notes carry a manual step only in an emergency the migration can't solve. The rules: [app/AGENTS.md](app/AGENTS.md#migrations).
-- State changes (deploys, routing, workers) are infrequent: Sage reacts to them and corrects the config, and up to a minute of lag is fine. Clean design still comes first; the allowance is a reason not to build machinery for per-second precision, not a reason to accept a worse design.
-
-After compaction, reread the relevant `docs/` page before continuing.
+- **Architecture:** single manager (runs anywhere Docker runs; no host dependencies) + dedicated bare-VM workers with Docker over Tailscale. Never design for shared hosts.
+- **Scale:** one customer, one domain, ~10 workers and ~50 applications on 1–4 core / 1–8 GB machines. Horizontal scaling and multi-tenancy are out of scope.
+- **No auth by design:** tailnet policy is the only gate. Never add login, access control, secret masking, agent/ingestion tokens, or SSH host-key pinning unless asked, and keep `README.md` stating there is no login. Non-auth hardening (least-privilege containers, file modes, network isolation) is welcome.
+- **Cold vs. hot config:** the manager runs userspace Tailscale (`app/entrypoint.sh`) and serves the UI only at `https://<TS_NAME>.core.<DOMAIN>`. Required env vars (`TS_AUTH_KEY`, `TS_NAME`, `ENCRYPTION_KEY` — immutable after first boot, `DOMAIN`, `CLOUDFLARE_API_TOKEN`) are cold config changed by restart, converging workers by stamp. Optional services (S3, notifications) are hot config in the UI (`Setting` table).
+- **Worker ownership:** workers are added manually and stamped with their owning `Instance`; foreign workers are refused.
+- **Queue vs. CRUD:** long or remote-touching operations run through the in-memory operation queue (`app/utils/queue.py`). Local entity CRUD is an instant route-side DB write, except where remote work is needed (`add_worker`, `remove_worker`, `delete_container`, and S3 cleanups on backup/volume/application delete).
+- **Application vs. Container:** Application owns shared config/membership and exposes active/total counts only (no application status). Container owns lifecycle, status, and target evidence. Bulk actions (Deploy all / Stop all / volume Backup all) admit all-or-nothing in both API and UI.
+- **Automatic upgrades:** from 0.1.3 on, breaking changes ship with automatic migrations (`PRAGMA user_version` + convergence); see [app/AGENTS.md](app/AGENTS.md#migrations). Breaking changes don't constrain design, and intermediate dev states need not run.
+- **Eventual-consistency lag (~1 min):** state changes are infrequent; Sage converges via observations and periodic passes. The allowance is a reason not to build machinery for per-second precision, never a reason to accept a worse design.
+- **Integrity first:** work that can lose/corrupt data or committed state, leave a target contradicting its record, or deadlock/wedge the Manager is held strictly to scopes and restart recovery. Best-effort housekeeping, notifications, and telemetry (cleanup, retention, summaries, release checks, metrics) corrupt nothing if lost, delayed, or repeated and simply wait for their next trigger — while still never overlapping writers of what they touch.
 
 ## Architecture Map
 
 | Path | Purpose |
 | --- | --- |
-| `app/entrypoint.sh` | Container entrypoint: starts the manager's userspace `tailscaled`, then the manager process |
-| `app/main.py` | Starts the health check first, then the main API, vector ingestion API, and APScheduler scheduler |
-| `app/config.py` | Locations, endpoints and timings; read as `config.NAME` where used so tests can override them |
-| `app/tests/` | Backend unit tests (`pytest` from `app/`); `conftest.py` provides the `data_dir`, `db` and `register` fixtures |
-| `ui/tests/` | UI unit tests (`npm test` from `ui/`, Vitest and happy-dom), in the layout of `ui/src/`; `ui/vitest.config.ts` holds the config |
-| `app/api.py` | Main FastAPI application |
-| `app/api_ingest.py` | Worker ingestion FastAPI application: Telegraf reports and Vector logs |
-| `app/api_health.py` | Health check FastAPI application, the one server on the container's own network |
-| `app/routes/` | API route handlers |
-| `app/services/` | Singleton service layer |
-| `app/services/manager/` | Manager singleton (mixins): the operation orchestrator |
-| `app/services/db/` | Peewee models, storage fields, encryption, DB bootstrap and the migration runner (`migrator.py`); `data.db`'s baseline and steps in `migrations/`, a module each, as each package owning SQLite files keeps its own |
-| `app/services/applications/` | Project, Application, Volume and container-placement commands, their value rules, deploy input capture, lookups, the application and project payloads and update publication |
-| `app/services/domains/` | Domain commands, routing config, artifact names and route listing, host and origin derivation, a Domain's callers (its file on each worker, their fingerprints and the aliases), the pure apply-status decision, discovery's services, files and fingerprint, and update publication |
-| `app/services/workers/` | Worker row commands (add with a subdomain, subdomain change, removal), the `Workers` owner of setup outcomes and applied certificates, the worker state and payload, infrastructure rendering and its fingerprint, and the pure worker status and reboot decisions |
-| `app/services/history.py` | Container and worker event append, task parts and history retention |
-| `app/services/backups/` | Backup key policy (archives by volume and placement id), the catalog's reconciliation with the configured store, Backup row commands, download links and the backups' payload |
-| `app/services/containers/` | Container target record (types, codec, listing), placement names and labels, deployment rendering, the `Containers` owner of each placement's last record read, the runtime read from reports, the state and payload a page shows, and the pure status decision |
-| `app/values/` | Pure name, origin, security header and multiline key/value rules |
-| `app/scheduler.py` | APScheduler cron/interval triggers that enqueue operations |
-| `app/utils/queue.py` | In-memory operation queue (scopes + single-dispatcher) |
-| `app/utils/executor.py` | Thread-pool lanes + context-preserving offload helpers |
-| `app/templates/` | Generated manager and worker runtime files |
-| `app/utils/` | Logging, API helpers and independent mechanics |
-| `ui/` | Vue 3 frontend |
-| `docs/` | Human-facing project docs |
+| `app/` | Python/FastAPI manager backend (`entrypoint.sh`, `main.py`, `api*.py`, `routes/`, `templates/`) — see [app/AGENTS.md](app/AGENTS.md) |
+| `app/services/` | Singleton services, resource packages (`applications`, `containers`, `domains`, `workers`, `backups`), `manager/` orchestration, and `db/` models/migrations |
+| `app/utils/queue.py` / `executor.py` | Hierarchical-scope operation queue and context-preserving thread-pool lanes |
+| `app/scheduler.py` | APScheduler cron/interval triggers feeding the queue |
+| `app/tests/` | Backend pytest suite (including engine invariants in `tests/test_engine_invariants.py`) |
+| `ui/` & `ui/tests/` | Vue 3 frontend and Vitest (`happy-dom`) unit tests — see [ui/AGENTS.md](ui/AGENTS.md) |
+| `docs/` | Human-facing architecture, backend, operations, frontend, and development docs |
 
 ## Working Rules
 
-1. Preserve the manager/worker architecture and existing operational assumptions.
-2. Sage is in development, so every change is the final state of the code, and the no-history rule for comments holds for docs, this file, release notes and UI text too: no dates, sprint or milestone names, "was X before" or migration steps. The one exception is a migration step, which names the version it converts from.
-3. One owner per fact and per piece of logic. A service class owns its facts and the Manager mixin derives from it; the Manager itself holds only its own bookkeeping (what it decided or asked for: check results, the worker list with the reboots it asked, the stack repairs it started), and a per-worker entry goes when the worker is removed or its time is up; variants are data (a table or config tuple such as `CHANNELS`, `APPLYING_TASKS`, a menu item's `indicator`), not special cases in code; a UI component owns its logic end to end (props, not slot plumbing or a separate composable). Before adding a file, store, composable, flag or special case, check whether an existing owner can hold it, and when something general appears, scan for its other users. A new setting, field, status or channel should touch one place. A file that mixes concepts is split by concept, not by layer, even when that adds files; where ownership and fewer files pull apart, ownership wins.
-4. Verification matches the change. Backend: run the code path against a stub or in the dev image and report what was run. UI: when alignment or colour is the point, render it (headless Chrome against the built CSS) instead of reasoning from classes. The user live-tests S3, backup, Cloudflare and Railway flows, so don't build mock S3 servers; say what is left for live testing.
-5. Unit tests cover Sage's own code. Every external service (Cloudflare, S3, Tailscale SSH, Docker, ACME, Discord) is replaced by mock data that feeds the code a situation: a failure, a slow answer, a response shape the service documents, or a scenario that does not depend on the service's behaviour. A test asserts a decision our code makes, not what the mock was told to say; if the mock already holds the expected value, the test is not written. The good targets are pure logic (retry policy, classification, decision tables, parsers) and real local state (SQLite, files). What a service really does is left to live testing against the real services: which calls Sage makes to it, in what order and with what parameters, is not unit-tested against a mock but covered by live integration tests. Don't add unit tests for an area the backlog says will be reworked; its tests come with the rework, and ask when unsure.
-6. Clean code beats a small gain. A minor cosmetic fix or a jagged optimization that needs machinery (widths computed from character counts, offsets kept in step with a measured height) is left alone, in the UI and the backend alike: say it isn't clean, name the clean partial option if there is one, and don't build it.
-7. A stock tool comes before custom code. If an existing tool or a library's built-in behaviour does the job, use it and render its config; a custom agent is the last resort, above all for secondary concerns like logs and metrics. Keep what runs on a worker minimal, treat the manager's cost (CPU, memory, requests per worker) as the budget, and prefer simple code that is easy to maintain over squeezing out memory.
-8. A bug a test finds is never parked: no `xfail`, `skip` or any other marker that keeps the suite green. Record it in the todo item, then fix it in the same change, naming the production change to the user, or leave the test failing so nothing merges over it. `skip` is only for a test that cannot run on the machine, such as a missing tool.
-9. Every resource operation declares its preconditions, intended outcome and failure/recovery outcome before effects. Failed pre-checks create no lifecycle changes or reconciliation intent. Execution and restart recovery use the same recorded contract under current resource authority. A successful intentional action commits a new clean state and supersedes the prior failed action on that resource; history retains the failure. Maintenance preserves committed intent and cannot clear an unrelated failed user action. Observations alone do not authorize starting a container.
-10. Store Sage-managed user configuration in the database. What Sage did on a target is recorded on the target: its ownership, an operation in progress with its baseline, and what was applied. A request accepted before it reaches the target is kept and resumed by the database until its outcome: a container's from its start (`Container.intent`), a worker's removal from its request (`Worker.removing`); one still queued when the Manager exits is cancelled; the Backup table is the store's catalog, never resumed. Rebuild live operational facts in memory from system observations and derive consumer decisions from those facts. A scope names one resource Sage writes, and every writer of that resource holds it; each data kind and scope is in [Resources and scopes](docs/operations.md#resources-and-scopes). Give durable apply/recovery evidence its own explicit owner and contract. Use the same resource reconciliation after startup, worker reconnect and platform restore. A normal Manager restart (no upgrade, restore or migration) does not break the steady state: a write that depends on several sources waits until each is known, and a fact not known yet is never read as a bad one. Outside the steady state some downtime is expected, but bounded: after a restart and while running alike, a fact not known yet holds back the others and convergence for a couple of minutes at most, and a source that keeps not answering becomes known from its history (missed checks, a report's age, with the Manager's start as the marker before a first report).
-11. The DB owns configured resource membership. Reconcile orphaned artifacts through their resource owner after establishing Sage ownership and the absence of a configured owner; remote leftovers do not recreate deleted configuration.
-12. Application owns shared configuration and container membership; each Container owns its lifecycle, status and target evidence. Application views show counts such as active/total, with no application status. Deploy all/Stop all dispatch independent container operations, admitted exactly when every container would admit its own request (else refused whole, in the API and the UI); Deploy all shares one frozen input snapshot. Configuration drift marks the affected container dirty and does not by itself stop it.
-13. Zero downtime is not a requirement. After preconditions pass, container deployment stops its target before build/pull/apply and proceeds only after stop is confirmed. Failure reports error and does not automatically restore or roll back to an older deployment.
-14. Breaking changes don't constrain a design: existing installs are the automatic migration's and the release notes' concern, and the dev instance isn't started until a logical unit of work is done, so states between steps need not run.
+### Design And Ownership
+
+- **One owner per fact and logic:** services own facts; Manager derives from them and holds only its own bookkeeping. Model variants as data tables, not ad-hoc branches. UI components own their logic via props. Check whether an existing owner fits before adding a file, store, composable, or flag; split files by concept (not layer) when mixed — ownership beats fewer files.
+- **Stock tools over custom code:** render config for stock tools (Traefik, Telegraf, Vector) before writing custom agents. Keep workers minimal and manager code simple over micro-optimizing memory.
+- **Clean code beats a small gain:** skip minor cosmetic tweaks or fragile optimizations requiring awkward machinery (character-width math, measured-height offsets); explain why and offer a clean partial option if one exists.
+- **Clean user-facing artifacts:** keep internal dev history (sprints, trackers, "was X before") and manual upgrade steps out of docs, UI text, and release notes (only migration steps name the schema version they convert from; release notes follow `.agents/skills/release-notes/SKILL.md`).
+
+### Testing And Verification
+
+- **Verification matches the change:** run backend paths against stubs or the dev image and report what ran. Render UI layout/colour changes in headless Chrome against built CSS instead of guessing from classes. Leave real S3, Cloudflare, backup, and Railway flows to the user's live testing and note what remains.
+- **Unit tests cover Sage's own behavior:** test pure logic (decision tables, retries, parsers) and real local state (SQLite, files). Mock external services only to supply scenarios and assert behavioral outcomes (including that forbidden calls don't happen) — don't write brittle tests that mirror internal mock call sequences. Skip adding tests for areas the backlog marks for rework.
+- **Never park a failing test:** no `xfail` or `skip` to keep CI green (`skip` is only for missing host tools). Fix bugs a test uncovers or leave it failing.
 
 ## Build And Verify
 
-Backend commands from `app/`:
+Pass all CI checks before hand-over (fixers rewrite without failing, so run the check commands):
 
-```bash
-ruff check
-autopep8 --in-place --recursive .
-isort .
-pytest
-python main.py
-```
+- **Backend (from `app/`):** `ruff check`, `isort --check-only .`, `autopep8 --diff --recursive --exit-code .`, `pytest` (fix: `autopep8 --in-place --recursive .`, `isort .`; run: `python main.py`).
+- **Frontend (from `ui/`):** `npm run format:check`, `npm run build`, `npm run typecheck:tests`, `npm test` (fix: `npm run format`; run: `npm run dev`). Both `build` and `typecheck:tests` are required (`build` skips tests; Vitest skips typechecking).
+- **Local dev stack (`docker-compose.yml` is dev-only):** `docker compose up --build --watch`.
 
-Frontend commands from `ui/`:
+## Skills
 
-```bash
-npm run format:check
-npm run format
-npm run build
-npm run dev
-npm test
-npm run typecheck:tests
-```
-
-A backend change passes `ruff check`, `isort --check-only .`, `autopep8 --diff --recursive --exit-code .` and `pytest` before hand-over, as CI runs them: the fixers above rewrite files without failing, so they don't show what CI rejects.
-
-A UI change passes `format:check`, `build`, `typecheck:tests` and `npm test` before hand-over, as CI runs them: `build` type-checks `src/` only, and Vitest doesn't type-check.
-
-Local dev stack (`docker-compose.yml` is dev-only; deploying the image is in the README):
-
-```bash
-docker compose up --build --watch
-```
-
-## Release Notes
-
-Skills live in `.agents/skills/`; each has a relative symlink at `.claude/skills/<name>`, where Claude Code finds them, added with the skill.
-
-How to write release notes is in [.agents/skills/release-notes/SKILL.md](.agents/skills/release-notes/SKILL.md).
-
-## Documentation Rules
-
-- Keep `README.md` as the simple top-level entrypoint.
-- Put detail in `docs/` when a topic grows beyond a quick summary.
-- How the project works goes in `docs/`, for people. What an agent must do or avoid goes in the `AGENTS.md` that owns it: this file for the whole repo, [app/AGENTS.md](app/AGENTS.md) or [ui/AGENTS.md](ui/AGENTS.md) for a module.
-- Update the owning `AGENTS.md` when durable architecture, workflow, or agent-facing constraints change.
-- Keep transient implementation notes out of `AGENTS.md` files; use issues, comments, or focused docs instead.
+- Release notes: [.agents/skills/release-notes/SKILL.md](.agents/skills/release-notes/SKILL.md).
+- Engine soundness audits: [.agents/skills/sage-engine-review/SKILL.md](.agents/skills/sage-engine-review/SKILL.md).
 
 ## Agent Memory
 
-Agent memory, the todo tracker and the global working rules for this project live in a separate private memory repo. Its path differs per machine, so find it in this order:
+Locate the private memory repo in this order (ask the user and wait if not found), then follow its `rules.md` and `sage/memory/MEMORY.md`:
 
-1. The path of `rules.md` in your context, if the global rules loaded.
-2. The session's working directories, if the user added it to the workspace: a folder holding a `rules.md`.
-3. `autoMemoryDirectory` in `.claude/settings.local.json`: the repo is two levels above that folder.
-4. A folder named `memory` beside this repository, holding a `rules.md`.
-
-All work in this repo is tracked in the memory repo. If you can't find it, ask the user to add it to the workspace or give its path, and wait before starting the task.
-
-At the start of every session, read its `rules.md` and `<memory repo>/sage/memory/MEMORY.md`, then the relevant indexed notes. Reading the rules and index initializes the session for any agent; keep notes and todos in the memory repo using file operations. This repo is the only store for persistent agent memory and todos; do not use a separate client memory store.
-
-If this machine's link is missing or stale and the memory repo is in the workspace or the user gave its path, follow Recovery in its `README.md`. If you found it any other way, tell the user in one line and carry on, tracking the work there.
+1. Path of `rules.md` in your context, if global rules loaded.
+2. A workspace directory holding `rules.md`.
+3. Two levels above `autoMemoryDirectory` in `.claude/settings.local.json`.
+4. A sibling folder named `memory` holding `rules.md`.

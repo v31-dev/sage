@@ -49,13 +49,12 @@ class CertificatesMixin:
 
   async def connect_cloudflare(self):
     """Connects to Cloudflare, filling in what is missing and correcting what drifted. When an id other work reads
-    changed, requests that work: the certificates' renewal, the Domain pass and every worker's convergence."""
+    changed, requests the certificates' renewal and the Domain pass; workers follow the platform tunnel id through
+    their observation."""
     if not await run_in_executor_with_context(Cloudflare().connect):
       return
     self.request_certificate_renewal()
     self.request_domain_reconciliation()
-    for worker in Worker.select(Worker.hostname).where(~Worker.removing):
-      self.request_convergence(worker.hostname, changed=True)
 
   def request_certificate_renewal(self):
     """Queues the renewal of every certificate. A request while one runs gets one of its own after it."""

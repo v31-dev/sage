@@ -1416,10 +1416,26 @@ class TestOrphanCleanup:
     assert not directory.exists()
     assert notices() == [("warning", "Removed a leftover container from worker w1.", f"{MANAGER}/workers/w1")]
 
-  async def test_a_cleanup_with_nothing_left_stops_nothing_and_sends_no_notice(self, manager, worker_host, container, notices):
+  async def test_a_cleanup_with_nothing_left_stops_only_leftover_units_and_sends_no_notice(
+          self, manager, worker_host, container, notices):
+    worker_host.leave_unit(ORPHAN)
     worker_host.flag("down-fails")
     await manager.cleanup_orphan("w1", ORPHAN)
-    assert notices() == []
+    assert worker_host.units() == [] and notices() == []
+
+  async def test_a_bare_directory_with_a_leftover_unit_has_the_unit_stopped_before_it_goes(self, manager, worker_host, container):
+    directory = orphan_placement(worker_host, running=False)
+    worker_host.leave_unit(ORPHAN)
+    await manager.cleanup_orphan("w1", ORPHAN)
+    assert not directory.exists() and worker_host.units() == []
+
+  async def test_a_bare_directory_whose_leftover_unit_cannot_be_stopped_is_left_as_it_is(self, manager, worker_host, container):
+    directory = orphan_placement(worker_host, running=False)
+    worker_host.leave_unit(ORPHAN)
+    worker_host.flag("units-stay")
+    with pytest.raises(TaskFailed):
+      await manager.cleanup_orphan("w1", ORPHAN)
+    assert directory.exists()
 
   async def test_a_cleanup_asked_for_on_a_report_from_before_a_delete_finds_nothing_and_says_nothing(
           self, manager, worker_host, container, notices):

@@ -60,12 +60,12 @@ class TestGet:
       settings.get("s3", "nope")
 
   def test_a_field_gives_its_value(self, settings):
-    settings.set("s3", {"bucket": "mine"})
-    assert settings.get("s3", "bucket") == "mine"
+    settings.set("s3", S3_VALUES)
+    assert settings.get("s3", "bucket") == "bucket"
 
   @pytest.mark.parametrize("stored", [None, ""])
   def test_an_unset_or_empty_field_gives_the_default(self, settings, stored):
-    settings.set("s3", {"bucket": stored})
+    settings.set("s3", dict.fromkeys(SETTING_DEFINITIONS["s3"], stored))
     assert settings.get("s3", "bucket") is None
     assert settings.get("s3", "bucket", default="fallback") == "fallback"
 
@@ -82,15 +82,35 @@ class TestSet:
 
     assert settings.get("s3") == {**S3_VALUES, "bucket": "new"}
 
-  def test_fields_that_are_not_defined_are_ignored(self, settings):
-    settings.set("s3", {"bucket": "mine", "nope": 1})
+  def test_a_save_moves_updated_at(self, settings):
+    before = Setting.get_by_id("s3").updated_at
 
-    assert "nope" not in settings.get("s3")
-    assert "nope" not in Setting.get_by_id("s3").value
+    settings.set("s3", S3_VALUES)
 
-  def test_an_unknown_section_raises(self, settings):
-    with pytest.raises(KeyError, match="Unknown setting key: nope"):
+    assert Setting.get_by_id("s3").updated_at > before
+
+  def test_fields_that_are_not_defined_are_refused(self, settings):
+    revision = settings.snapshot("s3").revision
+    with pytest.raises(ValueError, match="Unknown fields: nope."):
+      settings.set("s3", {**S3_VALUES, "nope": "1"})
+
+    assert settings.get("s3") == S3_UNSET
+    assert Setting.get_by_id("s3").value == S3_UNSET
+    assert settings.snapshot("s3").revision == revision
+
+  def test_an_invalid_merged_section_is_refused_without_saving(self, settings):
+    revision = settings.snapshot("s3").revision
+    with pytest.raises(ValueError, match="Fill in every field, or leave them all empty."):
+      settings.set("s3", {"bucket": "only"})
+
+    assert settings.get("s3") == S3_UNSET
+    assert Setting.get_by_id("s3").value == S3_UNSET
+    assert settings.snapshot("s3").revision == revision
+
+  def test_an_unknown_section_raises_lookup_error(self, settings):
+    with pytest.raises(LookupError) as exc:
       settings.set("nope", {})
+    assert type(exc.value) is LookupError
 
   @pytest.mark.parametrize("value", ["text", None, ["bucket"], 3])
   def test_a_value_that_is_not_a_dict_raises(self, settings, value):
@@ -102,7 +122,7 @@ class TestSet:
     assert Setting.get_by_id("s3").value == S3_VALUES
 
   def test_secrets_are_encrypted_in_the_database(self, db, settings):
-    settings.set("s3", {"secret_key": "a-very-distinctive-secret"})
+    settings.set("s3", {**S3_VALUES, "secret_key": "a-very-distinctive-secret"})
 
     raw = db.execute_sql("SELECT value FROM setting WHERE key = 's3'").fetchone()[0]
 
@@ -120,7 +140,8 @@ class TestIsValid:
   @pytest.mark.parametrize("field", SETTING_DEFINITIONS["s3"])
   @pytest.mark.parametrize("empty", [None, ""])
   def test_one_field_unset_or_empty_makes_it_not_valid(self, settings, field, empty):
-    settings.set("s3", {**S3_VALUES, field: empty})
+    Setting.update(value={**S3_VALUES, field: empty}).where(Setting.key == "s3").execute()
+    settings.load("s3")
     assert settings.is_valid("s3") is False
 
   def test_a_given_value_is_checked_instead_of_the_stored_one(self, settings):
@@ -138,7 +159,8 @@ class TestIsConfigured:
   def test_a_section_of_fields_that_belong_together_needs_all_of_them(self, settings):
     assert settings.is_configured("s3") is False
 
-    settings.set("s3", {"bucket": "only"})
+    Setting.update(value={**S3_UNSET, "bucket": "only"}).where(Setting.key == "s3").execute()
+    settings.load("s3")
     assert settings.is_configured("s3") is False
 
     settings.set("s3", S3_VALUES)

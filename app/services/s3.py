@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -19,6 +20,14 @@ from utils.executor import run_in_executor_with_context
 from utils.retry import retry_async
 
 logger = logging.getLogger(__name__)
+
+
+class DeletionFailed(Exception):
+  """A deletion from the store that failed after deleting `deleted` (full keys)."""
+
+  def __init__(self, message: str, deleted: list[str]):
+    super().__init__(message)
+    self.deleted = deleted
 
 
 @dataclass(frozen=True)
@@ -238,57 +247,40 @@ class S3Session:
       raise Exception(f"Failed to delete from S3 after {len(config.S3_RETRY_DELAYS) + 1} attempts: {e}")
 
   async def delete_key(self, s3_path, filter=None, raw_path=False):
-    """
-    Delete files/folders from S3 based on a filter function (async). A failure is
-    retried after each of `config.S3_RETRY_DELAYS`, except for invalid credentials.
-
-    Args:
-      s3_path: S3 path relative to base config path (will be combined)
-      filter: Callable that takes S3 key/path string and returns True to delete, False to keep.
-                  Example: lambda key: "old_" in key
-                  If None, deletes all objects at the prefix.
-      raw_path: If True, s3_path is treated as the full key without combining with base path.
-
-
-    Returns:
-      List of deleted S3 paths
-    """
-    async def attempt():
-      bucket_name = self.target.bucket
-      deleted_paths = []
-
-      # List all objects at the given prefix
-      if raw_path:
-        prefix = s3_path.strip('/')
-      else:
-        prefix = self.get_full_path(s3_path)
-      keys = await run_in_executor_with_context(self._list_keys, prefix)
-
-      # Apply filter function if provided
-      objects_to_delete = [{'Key': key} for key in keys if filter is None or filter(key)]
-
-      # S3 delete_objects is limited to 1000 objects per request
-      for i in range(0, len(objects_to_delete), 1000):
-        batch = objects_to_delete[i:i + 1000]
-        response = await run_in_executor_with_context(
-            self._client.delete_objects, Bucket=bucket_name, Delete={'Objects': batch})
-
-        # Track deleted paths
-        for deleted_obj in response.get('Deleted', []):
-          deleted_paths.append(deleted_obj['Key'])
-
-        for error_obj in response.get('Errors', []):
-          raise Exception(f"Failed to delete {error_obj['Key']}: {error_obj['Message']}")
-
-      return deleted_paths
-
+    """Deletes the objects under `s3_path` (relative to the base path, or the full key with `raw_path`) that `filter`
+    accepts, every one when it is None, and returns the full keys deleted. The folder is listed once, then each batch
+    of up to 1000 is deleted on its own, each retried after every one of `config.S3_RETRY_DELAYS` except for invalid
+    credentials: a batch sent again reports the keys an earlier attempt deleted as deleted, as S3 answers for a key it
+    doesn't find. A batch that still fails raises `DeletionFailed` with every key deleted until then."""
+    prefix = s3_path.strip('/') if raw_path else self.get_full_path(s3_path)
     try:
-      return await retry_async(
-          attempt, delays=config.S3_RETRY_DELAYS, should_retry=lambda error: not isinstance(error, NoCredentialsError))
+      keys = await retry_async(lambda: run_in_executor_with_context(self._list_keys, prefix), delays=config.S3_RETRY_DELAYS,
+                               should_retry=lambda error: not isinstance(error, NoCredentialsError))
     except NoCredentialsError:
       raise Exception("S3 credentials are not valid.")
     except ClientError as e:
       raise Exception(f"Failed to delete from S3 after {len(config.S3_RETRY_DELAYS) + 1} attempts: {e}")
+    targets = [key for key in keys if filter is None or filter(key)]
+    deleted: dict[str, None] = {}
+
+    async def attempt(batch):
+      response = await run_in_executor_with_context(
+          self._client.delete_objects, Bucket=self.target.bucket, Delete={'Objects': batch})
+      deleted.update(dict.fromkeys(item['Key'] for item in response.get('Deleted', [])))
+      for error in response.get('Errors', []):
+        raise Exception(f"Failed to delete {error['Key']}: {error['Message']}")
+
+    for i in range(0, len(targets), 1000):
+      try:
+        await retry_async(partial(attempt, [{'Key': key} for key in targets[i:i + 1000]]), delays=config.S3_RETRY_DELAYS,
+                          should_retry=lambda error: not isinstance(error, NoCredentialsError))
+      except NoCredentialsError:
+        raise DeletionFailed("S3 credentials are not valid.", list(deleted))
+      except ClientError as e:
+        raise DeletionFailed(f"Failed to delete from S3 after {len(config.S3_RETRY_DELAYS) + 1} attempts: {e}", list(deleted))
+      except Exception as e:
+        raise DeletionFailed(str(e), list(deleted))
+    return list(deleted)
 
   async def upload_to_key(self, file_path, s3_path):
     """

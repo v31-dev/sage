@@ -163,14 +163,15 @@ CORRECTIONS = ("remove", "converge", "repair")
 
 def correction(removing: bool, ssh: str, setup: str | None, address: str | None, setup_address: str | None,
                reason: str | None, silent_seconds: float, since_setup_failure: float | None,
-               since_removal_failure: float | None, since_stack_repair: float | None) -> str | None:
-  """What observation asks for the worker, one of CORRECTIONS or None, given the address its last setup applied, the
-  seconds since it last reported and since the Manager's last failed setup, failed removal and stack repair of it
-  (None when none). A worker marked for removal is removed once its SSH server's answer is known,
+               since_removal_failure: float | None, since_stack_repair: float | None,
+               platform_tunnel: str | None = None, setup_platform_tunnel: str | None = None) -> str | None:
+  """What observation asks for the worker, one of CORRECTIONS or None, given the address and platform tunnel id its last
+  setup applied, the seconds since it last reported and since the Manager's last failed setup, failed removal and stack
+  repair of it (None when none). A worker marked for removal is removed once its SSH server's answer is known,
   WORKER_SETUP_RETRY_SECONDS after a failed removal, and nothing else is done to it. Else an addressable worker is
-  converged when not set up since the Manager started or since it came back, when its address changed, or
-  WORKER_SETUP_RETRY_SECONDS after a failed or refused setup; and a worker set up but not ready because of its stack
-  gets the stack repaired, once per WORKER_STACK_REPAIR_COOLDOWN_SECONDS."""
+  converged when not set up since the Manager started or since it came back, when its address or the platform tunnel
+  changed, or WORKER_SETUP_RETRY_SECONDS after a failed or refused setup; and a worker set up but not ready because of
+  its stack gets the stack repaired, once per WORKER_STACK_REPAIR_COOLDOWN_SECONDS."""
   if removing:
     if ssh in ("reachable", "unreachable") and (
             since_removal_failure is None or since_removal_failure >= config.WORKER_SETUP_RETRY_SECONDS):
@@ -179,6 +180,7 @@ def correction(removing: bool, ssh: str, setup: str | None, address: str | None,
   if not addressable(ssh, address):
     return None
   if (setup is None or setup_address != address
+          or (platform_tunnel is not None and setup_platform_tunnel != platform_tunnel)
           or (setup != "succeeded" and (since_setup_failure is None or since_setup_failure >= config.WORKER_SETUP_RETRY_SECONDS))):
     return "converge"
   if (setup == "succeeded" and reason in REPAIRED

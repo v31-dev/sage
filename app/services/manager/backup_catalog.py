@@ -19,7 +19,7 @@ from services.backups.payload import platform_backups, volume_backups
 from services.backups.updates import backups_changed
 from services.db.models import Backup, Container, Volume
 from services.notification import Notifications
-from services.s3 import S3
+from services.s3 import S3, DeletionFailed
 from services.updates import Fact
 from utils.common import utcnow
 from utils.errors import Conflict
@@ -336,6 +336,7 @@ class BackupCatalogMixin:
       try:
         deleted += await session.delete_key(prefix, filter=partial(is_expired_backup_key, cutoff=cutoff))
       except Exception as error:
+        deleted += error.deleted if isinstance(error, DeletionFailed) else []
         failure = f"{failure + '; ' if failure else ''}{prefix}: {error}"
     apply_catalog(CatalogPlan(deletes=list(Backup.select(Backup.id).where((Backup.storage_id == session.identity) & (
         Backup.s3_path.in_(deleted) | ((Backup.created_at < cutoff)

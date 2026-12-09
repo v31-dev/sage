@@ -14,7 +14,7 @@ from services.applications.payload import application_payload, application_summa
 from services.applications.updates import container_changed
 from services.backups.commands import cancel_unfinished_backups
 from services.containers.commands import settle_intent
-from services.containers.decisions import PROGRESS, TAKE_OVER, Runtime, correction, cpu_limit_refusal, health_change, outranked
+from services.containers.decisions import PROGRESS, Runtime, correction, cpu_limit_refusal, health_change, outranked, reconciliation
 from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placement_unit,
                                            placements_command, records_command, runtime_name, runtime_owner, volume_dir)
 from services.containers.record import Applied, Authority, Operation, Recovery, Settled, TargetRead, TargetRecord, parse_record_listing
@@ -208,14 +208,14 @@ class ContainersMixin:
       if container.worker_id not in reporting:
         reporting[container.worker_id] = WorkerReports().current(container.worker_id)
       received = reporting[container.worker_id]
-      found = correction(state.target, state.runtime, state.live,
-                         Authority(instance.id, instance.state_generation, container.id), received is not None,
-                         received.snapshot.boot_id if received is not None else None)
-      # A Stop or Delete not done yet takes over whatever correction is due; a pending Deploy takes precedence over
-      # starting the old deployment after a reboot.
-      if found is None or container.intent in TAKE_OVER or (container.intent == "deploy" and found.kind == "reboot_start"):
-        if container.intent is not None and received is not None and not any(
-                self.has_task((slot, container.id)) for slot, _ in REQUESTS.values()):
+      found = reconciliation(correction(state.target, state.runtime, state.live,
+                                        Authority(instance.id, instance.state_generation, container.id), received is not None,
+                                        received.snapshot.boot_id if received is not None else None),
+                             container.intent, received is not None)
+      if found is None:
+        continue
+      if found.kind == "resume":
+        if not any(self.has_task((slot, container.id)) for slot, _ in REQUESTS.values()):
           resume = {"deploy": self.request_deploy, "stop": self.request_stop, "delete": self.request_delete}[container.intent]
           try:
             resume(container.id, resume=True)
@@ -227,14 +227,12 @@ class ContainersMixin:
                                    f"{refusal}", "error", page, (container.intent, container.id))
           except Conflict as refusal:
             logger.info(f"The {NAMES[container.intent]} of container {container.id} was not asked again: {refusal}")
-        continue
-      if found.kind == "read":
+      elif found.kind == "read":
         self.request_record_read(container)
       elif found.kind == "reset":
         self.request_reset(container, found.cause)
       elif found.kind == "reboot_start":
-        if not self.has_task(("lifecycle", container.id)):
-          self.request_reboot_start(container)
+        self.request_reboot_start(container)
       else:
         operation = state.target.record.operation if state.target.record is not None else None
         self.request_recovery(container, operation.id if operation is not None else "unreadable")
@@ -366,8 +364,8 @@ class ContainersMixin:
     record_container_event(container, "reset", "admitted", operation.id, reason={"cause": found.cause},
                            dedupe_key=f"{operation.id}:admitted")
     try:
-      await Containers().write(container, record)
       await self.stop_leftovers(container.worker_id, container.id)
+      await Containers().write(container, record)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
       now = utcnow()
       await Containers().write(container, replace(
@@ -389,7 +387,7 @@ class ContainersMixin:
     if container is None:
       logger.info(f"Container {container_id} was deleted before its start after reboot; nothing to do.")
       return
-    if container.intent is not None:
+    if outranked("reboot_start", container.intent) is not None:
       logger.info(f"Container {container.id} has a pending {NAMES[container.intent].lower()}; skipping start after reboot.")
       return
     instance = Instance.get()
@@ -410,8 +408,8 @@ class ContainersMixin:
                            dedupe_key=f"{operation.id}:admitted")
     logger.info(f"Worker rebooted ({record.settled.boot_id} -> {boot_id}); starting deployment {record.applied.deployment_id}.")
     try:
-      await Containers().write(container, executing)
       await self.stop_leftovers(container.worker_id, container.id)
+      await Containers().write(container, executing)
       await Tailscale().exec_command(
           container.worker_id, f"docker compose -p {runtime_name(container.id)} start",
           timeout=config.CONTAINER_DOWN_TIMEOUT_SECONDS, unit=placement_unit(container.id))
@@ -491,9 +489,9 @@ class ContainersMixin:
 
   async def cleanup_orphan(self, hostname: str, container_id: str):
     """Removes what this Sage left on the worker for a container it has no row for: its runtime and its placement,
-    volume data included, after what its runtime commands left running. Nothing is done while the row is there, when
-    its record or runtime is another Sage's, or when nothing of it is left (what asked for it saw the worker before the
-    container's Delete ended)."""
+    volume data included, after what its runtime commands left running, which is stopped whatever is found. Nothing is
+    done while the row is there or when its record or runtime is another Sage's, and nothing but that stop when nothing
+    of it is left (what asked for it saw the worker before the container's Delete ended)."""
     if Container.select().where((Container.id == container_id) & (Container.worker == hostname)).exists():
       logger.info(f"Container {container_id} is on {hostname} again; nothing to clean up.")
       return
@@ -509,8 +507,8 @@ class ContainersMixin:
     directory = placement_dir(config.WORKER_HOME_DIR, container_id)
     logger.info(f"Removing the runtime and placement of {container_id} on {hostname}, volume data included.")
     try:
+      await self.stop_leftovers(hostname, container_id)
       if left:
-        await self.stop_leftovers(hostname, container_id)
         await self.stop_runtime(hostname, container_id, "--volumes --rmi local --remove-orphans")
       _, removed = await Tailscale().exec_command(
           hostname, f"if [ -d {directory} ]; then rm -rf {directory}; echo removed; fi", timeout=30)
@@ -595,8 +593,8 @@ class ContainersMixin:
     operation, host, home = record.operation, container.worker_id, config.WORKER_HOME_DIR
     directory = placement_dir(home, container.id)
     try:
-      await Containers().write(container, record)
       await self.stop_leftovers(container.worker_id, container.id)
+      await Containers().write(container, record)
       await self.stop_runtime(container.worker_id, container.id)
 
       files = render_placement(deploy, record.authority, operation.id, host, home)
@@ -653,8 +651,8 @@ class ContainersMixin:
     operation = record.operation
     result = "failed" if operation.reason else "succeeded"
     try:
-      await Containers().write(container, record)
       await self.stop_leftovers(container.worker_id, container.id)
+      await Containers().write(container, record)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
       now = utcnow()
       await Containers().write(container, replace(
@@ -690,8 +688,8 @@ class ContainersMixin:
     else:
       operation = record.operation
       try:
-        await Containers().write(container, record)
         await self.stop_leftovers(container.worker_id, container.id)
+        await Containers().write(container, record)
         await self.stop_runtime(container.worker_id, container.id, "--volumes --rmi local --remove-orphans")
         await Tailscale().exec_command(
             container.worker_id, f"rm -rf {placement_dir(config.WORKER_HOME_DIR, container.id)}", timeout=30)
