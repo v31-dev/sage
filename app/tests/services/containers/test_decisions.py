@@ -5,9 +5,9 @@ from datetime import datetime
 import pytest
 
 from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING, RUNNING_VIEWS, ContainerFacts, ContainerView, Correction, Runtime,
-                                           RuntimeReading, available, container_refusal, correction, cpu_limit_refusal, decide_container,
-                                           emergency_by_intent, health_change, inherited_failure, lifecycle_refusal, maintenance_refusal, outranked,
-                                           reconciliation, routable, stopped_by_intent)
+                                           RuntimeReading, available, build_failure, container_refusal, correction, cpu_limit_refusal,
+                                           decide_container, emergency_by_intent, health_change, inherited_failure, lifecycle_refusal,
+                                           maintenance_refusal, outranked, reconciliation, routable, stopped_by_intent)
 from services.containers.record import CONTRACTS, PHASES, READS, Applied, Authority, Operation, Settled, TargetRead, TargetRecord
 
 AT = datetime(2026, 1, 1, 12)
@@ -640,3 +640,15 @@ def test_the_health_changes_recorded(seen, view, runtime, change, now):
     (None, 2, None), (2.0, 2, None), (2.1, 2, "cpu_limit"), (64.0, None, None)])
 def test_a_cpu_limit_over_the_workers_cpus_refuses_a_deploy(cpu_limit, cores, refusal):
   assert cpu_limit_refusal(cpu_limit, cores) == refusal
+
+
+@pytest.mark.parametrize("error, memory, said", [
+    ('ERROR: failed to solve: process "/bin/sh -c npm ci" did not complete successfully: exit code: 137', 4096,
+     "it ran out of memory on worker w1, which has 4096 MB, 3584 MB of it for its applications and their builds"),
+    ("Error executing command on w1: exit code 137", None, "it ran out of memory on worker w1"),
+    ("npm ci\nKilled", 256, "it ran out of memory on worker w1, which has 256 MB, 0 MB of it for its applications and their builds"),
+    ("ERROR: failed to solve: exit code: 1370", 4096, "ERROR: failed to solve: exit code: 1370"),
+    ("Command on w1 timed out after 1800s: build.sh", 4096, "Command on w1 timed out after 1800s: build.sh"),
+], ids=["a step killed", "the build killed", "killed in its output", "another exit code", "a timeout"])
+def test_a_build_that_ran_out_of_memory_says_so_and_any_other_failure_says_its_error(error, memory, said):
+  assert build_failure(error, "w1", memory, 512) == said

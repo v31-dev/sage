@@ -27,12 +27,14 @@ class Authority:
 
 @dataclass(frozen=True)
 class Applied:
-  """The last successful deployment: its operation id, the fingerprint of the inputs it applied and whether it runs
-  `sleep` in place of the application (Emergency mode)."""
+  """The last successful deployment: its operation id, the fingerprint of the inputs it applied, whether it runs
+  `sleep` in place of the application (Emergency mode) and the image it runs: a pulled image by its digest, or a built
+  image's id."""
   deployment_id: str
   config_hash: str
   committed_at: datetime
   emergency_mode: bool = False
+  image: str | None = None
 
 
 @dataclass(frozen=True)
@@ -142,13 +144,14 @@ def decode_record(text: str) -> TargetRecord:
     return None if value is None else decode(value)
 
   def applied(value):
-    # A record written before Emergency mode has no `emergency_mode`: it was not in it.
-    value = fields(value, ("deployment_id", "config_hash", "committed_at"), ("emergency_mode",))
+    # A record written before Emergency mode has no `emergency_mode`: it was not in it. One written before images were
+    # recorded has no `image`.
+    value = fields(value, ("deployment_id", "config_hash", "committed_at"), ("emergency_mode", "image"))
     emergency_mode = value.get("emergency_mode", False)
     if not isinstance(emergency_mode, bool):
       raise ValueError(f"Invalid value {emergency_mode!r}: expected true or false.")
     return Applied(text_of(value["deployment_id"]), text_of(value["config_hash"], pattern="[0-9a-f]{64}"),
-                   time(value["committed_at"]), emergency_mode)
+                   time(value["committed_at"]), emergency_mode, text_of(value.get("image"), nullable=True))
 
   def settled(value):
     # A record without `boot_id` is read with it absent.

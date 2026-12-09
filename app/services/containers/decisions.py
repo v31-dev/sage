@@ -1,5 +1,6 @@
 """A container's status, decided from the facts its owners hold: the record on its worker, what the worker reports
 of its runtime and the operation running on it."""
+import re
 from dataclasses import dataclass, replace
 
 from services.containers.record import Applied, Authority, Operation, Settled, TargetRead
@@ -359,6 +360,18 @@ def cpu_limit_refusal(cpu_limit: float | None, cores: int | None) -> str | None:
   """Why a Deploy may not begin for its CPU limit: more than the worker's CPUs (Docker would refuse it after the stop).
   None without a limit, or while the worker's CPUs aren't known, which leaves it to Docker."""
   return "cpu_limit" if cpu_limit is not None and cores is not None and cpu_limit > cores else None
+
+
+def build_failure(error: str, hostname: str, memory_mb: int | None, reserve_mb: int) -> str:
+  """What failed a build, in words: running out of memory when it exited 137 or says it was killed, naming the worker
+  with its memory (`memory_mb`, None when not known) and what of it the applications' slice, where builds run too,
+  has once `reserve_mb` is kept back; else its error."""
+  if not re.search(r"exit code:? 137\b|\bkilled\b", error, re.IGNORECASE):
+    return error
+  if memory_mb is None:
+    return f"it ran out of memory on worker {hostname}"
+  return (f"it ran out of memory on worker {hostname}, which has {memory_mb} MB, "
+          f"{max(memory_mb - reserve_mb, 0)} MB of it for its applications and their builds")
 
 
 def available(facts: ContainerFacts) -> bool | None:

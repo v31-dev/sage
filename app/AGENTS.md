@@ -25,7 +25,7 @@ Scope tables and workflows live in [Resources and scopes](../docs/operations.md#
 - **Operation contracts:** pre-checks run before effects (failed pre-checks make no lifecycle changes). Execution and restart recovery share one contract. A successful user action supersedes a prior failure (history retains it); maintenance preserves committed intent; observations alone never authorize starting a container.
 - **Restarts & steady state:** unstarted queued tasks are cancelled on exit (accepted loss for user requests); started work resumes from persisted intent or recovers from target records. Share one reconciliation path across startup, reconnect, and restore. Normal restarts wait until required sources are known — never treat unknown as bad.
 - **Bounded unknown:** unknown facts hold back convergence for a couple of minutes at most; unresponsive sources become known from history on their own owner. Unreported downstream facts stay unknown without altering dependents (e.g., a reporting failure faults the worker, not its containers).
-- **Deploy behavior:** Deploy all shares one frozen snapshot. Config drift marks a container dirty without stopping it. Zero downtime is not a requirement — stop the target and confirm before build/pull/apply; failures report error without auto-rollback.
+- **Deploy behavior:** Deploy all shares one frozen snapshot. Config drift marks a container dirty without stopping it. Zero downtime is not a requirement, but the image is built or pulled before the stop (a failure there refuses the Deploy and leaves the container running); then stop the target and confirm before apply; apply failures report error without auto-rollback.
 
 ### Resource Contracts (read before changing lifecycles)
 

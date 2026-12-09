@@ -3,6 +3,7 @@ and Stop all of an application's containers; the recovery of an operation that n
 state, with what tells its pages that it changed."""
 import logging
 import re
+import shlex
 from collections import Counter
 from dataclasses import replace
 
@@ -14,11 +15,11 @@ from services.applications.payload import application_payload, application_summa
 from services.applications.updates import container_changed
 from services.backups.commands import cancel_unfinished_backups
 from services.containers.commands import settle_intent
-from services.containers.decisions import PROGRESS, Runtime, correction, cpu_limit_refusal, health_change, outranked, reconciliation
+from services.containers.decisions import PROGRESS, Runtime, build_failure, correction, cpu_limit_refusal, health_change, outranked, reconciliation
 from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placement_unit,
                                            placements_command, records_command, runtime_name, runtime_owner, volume_dir)
 from services.containers.record import Applied, Authority, Operation, Recovery, Settled, TargetRead, TargetRecord, parse_record_listing
-from services.containers.rendering import deployment_hash, render_placement
+from services.containers.rendering import DIGEST, deployment_hash, pinned_image, render_build, render_placement
 from services.containers.state import ContainerState, QueuedRequest, container_payload, container_state
 from services.containers.targets import Containers
 from services.db.models import Application, Container, ContainerEvent, Domain, Instance, Project, Volume, Worker
@@ -509,7 +510,7 @@ class ContainersMixin:
     try:
       await self.stop_leftovers(hostname, container_id)
       if left:
-        await self.stop_runtime(hostname, container_id, "--volumes --rmi local --remove-orphans")
+        await self.stop_runtime(hostname, container_id, "--volumes --remove-orphans")
       _, removed = await Tailscale().exec_command(
           hostname, f"if [ -d {directory} ]; then rm -rf {directory}; echo removed; fi", timeout=30)
     except Exception as error:
@@ -572,19 +573,30 @@ class ContainersMixin:
         {"force": force}, resume=resume)))
 
   async def deploy_container(self, container_id: str, deploy: DeployConfig):
-    """Stops what earlier work on the container left running and the container, writes the deployment's files, starts
-    it and verifies it runs this deployment. Refused when a volume of its input was deleted since its request, or when
-    its CPU limit is more than its worker's CPUs in the worker's current report (Docker would refuse it after the
-    stop); without a current report Docker decides."""
+    """Gets the deployment's image while the container still runs, then stops it, writes the deployment's files,
+    starts it and verifies it runs this deployment. Refused when a volume of its input was deleted since its request,
+    or when its CPU limit is more than its worker's CPUs in the worker's current report (Docker would refuse it after
+    the stop; without a current report Docker decides); then, once what earlier work on it left running is stopped,
+    when its image can't be built or pulled."""
     volume_ids = [volume_id for volume_id, _ in deploy.volumes]
+    image = recorded = None
 
     async def prepare(container: Container, kept) -> None:
+      nonlocal image, recorded
       if Volume.select().where((Volume.application == container.application_id)
                                & Volume.id.in_(volume_ids)).count() != len(volume_ids):
         raise Refused("volume_deleted")
       received = WorkerReports().current(container.worker_id)
       if refusal := cpu_limit_refusal(deploy.cpu_limit, received.snapshot.host.cores if received is not None else None):
         raise Refused(refusal)
+      try:
+        await self.stop_leftovers(container.worker_id, container.id)
+      except Exception as error:
+        raise Refused("leftovers", str(error.__cause__ or error)) from error
+      if deploy.type == "git":
+        image, recorded = await self.build_image(container, deploy)
+      else:
+        image = recorded = await self.pull_image(container, deploy)
 
     begun = await self.begin_lifecycle(container_id, "deploy", deployment_hash(deploy), prepare=prepare)
     if begun is None:
@@ -593,14 +605,11 @@ class ContainersMixin:
     operation, host, home = record.operation, container.worker_id, config.WORKER_HOME_DIR
     directory = placement_dir(home, container.id)
     try:
-      await self.stop_leftovers(container.worker_id, container.id)
       await Containers().write(container, record)
       await self.stop_runtime(container.worker_id, container.id)
 
-      files = render_placement(deploy, record.authority, operation.id, home)
-      secrets = any(file.path.startswith("secrets/") for file in files)
-      await Tailscale().exec_command(
-          host, f"rm -rf {directory}/secrets" + (f" && mkdir -m 700 {directory}/secrets" if secrets else ""), timeout=30)
+      files = render_placement(deploy, record.authority, operation.id, home, image)
+      await Tailscale().exec_command(host, f"rm -rf {directory}/secrets", timeout=30)
       for file in files:
         await Tailscale().sync_file(host, config.TEMPLATES_DIR / "worker/file", f"{directory}/{file.path}",
                                     {"CONTENT": file.content}, mode=file.mode)
@@ -616,7 +625,7 @@ class ContainersMixin:
           + [f"rm -rf {directory}/volumes/{name}" for name in pruned]) or "true", timeout=60)
 
       await Tailscale().exec_command(
-          host, f"docker compose -f {directory}/docker-compose.yml up -d --wait --remove-orphans --quiet-pull --build",
+          host, f"docker compose -f {directory}/docker-compose.yml up -d --wait --remove-orphans",
           timeout=config.CONTAINER_UP_TIMEOUT_SECONDS, unit=placement_unit(container.id))
       reading, verified_at, boot_id = await self.inspect_runtime(container.worker_id, container.id)
       if reading.state != "running":
@@ -626,18 +635,72 @@ class ContainersMixin:
       logger.info(f"Running deployment {operation.id}, verified.")
       now = utcnow()
       await Containers().write(container, replace(
-          record, applied=Applied(operation.id, deployment_hash(deploy), now, deploy.emergency_mode),
+          record, applied=Applied(operation.id, deployment_hash(deploy), now, deploy.emergency_mode, recorded),
           settled=Settled(operation.id, "running", "succeeded", now, boot_id=boot_id),
           operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
                             verified_on_worker_at=verified_at)))
     except Exception as error:
       await self.fail_lifecycle(container, record, error)
-    record_container_event(container, "deploy", "succeeded", operation.id, dedupe_key=f"{operation.id}:succeeded")
+    record_container_event(container, "deploy", "succeeded", operation.id, reason={"image": recorded},
+                           dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Deployed")
     self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
     self.request_traefik_networks(container.worker_id)
     name, page = self.container_notice(container)
     Notifications().notify(f"{name} deployed.", "success", page, ("deploy", container.id))
+
+  async def build_image(self, container: Container, deploy: DeployConfig) -> tuple[str, str]:
+    """Builds the Git application's image on the container's worker as one of its placement's units, tagged by this
+    task so that no build left over from another can tag what it runs, its build secrets in a private folder the
+    build removes as it ends: the tag, and the image's id. Refused (`build_failed`) with what failed."""
+    host, tag = container.worker_id, f"{runtime_name(container.id)}:{task_id.get()}"
+    run = f"{config.WORKER_TMP_DIR}/build-{new_id()}"
+    secrets, command = render_build(deploy, tag, run)
+    try:
+      try:
+        for file in secrets:
+          await Tailscale().sync_file(host, config.TEMPLATES_DIR / "worker/file", f"{run}/{file.path}",
+                                      {"CONTENT": file.content}, mode=file.mode)
+        await Tailscale().sync_file(host, config.TEMPLATES_DIR / "worker/application/build.sh", f"{run}/build.sh",
+                                    {"RUN_DIR": run}, mode=0o700,
+                                    # After the keys are filled, so a placeholder in an argument is never filled.
+                                    formatter=lambda text: text.replace("${BUILD_COMMAND}", command))
+      except Exception:
+        # The build script removes its folder as it ends; one that never ran leaves the secrets written so far.
+        try:
+          await Tailscale().exec_command(host, f"rm -rf {run}", timeout=30)
+        except Exception as error:
+          logger.warning(f"The build's secrets in {run} could not be removed; the daily temp cleanup removes them: {error}")
+        raise
+      await Tailscale().exec_command(host, f"{run}/build.sh", timeout=config.BUILD_TIMEOUT_SECONDS,
+                                     unit=placement_unit(container.id))
+      _, lines = await Tailscale().exec_command(host, f"docker image inspect --format '{{{{.Id}}}}' {tag}", timeout=30,
+                                                listing=True)
+      built = lines[-1].strip() if lines else ""
+      if not DIGEST.fullmatch(built):
+        raise Exception(f"Unexpected id of the built image: {lines}")
+    except Exception as error:
+      received = WorkerReports().current(host)
+      memory = received.snapshot.host.mem_total if received is not None else None
+      raise Refused("build_failed", build_failure(
+          str(error) or type(error).__name__, host, memory // 2**20 if memory is not None else None,
+          config.WORKER_MEMORY_RESERVE_MB)) from error
+    logger.info(f"Built {tag}, image {built}.")
+    return tag, built
+
+  async def pull_image(self, container: Container, deploy: DeployConfig) -> str:
+    """Pulls the Docker application's image on the container's worker as one of its placement's units: the image by
+    the digest this pull got, so it runs what it records whatever another pull of its tag gets meanwhile. Refused
+    (`pull_failed`) with what failed."""
+    try:
+      _, lines = await Tailscale().exec_command(
+          container.worker_id, f"docker pull {shlex.quote(deploy.image)}", timeout=config.PULL_TIMEOUT_SECONDS,
+          unit=placement_unit(container.id))
+      image = pinned_image(deploy.image, lines)
+    except Exception as error:
+      raise Refused("pull_failed", str(error) or type(error).__name__) from error
+    logger.info(f"Pulled {image}.")
+    return image
 
   async def stop_container(self, container_id: str):
     """Stops what earlier work on the container left running and the container, verifies nothing of it runs, and
@@ -690,7 +753,7 @@ class ContainersMixin:
       try:
         await self.stop_leftovers(container.worker_id, container.id)
         await Containers().write(container, record)
-        await self.stop_runtime(container.worker_id, container.id, "--volumes --rmi local --remove-orphans")
+        await self.stop_runtime(container.worker_id, container.id, "--volumes --remove-orphans")
         await Tailscale().exec_command(
             container.worker_id, f"rm -rf {placement_dir(config.WORKER_HOME_DIR, container.id)}", timeout=30)
       except Exception as error:

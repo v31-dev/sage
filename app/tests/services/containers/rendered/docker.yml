@@ -2,8 +2,8 @@ name: sage-2222222222222222
 
 services:
   sage-2222222222222222:
-    image: nginx:1.27
-    pull_policy: always
+    image: "nginx:1.27@sha256:abababababababababababababababababababababababababababababababab"
+    pull_policy: never
     container_name: sage-2222222222222222
     cgroup_parent: sage-apps.slice
     logging:

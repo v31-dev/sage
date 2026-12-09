@@ -499,8 +499,8 @@ def test_placement_writers_stop_their_leftovers():
   """A unit a cancel couldn't stop is contained only by the next writer of its placement stopping what earlier work
   there left running (`stop_leftovers` with the container) before its runtime, volume or network steps, and by a
   `worker_scope` task reaching `_attach_traefik` stopping all leftover placement units (`stop_units_command(UNIT_PREFIX)`).
-  Reached, not ordered: where the stop comes in the body is the body's."""
-  _, _, _, resolve_calls, *_ = _codebase()
+  Reached, not ordered: where the stop comes in the body is the body's, `begin_lifecycle`'s `prepare` included."""
+  _, _, _, resolve_calls, _, nested, *_ = _codebase()
   checked, checked_worker, violations = set(), set(), []
   for where, names, task, scopes in _task_sites():
     if not scopes:
@@ -519,6 +519,13 @@ def test_placement_writers_stop_their_leftovers():
           if not isinstance(node, ast.Call):
             continue
           called = (_dotted(node.func) or [""])[-1]
+          for keyword in node.keywords:
+            scope = fn
+            while keyword.arg == "prepare" and isinstance(keyword.value, ast.Name) and scope is not None:
+              if (scope, keyword.value.id) in nested:
+                stack.append(nested[(scope, keyword.value.id)])
+                break
+              scope = scope.parent
           if called == "stop_leftovers" and (len(node.args) >= 2 or any(k.arg == "container_id" for k in node.keywords)):
             stops = True
           elif called == "_attach_traefik":

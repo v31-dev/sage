@@ -2,11 +2,8 @@ name: sage-2222222222222222
 
 services:
   sage-2222222222222222:
-    build:
-      context: https://github.com/user/api.git#main
-      dockerfile: docker/Dockerfile
-      args: [ "VERSION=1.2", "QUOTED=x y" ]
-      secrets: [ NPM_TOKEN, OTHER ]
+    image: "sage-2222222222222222:t1"
+    pull_policy: never
     container_name: sage-2222222222222222
     cgroup_parent: sage-apps.slice
     logging:
@@ -41,9 +38,3 @@ networks:
       com.docker.network.bridge.name: sage22222222222
     labels:
       sage.container: "2222222222222222"
-
-secrets:
-  NPM_TOKEN:
-    file: ./secrets/NPM_TOKEN
-  OTHER:
-    file: ./secrets/OTHER

@@ -197,11 +197,11 @@ class TestTheEdge:
     assert service("traefik")["ports"] == ["${TS_IP}:443:443", "${TS_IP}:8443:8443"]
 
 
-COMPOSE_TEMPLATES = ["docker-compose.yml", "application/dockerhub-compose.yml", "application/gitrepo-compose.yml"]
+COMPOSE_TEMPLATES = ["docker-compose.yml", "application/compose.yml"]
 
 
 # The placeholders that stand for whole lines of their own, left blank.
-WHOLE_LINES = re.compile(r"\$\{(SECRETS_BLOCK|EMERGENCY_MODE|HEALTHCHECK|LIMITS)\}")
+WHOLE_LINES = re.compile(r"\$\{(EMERGENCY_MODE|HEALTHCHECK|LIMITS)\}")
 
 
 def compose_services(name):
@@ -227,21 +227,21 @@ class TestContainerLogs:
 
 
 class TestApplicationPrivileges:
-  @pytest.mark.parametrize("name", ["application/dockerhub-compose.yml", "application/gitrepo-compose.yml"])
+  @pytest.mark.parametrize("name", ["application/compose.yml"])
   def test_an_application_gains_no_privileges_and_opens_no_raw_sockets(self, name):
     [definition] = compose_services(name).values()
     assert definition["cap_drop"] == ["NET_RAW"]
     assert definition["security_opt"] == ["no-new-privileges:true"]
     assert "cap_add" not in definition and not definition.get("privileged")
 
-  @pytest.mark.parametrize("name", ["application/dockerhub-compose.yml", "application/gitrepo-compose.yml"])
+  @pytest.mark.parametrize("name", ["application/compose.yml"])
   def test_an_application_has_no_docker_restart_policy_and_the_stack_keeps_its_own(self, name):
     [definition] = compose_services(name).values()
     assert "restart" not in definition
     assert all(service["restart"] == "unless-stopped" for service in compose_services("docker-compose.yml").values())
 
 
-@pytest.mark.parametrize("name", ["application/dockerhub-compose.yml", "application/gitrepo-compose.yml"])
+@pytest.mark.parametrize("name", ["application/compose.yml"])
 def test_a_placements_project_service_and_container_share_its_runtime_name(name):
   text = WHOLE_LINES.sub("", (TEMPLATES / name).read_text())
   document = yaml.safe_load(re.sub(r"\$\{(\w+)\}", lambda m: "sage-0123456789abcdef" if m[1] == "RUNTIME_NAME" else "x", text))

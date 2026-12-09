@@ -39,14 +39,39 @@ from utils.queue import TaskQueue
 WORKER_CLOCK = 1767268800
 WORKER_BOOT_ID = "00000000-0000-0000-0000-000000000001"
 VERIFIED = datetime(2026, 1, 1, 12, 0, 1)
+PULLED = "sha256:" + "ab" * 32
+BUILT = "sha256:" + "cd" * 32
 
 DOCKER = """#!/bin/sh
 # The worker's Docker: one runtime file per Compose project under $FAKE_DOCKER, and flags there that make it fail. A
 # runtime's Docker container is `id-<project>` until it is recreated (`replaced`). A command exec'd in a running one
 # runs here with the environment it is given; the host process ids of a container's processes are in `processes-<name>`.
+# A pull prints `PULLED`'s digest; a build keeps its arguments, its secrets and the units active as it runs, and tags an
+# image whose id is `BUILT`; `build-fails` holds what a failed build prints.
 state="$FAKE_DOCKER"
 for last; do :; done
 case "$1 $2 $4" in
+  "pull "*)
+    [ -e "$state/pull-fails" ] && { echo "Error response from daemon: manifest unknown"; exit 1; }
+    echo "Pulling from $2"
+    echo "Digest: PULLED"
+    ;;
+  "buildx build"*)
+    echo "$@" > "$state/build-arguments"
+    ls "$state" | grep '^unit-' > "$state/units-at-build"
+    previous=
+    for argument; do
+      [ "$previous" = "--tag" ] && tag="$argument"
+      [ "$previous" = "--secret" ] && cp "${argument#*,src=}" "$state/secret-$(echo "${argument%%,*}" | cut -d= -f2)"
+      previous="$argument"
+    done
+    [ -e "$state/build-fails" ] && { cat "$state/build-fails"; exit 1; }
+    touch "$state/image-$tag"
+    ;;
+  "image inspect"*)
+    [ -e "$state/image-$last" ] || { echo "Error: No such image: $last"; exit 1; }
+    echo "BUILT"
+    ;;
   "compose -p stop")
     [ -e "$state/stop-fails" ] && { echo "stop failed"; exit 1; }
     [ -e "$state/runtime-$3" ] && sed -i 's/^running|/exited|/' "$state/runtime-$3"
@@ -112,7 +137,8 @@ class Worker:
     self.state.mkdir()
     binaries = root / "bin"
     binaries.mkdir()
-    for name, script in (("docker", DOCKER), ("systemctl", SYSTEMCTL), ("date", f"#!/bin/sh\necho {WORKER_CLOCK}\n")):
+    docker = DOCKER.replace("PULLED", PULLED).replace("BUILT", BUILT)
+    for name, script in (("docker", docker), ("systemctl", SYSTEMCTL), ("date", f"#!/bin/sh\necho {WORKER_CLOCK}\n")):
       (binaries / name).write_text(script)
       (binaries / name).chmod(stat.S_IRWXU)
     self.env = {**os.environ, "PATH": f"{binaries}:{os.environ['PATH']}", "FAKE_DOCKER": str(self.state)}
@@ -120,6 +146,7 @@ class Worker:
     self.breaks_at = None
     self.records_fail = False
     self.loses = None
+    self.cancels_at = None
     self.boot_id = WORKER_BOOT_ID
 
   def flag(self, *names):
@@ -157,6 +184,8 @@ class Worker:
   async def exec_command(self, hostname, command, timeout=300, unit=None, listing=False):
     """Runs the command; a tracked one holding `loses` instead loses its connection, its unit not stopped."""
     self.answer(command)
+    if self.cancels_at is not None and self.cancels_at in command:
+      raise asyncio.CancelledError()
     if unit is not None and self.loses is not None and self.loses in command:
       raise CommandError(f"Error executing command on {hostname}: gone It may still be running.", running=True)
     if "/proc/sys/kernel/random/boot_id" in command:
@@ -297,7 +326,7 @@ class TestDeploy:
     assert operation.verified_on_worker_at == VERIFIED
     assert worker_host.runtime(container) == f"running {operation.id}"
     assert Containers().target(container.id) == TargetRead("present", record)
-    assert events(container) == [("deploy", "admitted", None), ("deploy", "succeeded", None)]
+    assert events(container) == [("deploy", "admitted", None), ("deploy", "succeeded", {"image": f"nginx@{PULLED}"})]
 
   async def test_a_deploy_writes_the_env_file_private_and_the_compose_file(self, manager, worker_host, container, application):
     Application.update(env="GREETING=hi").where(Application.id == application.id).execute()
@@ -337,16 +366,29 @@ class TestDeploy:
     assert "Volume folders kept for /data; removed: 0123456789abcdef." in caplog.messages
     assert f"Running deployment {worker_record(container).operation.id}, verified." in caplog.messages
 
-  async def test_a_git_deploy_writes_its_build_secrets_private_and_drops_old_ones(
+  async def test_a_docker_deploy_runs_and_records_the_image_by_the_digest_its_pull_got(self, manager, worker_host, container):
+    await deploy(manager, container)
+    assert worker_record(container).applied.image == f"nginx@{PULLED}"
+    assert f'image: "nginx@{PULLED}"' in placement_file(container, "docker-compose.yml").read_text()
+    assert not (worker_host.state / "build-arguments").exists()
+
+  async def test_a_git_deploy_builds_with_its_secrets_from_a_private_folder_gone_after_and_runs_what_it_built(
           self, manager, worker_host, container, application):
     Application.update(type="git", image=None, repo="https://github.com/user/api.git", build_secrets="TOKEN=abc").where(
         Application.id == application.id).execute()
-    (placement_file(container, "secrets")).mkdir(parents=True)
+    placement_file(container, "secrets").mkdir(parents=True)
     placement_file(container, "secrets/OLD").write_text("old")
     await deploy(manager, container)
-    secret = placement_file(container, "secrets/TOKEN")
-    assert (secret.read_text(), stat.S_IMODE(secret.stat().st_mode)) == ("abc", 0o600)
-    assert not placement_file(container, "secrets/OLD").exists()
+    arguments = (worker_host.state / "build-arguments").read_text().split()
+    assert arguments[arguments.index("--cgroup-parent") + 1] == "/sage.slice/sage-apps.slice"
+    assert arguments[arguments.index("--tag") + 1] == f"{runtime_name(container.id)}:t1"
+    assert (worker_host.state / "secret-TOKEN").read_text() == "abc"
+    assert not any(Path(config.WORKER_TMP_DIR).glob("build-*"))
+    assert not placement_file(container, "secrets").exists()
+    assert f'image: "{runtime_name(container.id)}:t1"' in placement_file(container, "docker-compose.yml").read_text()
+    record = worker_record(container)
+    assert record.applied.image == BUILT
+    assert events(container)[-1] == ("deploy", "succeeded", {"image": BUILT})
 
   async def test_a_deploy_that_fails_again_is_noticed_again_only_after_one_succeeded_between(
           self, manager, worker_host, container, notices):
@@ -449,6 +491,121 @@ class TestDeploy:
     worker_host.boot_id = ""
     with pytest.raises(Exception, match="Unexpected answer from the worker"):
       await manager.inspect_runtime(container.worker_id, container.id)
+
+
+def git(application):
+  Application.update(type="git", image=None, repo="https://github.com/user/api.git").where(
+      Application.id == application.id).execute()
+
+
+def report_memory(container, megabytes):
+  WorkerReports().accept(container.worker_id, [Snapshot(
+      at=VERIFIED, host=replace(HostReading(*([None] * 13)), mem_total=megabytes * 2**20), containers={},
+      traefik_reachable=True)])
+
+
+class TestImageRefusals:
+  """The image is built or pulled before the container is stopped: one that can't be is a refusal, which leaves the
+  record and the running container as they were and says why."""
+
+  @pytest.fixture
+  def running(self, worker_host, container):
+    """The container running its deployment d0, as its record says."""
+    place(container, deployed(container))
+    worker_host.run(container, "running d0")
+    return "running d0"
+
+  @pytest.mark.parametrize("kind", ["docker", "git"])
+  async def test_an_image_that_cannot_be_got_refuses_the_deploy_untouched_with_a_notice_and_clears_its_intent(
+          self, manager, worker_host, container, application, notices, running, kind):
+    if kind == "git":
+      git(application)
+      (worker_host.state / "build-fails").write_text("ERROR: failed to solve: failed to read dockerfile\n")
+    else:
+      worker_host.flag("pull-fails")
+    manager.request_deploy(container.id)
+    await manager.run()
+
+    assert (worker_record(container), worker_host.runtime(container), intent(container)) == (
+        deployed(container), running, None)
+    [(action, transition, reason)] = events(container)
+    refusal, said = {"docker": ("pull_failed", "manifest unknown"), "git": ("build_failed", "failed to read dockerfile")}[kind]
+    assert (action, transition, reason["refusal"], said in reason["detail"]) == ("deploy", "rejected", refusal, True)
+    [(level, content, link)] = notices()
+    words = {"docker": "its image could not be pulled", "git": "its image could not be built"}[kind]
+    assert content.startswith(f"Deploy of Demo / Web on w1 was refused, so it was left as it was: {words}: ")
+    assert (level, said in content, link) == ("error", True, PAGE)
+
+  @pytest.mark.parametrize("printed", ['process "/bin/sh -c npm ci" did not complete successfully: exit code: 137', "Killed"])
+  async def test_a_build_out_of_memory_says_so_with_the_workers_memory(
+          self, manager, worker_host, container, application, running, printed):
+    git(application)
+    report_memory(container, 2048)
+    (worker_host.state / "build-fails").write_text(printed + "\n")
+    with pytest.raises(TaskFailed, match="its image could not be built: it ran out of memory on worker w1, which has 2048 MB, "
+                                         "1536 MB of it for its applications and their builds"):
+      await deploy(manager, container)
+    assert (worker_record(container), worker_host.runtime(container)) == (deployed(container), running)
+
+  async def test_a_pull_that_names_no_digest_is_refused(self, manager, worker_host, container, running, monkeypatch):
+    real = worker_host.exec_command
+
+    async def silent_pull(hostname, command, **options):
+      if command.startswith("docker pull"):
+        return 0, ["Status: Downloaded newer image for nginx"]
+      return await real(hostname, command, **options)
+
+    monkeypatch.setattr(worker_host, "exec_command", silent_pull)
+    with pytest.raises(TaskFailed, match="its image could not be pulled: The pull did not say which image it got"):
+      await deploy(manager, container)
+    assert worker_record(container) == deployed(container)
+
+  @pytest.mark.parametrize("kind", ["docker", "git"])
+  async def test_leftover_units_are_stopped_before_the_image_is_got(self, manager, worker_host, container, application, kind):
+    if kind == "git":
+      git(application)
+    worker_host.leave_unit(container.id)
+    await deploy(manager, container)
+    assert worker_host.units() == []
+    if kind == "git":
+      assert (worker_host.state / "units-at-build").read_text() == ""
+
+  async def test_leftover_units_that_cannot_be_stopped_refuse_it_before_any_build(
+          self, manager, worker_host, container, application, notices, running):
+    git(application)
+    worker_host.leave_unit(container.id)
+    worker_host.flag("units-stay")
+    with pytest.raises(TaskFailed, match="what earlier work on it left running could not be stopped"):
+      await deploy(manager, container)
+    assert (worker_record(container), worker_host.runtime(container)) == (deployed(container), running)
+    assert not (worker_host.state / "build-arguments").exists()
+    assert events(container)[0][2]["refusal"] == "leftovers"
+    assert [level for level, _, _ in notices()] == ["error"]
+
+  async def test_a_failed_upload_of_the_build_removes_the_secrets_already_written(
+          self, manager, worker_host, container, application, running, monkeypatch):
+    Application.update(type="git", image=None, repo="https://github.com/user/api.git", build_secrets="TOKEN=abc").where(
+        Application.id == application.id).execute()
+    real = worker_host.sync_file
+
+    async def script_upload_fails(hostname, src, dst, *arguments, **options):
+      if dst.endswith("/build.sh"):
+        raise Exception(f"Syncing file to {hostname} timed out: {dst}")
+      return await real(hostname, src, dst, *arguments, **options)
+
+    monkeypatch.setattr(worker_host, "sync_file", script_upload_fails)
+    with pytest.raises(TaskFailed, match="its image could not be built: Syncing file"):
+      await deploy(manager, container)
+    assert not any(Path(config.WORKER_TMP_DIR).glob("build-*"))
+    assert (worker_record(container), worker_host.runtime(container)) == (deployed(container), running)
+
+  async def test_a_cancel_during_the_build_leaves_the_record_and_the_container_untouched(
+          self, manager, worker_host, container, application, running):
+    git(application)
+    worker_host.cancels_at = "build.sh"
+    with pytest.raises(asyncio.CancelledError):
+      await deploy(manager, container)
+    assert (worker_record(container), worker_host.runtime(container), events(container)) == (deployed(container), running, [])
 
 
 class TestStop:

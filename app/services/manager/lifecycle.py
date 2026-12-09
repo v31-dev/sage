@@ -71,6 +71,9 @@ REFUSALS = {
     "volume_deleted": "a volume it was requested with was deleted",
     "cpu_limit": "its CPU limit is more than its worker has",
     "emergency": "it is in Emergency mode",
+    "leftovers": "what earlier work on it left running could not be stopped",
+    "build_failed": "its image could not be built",
+    "pull_failed": "its image could not be pulled",
 }
 
 
@@ -82,18 +85,19 @@ NAMES = {"deploy": "Deploy", "stop": "Stop", "delete": "Delete", "force_delete":
 
 
 class Refused(Exception):
-  """A pre-check of an operation that refuses it, with the refusal (one of REFUSALS)."""
+  """A pre-check of an operation that refuses it, with the refusal (one of REFUSALS) and what failed, if anything."""
 
-  def __init__(self, refusal: str):
+  def __init__(self, refusal: str, detail: str | None = None):
     super().__init__(refusal)
     self.refusal = refusal
+    self.detail = detail
 
 
 class Rejected(TaskFailed):
-  """An operation refused at its start, failing its task with what REFUSALS says of `refusal`."""
+  """An operation refused at its start, failing its task with what REFUSALS says of `refusal`, and `detail`."""
 
-  def __init__(self, refusal: str):
-    super().__init__(REFUSALS[refusal])
+  def __init__(self, refusal: str, detail: str | None = None):
+    super().__init__(REFUSALS[refusal] + (f": {detail}" if detail else ""))
     self.refusal = refusal
 
 
@@ -220,10 +224,11 @@ class LifecycleMixin:
     """The container and the record that begins the operation on it, once its record was read and nothing refuses it;
     None when the container is gone. `prepare`, awaited with the container and its record under this Sage's current
     authority (None without one), checks what the operation itself needs, raising `Refused`, and gives the baseline
-    it records. A refusal is recorded and fails the task (`Rejected`), with the record untouched. A forced operation on a worker
-    that can't be asked begins with no record. One that takes old work over (`TAKE_OVER`) records the operation it
-    interrupts as interrupted, and begins with the failure it inherits from it (`inherited_failure`) as its reason; a
-    refusal of it sends a notice too, since it is asked again until it succeeds."""
+    it records. A refusal is recorded and fails the task (`Rejected`), with the record untouched; one with a detail, what
+    failed in `prepare`, sends a notice with it. A forced operation on a worker that can't be asked begins with no
+    record. One that takes old work over (`TAKE_OVER`) records the operation it interrupts as interrupted, and begins
+    with the failure it inherits from it (`inherited_failure`) as its reason; a refusal of it sends a notice too, since
+    it is asked again until it succeeds."""
     container = Container.get_or_none(Container.id == container_id)
     if container is None:
       logger.info(f"Container {container_id} was deleted before its {contract}; nothing to do.")
@@ -236,20 +241,24 @@ class LifecycleMixin:
       record_container_event(container, contract, "admitted", reason={"worker": "unreachable"})
       return container, None
     kept = target.record if target.record is not None and target.record.authority == authority else None
-    baseline = None
+    baseline = detail = None
     if refusal is None and prepare is not None:
       try:
         baseline = await prepare(container, kept)
       except Refused as refused:
-        refusal = refused.refusal
+        refusal, detail = refused.refusal, refused.detail
     if refusal is not None:
-      record_container_event(container, contract, "rejected", reason={"refusal": refusal})
-      logger.error(f"{NAMES[contract]} refused: {REFUSALS[refusal]}.")
-      if contract in TAKE_OVER:
-        name, page = self.container_notice(container)
+      record_container_event(container, contract, "rejected",
+                             reason={"refusal": refusal, **({"detail": detail} if detail else {})})
+      logger.error(f"{NAMES[contract]} refused: {REFUSALS[refusal]}" + (f": {detail}" if detail else "."))
+      name, page = self.container_notice(container)
+      if detail:
+        Notifications().notify(f"{NAMES[contract]} of {name} was refused, so it was left as it was: {REFUSALS[refusal]}: "
+                               f"{detail}", "error", page, (contract, container.id))
+      elif contract in TAKE_OVER:
         Notifications().notify(f"{NAMES[contract]} of {name} was refused: {REFUSALS[refusal]}.", "error", page,
                                (contract, container.id))
-      raise Rejected(refusal)
+      raise Rejected(refusal, detail)
     interrupted = kept.operation if kept is not None and kept.operation is not None and kept.operation.phase != "settled" else None
     if contract in TAKE_OVER and interrupted is not None:
       record_container_event(container, interrupted.contract, "interrupted", interrupted.id,
