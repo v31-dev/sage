@@ -172,74 +172,113 @@ def expected_config(target, desired):
   return "unknown" if desired is None else ("current" if target.record.applied.config_hash == desired else "dirty")
 
 
-def test_every_combination_of_facts_keeps_the_invariants():
-  seen_headlines, seen_reasons = set(), set()
-  for target, runtime, live, intent, queued in itertools.product(
-          every_target(), every_runtime(), (None, *sorted({*CONTRACTS, *PROGRESS})), (None, "deploy", "stop", "delete"),
-          ((), ("deploy",), ("backup",), ("stop",), ("delete",), ("force_delete",))):
-    view = decide(target, runtime, live, intent=intent, queued=queued)
-    seen_headlines.add(view.headline)
-    seen_reasons.add(view.reason)
-    record = target.record
-    others = {authority for authority in (record.authority if record else None,
-                                          runtime.reading.authority if runtime.knowledge == "known" else None)} - {None, OURS}
-    orphaned = record is not None and record.operation is not None and record.operation.phase != "settled" and live is None
-    settled = record.settled if record else None
-    facts = (target, runtime, live, intent, queued)
-    asked = {intent, *queued}
-    pending = bool(asked & {"stop", "delete", "force_delete"})
+def check_invariants(target, runtime, live, intent, queued) -> ContainerView:
+  """The container's view from these facts, once every invariant of it is checked."""
+  view = decide(target, runtime, live, intent=intent, queued=queued)
+  record = target.record
+  others = {authority for authority in (record.authority if record else None,
+                                        runtime.reading.authority if runtime.knowledge == "known" else None)} - {None, OURS}
+  orphaned = record is not None and record.operation is not None and record.operation.phase != "settled" and live is None
+  settled = record.settled if record else None
+  facts = (target, runtime, live, intent, queued)
+  asked = {intent, *queued}
+  pending = bool(asked & {"stop", "delete", "force_delete"})
 
-    assert view.headline in HEADLINES and view.config in CONFIG and view.reason in REASONS, facts
-    unoccupied = decide(target, runtime)
-    unknown = unoccupied.headline == "checking" or unoccupied.reason == "unreachable"
-    assert routable(ContainerFacts(OURS, target, runtime, live, "h1", intent, queued)) is (
-        None if unknown else (unoccupied.headline, unoccupied.reason) in RUNNING_VIEWS), facts
-    assert available(ContainerFacts(OURS, target, runtime, live, "h1", intent, queued)) is (
-        None if unknown else unoccupied.headline == "active"), facts
-    assert (view.reason is not None) == (view.headline in ("error", "recovering")) or view.reason == "backup_interrupted", facts
-    recovers = not others and live not in PROGRESS and not pending and (
-        target.kind == "invalid" or (orphaned and record.operation.contract != "backup_preserve"))
-    assert (view.headline == "recovering") == recovers, facts
-    if others:
-      assert (view.headline, view.reason) == ("error", "authority" if FOREIGN in others else "restored"), facts
-    elif live in PROGRESS:
-      assert (view.headline, view.reason) == (PROGRESS[live], None), facts
-    elif pending:
-      assert (view.headline, view.reason) == ("deleting" if asked & {"delete", "force_delete"} else "stopping", None), facts
-    elif target.kind != "invalid" and not orphaned and settled is not None and settled.result == "failed":
-      assert (view.headline, view.reason) == ("error", "failed"), facts
-    elif target.kind != "invalid" and not orphaned and runtime.knowledge == "unreachable":
-      assert (view.headline, view.reason) == ("error", "unreachable"), facts
-    if view.headline in ("active", "emergency"):
-      assert not others and live not in PROGRESS and not pending and not orphaned and settled in (RUNNING_OK, RUNNING_BOOT), facts
-      assert runtime.knowledge == "known" and runtime.reading.state == "running", facts
-      assert runtime.reading.deployment_id == record.applied.deployment_id, facts
-      assert record.applied.emergency_mode is (view.headline == "emergency"), facts
-    if view.headline == "active":
-      assert runtime.reading.health != "unhealthy", facts
-    if view.reason == "unhealthy":
-      assert runtime.knowledge == "known" and runtime.reading.health == "unhealthy", facts
-      assert decide(target, replace(runtime, reading=replace(runtime.reading, health="healthy")), live, intent=intent,
-                    queued=queued) == replace(view, headline="active", reason=None), facts
-    if view.headline == "inactive":
-      assert runtime.knowledge == "known" and runtime.reading.state not in ("running", "paused", "restarting"), facts
-      assert settled is None or settled == STOPPED_OK, facts
-    if view.headline == "checking" and view.reason is None:
-      assert runtime.knowledge in ("unobserved", "stale") or (record is None and target.kind != "absent"), facts
+  assert view.headline in HEADLINES and view.config in CONFIG and view.reason in REASONS, facts
+  unoccupied = decide(target, runtime)
+  unknown = unoccupied.headline == "checking" or unoccupied.reason == "unreachable"
+  assert routable(ContainerFacts(OURS, target, runtime, live, "h1", intent, queued)) is (
+      None if unknown else (unoccupied.headline, unoccupied.reason) in RUNNING_VIEWS), facts
+  assert available(ContainerFacts(OURS, target, runtime, live, "h1", intent, queued)) is (
+      None if unknown else unoccupied.headline == "active"), facts
+  assert (view.reason is not None) == (view.headline in ("error", "recovering")) or view.reason == "backup_interrupted", facts
+  recovers = not others and live not in PROGRESS and not pending and (
+      target.kind == "invalid" or (orphaned and record.operation.contract != "backup_preserve"))
+  assert (view.headline == "recovering") == recovers, facts
+  if others:
+    assert (view.headline, view.reason) == ("error", "authority" if FOREIGN in others else "restored"), facts
+  elif live in PROGRESS:
+    assert (view.headline, view.reason) == (PROGRESS[live], None), facts
+  elif pending:
+    assert (view.headline, view.reason) == ("deleting" if asked & {"delete", "force_delete"} else "stopping", None), facts
+  elif target.kind != "invalid" and not orphaned and settled is not None and settled.result == "failed":
+    assert (view.headline, view.reason) == ("error", "failed"), facts
+  elif target.kind != "invalid" and not orphaned and runtime.knowledge == "unreachable":
+    assert (view.headline, view.reason) == ("error", "unreachable"), facts
+  if view.headline in ("active", "emergency"):
+    assert not others and live not in PROGRESS and not pending and not orphaned and settled in (RUNNING_OK, RUNNING_BOOT), facts
+    assert runtime.knowledge == "known" and runtime.reading.state == "running", facts
+    assert runtime.reading.deployment_id == record.applied.deployment_id, facts
+    assert record.applied.emergency_mode is (view.headline == "emergency"), facts
+  if view.headline == "active":
+    assert runtime.reading.health != "unhealthy", facts
+  if view.reason == "unhealthy":
+    assert runtime.knowledge == "known" and runtime.reading.health == "unhealthy", facts
+    assert decide(target, replace(runtime, reading=replace(runtime.reading, health="healthy")), live, intent=intent,
+                  queued=queued) == replace(view, headline="active", reason=None), facts
+  if view.headline == "inactive":
+    assert runtime.knowledge == "known" and runtime.reading.state not in ("running", "paused", "restarting"), facts
+    assert settled is None or settled == STOPPED_OK, facts
+  if view.headline == "checking" and view.reason is None:
+    assert runtime.knowledge in ("unobserved", "stale") or (record is None and target.kind != "absent"), facts
 
-    assert view.config == expected_config(target, "h1"), facts
-    redone = [decide(target, runtime, live, "h2", intent, queued), decide(target, runtime, live, None, intent, queued)]
-    assert all((other.headline, other.reason) == (view.headline, view.reason) for other in redone), facts
-    if runtime.reading is not None and view.reason != "unhealthy":
-      unhealthy = decide(target, replace(runtime, reading=replace(runtime.reading, health="unhealthy")), live, intent=intent,
-                         queued=queued)
-      assert (unhealthy.headline, unhealthy.reason) == (
-          ("error", "unhealthy") if view.headline == "active" else (view.headline, view.reason)), facts
+  assert view.config == expected_config(target, "h1"), facts
+  redone = [decide(target, runtime, live, "h2", intent, queued), decide(target, runtime, live, None, intent, queued)]
+  assert all((other.headline, other.reason) == (view.headline, view.reason) for other in redone), facts
+  if runtime.reading is not None and view.reason != "unhealthy":
+    unhealthy = decide(target, replace(runtime, reading=replace(runtime.reading, health="unhealthy")), live, intent=intent,
+                       queued=queued)
+    assert (unhealthy.headline, unhealthy.reason) == (
+        ("error", "unhealthy") if view.headline == "active" else (view.headline, view.reason)), facts
+  return view
 
-  assert seen_headlines == set(HEADLINES)
+
+# `decide_container` settles a container's occupancy (its live operation, and a Stop or Delete asked by intent or
+# queued) before it looks at the record, and past that consults occupancy only as whether an operation is live
+# (`facts.live is None`, for an operation that never settled); the configuration comparison ignores it. So instead of
+# the full product of every target, runtime, live operation, intent and queued request (46.8 million combinations,
+# about 11 minutes), the invariants are checked twice: every target and runtime under each occupancy that reaches the
+# record decision (OCCUPANCIES), and every occupancy against one target and runtime per outcome of the record decision
+# (`representatives`). What this gives up: a particular record is no longer checked under a live operation that shows
+# progress, a Stop or Delete asked, or a live operation other than OCCUPANCIES' one that shows none. That holds only while `decide_container` keeps that layering: if it
+# starts to read a live operation, an intent or a queued request inside the record decision, go back to the full
+# product (sharded with pytest-xdist if it is too slow).
+LIVE = (None, *sorted({*CONTRACTS, *PROGRESS}))
+INTENTS = (None, "deploy", "stop", "delete")
+QUEUED = ((), ("deploy",), ("backup",), ("stop",), ("delete",), ("force_delete",))
+# No operation; a live one that shows no progress (only `live is None` reads it); and requests `decide_container`
+# ignores, so that it is seen to ignore them whatever the record.
+OCCUPANCIES = ((None, None, ()), ("reset", None, ()), (None, "deploy", ("backup",)))
+
+
+def representatives():
+  """A target and runtime for each outcome of the record decision with no occupancy, telling apart operations that
+  never settled by their contract, since a live operation sends those on to the rest of the decision."""
+  chosen = {}
+  for target, runtime in itertools.product(every_target(), every_runtime()):
+    view, record = decide(target, runtime), target.record
+    unsettled = record.operation.contract if record and record.operation and record.operation.phase != "settled" else None
+    chosen.setdefault((view.headline, view.reason, unsettled), (target, runtime))
+  return list(chosen.values())
+
+
+def test_every_target_and_runtime_keeps_the_invariants():
+  seen_reasons = set()
+  for target, runtime, (live, intent, queued) in itertools.product(every_target(), every_runtime(), OCCUPANCIES):
+    seen_reasons.add(check_invariants(target, runtime, live, intent, queued).reason)
   assert seen_reasons == REASONS
   assert set(KNOWLEDGE) == {runtime.knowledge for runtime in every_runtime()}
   assert set(READS) == {target.kind for target in every_target()}
+
+
+def test_every_occupancy_keeps_the_invariants():
+  seen_headlines, seen_reasons = set(), set()
+  for (target, runtime), live, intent, queued in itertools.product(representatives(), LIVE, INTENTS, QUEUED):
+    view = check_invariants(target, runtime, live, intent, queued)
+    seen_headlines.add(view.headline)
+    seen_reasons.add(view.reason)
+  assert seen_headlines == set(HEADLINES)
+  assert seen_reasons == REASONS
 
 
 @pytest.mark.parametrize("target, runtime, live, expected", [
