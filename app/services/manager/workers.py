@@ -18,12 +18,12 @@ from services.domains.updates import domain_changed
 from services.history import record_worker_event
 from services.metrics import Metrics
 from services.notification import Notifications
-from services.tailscale import Tailscale
+from services.tailscale import Tailscale, still_running
 from services.updates import Fact, Updates, UpdateSource
 from services.worker_reports import WorkerReports
 from services.workers import commands
 from services.workers.decisions import (TASKS, addressable, alias_changes, correction, dns_exceptions, edge_subnets, parse_aliases, parse_networks,
-                                        reboot_outcome, stray_traefik_files, traefik_network_changes, worker_claim_refusal, worker_owner)
+                                        reboot_outcome, split_stack, stray_traefik_files, traefik_network_changes, worker_claim_refusal, worker_owner)
 from services.workers.rendering import (DEFAULT_DNS_CONTAINER, EDGE_NETWORK_CREATED, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH,
                                         TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, edge_network_command,
                                         firewall_fingerprint, infra_fingerprint, remove_edge_network_command, render_firewall, render_infrastructure,
@@ -180,6 +180,7 @@ class WorkersMixin:
           for held in (self.setup_failures, self.removal_failures, self.stack_repairs))
       wanted = correction(removing=state.removing, ssh=state.ssh, setup=state.setup, address=state.address,
                           setup_address=Workers().setup_address(hostname), reason=state.view.reason,
+                          ready=state.view.ready, stack_down=state.report.stack_down,
                           silent_seconds=WorkerReports().silent_for(hostname), since_setup_failure=since_setup_failure,
                           since_removal_failure=since_removal_failure, since_stack_repair=since_stack_repair,
                           platform_tunnel=platform_tunnel, setup_platform_tunnel=Workers().setup_platform_tunnel(hostname))
@@ -212,7 +213,8 @@ class WorkersMixin:
   async def converge_worker(self, hostname: str, force: bool = False):
     """Brings the worker's stack in line with Sage: claims it, removes the routing files there of Domains gone or bound
     to another worker, makes its tunnel and its `*.<subdomain>.int` record, and writes the stack's files and starts it
-    when its infra stamp differs (or on force), else starts what is stopped. It then installs the firewall of the
+    when its infra stamp differs (or on force), else starts what is stopped; a service that is not essential and can't be
+    started fails nothing, and is removed when the stack's files were written. It then installs the firewall of the
     applications' networks when its firewall stamp differs (or on force) and loads it, whatever the stamp says. It asks for the certificates' renewal when
     its own or the shared discovery certificate does not cover its names, else for their copy to it when it did not
     apply the current ones (its `certs` stamp), and once it is set up for the pass over the Domains' artifacts;
@@ -265,14 +267,24 @@ class WorkersMixin:
                                          timeout=30)
           logger.info(f"Removed from {hostname} what this version doesn't write in Traefik's folders: {', '.join(stray)}.")
         compose = f"docker compose -f {home}/docker-compose.yml"
+        essential, non_essential = split_stack(list(config.WORKER_STACK_SERVICES))
         await Tailscale().exec_command(
-            hostname, f"{compose} up -d --wait --remove-orphans --quiet-pull --quiet-build {' '.join(config.WORKER_STACK_SERVICES)}",
+            hostname, f"{compose} up -d --wait --remove-orphans --quiet-pull --quiet-build {' '.join(essential)}",
             timeout=300, unit=WORKER_UNIT)
         # Each reads its configuration only when it starts.
-        for service in ("traefik", "vector", "telegraf"):
+        for service in ("traefik", "telegraf"):
           await Tailscale().exec_command(hostname, f"{compose} restart {service}", timeout=60, unit=WORKER_UNIT)
+        failed = []
+        try:
+          await self._recreate(hostname, non_essential)
+        except Exception as error:
+          if still_running(error):
+            raise
+          logger.warning(f"Removing {', '.join(non_essential)}, which could not be started: {error}")
+          await Tailscale().exec_command(hostname, f"{compose} rm -sf {' '.join(non_essential)}", timeout=60, unit=WORKER_UNIT)
+          failed = non_essential
         await Workers().write_revision(hostname, "infra", fingerprint)
-        record_worker_event(hostname, "infrastructure", "succeeded")
+        record_worker_event(hostname, "infrastructure", "succeeded", reason={"failed": failed} if failed else None)
       else:
         logger.info("Its stack is up to date.")
         await self._start_stack(hostname)
@@ -342,12 +354,13 @@ class WorkersMixin:
       return
     await self.stop_leftovers(hostname)
     _, networks = await Tailscale().exec_command(hostname, edge_network_command(), timeout=30)
-    if await self._start_stack(hostname):
-      record_worker_event(hostname, "repair", "succeeded", reason={"started": "stack"})
-      Notifications().notify(f"Worker {hostname}: restarted Sage's services that had stopped.", "warning",
-                             f"/workers/{hostname}", ("repair_worker_stack", hostname))
+    started, failed = await self._start_stack(hostname)
+    if started or failed:
+      record_worker_event(hostname, "repair", "succeeded", reason={"started": started, "failed": failed})
+      outcome = "; ".join(f"{verb} {', '.join(names)}" for verb, names in (("restarted", started), ("could not restart", failed)) if names)
+      Notifications().notify(f"Worker {hostname}: {outcome}.", "warning", f"/workers/{hostname}", ("repair_worker_stack", hostname))
     else:
-      logger.warning(f"Worker {hostname}'s stack was not ready, but starting it changed nothing.")
+      logger.info(f"Worker {hostname}'s stack has nothing to start.")
     self.request_traefik_networks(hostname)
     # Its new subnet is what Traefik must trust: the worker's setup writes that.
     if EDGE_NETWORK_CREATED in {line.strip() for line in networks}:
@@ -647,18 +660,37 @@ class WorkersMixin:
     _, lines = await Tailscale().exec_command(hostname, "cat /proc/sys/kernel/random/boot_id", timeout=10, listing=True)
     return lines[0].strip()
 
-  async def _start_stack(self, hostname: str) -> bool:
-    """Recreates the services of the worker's stack that are not running and leaves those that run alone. True when
-    one was not running."""
+  async def _start_stack(self, hostname: str) -> tuple[list[str], list[str]]:
+    """Recreates the services of the worker's stack that are not running and leaves those that run alone: the essential
+    ones first, whose failure raises, then the others, whose failure is logged. The services it started and those it
+    could not."""
     compose = f"docker compose -f {config.WORKER_HOME_DIR}/docker-compose.yml"
     _, lines = await Tailscale().exec_command(hostname, f"{compose} ps --services --status running", timeout=60, listing=True)
-    # A container whose task containerd failed to clean up can't be started again, only replaced.
-    stopped = [service for service in config.WORKER_STACK_SERVICES if service not in {line.strip() for line in lines}]
-    if stopped:
-      await Tailscale().exec_command(hostname, f"{compose} up -d --force-recreate --quiet-pull {' '.join(stopped)}", timeout=120,
-                                     unit=WORKER_UNIT)
-      logger.info(f"Started the stopped parts of its stack: {', '.join(stopped)}.")
-    return bool(stopped)
+    essential, non_essential = split_stack([service for service in config.WORKER_STACK_SERVICES
+                                            if service not in {line.strip() for line in lines}])
+    started, failed = [], []
+    if essential:
+      await self._recreate(hostname, essential)
+      started += essential
+    if non_essential:
+      try:
+        await self._recreate(hostname, non_essential)
+        started += non_essential
+      except Exception as error:
+        if still_running(error):
+          raise
+        logger.warning(f"Could not start {', '.join(non_essential)}: {error}")
+        failed += non_essential
+    if started:
+      logger.info(f"Started the stopped parts of its stack: {', '.join(started)}.")
+    return started, failed
+
+  async def _recreate(self, hostname: str, services: list[str]):
+    """Replaces the containers of the stack's `services`: a container whose task containerd failed to clean up can't be
+    started again, only replaced, and a new one reads the files and image as they are now."""
+    await Tailscale().exec_command(
+        hostname, f"docker compose -f {config.WORKER_HOME_DIR}/docker-compose.yml up -d --force-recreate --quiet-pull {' '.join(services)}",
+        timeout=120, unit=WORKER_UNIT)
 
   def request_worker_paths(self):
     """Queues the look at how each reachable worker is reached."""

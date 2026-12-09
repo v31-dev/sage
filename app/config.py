@@ -118,9 +118,11 @@ REPORT_UNKNOWN_LIMIT = 100
 # minutes ago.
 WORKER_METRICS_STALE_SECONDS = 180
 
-# The services of the worker stack, which `docker compose up -d` starts and which are also the names
-# of their containers.
-WORKER_STACK_SERVICES = ("traefik", "vector", "telegraf", "cloudflared", "cloudflared-discovery")
+# The services of the worker stack, which `docker compose up -d` starts and which are also the names of their
+# containers, each with whether it is essential: a worker is not ready while an essential service is down, since they
+# serve its traffic (Traefik, the tunnels) or send the reports its readiness is decided from (Telegraf). One that is not
+# essential is started again when it is down, but doesn't take the worker out of service.
+WORKER_STACK_SERVICES = {"traefik": True, "vector": False, "telegraf": True, "cloudflared": True, "cloudflared-discovery": True}
 # The systemd slice every application container runs in, capped at the worker's memory less this reserve, which the
 # host and the stack keep.
 APPLICATIONS_SLICE = "sage-apps.slice"
@@ -140,8 +142,8 @@ PING_TIMEOUT_SECONDS = 3
 WORKER_REBOOT_LIMIT_SECONDS = 300
 WORKER_REBOOT_POLL_SECONDS = 10
 
-# A worker whose stack is down (or silent for this long) gets `docker compose up -d`, at most
-# once per cooldown.
+# A worker that is set up and has a service of its stack down, or is silent for this long, gets the services not
+# running started, at most once per cooldown.
 WORKER_STACK_SILENCE_SECONDS = 60
 WORKER_STACK_REPAIR_COOLDOWN_SECONDS = 60
 # A worker whose setup failed or was refused is set up again at most this often while it answers.

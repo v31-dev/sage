@@ -44,7 +44,8 @@ SCENARIOS = {
     "no report yet, just after the Manager started": (facts(report=WorkerReport("unobserved"), since=5), "checking", "unobserved"),
     "no report after the startup grace": (facts(report=WorkerReport("unobserved")), "not ready", "not_reporting"),
     "reports stopped": (facts(report=WorkerReport("stale", True)), "not ready", "not_reporting"),
-    "part of its stack down": (facts(report=WorkerReport("known", True, ("vector", "telegraf"))), "not ready", "stack_down"),
+    "a service of its stack that is not essential down": (facts(report=WorkerReport("known", True, ("vector",))), "online", None),
+    "an essential service of its stack down": (facts(report=WorkerReport("known", True, ("vector", "telegraf"))), "not ready", "stack_down"),
     "Traefik not answering": (facts(report=WorkerReport("known", False)), "not ready", "traefik_down"),
     "a report without the Traefik check": (facts(report=WorkerReport("known", None)), "not ready", "traefik_unchecked"),
     "set up, reporting, Traefik answering": (facts(), "online", None),
@@ -58,8 +59,21 @@ def test_the_decision_tables(given, status, reason):
   assert (view.status, view.reason) == (status, reason)
 
 
-def test_a_stack_down_names_its_services():
-  assert decide_worker(facts(report=WorkerReport("known", True, ("vector", "telegraf")))).detail == "vector, telegraf"
+@pytest.mark.parametrize("service", ["traefik", "telegraf", "cloudflared", "cloudflared-discovery"])
+def test_each_essential_service_down_takes_the_worker_out_of_service(service):
+  view = decide_worker(facts(report=WorkerReport("known", True, (service,))))
+  assert (view.status, view.reason, view.detail) == ("not ready", "stack_down", service)
+
+
+def test_a_stack_down_names_its_essential_services_only():
+  report = WorkerReport("known", True, ("traefik", "vector", "telegraf", "cloudflared"))
+  assert decide_worker(facts(report=report)).detail == "traefik, telegraf, cloudflared"
+
+
+def test_a_service_that_is_not_essential_down_does_not_hide_the_other_reasons():
+  assert [decide_worker(facts(report=WorkerReport(knowledge, traefik, ("vector",)))).reason
+          for knowledge, traefik in (("known", False), ("known", None), ("stale", True))] == [
+      "traefik_down", "traefik_unchecked", "not_reporting"]
 
 
 @pytest.mark.parametrize("status, ready", [
@@ -72,7 +86,7 @@ def test_ready_is_known_except_while_checking(status, ready):
 
 def every_report():
   yield WorkerReport("unobserved")
-  for knowledge, traefik, down in itertools.product(("known", "stale"), (True, False, None), ((), ("vector",))):
+  for knowledge, traefik, down in itertools.product(("known", "stale"), (True, False, None), ((), ("vector",), ("telegraf",))):
     yield WorkerReport(knowledge, traefik, down)
 
 
@@ -98,7 +112,7 @@ def test_every_combination_of_facts_keeps_the_invariants():
       assert view.status in ("offline", "not ready") and view.reason in ("unreachable", "ssh_unreachable", "tailnet_unreachable"), given
     if view.status == "online":
       assert not tasks and not removing and ssh == "reachable" and setup == "succeeded", given
-      assert report == WorkerReport("known", True), given
+      assert (report.knowledge, report.traefik_reachable) == ("known", True) and "telegraf" not in report.stack_down, given
     if view.status == "offline":
       assert not tasks and not removing and (ssh == "unreachable" and tunnel not in ("healthy", "degraded")
                                              or ssh == "unknown" and tunnel in ("down", "inactive")), given
@@ -192,8 +206,8 @@ def test_discovery_leaves_out_a_worker_being_removed_whatever_else_is_known():
 
 def corrected(**facts):
   return correction(**{"removing": False, "ssh": "reachable", "setup": "succeeded", "address": "100.64.0.2",
-                       "setup_address": "100.64.0.2", "reason": None, "silent_seconds": 0, "since_setup_failure": None,
-                       "since_removal_failure": None, "since_stack_repair": None,
+                       "setup_address": "100.64.0.2", "reason": None, "ready": True, "stack_down": (), "silent_seconds": 0,
+                       "since_setup_failure": None, "since_removal_failure": None, "since_stack_repair": None,
                        "platform_tunnel": "t1", "setup_platform_tunnel": "t1", **facts})
 
 
@@ -251,8 +265,26 @@ def test_a_silent_worker_is_repaired_only_once_silent_past_the_limit():
 
 
 @pytest.mark.parametrize("reason", ["traefik_unchecked", "stale", "ssh_unreachable", "owned_elsewhere"])
-def test_a_worker_not_ready_for_another_reason_gets_no_repair(reason):
-  assert corrected(reason=reason, silent_seconds=config.WORKER_STACK_SILENCE_SECONDS + 1) is None
+def test_a_worker_not_ready_for_another_reason_gets_no_repair_whatever_of_its_stack_is_down(reason):
+  assert corrected(reason=reason, ready=False, stack_down=("vector",), silent_seconds=config.WORKER_STACK_SILENCE_SECONDS + 1) is None
+
+
+def test_a_ready_worker_with_a_service_of_its_stack_down_gets_it_repaired_once_per_cooldown():
+  cooldown = config.WORKER_STACK_REPAIR_COOLDOWN_SECONDS
+  assert [corrected(stack_down=("vector",), since_stack_repair=since) for since in (None, cooldown - 1, cooldown)] == [
+      "repair", None, "repair"]
+
+
+def test_a_ready_worker_with_its_whole_stack_running_gets_no_repair():
+  assert corrected(stack_down=(), since_stack_repair=config.WORKER_STACK_REPAIR_COOLDOWN_SECONDS) is None
+
+
+def test_a_worker_whose_readiness_is_not_known_gets_no_repair_for_a_service_down():
+  assert corrected(reason="unobserved", ready=None, stack_down=("vector",)) is None
+
+
+def test_a_service_down_is_repaired_only_once_the_workers_setup_succeeded():
+  assert corrected(setup="failed", since_setup_failure=0, stack_down=("vector",)) is None
 
 
 @pytest.mark.parametrize("ssh, connected, down, unknown", [
