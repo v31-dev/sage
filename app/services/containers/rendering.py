@@ -32,11 +32,10 @@ def deployment_hash(deploy: DeployConfig) -> str:
   return hashlib.sha256(f"{deploy.content_hash}:{COMPOSE_DIGEST}".encode()).hexdigest()
 
 
-def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: str, worker: str,
-                     home: str) -> tuple[PlacementFile, ...]:
-  """The env file, each build secret (a Docker application has none) and the Compose file. The project's env, with
-  SAGE_WORKER_HOSTNAME, fills the `${KEY}` references in the env, build args, build secrets and command."""
-  project_env = [*parse_multiline_kv(deploy.project_env, lambda key, value: (key, value)), ("SAGE_WORKER_HOSTNAME", worker)]
+def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: str, home: str) -> tuple[PlacementFile, ...]:
+  """The env file, each build secret (a Docker application has none) and the Compose file. The project's env fills
+  the `${KEY}` references in the env, build args, build secrets and command."""
+  project_env = parse_multiline_kv(deploy.project_env, lambda key, value: (key, value))
   env, args, build_secrets, command = deploy.env, deploy.args, deploy.build_secrets, deploy.command
   for key, value in project_env:
     env, args, build_secrets, command = (text.replace("${" + key + "}", value) for text in (env, args, build_secrets, command))

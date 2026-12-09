@@ -597,7 +597,7 @@ class ContainersMixin:
       await Containers().write(container, record)
       await self.stop_runtime(container.worker_id, container.id)
 
-      files = render_placement(deploy, record.authority, operation.id, host, home)
+      files = render_placement(deploy, record.authority, operation.id, home)
       secrets = any(file.path.startswith("secrets/") for file in files)
       await Tailscale().exec_command(
           host, f"rm -rf {directory}/secrets" + (f" && mkdir -m 700 {directory}/secrets" if secrets else ""), timeout=30)

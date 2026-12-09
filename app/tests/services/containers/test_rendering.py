@@ -28,7 +28,7 @@ GIT = DeployConfig(
 
 
 def render(deploy):
-  return {file.path: (file.content, file.mode) for file in render_placement(deploy, AUTHORITY, DEPLOYMENT, "w1", "/opt/sage")}
+  return {file.path: (file.content, file.mode) for file in render_placement(deploy, AUTHORITY, DEPLOYMENT, "/opt/sage")}
 
 
 def test_a_deployments_hash_follows_its_inputs_and_the_compose_templates(monkeypatch):
@@ -47,7 +47,7 @@ def test_a_deployments_hash_follows_its_inputs_and_the_compose_templates(monkeyp
 def test_a_docker_deployment_is_its_env_file_and_its_compose_file():
   files = render(DOCKER)
   assert list(files) == [".env", "docker-compose.yml"]
-  assert files[".env"] == ("DB=postgres://db\nHOST=w1\nKEEP=${UNKNOWN}", 0o600)
+  assert files[".env"] == ("DB=postgres://db\nHOST=${SAGE_WORKER_HOSTNAME}\nKEEP=${UNKNOWN}", 0o600)
   assert files["docker-compose.yml"] == ((RENDERED / "docker.yml").read_text(), 0o644)
 
 
@@ -141,5 +141,4 @@ def test_a_placement_has_a_network_of_its_own_named_and_labelled_by_its_containe
 
 def test_inputs_that_break_the_compose_file_are_refused():
   with pytest.raises(yaml.YAMLError):
-    render_placement(DeployConfig(**{**DOCKER.__dict__, "type": "git", "path": "a: b"}), AUTHORITY, DEPLOYMENT, "w1",
-                     "/opt/sage")
+    render_placement(DeployConfig(**{**DOCKER.__dict__, "type": "git", "path": "a: b"}), AUTHORITY, DEPLOYMENT, "/opt/sage")
