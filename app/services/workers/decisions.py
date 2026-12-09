@@ -12,7 +12,7 @@ from services.containers.placement import runtime_name
 from services.domains import discovery
 from services.domains.config import domain_artifact_owner
 from services.worker_reports import Received, is_current
-from services.workers.rendering import PRIVATE_RANGES, TRAEFIK_CONTAINER, TRAEFIK_FOLDERS
+from services.workers.rendering import PRIVATE_RANGES, REGISTRY_ROUTE, TRAEFIK_CONTAINER, TRAEFIK_FOLDERS
 from utils.common import OPAQUE_ID
 
 STATUSES = ("removing", "adding", "rebooting", "checking", "offline", "not ready", "online")
@@ -61,6 +61,12 @@ class WorkerView:
     return None if self.status == "checking" else self.status == "online"
 
 
+def stack_services(builds: bool) -> list[str]:
+  """The services of the stack expected on a worker, in the table's order: those for builds only where `builds` says
+  it runs them."""
+  return [name for name in config.WORKER_STACK_SERVICES if builds or name not in config.BUILD_STACK_SERVICES]
+
+
 def split_stack(services: Sequence[str]) -> tuple[list[str], list[str]]:
   """The services of the worker's stack among `services`, in their order, split into the essential ones, whose
   readiness the worker depends on, and the others."""
@@ -68,12 +74,13 @@ def split_stack(services: Sequence[str]) -> tuple[list[str], list[str]]:
   return essential, [name for name in services if name not in essential]
 
 
-def report_of(received: Received | None, now: datetime) -> WorkerReport:
+def report_of(received: Received | None, now: datetime, builds: bool) -> WorkerReport:
+  """What the newest report says of the services of the stack expected on a worker that runs builds or not."""
   if received is None:
     return WorkerReport("unobserved")
   snapshot = received.snapshot
   stack = tuple((name, snapshot.containers[name].status if name in snapshot.containers else "missing")
-                for name in config.WORKER_STACK_SERVICES)
+                for name in stack_services(builds))
   return WorkerReport("known" if is_current(received.arrived_at, now) else "stale", snapshot.traefik_reachable,
                       tuple(name for name, status in stack if status != "running"), stack, len(snapshot.containers))
 
@@ -212,17 +219,19 @@ def reboot_outcome(baseline_boot_id: str, boot_id: str | None, ready: bool | Non
   return "verified" if ready is True else "not_ready"
 
 
-def stray_traefik_files(listing: list[str]) -> list[str]:
+def stray_traefik_files(listing: list[str], builds: bool) -> list[str]:
   """The entries of a listing of `TRAEFIK_FOLDERS` (`rendering.traefik_files_command`) in none of the forms this
-  version writes there: the stack's `config.yml`, the certificates' `certs.yml` and `managed` folder, the Domains'
-  routing files and the discovery files. What an older version left, removed when the stack is written."""
+  version writes there for a worker that runs builds or not: the stack's `config.yml`, the registry's route on a worker
+  that runs builds, the certificates' `certs.yml` and `managed` folder, the Domains' routing files and the discovery
+  files. What an older version or an earlier setup left, removed when the stack is written."""
   dynamic, certs = TRAEFIK_FOLDERS
+  stack_files = ("config.yml", "certs.yml", *((REGISTRY_ROUTE,) if builds else ()))
 
   def stray(path: str) -> bool:
     folder, _, name = path.rpartition("/")
     if folder == certs:
       return name != "managed"
-    return folder == dynamic and not (name in ("config.yml", "certs.yml") or domain_artifact_owner("file", name)
+    return folder == dynamic and not (name in stack_files or domain_artifact_owner("file", name)
                                       or (name.startswith(discovery.PREFIX) and name.endswith(discovery.SUFFIX)))
   return sorted(path for path in (line.strip() for line in listing) if stray(path))
 

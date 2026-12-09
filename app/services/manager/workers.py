@@ -23,7 +23,8 @@ from services.updates import Fact, Updates, UpdateSource
 from services.worker_reports import WorkerReports
 from services.workers import commands
 from services.workers.decisions import (TASKS, addressable, alias_changes, correction, dns_exceptions, edge_subnets, parse_aliases, parse_networks,
-                                        reboot_outcome, split_stack, stray_traefik_files, traefik_network_changes, worker_claim_refusal, worker_owner)
+                                        reboot_outcome, split_stack, stack_services, stray_traefik_files, traefik_network_changes,
+                                        worker_claim_refusal, worker_owner)
 from services.workers.rendering import (DEFAULT_DNS_CONTAINER, EDGE_NETWORK_CREATED, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH,
                                         TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, edge_network_command,
                                         firewall_fingerprint, infra_fingerprint, remove_edge_network_command, render_firewall, render_infrastructure,
@@ -52,11 +53,11 @@ class WorkersMixin:
   def worker_states(self, hostnames: list[str] | None = None) -> dict[str, WorkerState]:
     """The state of each worker now (every configured one unless named), by hostname."""
     tasks = self._worker_tasks()
-    workers = Worker.select(Worker.hostname, Worker.subdomain, Worker.removing)
+    workers = Worker.select(Worker.hostname, Worker.subdomain, Worker.builds, Worker.removing)
     if hostnames is not None:
       workers = workers.where(Worker.hostname.in_(hostnames))
-    return {worker.hostname: worker_state(worker.hostname, worker.subdomain, frozenset(tasks.get(worker.hostname, ())),
-                                          worker.removing)
+    return {worker.hostname: worker_state(worker.hostname, worker.subdomain, worker.builds,
+                                          frozenset(tasks.get(worker.hostname, ())), worker.removing)
             for worker in workers}
 
   def worker_list(self) -> list[dict]:
@@ -250,7 +251,7 @@ class WorkersMixin:
       _, networks = await Tailscale().exec_command(hostname, edge_network_command(), timeout=30)
       platform_tunnel = cloudflare.get_tunnel_id()
       inputs = InfraInputs(hostname, address, Tailscale().ip(), cloudflare.domain, platform_tunnel, tunnel, config.VERSION,
-                           config.REPORT_INTERVAL_SECONDS, edge_subnets(networks))
+                           config.REPORT_INTERVAL_SECONDS, edge_subnets(networks), worker.subdomain, worker.builds)
       fingerprint = infra_fingerprint(inputs)
       if force or revisions.get("infra") != fingerprint:
         logger.info(f"Its stack is out of date ({'forced' if force else 'changed'}): writing its files and restarting it.")
@@ -262,12 +263,12 @@ class WorkersMixin:
           await Tailscale().sync_file(hostname, config.TEMPLATES_DIR / "worker/file", f"{home}/{file.path}",
                                       {"CONTENT": file.content}, mode=file.mode)
         _, listing = await Tailscale().exec_command(hostname, traefik_files_command(home), timeout=30, listing=True)
-        if stray := stray_traefik_files(listing):
+        if stray := stray_traefik_files(listing, worker.builds):
           await Tailscale().exec_command(hostname, "rm -rf -- " + " ".join(shlex.quote(f"{home}/{path}") for path in stray),
                                          timeout=30)
           logger.info(f"Removed from {hostname} what this version doesn't write in Traefik's folders: {', '.join(stray)}.")
         compose = f"docker compose -f {home}/docker-compose.yml"
-        essential, non_essential = split_stack(list(config.WORKER_STACK_SERVICES))
+        essential, non_essential = split_stack(stack_services(worker.builds))
         await Tailscale().exec_command(
             hostname, f"{compose} up -d --wait --remove-orphans --quiet-pull --quiet-build {' '.join(essential)}",
             timeout=300, unit=WORKER_UNIT)
@@ -287,7 +288,7 @@ class WorkersMixin:
         record_worker_event(hostname, "infrastructure", "succeeded", reason={"failed": failed} if failed else None)
       else:
         logger.info("Its stack is up to date.")
-        await self._start_stack(hostname)
+        await self._start_stack(hostname, worker.builds)
       await self._attach_traefik(hostname)
       _, resolv_conf = await Tailscale().exec_command(
           hostname, f"cat \"$(docker inspect -f '{{{{.ResolvConfPath}}}}' {DEFAULT_DNS_CONTAINER})\"", timeout=30, listing=True)
@@ -349,12 +350,13 @@ class WorkersMixin:
                   executor="main", params={"hostname": hostname}, labels={"Worker": hostname})
 
   async def repair_worker_stack(self, hostname: str):
-    if not is_workable(hostname):
+    worker = Worker.get_or_none(Worker.hostname == hostname)
+    if worker is None or not is_workable(hostname):
       logger.info(f"Worker {hostname} is not there to repair; nothing to do.")
       return
     await self.stop_leftovers(hostname)
     _, networks = await Tailscale().exec_command(hostname, edge_network_command(), timeout=30)
-    started, failed = await self._start_stack(hostname)
+    started, failed = await self._start_stack(hostname, worker.builds)
     if started or failed:
       record_worker_event(hostname, "repair", "succeeded", reason={"started": started, "failed": failed})
       outcome = "; ".join(f"{verb} {', '.join(names)}" for verb, names in (("restarted", started), ("could not restart", failed)) if names)
@@ -634,7 +636,8 @@ class WorkersMixin:
             pass
       received = WorkerReports().latest(hostname)
       reported = booted_at is not None and received is not None and received.arrived_at >= booted_at
-      outcome = reboot_outcome(baseline, boot, worker_state(hostname, worker.subdomain, frozenset(), worker.removing).view.ready and reported)
+      ready = worker_state(hostname, worker.subdomain, worker.builds, frozenset(), worker.removing).view.ready
+      outcome = reboot_outcome(baseline, boot, ready and reported)
       if outcome == "verified":
         logger.info("Ready again on a report after the boot.")
         break
@@ -660,13 +663,13 @@ class WorkersMixin:
     _, lines = await Tailscale().exec_command(hostname, "cat /proc/sys/kernel/random/boot_id", timeout=10, listing=True)
     return lines[0].strip()
 
-  async def _start_stack(self, hostname: str) -> tuple[list[str], list[str]]:
-    """Recreates the services of the worker's stack that are not running and leaves those that run alone: the essential
-    ones first, whose failure raises, then the others, whose failure is logged. The services it started and those it
-    could not."""
+  async def _start_stack(self, hostname: str, builds: bool) -> tuple[list[str], list[str]]:
+    """Recreates the services of the worker's stack (`stack_services`, given whether it runs builds) that are not
+    running and leaves those that run alone: the essential ones first, whose failure raises, then the others, whose
+    failure is logged. The services it started and those it could not."""
     compose = f"docker compose -f {config.WORKER_HOME_DIR}/docker-compose.yml"
     _, lines = await Tailscale().exec_command(hostname, f"{compose} ps --services --status running", timeout=60, listing=True)
-    essential, non_essential = split_stack([service for service in config.WORKER_STACK_SERVICES
+    essential, non_essential = split_stack([service for service in stack_services(builds)
                                             if service not in {line.strip() for line in lines}])
     started, failed = [], []
     if essential:

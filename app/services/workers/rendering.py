@@ -76,8 +76,16 @@ FIREWALL_FILES = ("firewall/sage.nft", f"firewall/{FIREWALL_UNIT}")
 
 
 # The templates the stack's files come from, under the worker templates.
-INFRA_TEMPLATES = ("docker-compose.yml", "worker.env", "traefik/traefik.yml", "traefik/config.yml", "vector/vector.yml",
-                   "telegraf/telegraf.conf")
+INFRA_TEMPLATES = ("docker-compose.yml", "registry/service.yml", "worker.env", "traefik/traefik.yml", "traefik/config.yml",
+                   "traefik/registry.yml", "vector/vector.yml", "telegraf/telegraf.conf")
+# The name a worker that runs builds serves its registry at under its subdomain, and the file of its route among
+# Traefik's dynamic files.
+REGISTRY_NAME = "registry"
+REGISTRY_ROUTE = "registry.yml"
+
+
+def registry_host(subdomain: str, domain: str) -> str:
+  return f"{REGISTRY_NAME}.{subdomain}.int.{domain}"
 
 
 @dataclass(frozen=True)
@@ -93,6 +101,8 @@ class InfraInputs:
   version: str
   report_interval: int
   edge_subnets: tuple[str, ...]
+  subdomain: str
+  builds: bool
 
 
 @dataclass(frozen=True)
@@ -118,19 +128,24 @@ def infra_fingerprint(inputs: InfraInputs) -> str:
 
 def render_infrastructure(inputs: InfraInputs, tunnel_token: str, discovery_tunnel_token: str, docker_gid: str,
                           home: str) -> tuple[StackFile, ...]:
-  """The stack's files. Its Compose file is written as it is: its `${...}` are Compose's own, read from the `.env`
-  beside it on the worker."""
+  """The stack's files, with the registry's service and route only on a worker that runs builds. Its Compose file's
+  `${...}` are Compose's own, read from the `.env` beside it on the worker."""
   def template(name: str) -> str:
     return (config.TEMPLATES_DIR / "worker" / name).read_text()
 
+  registry = (StackFile(f"{TRAEFIK_FOLDERS[0]}/{REGISTRY_ROUTE}", fill(template("traefik/registry.yml"), {
+      "HOST": registry_host(inputs.subdomain, inputs.domain)}), 0o644),) if inputs.builds else ()
   return (
-      StackFile("docker-compose.yml", template("docker-compose.yml"), 0o644),
+      StackFile("docker-compose.yml", fill(template("docker-compose.yml"), {
+          "REGISTRY": template("registry/service.yml") if inputs.builds else ""}), 0o644),
       StackFile(".env", fill(template("worker.env"), {
           "SAGE_HOME": home, "TS_IP": inputs.address, "TS_HOSTNAME": inputs.hostname, "TUNNEL_TOKEN": tunnel_token,
           "DISCOVERY_TUNNEL_TOKEN": discovery_tunnel_token, "DOCKER_GID": docker_gid}), 0o600),
-      StackFile("traefik/traefik.yml", fill(template("traefik/traefik.yml"),
-                                            {"EDGE_SUBNETS": json.dumps(list(inputs.edge_subnets))}), 0o644),
+      StackFile("traefik/traefik.yml", fill(template("traefik/traefik.yml"), {
+          "EDGE_SUBNETS": json.dumps(list(inputs.edge_subnets)), "BUILD_TIMEOUT_SECONDS": config.BUILD_TIMEOUT_SECONDS}),
+          0o644),
       StackFile("traefik/dynamic/config.yml", template("traefik/config.yml"), 0o644),
+      *registry,
       StackFile("vector/config/vector.yml", fill(template("vector/vector.yml"),
                                                  {"IP": inputs.manager_address, "INGEST_PORT": config.INGEST_PORT,
                                                   "HOSTNAME": inputs.hostname}), 0o644),

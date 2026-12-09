@@ -122,7 +122,10 @@ WORKER_METRICS_STALE_SECONDS = 180
 # containers, each with whether it is essential: a worker is not ready while an essential service is down, since they
 # serve its traffic (Traefik, the tunnels) or send the reports its readiness is decided from (Telegraf). One that is not
 # essential is started again when it is down, but doesn't take the worker out of service.
-WORKER_STACK_SERVICES = {"traefik": True, "vector": False, "telegraf": True, "cloudflared": True, "cloudflared-discovery": True}
+WORKER_STACK_SERVICES = {"traefik": True, "vector": False, "telegraf": True, "cloudflared": True, "cloudflared-discovery": True,
+                         "registry": False}
+# The services of the worker stack that only a worker enabled for builds runs.
+BUILD_STACK_SERVICES = ("registry",)
 # The systemd slice every application container runs in, capped at the worker's memory less this reserve, which the
 # host and the stack keep.
 APPLICATIONS_SLICE = "sage-apps.slice"

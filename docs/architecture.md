@@ -285,7 +285,8 @@ free edge certificate covers only first-level names, and it keeps its record whi
 doesn't come and go with deploys; Traefik answers it while the container is active.
 
 A public name is unique among the public domains, and an internal or TCP name once on each worker (they share
-`<subdomain>.int.<domain>`). `core`, `int` and `discovery` are reserved public names.
+`<subdomain>.int.<domain>`). `core`, `int` and `discovery` are reserved public names, and `registry` is reserved under
+every worker's subdomain, where a worker that runs builds serves its registry.
 
 Names that share a **service** are listed together at discovery, apart for each namespace (public, or internal and
 TCP), and a **pool** is a group within a service. Clients without discovery support, such as webhook senders,

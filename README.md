@@ -181,7 +181,8 @@ unreachable; tailnet traffic reaches every port the manager container listens on
     {"action": "accept", "src": ["tag:sage-worker"], "dst": ["tag:sage:9001"]},
     // Manager → workers: SSH (Tailscale SSH)
     {"action": "accept", "src": ["tag:sage"], "dst": ["tag:sage-worker:22"]},
-    // Internal and TCP app domains (*.<subdomain>.int) and internal discovery, served by workers
+    // Internal and TCP app domains (*.<subdomain>.int), internal discovery and the registries of workers that run
+    // builds, served by workers
     {"action": "accept", "src": ["autogroup:member", "tag:sage-worker"], "dst": ["tag:sage-worker:443,8443"]},
     // Optional, for a container's shell: your admins' devices → workers: SSH
     {"action": "accept", "src": ["autogroup:admin"], "dst": ["tag:sage-worker:22"]}
@@ -194,6 +195,10 @@ unreachable; tailnet traffic reaches every port the manager container listens on
   ]
 }
 ```
+
+A worker enabled for builds (on its page's Edit) also serves a registry on 443, at
+`registry.<subdomain>.int.<DOMAIN>`, which the other workers pull from: like the internal domains, it answers tailnet
+addresses only, and it has no login of its own. `registry` can't be the name of an internal or TCP domain.
 
 Open a shell, in a running container's menu, gives a command to run in your own terminal: `tailscale ssh` to the
 container's worker as root, then `docker exec` into the container, as its user. It works only from a device the

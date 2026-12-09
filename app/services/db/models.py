@@ -42,6 +42,8 @@ class Worker(BaseModel):
   subdomain = LabelField()
   # Its removal was asked for: the row stays until the removal has cleaned up after it.
   removing = BooleanField(default=False)
+  # It runs builds and serves a registry.
+  builds = BooleanField(default=False)
 
   class Meta:
     indexes = ((("subdomain",), True),)

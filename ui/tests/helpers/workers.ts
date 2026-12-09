@@ -17,6 +17,7 @@ export function worker(
   return {
     hostname,
     subdomain: null,
+    builds: false,
     view: { status, reason: null, detail: null, ready: status === 'online' },
     ssh: 'reachable',
     setup: 'succeeded',

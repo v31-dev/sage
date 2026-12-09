@@ -8,8 +8,8 @@ import config
 from services.worker_reports import ContainerReading, Received, Snapshot
 from services.workers.decisions import (REPAIRED, SETUPS, SSH, STATUSES, TUNNELS, WorkerFacts, WorkerReport, addressable, alias_changes,
                                         cloudflare_drift, connectivity, correction, decide_worker, discovery_member, dns_exceptions, edge_subnets,
-                                        parse_aliases, parse_networks, reboot_outcome, report_of, stray_traefik_files, traefik_network_changes,
-                                        workable, worker_claim_refusal, worker_owner)
+                                        parse_aliases, parse_networks, reboot_outcome, report_of, stack_services, stray_traefik_files,
+                                        traefik_network_changes, workable, worker_claim_refusal, worker_owner)
 from services.workers.rendering import traefik_files_command
 
 GOOD = WorkerReport("known", True)
@@ -136,30 +136,58 @@ def received(arrived_seconds_ago=0, services=config.WORKER_STACK_SERVICES, traef
   return Received(NOW - timedelta(seconds=arrived_seconds_ago), Snapshot(NOW, None, containers, traefik))
 
 
+WITHOUT_BUILDS = [name for name in config.WORKER_STACK_SERVICES if name not in config.BUILD_STACK_SERVICES]
+
+
 class TestReportOf:
   def test_no_report_is_unobserved(self):
-    assert report_of(None, NOW) == WorkerReport("unobserved")
+    assert report_of(None, NOW, False) == WorkerReport("unobserved")
 
   def test_a_recent_report_with_the_whole_stack_running(self):
-    running = tuple((name, "running") for name in config.WORKER_STACK_SERVICES)
-    assert report_of(received(), NOW) == WorkerReport("known", True, (), running, len(running))
+    running = tuple((name, "running") for name in WITHOUT_BUILDS)
+    assert report_of(received(services=WITHOUT_BUILDS), NOW, False) == WorkerReport("known", True, (), running, len(running))
 
   def test_it_names_the_stack_services_missing_or_not_running_in_their_order(self):
-    services = tuple(name for name in config.WORKER_STACK_SERVICES if name != "telegraf")
-    assert report_of(received(services=services, stopped=("traefik",)), NOW).stack_down == ("traefik", "telegraf")
+    services = tuple(name for name in WITHOUT_BUILDS if name != "telegraf")
+    assert report_of(received(services=services, stopped=("traefik",)), NOW, False).stack_down == ("traefik", "telegraf")
 
   def test_it_has_each_stack_services_status_and_counts_every_container_listed(self):
-    services = (*(name for name in config.WORKER_STACK_SERVICES if name != "telegraf"), "sage-0123456789abcdef",
+    services = (*(name for name in WITHOUT_BUILDS if name != "telegraf"), "sage-0123456789abcdef",
                 "sage-fedcba9876543210")
-    report = report_of(received(services=services, stopped=("traefik",)), NOW)
-    assert dict(report.stack) == {**{name: "running" for name in config.WORKER_STACK_SERVICES}, "traefik": "exited",
+    report = report_of(received(services=services, stopped=("traefik",)), NOW, False)
+    assert dict(report.stack) == {**{name: "running" for name in WITHOUT_BUILDS}, "traefik": "exited",
                                   "telegraf": "missing"}
-    assert [name for name, _ in report.stack] == list(config.WORKER_STACK_SERVICES)
+    assert [name for name, _ in report.stack] == WITHOUT_BUILDS
     assert report.containers == len(services)
 
   def test_an_old_report_is_stale_and_keeps_what_it_said(self):
-    report = report_of(received(config.REPORT_STALE_SECONDS + 1, traefik=False), NOW)
+    report = report_of(received(config.REPORT_STALE_SECONDS + 1, traefik=False), NOW, True)
     assert (report.knowledge, report.traefik_reachable, report.stack_down) == ("stale", False, ())
+
+  def test_a_worker_without_builds_never_expects_the_registry(self):
+    report = report_of(received(services=WITHOUT_BUILDS), NOW, False)
+    assert "registry" not in dict(report.stack) and report.stack_down == ()
+    assert "registry" not in dict(report_of(received(), NOW, False).stack)
+
+  def test_a_worker_with_builds_expects_the_registry_as_a_service_of_its_stack(self):
+    assert dict(report_of(received(), NOW, True).stack)["registry"] == "running"
+    assert report_of(received(services=WITHOUT_BUILDS), NOW, True).stack_down == ("registry",)
+    assert report_of(received(stopped=("registry",)), NOW, True).stack_down == ("registry",)
+
+
+def test_the_stack_services_expected_follow_builds_in_the_tables_order():
+  assert stack_services(True) == list(config.WORKER_STACK_SERVICES)
+  assert stack_services(False) == WITHOUT_BUILDS
+  assert "registry" in stack_services(True) and "registry" not in stack_services(False)
+
+
+def test_the_registry_down_never_takes_a_worker_with_builds_out_of_service():
+  report = report_of(received(stopped=("registry",)), NOW, True)
+  view = decide_worker(facts(report=report))
+  assert (view.status, view.reason) == ("online", None)
+  assert correction(removing=False, ssh="reachable", setup="succeeded", address="100.64.0.2", setup_address="100.64.0.2",
+                    reason=view.reason, ready=view.ready, stack_down=report.stack_down, silent_seconds=0,
+                    since_setup_failure=None, since_removal_failure=None, since_stack_repair=None) == "repair"
 
 
 @pytest.mark.parametrize("boot_id, ready, outcome", [
@@ -433,15 +461,23 @@ def test_what_an_older_version_left_in_traefiks_folders_is_stray_and_nothing_thi
 
   listing = subprocess.run(["sh", "-c", traefik_files_command(str(tmp_path))], capture_output=True, text=True,
                            check=True).stdout.splitlines()
-  assert stray_traefik_files(listing) == sorted(
-      [*(f"traefik/dynamic/{name}" for name in (*old, "old-folder")), "traefik/certs/fullchain.pem", "traefik/certs/key.pem"])
+  stray = [*(f"traefik/dynamic/{name}" for name in (*old, "old-folder")), "traefik/certs/fullchain.pem", "traefik/certs/key.pem"]
+  assert stray_traefik_files(listing, False) == sorted(stray)
+  assert stray_traefik_files(listing, True) == sorted(stray)
+
+
+def test_the_registrys_route_is_stray_only_on_a_worker_without_builds():
+  listing = ["traefik/dynamic/config.yml", "traefik/dynamic/registry.yml", "traefik/certs/managed"]
+  assert stray_traefik_files(listing, True) == []
+  assert stray_traefik_files(listing, False) == ["traefik/dynamic/registry.yml"]
+  assert stray_traefik_files(["traefik/registry.yml", "traefik/certs/registry.yml"], True) == ["traefik/certs/registry.yml"]
 
 
 def test_a_worker_without_traefiks_folders_lists_nothing_and_a_line_outside_them_is_never_stray(tmp_path):
   listing = subprocess.run(["sh", "-c", traefik_files_command(str(tmp_path / "missing"))], capture_output=True, text=True,
                            check=True).stdout.splitlines()
   assert listing == []
-  assert stray_traefik_files(["traefik/traefik.yml", "traefik", "..", "", "traefik/certs/managed"]) == []
+  assert stray_traefik_files(["traefik/traefik.yml", "traefik", "..", "", "traefik/certs/managed"], True) == []
 
 
 class TestCloudflareDrift:

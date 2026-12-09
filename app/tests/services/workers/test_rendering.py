@@ -18,11 +18,12 @@ from utils.queue import _scope_conflict
 
 INPUTS = InfraInputs(hostname="w1", address="100.64.0.2", manager_address="100.64.0.1", domain="example.test",
                      platform_tunnel="tunnel-platform", worker_tunnel="tunnel-w1", version="1.2.3", report_interval=10,
-                     edge_subnets=("172.22.0.0/16", "fd00:22::/64"))
+                     edge_subnets=("172.22.0.0/16", "fd00:22::/64"), subdomain="red", builds=False)
 
 
-def render():
-  return {file.path: file for file in render_infrastructure(INPUTS, "token-w1", "token-discovery", "998", "/opt/sage")}
+def render(builds=False):
+  return {file.path: file for file in render_infrastructure(replace(INPUTS, builds=builds), "token-w1", "token-discovery",
+                                                            "998", "/opt/sage")}
 
 
 class TestRendering:
@@ -32,10 +33,12 @@ class TestRendering:
                            "vector/config/vector.yml", "telegraf/telegraf.conf"]
     assert {path: file.mode for path, file in files.items() if file.mode != 0o644} == {".env": 0o600}
 
-  def test_the_compose_file_keeps_its_own_variables_for_the_env_beside_it(self):
-    compose = render()["docker-compose.yml"].content
-    assert compose == (config.TEMPLATES_DIR / "worker/docker-compose.yml").read_text()
-    assert {"${SAGE_HOME}", "${TS_IP}", "${TUNNEL_TOKEN}", "${DOCKER_GID}"} <= set(re.findall(r"\$\{\w+\}", compose))
+  @pytest.mark.parametrize("builds", [False, True])
+  def test_the_compose_file_keeps_only_its_own_variables_for_the_env_beside_it(self, builds):
+    files = render(builds)
+    env = {line.partition("=")[0] for line in files[".env"].content.splitlines()}
+    variables = set(re.findall(r"\$\{(\w+)\}", files["docker-compose.yml"].content))
+    assert {"SAGE_HOME", "TS_IP", "TUNNEL_TOKEN", "DOCKER_GID"} <= variables <= env
 
   def test_the_env_file_holds_what_the_compose_file_reads(self):
     assert render()[".env"].content.splitlines() == [
@@ -65,10 +68,48 @@ class TestRendering:
     middlewares = yaml.safe_load(render()["traefik/dynamic/config.yml"].content)["http"]["middlewares"]
     assert sorted(middlewares) == ["probe", "tailscale-only"]
 
-  def test_no_placeholder_of_sages_is_left_in_a_filled_file(self):
-    for path, file in render().items():
+  @pytest.mark.parametrize("builds", [False, True])
+  def test_no_placeholder_of_sages_is_left_in_a_filled_file(self, builds):
+    for path, file in render(builds).items():
       if path != "docker-compose.yml":
         assert re.findall(r"\$\{\w+\}", file.content) == [], path
+
+  def test_traefik_reads_a_request_on_the_internal_names_for_as_long_as_a_build_may_push(self):
+    static = yaml.safe_load(render()["traefik/traefik.yml"].content)
+    assert static["entryPoints"]["websecure"]["transport"]["respondingTimeouts"] == {
+        "readTimeout": f"{config.BUILD_TIMEOUT_SECONDS}s"}
+
+
+def compose_services(files):
+  return yaml.safe_load(re.sub(r"\$\{(\w+)\}", "x", files["docker-compose.yml"].content))["services"]
+
+
+class TestRegistry:
+  def test_a_worker_without_builds_has_no_registry_service_and_no_route(self):
+    files = render()
+    assert "registry" not in compose_services(files)
+    assert "traefik/dynamic/registry.yml" not in files
+
+  def test_a_worker_with_builds_runs_the_registry_with_deletion_on_its_own_storage(self):
+    files = render(builds=True)
+    registry = compose_services(files)["registry"]
+    assert set(compose_services(files)) == set(config.WORKER_STACK_SERVICES)
+    assert registry["environment"] == ["REGISTRY_STORAGE_DELETE_ENABLED=true"]
+    assert registry["volumes"] == ["x/registry:/var/lib/registry"]
+    assert "ports" not in registry and "networks" not in registry and "network_mode" not in registry
+
+  def test_its_route_serves_its_name_under_the_subdomain_to_the_tailnet_only_with_the_workers_certificate(self):
+    files = render(builds=True)
+    assert list(files)[4] == "traefik/dynamic/registry.yml" and files["traefik/dynamic/registry.yml"].mode == 0o644
+    http = yaml.safe_load(files["traefik/dynamic/registry.yml"].content)["http"]
+    assert http["routers"] == {"registry": {"rule": "Host(`registry.red.int.example.test`)", "entrypoints": ["websecure"],
+                                            "middlewares": ["tailscale-only"], "service": "registry", "tls": {}}}
+    assert http["services"] == {"registry": {"loadBalancer": {"servers": [{"url": "http://registry:5000"}]}}}
+
+  def test_its_route_follows_the_subdomain(self):
+    files = {file.path: file for file in render_infrastructure(replace(INPUTS, builds=True, subdomain="blue"), "t", "t",
+                                                               "998", "/opt/sage")}
+    assert "Host(`registry.blue.int.example.test`)" in files["traefik/dynamic/registry.yml"].content
 
 
 class TestFingerprint:
@@ -77,7 +118,7 @@ class TestFingerprint:
 
   @pytest.mark.parametrize("field", [field.name for field in fields(InfraInputs)])
   def test_each_input_changes_it(self, field):
-    changed = replace(INPUTS, **{field: 11 if field == "report_interval" else "other"})
+    changed = replace(INPUTS, **{field: {"report_interval": 11, "builds": True}.get(field, "other")})
     assert infra_fingerprint(changed) != infra_fingerprint(INPUTS)
 
   @pytest.mark.parametrize("name", INFRA_TEMPLATES)
@@ -140,7 +181,7 @@ class TestFirewall:
     assert once == twice and once.count("hook forward") == 1 and once.count("hook input") == 1
 
   def test_the_container_setup_reads_dockers_resolvers_from_has_none_of_its_own(self):
-    services = yaml.safe_load((config.TEMPLATES_DIR / "worker/docker-compose.yml").read_text())["services"]
+    services = compose_services(render(builds=True))
     (service,) = [service for service in services.values() if service.get("container_name") == DEFAULT_DNS_CONTAINER]
     assert "dns" not in service and "network_mode" not in service
 

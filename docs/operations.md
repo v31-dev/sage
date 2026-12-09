@@ -270,8 +270,8 @@ Implementation: [worker operations](../app/services/manager/workers.py),
 | `connect_cloudflare` | `cloudflare` · main | DEDUP / Q | Every 2 min | No main-DB write. `Cloudflare.connect`: the zone and its account while not found (they can't change while Sage runs), then the platform tunnel (created when missing, its ingress put when it differs, its id kept) and the manager's record (corrected or created when it differs); each id is kept once found, so a failure leaves the next run only the rest. When an id changed (the first connection after a boot whose `setup_domain` could not connect, or a tunnel recreated), requests `renew_certificates` and `reconcile_domains`; workers follow a new platform tunnel id on the next `observe_workers`. Until the zone, account and tunnel are found, a call that needs one fails at once. |
 | `distribute_certificates` | `certificate:worker:<host>`, `worker:<host>:tls` · main | REPLACE on `("distribute_certificates", <host>)` / H; forced on its own key with `"force"` | `request_certificate_distribution`: the end of `renew_certificates`, for each worker reachable and set up; `converge_worker` when the worker did not apply the current certificates; forced: the worker's resync | No main-DB write. Re-checks the worker; reads its `certs` stamp, its managed files and its `certs.yml` digest; when any differs (or forced), copies each valid pair, writes the list, removes unwanted files, then the stamp; `Workers` holds the proofs applied. |
 
-A worker's subdomain change (`set_worker_subdomain`, then `worker_subdomain_changed`) runs in the
-[worker update route](#synchronous-routes).
+A worker's subdomain or builds change (`update_worker`, then `worker_subdomain_changed` or its convergence) runs in
+the [worker update route](#synchronous-routes).
 
 ### Platform, settings and maintenance
 
@@ -385,7 +385,7 @@ ordinary CRUD writer beyond the action routes already listed.
 | PUT `/domains/{id}` | The fields sent (`patch_domain`); its container stays, and a `container` field is refused | `domain_edited`: its apply, the Domain pass, and `sync_traefik_networks` (`request_traefik_networks`); tells the pages of its container's application and worker |
 | DELETE `/domains/{id}` | Delete Domain (`delete_domain`) | The Domain pass removes its route and records, which carry its id; requests `sync_traefik_networks` (`request_traefik_networks`) |
 | POST `/workers` | Worker (`add_worker` command): hostname and subdomain | Queues `add_worker`, which sets it up |
-| PUT `/workers/{host}` | Worker `subdomain` (`set_worker_subdomain`) | `worker_subdomain_changed`: convergence, the applies of its internal and TCP Domains, certificate renewal, and `sync_traefik_networks` (`request_traefik_networks`) |
+| PUT `/workers/{host}` | The fields sent of Worker `subdomain` and `builds` (`update_worker`); refused while it is being removed | A new subdomain: `worker_subdomain_changed`: convergence, the applies of its internal and TCP Domains, certificate renewal, and `sync_traefik_networks` (`request_traefik_networks`). A builds change: convergence (`request_convergence(host, changed=True)`), which adds or removes the registry |
 | PUT `/settings/{s3,notifications}` | Setting `value`, the fields sent over the saved ones, after local validation (`Settings.set`) | `settings_saved`: the consumer installed from the saved snapshot, a visible check when configured, backup discovery for S3 |
 | DELETE `/backups/{id}`, `<app>/volumes/{volume}/backups/{id}` | Backup `deleted_at` (`mark_deleted`) for a backup that was not completed; refused while one is queued or running | For a completed backup, queues `delete_archive` with its key and store; the task marks its rows deleted after archive deletion |
 

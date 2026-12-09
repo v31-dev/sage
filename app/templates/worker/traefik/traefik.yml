@@ -19,6 +19,10 @@ entryPoints:
   # Internal HTTPS client entry via Tailscale (the *.int domains); TLS terminated here.
   websecure:
     address: :443
+    transport:
+      respondingTimeouts:
+        # A registry push sends each layer in one request, which may take as long as its build.
+        readTimeout: ${BUILD_TIMEOUT_SECONDS}s
   # TCP backing services (redis/postgres/...), routed by SNI on one shared port.
   tcps:
     address: :8443
