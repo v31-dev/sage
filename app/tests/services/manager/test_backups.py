@@ -29,7 +29,7 @@ from services.s3 import S3
 from services.tailscale import CommandError, Tailscale
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from tests.services.containers.test_placement import runtime_labels
-from tests.services.manager.test_containers import PAGE, VERIFIED, Lifecycle, Worker, authority, deployed, events, place, worker_record
+from tests.services.manager.test_containers import NEW_BOOT_ID, PAGE, VERIFIED, Lifecycle, Worker, authority, deployed, events, place, worker_record
 from utils.archive import decrypt_file
 from utils.common import get_env, utcnow
 from utils.errors import Conflict
@@ -1860,18 +1860,27 @@ class TestRestoreRequests:
 
 
 class TestEarlierWorkStoppedFirst:
-  RECORD_FIRST = ["deploy", "reset", "backup_stopped", "backup_preserve"]
+  LEFT_RECOVERING = ["deploy", "stop", "delete", "reset", "reboot_start", "backup_stopped", "backup_preserve"]
   RESTORES = ["restore_stopped", "restore_live"]
-  WRITERS = [*RECORD_FIRST, *RESTORES]
+  WRITERS = [*LEFT_RECOVERING, *RESTORES]
 
   async def writer(self, manager, worker_host, container, volumes, dump, contract):
     """The container set up as the task of `contract` admits it, and that task's call."""
-    if contract in ("deploy", "backup_preserve", "restore_live"):
+    if contract in ("deploy", "stop", "delete", "backup_preserve", "restore_live"):
       running(container, worker_host)
     else:
       place(container, stopped(container))
     if contract == "deploy":
       return lambda: manager.deploy_container(container.id, capture_deploy_config(container.application_id))
+    if contract == "stop":
+      return lambda: manager.stop_container(container.id)
+    if contract == "delete":
+      return lambda: manager.delete_container(container.id)
+    if contract == "reboot_start":
+      place(container, deployed(container))
+      worker_host.run(container, "exited d0")
+      worker_host.boot_id = NEW_BOOT_ID
+      return lambda: manager.reboot_start(container.id)
     if contract == "reset":
       worker_host.run(container, "running d0")
       return lambda: manager.reset_container(container.id, "unexpected_running")
@@ -1913,7 +1922,20 @@ class TestEarlierWorkStoppedFirst:
     first_stop = next(index for index, command in enumerate(log) if command.startswith("systemctl stop"))
     assert first_stop < next(index for index, command in enumerate(log) if self.acts(command))
 
-  @pytest.mark.parametrize("contract", RECORD_FIRST)
+  @pytest.mark.parametrize("contract", WRITERS)
+  async def test_one_whose_record_cannot_be_written_still_stops_what_earlier_work_left_running_before_it_acts(
+          self, manager, worker_host, store, container, volumes, dump, contract):
+    run = await self.writer(manager, worker_host, container, volumes, dump, contract)
+    worker_host.leave_unit(container.id)
+    worker_host.records_fail = True
+    log = self.commands(worker_host)
+    with pytest.raises(TaskFailed):
+      await run()
+    assert worker_host.units() == []
+    first_stop = next(index for index, command in enumerate(log) if command.startswith("systemctl stop"))
+    assert first_stop < next((index for index, command in enumerate(log) if self.acts(command)), len(log))
+
+  @pytest.mark.parametrize("contract", LEFT_RECOVERING)
   async def test_one_whose_earlier_work_cannot_be_stopped_runs_nothing_and_is_left_recovering(
           self, manager, worker_host, store, container, volumes, dump, contract):
     run = await self.writer(manager, worker_host, container, volumes, dump, contract)

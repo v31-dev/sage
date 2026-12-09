@@ -364,8 +364,8 @@ class ContainersMixin:
     record_container_event(container, "reset", "admitted", operation.id, reason={"cause": found.cause},
                            dedupe_key=f"{operation.id}:admitted")
     try:
-      await Containers().write(container, record)
       await self.stop_leftovers(container.worker_id, container.id)
+      await Containers().write(container, record)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
       now = utcnow()
       await Containers().write(container, replace(
@@ -408,8 +408,8 @@ class ContainersMixin:
                            dedupe_key=f"{operation.id}:admitted")
     logger.info(f"Worker rebooted ({record.settled.boot_id} -> {boot_id}); starting deployment {record.applied.deployment_id}.")
     try:
-      await Containers().write(container, executing)
       await self.stop_leftovers(container.worker_id, container.id)
+      await Containers().write(container, executing)
       await Tailscale().exec_command(
           container.worker_id, f"docker compose -p {runtime_name(container.id)} start",
           timeout=config.CONTAINER_DOWN_TIMEOUT_SECONDS, unit=placement_unit(container.id))
@@ -593,8 +593,8 @@ class ContainersMixin:
     operation, host, home = record.operation, container.worker_id, config.WORKER_HOME_DIR
     directory = placement_dir(home, container.id)
     try:
-      await Containers().write(container, record)
       await self.stop_leftovers(container.worker_id, container.id)
+      await Containers().write(container, record)
       await self.stop_runtime(container.worker_id, container.id)
 
       files = render_placement(deploy, record.authority, operation.id, host, home)
@@ -651,8 +651,8 @@ class ContainersMixin:
     operation = record.operation
     result = "failed" if operation.reason else "succeeded"
     try:
-      await Containers().write(container, record)
       await self.stop_leftovers(container.worker_id, container.id)
+      await Containers().write(container, record)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
       now = utcnow()
       await Containers().write(container, replace(
@@ -688,8 +688,8 @@ class ContainersMixin:
     else:
       operation = record.operation
       try:
-        await Containers().write(container, record)
         await self.stop_leftovers(container.worker_id, container.id)
+        await Containers().write(container, record)
         await self.stop_runtime(container.worker_id, container.id, "--volumes --rmi local --remove-orphans")
         await Tailscale().exec_command(
             container.worker_id, f"rm -rf {placement_dir(config.WORKER_HOME_DIR, container.id)}", timeout=30)
