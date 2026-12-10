@@ -370,7 +370,9 @@ class Sim:
     for entry in pending:
       scopes = set(entry["scopes"])
       after = self.jobs[entry["task_id"]].after
-      if (after is None or after not in waiting) and not any(conflict(scopes, other) for other in held):
+      if after is not None and after in waiting:
+        continue
+      if not any(conflict(scopes, other) for other in held):
         starts.append(entry["task_id"])
       held.append(scopes)
     return starts
@@ -933,21 +935,23 @@ class TestAfter:
     sim.verify()
     assert sim.starts() == ["busy", "deploy#1", "build#2", "deploy#2"]
 
-  async def test_a_waiting_task_holds_its_turn_on_its_scopes(self, sim):
+  async def test_a_waiting_task_holds_back_nothing_and_waits_at_its_own_place_once_released(self, sim):
     first, deploy = sim.add_together(build(sim, "build", "w0", hold=True), deploy_after("deploy", 1, "build"))
-    later = sim.add("later", container(1), key=("later", "c1"))
-    elsewhere = sim.add("elsewhere", container(2), key=("elsewhere", "c2"), hold=True)
+    later = sim.add("later", container(1), key=("later", "c1"), hold=True)
+    host = sim.add("host", "worker:w1", key=("host", "w1"))
     await sim.settle()
-    assert sim.running() == ["build", "elsewhere"] and sim.queued() == ["deploy", "later"]
+    assert sim.running() == ["build", "later"] and sim.queued() == ["deploy", "host"]
     first.release()
-    elsewhere.release()
+    await sim.settle()
+    assert sim.running() == ["later"] and sim.queued() == ["deploy", "host"]
+    later.release()
     await sim.drain()
     sim.verify()
-    assert sim.starts().index("deploy") < sim.starts().index("later")
+    assert sim.starts() == ["build", "later", "deploy", "host"]
 
   async def test_no_deadlock_with_host_wide_tasks_between_two_build_workers(self, sim):
-    """Deploys on w0 and w1 each wait for a build on the other worker, and each worker's host-wide task waits behind
-    the Deploy on it: the builds hold only their build locks, ahead of everything that waits on them."""
+    """Deploys on w0 and w1 each wait for a build on the other worker, and each worker's host-wide task waits for the
+    build on it, never for the Deploy waiting there."""
     builds = []
     for worker, target, index in (("w0", "w1", 1), ("w1", "w0", 0)):
       jobs = sim.add_together(build(sim, f"build-{worker}", worker, application=worker, hold=True),
@@ -964,9 +968,6 @@ class TestAfter:
     await sim.drain()
     sim.verify()
     assert all(job.runs == 1 for job in converges)
-    starts = sim.starts()
-    for worker in ("w0", "w1"):
-      assert starts.index(f"deploy-{worker}") < starts.index(f"converge-{worker}")
 
   async def test_a_busy_deploy_withholds_the_build_added_with_it(self, sim):
     running = lifecycle(sim, "deploy#0", 1, "deploy", hold=True)

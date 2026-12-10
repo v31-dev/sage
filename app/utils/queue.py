@@ -164,9 +164,9 @@ def admit(state: QueueState, running: list[QueuedTask], queue: list[QueuedTask],
 def next_to_start(state: QueueState, queue: list[QueuedTask], running: list[QueuedTask],
                   restore: QueuedTask | None = None) -> list[QueuedTask]:
   """The tasks to start now, in order: none unless running or restoring; the pending tasks whose scopes conflict with
-  no running task and with no task queued before them, started or waiting, and whose `after` is neither pending nor
-  running; and the waiting `restore` once nothing runs or waits. A task waiting for its `after` still holds its turn:
-  what conflicts with it and was queued after it waits too."""
+  no running task and with no task queued before them, started or waiting; and the waiting `restore` once nothing
+  runs or waits. A task whose `after` is pending or running waits and holds back nothing; once its `after` left the
+  queue, it is a pending task like any other, at its own place."""
   if state not in (QueueState.RUNNING, QueueState.RESTORING):
     return []
   if restore is not None and not queue and not running:
@@ -175,7 +175,9 @@ def next_to_start(state: QueueState, queue: list[QueuedTask], running: list[Queu
   present = {task.task_id for task in (*running, *queue)}
   starting = []
   for task in queue:
-    if (task.after is None or task.after not in present) and not any(_scopes_conflict(task.scopes, scopes) for scopes in taken):
+    if task.after is not None and task.after in present:
+      continue
+    if not any(_scopes_conflict(task.scopes, scopes) for scopes in taken):
       starting.append(task)
     taken.append(task.scopes)
   return starting
@@ -255,8 +257,9 @@ class TaskQueue:
       them starts after. A sync task is left to finish, since its thread can't be stopped. A task none names is left,
       whatever its key or scopes.
     - after: with `add_tasks`, the task id of an earlier request of the same call that is accepted as a new task: this
-      one doesn't start while that one is pending or running, and starts once it left the queue, whatever its outcome
-      (finished, failed, cancelled or superseded). Anything else is a ValueError, and nothing is queued.
+      one doesn't start while that one is pending or running, holding back nothing meanwhile, and once that one left
+      the queue, whatever its outcome (finished, failed, cancelled or superseded), it waits at its own place like any
+      pending task. Anything else is a ValueError, and nothing is queued.
     """
     return self.add_tasks(request)[0]
 

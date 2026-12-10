@@ -251,12 +251,19 @@ class TestNextToStart:
     assert self.names(QueueState.RUNNING, [queued("a"), queued("b")]) == ["a", "b"]
 
   @pytest.mark.parametrize("where", ["queue", "running"])
-  def test_a_task_after_another_waits_while_that_one_is_pending_or_running_and_keeps_its_turn(self, where):
+  def test_a_task_after_another_waits_while_that_one_is_pending_or_running_and_holds_back_nothing(self, where):
     build = queued("build", "worker:w1:build")
     deploy = replace(queued("deploy", "worker:w2:container:c1"), after=build.task_id)
     later = queued("later", "worker:w2:container:c1")
-    queue, running = ([build, deploy, later], []) if where == "queue" else ([deploy, later], [build])
-    assert self.names(QueueState.RUNNING, queue, running=running) == (["build"] if where == "queue" else [])
+    host = queued("host", "worker:w2")
+    queue, running = ([build, deploy, later, host], []) if where == "queue" else ([deploy, later, host], [build])
+    assert self.names(QueueState.RUNNING, queue, running=running) == (["build", "later"] if where == "queue" else ["later"])
+
+  def test_a_task_whose_after_left_waits_at_its_own_place(self):
+    deploy = replace(queued("deploy", "worker:w2:container:c1"), after="gone")
+    later = queued("later", "worker:w2:container:c1")
+    assert self.names(QueueState.RUNNING, [deploy, later], running=[queued("other", "worker:w2:container:c1")]) == []
+    assert self.names(QueueState.RUNNING, [deploy, later]) == ["deploy"]
 
   def test_a_task_after_one_that_left_the_queue_starts(self):
     deploy = replace(queued("deploy", "worker:w2:container:c1"), after="gone")
