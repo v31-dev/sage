@@ -1,8 +1,9 @@
 # Managed by the Sage manager, which renders this file and loads it at boot. Changes made here are overwritten on the
 # next sync.
 #
-# What the applications' bridges may reach: the Internet, Traefik on their own bridge and their DNS resolvers; not the
-# tailnet, other private networks, link-local addresses (cloud metadata) or the host.
+# What the applications' bridges and the bridge builds' RUN steps run on may reach: the Internet, Traefik on an
+# application's own bridge and their DNS resolvers; not the tailnet, other private networks, link-local addresses
+# (cloud metadata), loopback or the host.
 table inet ${TABLE}
 delete table inet ${TABLE}
 table inet ${TABLE} {
@@ -29,21 +30,35 @@ table inet ${TABLE} {
   # Ahead of Docker's, Tailscale's and ufw's chains: a drop here is final whatever they accept.
   chain forward {
     type filter hook forward priority filter - 10; policy accept;
-    iifname "${BRIDGES}" ct state established,related accept
     # Bridge netfilter passes traffic within a bridge through this hook too; Docker keeps the bridges apart.
-    iifname "${BRIDGES}" oifname "${BRIDGES}" accept
-    iifname "${BRIDGES}" ip daddr @resolvers4 meta l4proto { tcp, udp } th dport 53 accept
-    iifname "${BRIDGES}" ip6 daddr @resolvers6 meta l4proto { tcp, udp } th dport 53 accept
-    # The original destination, so that the worker's own published ports, reached through DNAT, are refused too.
-    iifname "${BRIDGES}" ct original ip daddr @private4 drop
-    iifname "${BRIDGES}" ct original ip6 daddr @private6 drop
+    iifname "${APPLICATION_BRIDGES}" oifname "${APPLICATION_BRIDGES}" accept
+    iifname "${BUILD_BRIDGE}" oifname "${BUILD_BRIDGE}" accept
+    iifname "${APPLICATION_BRIDGES}" jump forward_from_bridge
+    iifname "${BUILD_BRIDGE}" jump forward_from_bridge
+  }
+
+  chain forward_from_bridge {
+    ct state established,related accept
+    ip daddr @resolvers4 meta l4proto { tcp, udp } th dport 53 accept
+    ip6 daddr @resolvers6 meta l4proto { tcp, udp } th dport 53 accept
+    # The original destination, so that the worker's own published ports, reached through DNAT, are refused too, those
+    # on loopback included.
+    ct original ip daddr @private4 drop
+    ct original ip6 daddr @private6 drop
+    ct original ip daddr 127.0.0.0/8 drop
+    ct original ip6 daddr ::1 drop
   }
 
   chain input {
     type filter hook input priority filter - 10; policy accept;
-    iifname "${BRIDGES}" ct state established,related accept
-    iifname "${BRIDGES}" ip daddr @resolvers4 meta l4proto { tcp, udp } th dport 53 accept
-    iifname "${BRIDGES}" ip6 daddr @resolvers6 meta l4proto { tcp, udp } th dport 53 accept
-    iifname "${BRIDGES}" drop
+    iifname "${APPLICATION_BRIDGES}" jump input_from_bridge
+    iifname "${BUILD_BRIDGE}" jump input_from_bridge
+  }
+
+  chain input_from_bridge {
+    ct state established,related accept
+    ip daddr @resolvers4 meta l4proto { tcp, udp } th dport 53 accept
+    ip6 daddr @resolvers6 meta l4proto { tcp, udp } th dport 53 accept
+    drop
   }
 }

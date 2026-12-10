@@ -144,15 +144,25 @@ From its network an application reaches the Internet, Traefik on that same netwo
 private: Sage's own nftables table on the worker (`inet sage`) drops what it sends to the
 tailnet (`100.64.0.0/10`), to the private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, and `fc00::/7`,
 which holds the tailnet's IPv6 range), to link-local addresses (`169.254.0.0/16` and `fe80::/10`, where a cloud's
-metadata service answers) and to the worker itself, published ports included. So an application can't reach another
-worker, the manager or another tailnet device as its worker, nor the worker's LAN or the host's services.
+metadata service answers), to loopback (`127.0.0.0/8` and `::1`) and to the worker itself, published ports included
+(those on loopback too, whatever Docker's version). So an application can't reach another worker, the manager or
+another tailnet device as its worker, nor the worker's LAN, the host's services or a build worker's registry on its
+loopback.
+
+A build's `RUN` steps run untrusted code too (the application's Dockerfile and what it downloads), on Docker's default
+bridge (`docker0`), which the table treats as an application's network: they reach the Internet and their DNS
+resolvers, and nothing else the paragraph above names. They see only their build context and layers (no host mounts,
+no Docker socket), run unprivileged and never on the host's network (Sage grants BuildKit no entitlement), and mount
+only their own application's build secrets. BuildKit cache mounts (`RUN --mount=type=cache`) are the exception: they are
+shared by id across every build on a build worker, so one application's build can change what another's reads through
+one.
 
 The table's chains run ahead of Docker's, Tailscale's and ufw's: a drop there is final whatever they allow, and what it
 lets through still goes through their rules, so it never loosens them. A private resolver Docker forwards an
 application's DNS to (a VPC resolver set as the daemon's `dns`) is let through on port 53; systemd-resolved's
 `127.0.0.53` needs nothing, since Docker reaches it from the host's own network. The worker's setup writes the table
 and `sage-firewall.service`, which loads it at boot before the network and Docker start, so no application container
-runs without it. The distribution's own `nftables` service has to stay disabled: its configuration flushes every
+or build runs without it. The distribution's own `nftables` service has to stay disabled: its configuration flushes every
 table, Sage's included.
 
 Docker gives each network a subnet from its address pools. With its defaults each network takes a whole `/16` of

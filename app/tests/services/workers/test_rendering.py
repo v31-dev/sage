@@ -11,8 +11,9 @@ import yaml
 import config
 from services.containers.placement import UNIT_PREFIX, stop_units_command
 from services.tailscale import Tailscale
-from services.workers.rendering import (DEFAULT_DNS_CONTAINER, FIREWALL_FILES, INFRA_TEMPLATES, PRIVATE_RANGES, InfraInputs, firewall_fingerprint,
-                                        infra_fingerprint, render_firewall, render_infrastructure, stack_scope, tmp_cleanup_command, worker_scope)
+from services.workers.rendering import (APPLICATION_BRIDGE_PREFIX, BUILD_BRIDGE, DEFAULT_DNS_CONTAINER, FIREWALL_FILES, INFRA_TEMPLATES,
+                                        PRIVATE_RANGES, InfraInputs, firewall_fingerprint, infra_fingerprint, render_firewall, render_infrastructure,
+                                        stack_scope, tmp_cleanup_command, worker_scope)
 from services.workers.state import Workers
 from utils.queue import _scope_conflict
 
@@ -164,6 +165,22 @@ class TestFirewall:
   def test_without_resolvers_their_sets_are_empty(self):
     table = firewall()["firewall/sage.nft"].content
     assert set_elements(table, "resolvers4") == set_elements(table, "resolvers6") == []
+
+  def test_the_application_bridges_and_the_build_bridge_go_through_the_same_rules(self):
+    table = firewall()["firewall/sage.nft"].content
+    for chain in ("forward_from_bridge", "input_from_bridge"):
+      jumps = re.findall(r'iifname "([^"]+)" jump ' + chain + r"\n", table)
+      assert jumps == [f"{APPLICATION_BRIDGE_PREFIX}*", BUILD_BRIDGE]
+    assert re.findall(r"^    iifname .*$", table, re.M) == [
+        f'    iifname "{name}" oifname "{name}" accept' for name in (f"{APPLICATION_BRIDGE_PREFIX}*", BUILD_BRIDGE)] + [
+        f'    iifname "{name}" jump {chain}' for chain in ("forward_from_bridge", "input_from_bridge")
+        for name in (f"{APPLICATION_BRIDGE_PREFIX}*", BUILD_BRIDGE)]
+
+  def test_loopback_is_refused_as_an_original_destination(self):
+    table = firewall()["firewall/sage.nft"].content
+    forward = re.search(r"chain forward_from_bridge \{(.*?)\n  \}", table, re.S).group(1)
+    assert "ct original ip daddr 127.0.0.0/8 drop" in forward and "ct original ip6 daddr ::1 drop" in forward
+    assert re.search(r"chain input_from_bridge \{(.*?)\n  \}", table, re.S).group(1).rstrip().endswith("drop")
 
   def test_no_placeholder_is_left(self):
     for path, file in firewall(("10.0.0.2",)).items():

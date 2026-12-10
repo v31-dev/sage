@@ -70,6 +70,9 @@ def prune_command(stop_command: str, hours: int) -> str:
 
 # What every application bridge's interface name starts with, and no other interface's: the firewall matches them by it.
 APPLICATION_BRIDGE_PREFIX = "sage"
+# Docker's default bridge, which a build's RUN steps run on (BuildKit in the Docker daemon); the firewall treats it as
+# an application bridge.
+BUILD_BRIDGE = "docker0"
 # What the application bridges may not reach: the tailnet, other private networks and link-local addresses (cloud
 # metadata); `fc00::/7` holds the tailnet's IPv6 range.
 PRIVATE_RANGES = ("100.64.0.0/10", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7",
@@ -184,8 +187,8 @@ def render_firewall(resolvers: tuple[str, ...], home: str) -> tuple[StackFile, .
             for version in (4, 6)}
   return (
       StackFile(table, fill((config.TEMPLATES_DIR / "worker" / table).read_text(), {
-          "TABLE": FIREWALL_TABLE, "BRIDGES": f"{APPLICATION_BRIDGE_PREFIX}*", "PRIVATE4": ranges[4],
-          "PRIVATE6": ranges[6], "RESOLVERS4": elements(4), "RESOLVERS6": elements(6)}), 0o644),
+          "TABLE": FIREWALL_TABLE, "APPLICATION_BRIDGES": f"{APPLICATION_BRIDGE_PREFIX}*", "BUILD_BRIDGE": BUILD_BRIDGE,
+          "PRIVATE4": ranges[4], "PRIVATE6": ranges[6], "RESOLVERS4": elements(4), "RESOLVERS6": elements(6)}), 0o644),
       StackFile(unit, fill((config.TEMPLATES_DIR / "worker" / unit).read_text(),
                            {"TABLE": FIREWALL_TABLE, "TABLE_FILE": f"{home}/{table}"}), 0o644),
   )
