@@ -2,6 +2,7 @@
 at its registry, the build that pushes its image, and the private files they read."""
 import base64
 import shlex
+from urllib.parse import urlsplit
 
 import config
 from services.applications.deploy_input import DeployConfig
@@ -57,19 +58,27 @@ def registry_url(host: str, repository: str = "", reference: str = "") -> str:
   return f"https://{host}/v2/" + (f"{repository}/manifests/{reference}" if repository else "")
 
 
-def manifest_command(url: str) -> str:
+def curl(url: str, address: str) -> str:
+  """`curl` for the registry at `url`'s host as its own worker reaches it: at `address`, that worker's tailnet address,
+  where its Traefik listens, with the name kept for the route and the certificate. Never wherever the name resolves,
+  which while a subdomain moves between workers may be another worker's registry."""
+  return f"curl --resolve {shlex.quote(f'{urlsplit(url).hostname}:443:{address}')}"
+
+
+def manifest_command(url: str, address: str) -> str:
   """Asks for the manifest at `url` (`HEAD`), printing the answer's status line and headers
   (`decisions.manifest_answer`)."""
   accept = "Accept: " + ", ".join(MANIFEST_TYPES)
-  return f"{NEEDS_CURL}; curl -sS -I --max-time 30 -H {shlex.quote(accept)} {shlex.quote(url)}"
+  return f"{NEEDS_CURL}; {curl(url, address)} -sS -I --max-time 30 -H {shlex.quote(accept)} {shlex.quote(url)}"
 
 
-def probe_command(urls: list[str]) -> str:
-  """Asks for each of `urls` (`HEAD`), printing a line `<status> <url>` for each, `000` when it got no answer."""
+def probe_command(urls: list[str], address: str) -> str:
+  """Asks for each of `urls`, of one registry (`HEAD`), printing a line `<status> <url>` for each, `000` when it got no
+  answer."""
   accept = "Accept: " + ", ".join(MANIFEST_TYPES)
   return (f"{NEEDS_CURL}; for url in {' '.join(shlex.quote(url) for url in urls)}; do "
-          f"code=$(curl -s -I -o /dev/null --max-time 20 -w '%{{http_code}}' -H {shlex.quote(accept)} \"$url\"); "
-          'echo "${code:-000} $url"; done')
+          f"code=$({curl(urls[0], address)} -s -I -o /dev/null --max-time 20 -w '%{{http_code}}' -H {shlex.quote(accept)} "
+          '"$url"); echo "${code:-000} $url"; done')
 
 
 def render_build(deploy: DeployConfig, context: str, image: str, run: str) -> str:
@@ -86,36 +95,38 @@ def render_build(deploy: DeployConfig, context: str, image: str, run: str) -> st
   return f"{shlex.join([*command, context])} && cat {run}/metadata.json"
 
 
-def catalog_command(host: str) -> str:
+def catalog_command(host: str, address: str) -> str:
   """Prints the repositories the registry at `host` holds, as its catalog's JSON (`decisions.parse_catalog`)."""
-  return f"{NEEDS_CURL}; curl -sS -f --max-time 30 {shlex.quote(registry_url(host) + '_catalog?n=1000')}"
+  url = registry_url(host) + "_catalog?n=1000"
+  return f"{NEEDS_CURL}; {curl(url, address)} -sS -f --max-time 30 {shlex.quote(url)}"
 
 
-def tags_command(host: str, repositories: list[str]) -> str:
+def tags_command(host: str, repositories: list[str], address: str) -> str:
   """Prints a line `<repository> <its tags' JSON>` for each of `repositories` (`decisions.parse_tags`), the JSON empty
   when the registry didn't answer."""
   urls = " ".join(f"{shlex.quote(repository)}={shlex.quote(registry_url(host) + repository + '/tags/list?n=1000')}"
                   for repository in repositories)
   return (f"{NEEDS_CURL}; for entry in {urls}; do "
-          'printf \'%s %s\\n\' "${entry%%=*}" "$(curl -sS -f --max-time 20 "${entry#*=}")"; done')
+          f'printf \'%s %s\\n\' "${{entry%%=*}}" "$({curl(registry_url(host), address)} -sS -f --max-time 20 "${{entry#*=}}")"; done')
 
 
-def digests_command(urls: list[str]) -> str:
-  """Asks for each manifest of `urls` (`HEAD`), printing a line `<url> <its digest>` for each, the digest empty when
-  the registry gave none (`decisions.parse_digests`)."""
+def digests_command(urls: list[str], address: str) -> str:
+  """Asks for each manifest of `urls`, of one registry (`HEAD`), printing a line `<url> <its digest>` for each, the
+  digest empty when the registry gave none (`decisions.parse_digests`)."""
   accept = "Accept: " + ", ".join(MANIFEST_TYPES)
   return (f"{NEEDS_CURL}; for url in {' '.join(shlex.quote(url) for url in urls)}; do "
-          f"digest=$(curl -s -I --max-time 20 -H {shlex.quote(accept)} \"$url\" | tr -d '\\r' "
+          f"digest=$({curl(urls[0], address)} -s -I --max-time 20 -H {shlex.quote(accept)} \"$url\" | tr -d '\\r' "
           "| awk 'tolower($1) == \"docker-content-digest:\" { print $2 }'); "
           'echo "$url $digest"; done')
 
 
-def delete_command(urls: list[str]) -> str:
-  """Deletes each manifest of `urls`, by digest, printing a line `<status> <url>` for each, `000` when it got no
-  answer."""
+def delete_command(urls: list[str], address: str) -> str:
+  """Deletes each manifest of `urls`, of one registry, by digest, printing a line `<status> <url>` for each, `000` when
+  it got no answer."""
   accept = "Accept: " + ", ".join(MANIFEST_TYPES)
   return (f"{NEEDS_CURL}; for url in {' '.join(shlex.quote(url) for url in urls)}; do "
-          f"code=$(curl -s -o /dev/null -X DELETE --max-time 20 -w '%{{http_code}}' -H {shlex.quote(accept)} \"$url\"); "
+          f"code=$({curl(urls[0], address)} -s -o /dev/null -X DELETE --max-time 20 -w '%{{http_code}}' "
+          f"-H {shlex.quote(accept)} \"$url\"); "
           'echo "${code:-000} $url"; done')
 
 

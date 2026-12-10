@@ -143,7 +143,7 @@ class BuildsMixin:
       return
     if refusal is not None:
       self._build_failed(application_id, hostname, f"worker {hostname} {'is not online' if refusal == 'offline' else 'no longer runs builds'}")
-    worker = Worker.get(Worker.hostname == hostname)
+    worker, address = Worker.get(Worker.hostname == hostname), Workers().setup_address(hostname)
     # The folder holds the secrets written so far until the build script, which removes it as it ends, takes it over.
     run, left = f"{config.WORKER_TMP_DIR}/build-{new_id()}", True
     files = render_run_files(deploy)
@@ -159,7 +159,7 @@ class BuildsMixin:
       commands.resolve_build(build_id, sha)
       registry, tag = registry_host(worker.subdomain, get_env("DOMAIN")), build_tag(application_id, sha, hash_)
       repository, reference = tag.split(":")
-      _, answer = await Tailscale().exec_command(hostname, manifest_command(registry_url(registry, repository, reference)),
+      _, answer = await Tailscale().exec_command(hostname, manifest_command(registry_url(registry, repository, reference), address),
                                                  timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS, listing=True)
       status, digest = manifest_answer(answer)
       if status == 200 and digest is not None:
@@ -226,6 +226,7 @@ class BuildsMixin:
     if worker is None or not worker.builds or not is_workable(hostname):
       logger.info(f"Worker {hostname} doesn't run builds or isn't online; nothing to discover.")
       return
+    address = Workers().setup_address(hostname)
     builds = {build.task_id: build for build in Build.select().where((Build.worker == hostname) & (Build.status == "succeeded"))}
     await self.stop_build_leftovers(hostname)
     if not builds:
@@ -234,7 +235,7 @@ class BuildsMixin:
     registry = registry_host(worker.subdomain, get_env("DOMAIN"))
     manifests = {build_id: registry_url(registry, str(build.application_id), build.digest) for build_id, build in builds.items()}
     probe = registry_url(registry)
-    _, lines = await Tailscale().exec_command(hostname, probe_command([probe, *manifests.values()]),
+    _, lines = await Tailscale().exec_command(hostname, probe_command([probe, *manifests.values()], address),
                                               timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS + 20 * len(manifests), listing=True)
     answers = {url: code for code, _, url in (line.strip().partition(" ") for line in lines) if url}
     gone = vanished(answers, probe, manifests)
@@ -260,6 +261,7 @@ class BuildsMixin:
     if worker is None or not worker.builds or not is_workable(hostname):
       logger.info(f"Worker {hostname} doesn't run builds or isn't online; nothing to clean up.")
       return
+    address = Workers().setup_address(hostname)
     await self.stop_build_leftovers(hostname)
     await self.stop_leftovers(hostname)
     in_use = set()
@@ -277,15 +279,15 @@ class BuildsMixin:
         return
       in_use |= used_digests(lines)
     registry = registry_host(worker.subdomain, get_env("DOMAIN"))
-    _, catalog = await Tailscale().exec_command(hostname, catalog_command(registry),
+    _, catalog = await Tailscale().exec_command(hostname, catalog_command(registry, address),
                                                 timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS, listing=True)
     repositories = parse_catalog("".join(catalog))
     tags = parse_tags((await Tailscale().exec_command(
-        hostname, tags_command(registry, repositories), timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS + 20 * len(repositories),
+        hostname, tags_command(registry, repositories, address), timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS + 20 * len(repositories),
         listing=True))[1]) if repositories else {}
     manifests = [registry_url(registry, repository, tag) for repository, listed in tags.items() for tag in listed]
     digests = parse_digests((await Tailscale().exec_command(
-        hostname, digests_command(manifests), timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS + 20 * len(manifests),
+        hostname, digests_command(manifests, address), timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS + 20 * len(manifests),
         listing=True))[1]) if manifests else {}
     held = {}
     for url, digest in digests.items():
@@ -297,7 +299,7 @@ class BuildsMixin:
       logger.info(f"{len(held)} images in {registry}, none to delete.")
       return
     deletes = [registry_url(registry, repository, digest) for digest in sorted(unused) for repository in sorted(held[digest])]
-    _, lines = await Tailscale().exec_command(hostname, delete_command(deletes),
+    _, lines = await Tailscale().exec_command(hostname, delete_command(deletes, address),
                                               timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS + 20 * len(deletes), listing=True)
     answers = {url: code for code, _, url in (line.strip().partition(" ") for line in lines) if url}
     deleted = {digest for digest in unused

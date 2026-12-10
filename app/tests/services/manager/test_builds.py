@@ -145,6 +145,7 @@ class TestDeploy:
     assert [(build.status, build.digest) for build in builds] == [("succeeded", BUILT), ("succeeded", BUILT)]
     assert not (worker_host.state / "build-arguments").exists()
     assert worker_record(container).applied.build == builds[1].task_id
+    assert set((worker_host.state / "resolved").read_text().split()) == {f"{REGISTRY}:443:100.64.0.2"}
 
   async def test_a_git_token_resolves_the_ref_from_a_private_env_and_every_secret_is_gone_after(
           self, manager, worker_host, container, git, builder):
@@ -490,6 +491,7 @@ class TestBuildWorkers:
     assert Build.select().count() == 0 and worker_host.units() == []
     assert (worker_host.state / "curled").read_text().split()[-2:] == [
         f"https://{REGISTRY}/v2/", f"https://{REGISTRY}/v2/{git.id}/manifests/{build.digest}"]
+    assert set((worker_host.state / "resolved").read_text().split()) == {f"{REGISTRY}:443:100.64.0.2"}
 
   async def test_discovery_on_a_worker_without_builds_does_nothing(self, manager, worker_host, worker):
     await manager.discover_builds("w1")

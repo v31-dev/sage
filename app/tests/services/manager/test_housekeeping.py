@@ -46,9 +46,11 @@ exit 0
 CURL = """#!/bin/sh
 # A registry under `reg/<repository>/<tag>`, each tag's file holding its digest: its catalog, a repository's tags, a
 # tag's digest (`-I`) and the delete of a manifest by digest (`-X DELETE`), which takes every tag of it and is kept in
-# `deleted`; a GET fails (`-f`) while `registry-down`.
+# `deleted`; a GET fails (`-f`) while `registry-down`. The address each call pins its host to (`--resolve`) is kept in
+# `resolved`.
 state="$FAKE_DOCKER"
 for url; do :; done
+printf '%s\\n' "$@" | sed -n '/^--resolve$/{n;p;}' >> "$state/resolved"
 path="${url#https://*/v2/}"
 case " $* " in
   *" -X DELETE "*)
@@ -197,6 +199,7 @@ class TestRegistryCleanup:
     assert hosts.held() == sorted([f"{registry}:{'a' * 40}-{'used'.encode().hex()}",
                                    f"{registry}:{'a' * 40}-{'young'.encode().hex()}"])
     assert sorted(build.task_id for build in Build.select()) == ["b-used", "b-young"]
+    assert set(hosts.log("resolved")) == {f"{REGISTRY}:443:100.64.0.2"}
     log = hosts.log("registry-log")
     assert (log[0], log[1].startswith("collect run --rm --entrypoint registry"), log[2]) == ("stop", True, "start")
     assert "registry:3.1.3 garbage-collect /etc/distribution/config.yml --delete-untagged" in log[1]

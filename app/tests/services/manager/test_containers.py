@@ -127,10 +127,12 @@ exit 0
 
 CURL = """#!/bin/sh
 # The registries' answers to `curl -I`: what `registry/` holds (a tag's file holds its digest), none while
-# `registry-down`; with `-w` only the status, else the status line and the digest.
+# `registry-down`; with `-w` only the status, else the status line and the digest. The address each call pins its
+# host to (`--resolve`) is kept in `resolved`.
 state="$FAKE_DOCKER"
 for url; do :; done
 echo "$url" >> "$state/curled"
+printf '%s\n' "$@" | sed -n '/^--resolve$/{n;p;}' >> "$state/resolved"
 path="${url#https://*/v2/}"
 digest=
 if [ -e "$state/registry-down" ]; then
