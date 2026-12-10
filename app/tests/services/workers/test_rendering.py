@@ -75,11 +75,6 @@ class TestRendering:
       if path != "docker-compose.yml":
         assert re.findall(r"\$\{\w+\}", file.content) == [], path
 
-  def test_traefik_reads_a_request_on_the_internal_names_for_as_long_as_a_build_may_push(self):
-    static = yaml.safe_load(render()["traefik/traefik.yml"].content)
-    assert static["entryPoints"]["websecure"]["transport"]["respondingTimeouts"] == {
-        "readTimeout": f"{config.BUILD_TIMEOUT_SECONDS}s"}
-
 
 def compose_services(files):
   return yaml.safe_load(re.sub(r"\$\{(\w+)\}", "x", files["docker-compose.yml"].content))["services"]

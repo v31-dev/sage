@@ -164,9 +164,8 @@ def render_infrastructure(inputs: InfraInputs, tunnel_token: str, discovery_tunn
       StackFile(".env", fill(template("worker.env"), {
           "SAGE_HOME": home, "TS_IP": inputs.address, "TS_HOSTNAME": inputs.hostname, "TUNNEL_TOKEN": tunnel_token,
           "DISCOVERY_TUNNEL_TOKEN": discovery_tunnel_token, "DOCKER_GID": docker_gid}), 0o600),
-      StackFile("traefik/traefik.yml", fill(template("traefik/traefik.yml"), {
-          "EDGE_SUBNETS": json.dumps(list(inputs.edge_subnets)), "BUILD_TIMEOUT_SECONDS": config.BUILD_TIMEOUT_SECONDS}),
-          0o644),
+      StackFile("traefik/traefik.yml", fill(template("traefik/traefik.yml"), {"EDGE_SUBNETS": json.dumps(list(inputs.edge_subnets))}),
+                0o644),
       StackFile("traefik/dynamic/config.yml", template("traefik/config.yml"), 0o644),
       *registry,
       StackFile("vector/config/vector.yml", fill(template("vector/vector.yml"),
