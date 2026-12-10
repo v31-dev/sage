@@ -58,7 +58,7 @@ case "$1 $2 $4" in
     echo "$2" >> "$state/pulled"
     [ -e "$state/pull-fails" ] && { echo "Error response from daemon: manifest unknown"; exit 1; }
     case "$2" in
-      *.int.*/*@sha256:*)
+      *.int.*/*@sha256:*|127.0.0.1:5000/*@sha256:*)
         name="${2#*/}"
         [ -e "$state/registry/${name%%:*}/${2##*@}" ] || { echo "Error response from daemon: manifest unknown"; exit 1; } ;;
     esac
@@ -127,13 +127,11 @@ exit 0
 
 CURL = """#!/bin/sh
 # The registries' answers to `curl -I`: what `registry/` holds (a tag's file holds its digest), none while
-# `registry-down`; with `-w` only the status, else the status line and the digest. The address each call pins its
-# host to (`--resolve`) is kept in `resolved`.
+# `registry-down`; with `-w` only the status, else the status line and the digest. Each URL asked is kept in `curled`.
 state="$FAKE_DOCKER"
 for url; do :; done
 echo "$url" >> "$state/curled"
-printf '%s\n' "$@" | sed -n '/^--resolve$/{n;p;}' >> "$state/resolved"
-path="${url#https://*/v2/}"
+path="${url#http*://*/v2/}"
 digest=
 if [ -e "$state/registry-down" ]; then
   code=502

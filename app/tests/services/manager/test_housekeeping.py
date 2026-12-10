@@ -15,7 +15,7 @@ from services.manager.platform import PlatformMixin
 from services.manager.workers import WorkersMixin
 from services.metrics import Metrics
 from services.tailscale import CommandError, Tailscale
-from services.workers.rendering import BUILD_UNIT, WORKER_UNIT, build_scope, stack_scope, worker_scope
+from services.workers.rendering import BUILD_UNIT, LOCAL_REGISTRY, WORKER_UNIT, build_scope, stack_scope, worker_scope
 from services.workers.state import Workers
 from tests.services.manager.test_containers import Lifecycle
 from tests.services.manager.test_containers import Worker as ShellWorker
@@ -46,12 +46,11 @@ exit 0
 CURL = """#!/bin/sh
 # A registry under `reg/<repository>/<tag>`, each tag's file holding its digest: its catalog, a repository's tags, a
 # tag's digest (`-I`) and the delete of a manifest by digest (`-X DELETE`), which takes every tag of it and is kept in
-# `deleted`; a GET fails (`-f`) while `registry-down`. The address each call pins its host to (`--resolve`) is kept in
-# `resolved`.
+# `deleted`; a GET fails (`-f`) while `registry-down`. Each URL asked is kept in `curled`.
 state="$FAKE_DOCKER"
 for url; do :; done
-printf '%s\\n' "$@" | sed -n '/^--resolve$/{n;p;}' >> "$state/resolved"
-path="${url#https://*/v2/}"
+echo "$url" >> "$state/curled"
+path="${url#http*://*/v2/}"
 case " $* " in
   *" -X DELETE "*)
     repository="${path%%/manifests/*}"; digest="${path##*/manifests/}"; code=404
@@ -199,7 +198,7 @@ class TestRegistryCleanup:
     assert hosts.held() == sorted([f"{registry}:{'a' * 40}-{'used'.encode().hex()}",
                                    f"{registry}:{'a' * 40}-{'young'.encode().hex()}"])
     assert sorted(build.task_id for build in Build.select()) == ["b-used", "b-young"]
-    assert set(hosts.log("resolved")) == {f"{REGISTRY}:443:100.64.0.2"}
+    assert hosts.log("curled") and all(url.startswith(f"http://{LOCAL_REGISTRY}/v2/") for url in hosts.log("curled"))
     log = hosts.log("registry-log")
     assert (log[0], log[1].startswith("collect run --rm --entrypoint registry"), log[2]) == ("stop", True, "start")
     assert "registry:3.1.3 garbage-collect /etc/distribution/config.yml --delete-untagged" in log[1]

@@ -96,10 +96,13 @@ FIREWALL_FILES = ("firewall/sage.nft", f"firewall/{FIREWALL_UNIT}")
 # The templates the stack's files come from, under the worker templates.
 INFRA_TEMPLATES = ("docker-compose.yml", "registry/service.yml", "worker.env", "traefik/traefik.yml", "traefik/config.yml",
                    "traefik/registry.yml", "vector/vector.yml", "telegraf/telegraf.conf")
-# The name a worker that runs builds serves its registry at under its subdomain, and the file of its route among
-# Traefik's dynamic files.
+# The name a worker that runs builds serves its registry at under its subdomain, to the other workers, and the file of
+# its route among Traefik's dynamic files.
 REGISTRY_NAME = "registry"
 REGISTRY_ROUTE = "registry.yml"
+# Where the registry answers on its own worker, over plain HTTP, which Docker allows on loopback: the builds, their
+# discovery and cleanup, and the Deploys on that worker reach it there.
+LOCAL_REGISTRY = "127.0.0.1:5000"
 # The registry's storage, under the worker's home.
 REGISTRY_DIR = "registry"
 

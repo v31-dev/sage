@@ -12,8 +12,8 @@ import config
 from services.containers.placement import UNIT_PREFIX, stop_units_command
 from services.tailscale import Tailscale
 from services.workers.rendering import (APPLICATION_BRIDGE_PREFIX, BUILD_BRIDGE, DEFAULT_DNS_CONTAINER, FIREWALL_FILES, INFRA_TEMPLATES,
-                                        PRIVATE_RANGES, InfraInputs, firewall_fingerprint, infra_fingerprint, render_firewall, render_infrastructure,
-                                        stack_scope, tmp_cleanup_command, worker_scope)
+                                        LOCAL_REGISTRY, PRIVATE_RANGES, InfraInputs, firewall_fingerprint, infra_fingerprint, render_firewall,
+                                        render_infrastructure, stack_scope, tmp_cleanup_command, worker_scope)
 from services.workers.state import Workers
 from utils.queue import _scope_conflict
 
@@ -91,13 +91,14 @@ class TestRegistry:
     assert "registry" not in compose_services(files)
     assert "traefik/dynamic/registry.yml" not in files
 
-  def test_a_worker_with_builds_runs_the_registry_with_deletion_on_its_own_storage(self):
+  def test_a_worker_with_builds_runs_the_registry_with_deletion_on_its_own_storage_published_on_loopback_only(self):
     files = render(builds=True)
     registry = compose_services(files)["registry"]
     assert set(compose_services(files)) == set(config.WORKER_STACK_SERVICES)
     assert registry["environment"] == ["REGISTRY_STORAGE_DELETE_ENABLED=true"]
     assert registry["volumes"] == ["x/registry:/var/lib/registry"]
-    assert "ports" not in registry and "networks" not in registry and "network_mode" not in registry
+    assert registry["ports"] == [f"{LOCAL_REGISTRY}:5000"] and LOCAL_REGISTRY.startswith("127.")
+    assert "networks" not in registry and "network_mode" not in registry
 
   def test_its_route_serves_its_name_under_the_subdomain_to_the_tailnet_only_with_the_workers_certificate(self):
     files = render(builds=True)

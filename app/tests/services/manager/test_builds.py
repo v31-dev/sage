@@ -17,7 +17,7 @@ from services.tailscale import Tailscale
 from services.updates import UpdateSource
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from services.workers import commands as worker_commands
-from services.workers.rendering import BUILD_UNIT, build_scope
+from services.workers.rendering import BUILD_UNIT, LOCAL_REGISTRY, build_scope
 from services.workers.state import Workers
 from tests.services.manager.test_containers import BUILT, PAGE, SHA, Lifecycle
 from tests.services.manager.test_containers import Worker as ShellWorker
@@ -121,12 +121,12 @@ class TestDeploy:
     assert (build.status, build.ref, build.sha, build.digest, build.worker_id, build.reason) == (
         "succeeded", "main", SHA, BUILT, "w1", None)
     arguments = (worker_host.state / "build-arguments").read_text().split()
-    assert arguments[arguments.index("--tag") + 1] == f"{REGISTRY}/{tag(git)}"
+    assert arguments[arguments.index("--tag") + 1] == f"{LOCAL_REGISTRY}/{tag(git)}"
     assert arguments[arguments.index("--cgroup-parent") + 1] == "/sage.slice/sage-apps.slice"
     assert "--push" in arguments and arguments[-1] == f"{REPO}#{SHA}"
     assert (worker_host.state / "ls-remote-arguments").read_text().split()[-4:] == [
         REPO, "refs/tags/main^{}", "refs/tags/main", "refs/heads/main"]
-    image = f"{REGISTRY}/{tag(git)}@{BUILT}"
+    image = f"{LOCAL_REGISTRY}/{tag(git)}@{BUILT}"
     assert (worker_host.state / "pulled").read_text().split() == [image]
     assert f'image: "{image}"' in placement_file(container, "docker-compose.yml").read_text()
     record = worker_record(container)
@@ -134,6 +134,15 @@ class TestDeploy:
     assert events(container)[-1] == ("deploy", "succeeded", {"image": image, "build": after})
     assert not any(Path(config.WORKER_TMP_DIR).glob("build-*"))
     assert [level for level, _, _ in notices()] == ["success"]
+
+  async def test_a_deploy_on_another_worker_pulls_from_the_build_workers_registry_by_its_name(
+          self, manager, worker_host, git, builder, application):
+    other = Container.create(application=application, worker=Worker.create(hostname="w2", subdomain="blue"))
+    manager.request_deploy(other.id)
+    await drain(manager)
+    image = f"{REGISTRY}/{tag(git)}@{BUILT}"
+    assert (worker_host.state / "pulled").read_text().split() == [image]
+    assert worker_record(other).applied.image == image
 
   async def test_an_image_its_registry_holds_already_is_not_built_again(self, manager, worker_host, container, git, builder):
     manager.request_deploy(container.id)
@@ -145,7 +154,7 @@ class TestDeploy:
     assert [(build.status, build.digest) for build in builds] == [("succeeded", BUILT), ("succeeded", BUILT)]
     assert not (worker_host.state / "build-arguments").exists()
     assert worker_record(container).applied.build == builds[1].task_id
-    assert set((worker_host.state / "resolved").read_text().split()) == {f"{REGISTRY}:443:100.64.0.2"}
+    assert all(url.startswith(f"http://{LOCAL_REGISTRY}/v2/") for url in (worker_host.state / "curled").read_text().split())
 
   async def test_a_git_token_resolves_the_ref_from_a_private_env_and_every_secret_is_gone_after(
           self, manager, worker_host, container, git, builder):
@@ -490,8 +499,7 @@ class TestBuildWorkers:
     await manager.discover_builds("w1")
     assert Build.select().count() == 0 and worker_host.units() == []
     assert (worker_host.state / "curled").read_text().split()[-2:] == [
-        f"https://{REGISTRY}/v2/", f"https://{REGISTRY}/v2/{git.id}/manifests/{build.digest}"]
-    assert set((worker_host.state / "resolved").read_text().split()) == {f"{REGISTRY}:443:100.64.0.2"}
+        f"http://{LOCAL_REGISTRY}/v2/", f"http://{LOCAL_REGISTRY}/v2/{git.id}/manifests/{build.digest}"]
 
   async def test_discovery_on_a_worker_without_builds_does_nothing(self, manager, worker_host, worker):
     await manager.discover_builds("w1")

@@ -8,12 +8,13 @@ import pytest
 from services.applications.deploy_input import DeployConfig
 from services.builds.rendering import (catalog_command, delete_command, digests_command, ls_remote_command, manifest_command, probe_command,
                                        registry_url, render_build, render_run_files, slice_path, tags_command)
+from services.workers.rendering import LOCAL_REGISTRY
 
 GIT = DeployConfig(
     qualified_name="shop-api", type="git", image=None, repo="https://github.com/user/api.git#main",
     path="docker/Dockerfile", env="TOKEN=${TOKEN}", args='VERSION=${VERSION}\nQUOTED="x y"',
     build_secrets="NPM_TOKEN=${TOKEN}\nOTHER='s3cr3t'", command="", project_env="TOKEN=abc\nVERSION=1.2", volumes=())
-IMAGE = "registry.red.int.example.test/7:" + "a" * 40 + "-" + "f" * 64
+IMAGE = "127.0.0.1:5000/7:" + "a" * 40 + "-" + "f" * 64
 
 
 def test_a_build_has_a_private_file_for_each_build_secret_and_builds_and_pushes_in_the_applications_slice():
@@ -56,11 +57,10 @@ def test_without_a_ref_the_default_branch_is_listed_and_without_a_token_no_env_i
   assert command == "mkdir -p /run && chmod 700 /run && GIT_TERMINAL_PROMPT=0 git ls-remote https://github.com/user/api.git HEAD"
 
 
-HOST, ADDRESS = "registry.red.int.example.test", "100.64.0.2"
-MANIFEST = registry_url(HOST, "1", "sha256:" + "a" * 64)
-REGISTRY_COMMANDS = {"manifest": manifest_command(MANIFEST, ADDRESS), "probe": probe_command([registry_url(HOST), MANIFEST], ADDRESS),
-                     "catalog": catalog_command(HOST, ADDRESS), "tags": tags_command(HOST, ["1"], ADDRESS),
-                     "digests": digests_command([MANIFEST], ADDRESS), "delete": delete_command([MANIFEST], ADDRESS)}
+MANIFEST = registry_url("1", "sha256:" + "a" * 64)
+REGISTRY_COMMANDS = {"manifest": manifest_command(MANIFEST), "probe": probe_command([registry_url(), MANIFEST]),
+                     "catalog": catalog_command(), "tags": tags_command(["1"]), "digests": digests_command([MANIFEST]),
+                     "delete": delete_command([MANIFEST])}
 
 
 @pytest.mark.parametrize("command", [REGISTRY_COMMANDS["manifest"], REGISTRY_COMMANDS["probe"]], ids=["manifest", "probe"])
@@ -72,9 +72,10 @@ def test_a_look_at_a_registry_needs_curl_and_accepts_every_kind_of_manifest(comm
 
 
 @pytest.mark.parametrize("command", REGISTRY_COMMANDS.values(), ids=REGISTRY_COMMANDS.keys())
-def test_every_call_to_a_registry_reaches_its_own_workers_address_whatever_its_name_resolves_to(command):
-  unpinned = re.findall(r"(?<!-v )\bcurl (?!--resolve |is required)", command)
-  assert f"curl --resolve {HOST}:443:{ADDRESS} " in command and unpinned == []
+def test_every_call_to_a_registry_goes_to_the_one_on_its_own_workers_loopback_by_no_name(command):
+  urls = re.findall(r"\bhttps?://[^\s'\"]+", command)
+  assert urls and all(url.startswith(f"http://{LOCAL_REGISTRY}/v2/") for url in urls)
+  assert "--resolve" not in command and ".int." not in command
 
 
 @pytest.mark.parametrize("name, path", [("sage-apps.slice", "/sage.slice/sage-apps.slice"), ("a.slice", "/a.slice"),

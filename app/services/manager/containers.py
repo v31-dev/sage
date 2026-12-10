@@ -32,7 +32,7 @@ from services.notification import Notifications
 from services.tailscale import Tailscale, still_running
 from services.updates import Fact
 from services.worker_reports import WorkerReports
-from services.workers.rendering import registry_host
+from services.workers.rendering import LOCAL_REGISTRY, registry_host
 from services.workers.state import is_workable
 from utils.common import OPAQUE_ID, get_env, new_id, utcnow
 from utils.errors import Conflict
@@ -692,11 +692,11 @@ class ContainersMixin:
 
   async def pull_build(self, container: Container, build: Build) -> str:
     """Pulls the image the Git application's `build` pushed on the container's worker as one of its placement's units,
-    from its build worker's registry, at that worker's subdomain now: the image by its digest. Refused (`pull_failed`)
-    with what failed."""
-    worker = Worker.get(Worker.hostname == build.worker_id)
-    image = (f"{registry_host(worker.subdomain, get_env('DOMAIN'))}/"
-             f"{build_tag(build.application_id, build.sha, build.build_hash)}@{build.digest}")
+    from its build worker's registry, by its digest: on that worker's loopback when it is the container's worker, else
+    at that worker's subdomain now. Refused (`pull_failed`) with what failed."""
+    registry = (LOCAL_REGISTRY if build.worker_id == container.worker_id
+                else registry_host(Worker.get(Worker.hostname == build.worker_id).subdomain, get_env("DOMAIN")))
+    image = f"{registry}/{build_tag(build.application_id, build.sha, build.build_hash)}@{build.digest}"
     try:
       await Tailscale().exec_command(container.worker_id, f"docker pull {shlex.quote(image)}", timeout=config.PULL_TIMEOUT_SECONDS,
                                      unit=placement_unit(container.id))

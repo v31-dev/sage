@@ -196,9 +196,9 @@ unreachable; tailnet traffic reaches every port the manager container listens on
 }
 ```
 
-A worker enabled for builds (on its page's Edit) also serves a registry on 443, at
-`registry.<subdomain>.int.<DOMAIN>`, which the other workers pull from: like the internal domains, it answers tailnet
-addresses only, and it has no login of its own. `registry` can't be the name of an internal or TCP domain. A Git
+A worker enabled for builds (on its page's Edit) also serves a registry: to itself on its loopback
+(`127.0.0.1:5000`), and to the other workers on 443 at `registry.<subdomain>.int.<DOMAIN>`, which they pull from: like
+the internal domains, it answers tailnet addresses only, and it has no login of its own. `registry` can't be the name of an internal or TCP domain. A Git
 application is deployed only while a worker enabled for builds is online: one of them builds its image (one of its
 targets when it can), and its containers pull it from there.
 
