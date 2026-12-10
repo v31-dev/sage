@@ -85,6 +85,14 @@ class QueuedTask:
   lines: TaskLines | None = None  # from its start: where its lines go
 
 
+class Cancelled(Enum):
+  """What `cancel_task` did with a task."""
+  REMOVED = "removed"        # it was pending: removed, recorded as cancelled
+  CANCELLING = "cancelling"  # a running coroutine: cancelled, recorded once it has ended, its scopes held until then
+  KEPT = "kept"              # never cancelled: a running sync task, whose thread can't be stopped, or the restore
+  UNKNOWN = "unknown"        # no task with the id is pending or running
+
+
 class Outcome(Enum):
   ACCEPTED = "accepted"   # queued as a new task
   EXISTING = "existing"   # a pending or running task with its key does it
@@ -213,6 +221,7 @@ class TaskQueue:
     self._restore: QueuedTask | None = None  # the restore until it starts
     self._handles: dict[str, asyncio.Task] = {}  # each running task's coroutine, by task id
     self._cancelling: set[str] = set()  # the running tasks a request cancelled
+    self._restore_id: str | None = None  # the latest restore's id, which is never cancelled
 
   def add_task(self, **request) -> Added:
     """Request a task: accepted (queued), existing (a pending or running task with the same key does it), busy (REVISE:
@@ -274,14 +283,10 @@ class TaskQueue:
       if not withheld:
         self._queue[:] = queue
         for (new_task, *_), admission in zip(entries, admissions):
-          handles.update((task.task_id, self._handles[task.task_id]) for task in admission.cancelling)
-          self._cancelling.update(task.task_id for task in admission.cancelling)
+          handles.update(self._mark_cancelling(admission.cancelling))
           cancelled += [new_task] if admission.cancelled else admission.superseded
 
-    # Behind the task's first step, queued when it was created under the lock, so it is cancelled inside run_task. Once
-    # each, however many requests named it.
-    for handle in handles.values():
-      handle.get_loop().call_soon_threadsafe(handle.cancel)
+    self._cancel_handles(handles)
     # Persist cancellations outside the lock: _record does a DB write, which must
     # stay off the critical section so the event loop never blocks on it.
     self._record_cancelled(cancelled)
@@ -326,7 +331,7 @@ class TaskQueue:
     with self._lock:
       if self._state != QueueState.RUNNING:
         return Added(Outcome.REFUSED)
-      self._state, self._restore = QueueState.RESTORING, restore
+      self._state, self._restore, self._restore_id = QueueState.RESTORING, restore, restore.task_id
     logger.info("Restoring: every other request is refused, and the restore starts once the tasks queued before it "
                 "have finished.")
     self._emit()
@@ -350,6 +355,44 @@ class TaskQueue:
     if cancelled:
       self._emit()
     return [task.task_id for task in cancelled]
+
+  def cancel_task(self, task_id: str) -> Cancelled:
+    """Cancel one task by its id: a pending one is removed and recorded as cancelled; a running coroutine is cancelled
+    as `cancels` cancels it, recorded as cancelled once it has ended, its own cleanup included, and its scopes held
+    until then; a running sync task and the restore are never cancelled. It only triggers, and returns at once, saying
+    which of these it did."""
+    handles = {}
+    with self._lock:
+      removed = next((task for task in self._queue if task.task_id == task_id), None)
+      running = next((task for task in self._running if task.task_id == task_id), None)
+      if removed is not None:
+        self._queue.remove(removed)
+        answer = Cancelled.REMOVED
+      elif running is None:
+        answer = Cancelled.KEPT if self._restore is not None and self._restore.task_id == task_id else Cancelled.UNKNOWN
+      elif task_id == self._restore_id or not iscoroutinefunction(running.task):
+        answer = Cancelled.KEPT
+      else:
+        handles = self._mark_cancelling([running])
+        answer = Cancelled.CANCELLING
+    self._cancel_handles(handles)
+    if removed is not None:
+      self._record_cancelled([removed])
+      self._emit()
+    return answer
+
+  def _mark_cancelling(self, tasks) -> dict[str, asyncio.Task]:
+    """The handles of the running coroutine `tasks` that no request cancelled yet, now recorded as being cancelled;
+    call under the lock. A task already being cancelled is left to its cleanup, which a second cancel would cut off."""
+    handles = {task.task_id: self._handles[task.task_id] for task in tasks if task.task_id not in self._cancelling}
+    self._cancelling.update(handles)
+    return handles
+
+  @staticmethod
+  def _cancel_handles(handles: dict[str, asyncio.Task]):
+    # Behind the task's first step, queued when it was created under the lock, so it is cancelled inside run_task.
+    for handle in handles.values():
+      handle.get_loop().call_soon_threadsafe(handle.cancel)
 
   def is_busy(self, scopes: frozenset[str]) -> bool:
     """True if any running or pending task conflicts with the given scopes."""

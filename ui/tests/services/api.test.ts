@@ -403,6 +403,8 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
     undefined,
   ],
   ['fetchTasks', () => api.fetchTasks(), 'GET', '/api/tasks/', {}, undefined],
+  ['fetchBuilds', () => api.fetchBuilds(), 'GET', '/api/builds/', {}, undefined],
+  ['cancelBuild', () => api.cancelBuild('b1'), 'POST', '/api/builds/b1/cancel', {}, undefined],
   ['fetchTaskHistory', () => api.fetchTaskHistory(), 'GET', '/api/tasks/history', {}, undefined],
   [
     'fetchTaskHistory, filtered, the newest 100',

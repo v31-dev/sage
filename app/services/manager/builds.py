@@ -9,20 +9,21 @@ from services.applications.updates import application_changed
 from services.builds import commands
 from services.builds.decisions import (build_context, build_hash, build_tag, build_worker, manifest_answer, parse_repo, pushed_digest, resolved_sha,
                                        vanished)
+from services.builds.payload import active_builds, finished_build, queued_build, registry_payload, registry_status
 from services.builds.rendering import ls_remote_command, manifest_command, probe_command, registry_url, render_build, render_run_files
 from services.containers.decisions import build_failure
 from services.db.models import Application, Build, Project, Worker
 from services.notification import Notifications
 from services.tailscale import Tailscale
-from services.updates import Fact
+from services.updates import Fact, UpdateSource
 from services.worker_reports import WorkerReports
-from services.workers.decisions import workable
+from services.workers.decisions import report_of, workable
 from services.workers.rendering import BUILD_UNIT, build_scope, registry_host
 from services.workers.state import Workers, is_workable
-from utils.common import get_env, new_id
+from utils.common import get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
-from utils.queue import OnConflict
+from utils.queue import Cancelled, OnConflict
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,52 @@ class BuildsMixin:
       snapshot = self.task_snapshot()
       return frozenset(task["key"][1] for task in (*snapshot["running"], *snapshot["queued"]) if task["name"] == "build")
 
-    return [Fact(building, on_change=changed)]
+    return [Fact(building, on_change=changed), Fact(lambda: active_builds(self.task_snapshot()), UpdateSource.BUILDS)]
+
+  def builds_page(self) -> dict:
+    """Each worker that runs builds with its registry: its name, whether it runs, and the images its builds pushed
+    there; the builds running and queued, in their turn, each with the Deploys waiting on it; and the builds that
+    ended, newest first, as many as a list holds."""
+    active = active_builds(self.task_snapshot())
+    rows = {row.task_id: row for row in Build.select().where(Build.task_id.in_([build["task_id"] for build in active]))}
+    applications = {application.id: application for application in Application.select(Application, Project).join(Project)
+                    .where(Application.id.in_([build["application_id"] for build in active]))}
+    newest_first = (Build.started_at.desc(), Build.task_id.desc())
+    finished = (Build.select(Build, Application, Project).join(Application).join(Project)
+                .where(Build.status != "running").order_by(*newest_first).limit(config.LIST_MAX_ROWS))
+    succeeded = {}
+    for row in (Build.select(Build, Application, Project).join(Application).join(Project)
+                .where(Build.status == "succeeded").order_by(*newest_first)):
+      succeeded.setdefault(row.worker_id, []).append(row)
+    now, domain = utcnow(), get_env("DOMAIN")
+    return {
+        "registries": [registry_payload(worker.hostname, registry_host(worker.subdomain, domain),
+                                        registry_status(report_of(WorkerReports().latest(worker.hostname), now, True)),
+                                        succeeded.get(worker.hostname, ()))
+                       for worker in Worker.select().where(Worker.builds).order_by(Worker.hostname)],
+        "active": [queued_build(build, rows.get(build["task_id"]), applications.get(build["application_id"]))
+                   for build in active],
+        "finished": [finished_build(row) for row in finished],
+    }
+
+  def cancel_build(self, task_id: str) -> Cancelled:
+    """Cancels the build queued or running as the task `task_id`, never another of its application: removed while
+    queued, else its running unit stopped by its own cleanup, which records it cancelled. A LookupError when no build
+    of that id is queued or running."""
+    snapshot = self.task_snapshot()
+    if not any(task["task_id"] == task_id and task["name"] == "build" for task in (*snapshot["running"], *snapshot["queued"])):
+      raise LookupError("This build is no longer queued or running.")
+    cancelled = self.cancel_task(task_id)
+    if cancelled == Cancelled.UNKNOWN:
+      raise LookupError("This build is no longer queued or running.")
+    return cancelled
+
+  def cancel_builds(self, application_id: int):
+    """Cancels the application's builds: those queued are removed, the running one is cancelled."""
+    snapshot = self.task_snapshot()
+    for task in (*snapshot["running"], *snapshot["queued"]):
+      if task["name"] == "build" and tuple(task["key"]) == ("build", str(application_id)):
+        self.cancel_task(task["task_id"])
 
   def is_building(self, application_id: int) -> bool:
     """Whether a build of the application is queued or running."""

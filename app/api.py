@@ -12,6 +12,7 @@ from starlette.staticfiles import StaticFiles
 
 import config
 from routes.backups import router as backups_router
+from routes.builds import router as builds_router
 from routes.domains import router as domains_router
 from routes.info import router as info_router
 from routes.notifications import router as notifications_router
@@ -100,6 +101,7 @@ app.include_router(domains_router, prefix="/api/domains")
 app.include_router(projects_router, prefix="/api/projects")
 app.include_router(notifications_router, prefix="/api/notifications")
 app.include_router(tasks_router, prefix="/api/tasks")
+app.include_router(builds_router, prefix="/api/builds")
 app.include_router(requests_router, prefix="/api/requests")
 
 if (config.STATIC_DIR / "index.html").is_file():

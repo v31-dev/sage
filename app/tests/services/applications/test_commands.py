@@ -3,10 +3,12 @@ import re
 import pytest
 
 from services.applications import commands
-from services.applications.commands import (attach_container, create_application, create_project, create_volume, delete_application, delete_project,
-                                            delete_volume, detach_container, patch_application, patch_project, patch_volume)
+from services.applications.commands import (attach_container, check_application_deletion, create_application, create_project, create_volume,
+                                            delete_application, delete_project, delete_volume, detach_container, patch_application, patch_project,
+                                            patch_volume)
 from services.applications.transfer import application_export, project_export
-from services.db.models import Application, Backup, Container, ContainerEvent, Domain, Project, Volume, Worker
+from services.builds.commands import begin_build
+from services.db.models import Application, Backup, Build, Container, ContainerEvent, Domain, Project, Volume, Worker
 from services.updates import UpdateSource
 from utils.errors import Conflict
 
@@ -48,9 +50,9 @@ class TestProject:
     assert (stored(project).label, stored(project).env) == ("Demo", None)
     assert signals == []
 
-  def test_a_patch_tells_the_page_of_each_of_its_applications(self, application, signals):
+  def test_a_patch_tells_the_page_of_each_of_its_applications_and_the_builds_page(self, application, signals):
     patch_project("demo", {"label": "Renamed"})
-    assert signals == [(UpdateSource.APPLICATION, "demo/web")]
+    assert signals == [(UpdateSource.APPLICATION, "demo/web"), (UpdateSource.BUILDS, None)]
 
   def test_a_patch_that_changes_nothing_says_nothing(self, application, signals):
     patch_project("demo", {"label": " Demo "})
@@ -96,21 +98,28 @@ class TestApplication:
     with pytest.raises(LookupError, match="Project not found."):
       create_application("nope", "Web")
 
-  def test_deleting_it_uncounts_it_and_takes_its_volumes(self, project, signals):
+  def test_deleting_it_uncounts_it_and_takes_its_volumes_and_builds(self, project, signals):
     application = create_application("demo", "Web")
     create_volume(application.id, "data", "/data")
+    Worker.create(hostname="w1", subdomain="red", builds=True)
+    begin_build("b1", application.id, "w1", "", "h")
+    signals.clear()
 
     delete_application(application.id)
 
     assert stored(project).application_count == 0
-    assert not Volume.select().exists()
-    assert signals[-1] == (UpdateSource.APPLICATION, "demo/web")
+    assert not Volume.select().exists() and not Build.select().exists()
+    assert signals == [(UpdateSource.APPLICATION, "demo/web"), (UpdateSource.BUILDS, None)]
 
   def test_one_with_containers_cannot_be_deleted(self, application, worker):
+    assert check_application_deletion(application.id).id == application.id
     attach_container(application.id, worker.hostname)
-    with pytest.raises(Conflict, match="An application with containers can't be deleted."):
-      delete_application(application.id)
+    for refused in (check_application_deletion, delete_application):
+      with pytest.raises(Conflict, match="An application with containers can't be deleted."):
+        refused(application.id)
     assert Application.select().exists()
+    with pytest.raises(LookupError):
+      check_application_deletion(application.id + 1)
 
   def test_switching_to_git_keeps_the_git_inputs_and_drops_the_image(self, application):
     patch_application(application.id, GIT)
@@ -161,8 +170,8 @@ class TestApplication:
 
     patch_application(application.id, {"label": "Renamed"})
 
-    assert signals == [(UpdateSource.APPLICATION, "demo/web"), (UpdateSource.WORKER_CONTAINERS, "w1"),
-                       (UpdateSource.DOMAINS, None)]
+    assert signals == [(UpdateSource.APPLICATION, "demo/web"), (UpdateSource.BUILDS, None),
+                       (UpdateSource.WORKER_CONTAINERS, "w1"), (UpdateSource.DOMAINS, None)]
 
 
 class TestVolume:

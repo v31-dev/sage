@@ -1,6 +1,7 @@
 import pytest
 
-from services.db.models import Container, Domain, Worker, WorkerEvent
+from services.builds.commands import begin_build
+from services.db.models import Build, Container, Domain, Worker, WorkerEvent
 from services.updates import UpdateSource
 from services.workers.commands import add_worker, mark_removal, remove_worker, update_worker
 from utils.errors import Conflict
@@ -95,6 +96,17 @@ class TestBuilds:
     assert update_worker("w1", {"builds": True}) == {"builds"}
     assert stored("w1").builds is True
     assert set(signals) == {(UpdateSource.WORKER_LIST, None), (UpdateSource.WORKER_ENTRY, "w1")}
+
+  def test_turning_them_off_deletes_its_builds_and_tells_the_builds_page_only_when_it_had_some(self, application, signals):
+    add_worker("w1", "eu1")
+    update_worker("w1", {"builds": True})
+    update_worker("w1", {"builds": False})
+    assert (UpdateSource.BUILDS, None) not in signals
+    update_worker("w1", {"builds": True})
+    begin_build("b1", application.id, "w1", "", "h")
+    signals.clear()
+    update_worker("w1", {"builds": False})
+    assert not Build.select().exists() and (UpdateSource.BUILDS, None) in signals
 
   def test_the_same_value_changes_nothing_and_says_nothing(self, db, signals):
     add_worker("w1", "eu1")

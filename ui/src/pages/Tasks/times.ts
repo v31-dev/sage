@@ -11,7 +11,7 @@ const TIME_LABELS: Record<TaskSection, string[]> = {
 }
 
 // Seconds under a minute, minutes and seconds from one.
-function duration(from: string, to: string) {
+export function duration(from: string, to: string) {
   const seconds = Math.round((parseDate(to).getTime() - parseDate(from).getTime()) / 1000)
   const minutes = Math.floor(seconds / 60)
   return seconds < 60

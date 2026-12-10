@@ -13,7 +13,7 @@ import pytest
 
 from utils.executor import active_executor, run_in_executor_with_context
 from utils.logging import TaskFailed, task_id
-from utils.queue import OnConflict, Outcome, QueueState, TaskQueue
+from utils.queue import Cancelled, OnConflict, Outcome, QueueState, TaskQueue
 
 # Worker counts of the lanes in utils.executor.LANES.
 POOLS = {"main": 6, "common": 1}
@@ -48,10 +48,11 @@ def lifecycle(sim, label, index, name, **options):
 
 class Job:
   """One request of the simulation. `hold` waits for `release()`, `delay` sleeps, `block` blocks in a thread of the
-  lane (for a sync job the job itself runs there), `fail` raises, `during` runs just before the end. A `restore` is the platform restore, on the platform lane."""
+  lane (for a sync job the job itself runs there), `fail` raises, `during` runs just before the end, and `cleanup` makes
+  a cancelled job wait for `end_cleanup()` before it ends. A `restore` is the platform restore, on the platform lane."""
 
   def __init__(self, sim, label, key, scopes, *, on_conflict, quiet, name=None, restore=False, hold=False, delay=0.0,
-               block=None, fail=None, sync=False, during=None):
+               block=None, fail=None, sync=False, during=None, cleanup=False):
     self.sim = sim
     self.label = label
     self.key = key
@@ -67,6 +68,8 @@ class Job:
     self.during = during
     self.lane = "main" if restore else lane_of(self.scopes)
     self.gate = asyncio.Event()
+    self.cleanup = asyncio.Event() if cleanup else None
+    self.cleaning = self.cleaned = False
     self.runs = 0
     self.added = None
     self.cancelled = False      # its pending task was cancelled by request
@@ -80,6 +83,9 @@ class Job:
 
   def release(self):
     self.gate.set()
+
+  def end_cleanup(self):
+    self.cleanup.set()
 
   def raise_if_failing(self):
     if self.fail == "task":
@@ -99,6 +105,12 @@ class Job:
       if self.during:
         self.during(self)
       self.raise_if_failing()
+    except asyncio.CancelledError:
+      if self.cleanup is not None:
+        self.cleaning = True
+        await self.cleanup.wait()
+        self.cleaned = True
+      raise
     finally:
       self.sim.finish(self)
 
@@ -240,6 +252,29 @@ class Sim:
       assert after["running"] == before["running"]
       assert (self.notified > notified) == bool(cancelled), f"the cancel announced {self.notified - notified}"
     return cancelled
+
+  def cancel_task(self, label):
+    """Cancel one task by its id, checked against the model: a pending one goes and nothing else changes, a running
+    one stays listed as running, and the answer says which it was."""
+    before = self.queue.snapshot()
+    job = self.jobs.get(label)
+    answer = self.queue.cancel_task(label)
+    after = self.queue.snapshot()
+    queued, running = ([entry["task_id"] for entry in before[part]] for part in ("queued", "running"))
+    if answer == Cancelled.REMOVED:
+      job.cancelled = True
+      assert [entry["task_id"] for entry in after["queued"]] == [task_id for task_id in queued if task_id != label]
+    else:
+      if answer == Cancelled.CANCELLING:
+        job.targeted = True
+      assert after["queued"] == before["queued"]
+    assert after["running"] == before["running"]
+    expected = (Cancelled.UNKNOWN if label not in queued + running
+                else Cancelled.KEPT if job.restore or job.task != job.run
+                else Cancelled.REMOVED if label in queued
+                else Cancelled.CANCELLING)
+    assert answer == expected, f"cancelling {label} answered {answer}, the model says {expected}"
+    return answer
 
   def perform(self, label, scopes, options):
     """A request from `random_operation`: a cancel, or a task to add."""
@@ -960,6 +995,68 @@ class TestAfter:
     sim.verify_admission = False
     for label in ("deploy#1", "build#1", "deploy#2", "check#2", "deploy#3"):
       sim.jobs.pop(label)
+    sim.verify()
+
+
+class TestCancelTask:
+  async def test_a_pending_task_is_removed_recorded_once_and_what_waits_for_it_starts(self, sim):
+    busy = sim.add("busy", "worker:w0:build", hold=True)
+    await sim.settle()
+    sim.add_together(build(sim, "build", "w0"), deploy_after("deploy", 1, "build"))
+    assert sim.cancel_task("build") == Cancelled.REMOVED
+    assert sim.cancel_task("build") == Cancelled.UNKNOWN
+    await sim.until(lambda: "deploy" in sim.starts())
+    busy.release()
+    await sim.drain()
+    sim.verify()
+    assert sim.recorded.count(("build", "cancelled")) == 1 and sim.jobs["build"].runs == 0
+
+  async def test_a_running_coroutine_holds_its_scopes_through_its_cleanup_and_is_recorded_cancelled_once(self, sim):
+    first, deploy = sim.add_together(build(sim, "build", "w0", hold=True, cleanup=True),
+                                     deploy_after("deploy", 1, "build"))
+    behind = sim.add("behind", "worker:w0:build", key=("discover", "w0"))
+    await sim.settle()
+    assert sim.cancel_task("build") == Cancelled.CANCELLING
+    await sim.until(lambda: first.cleaning)
+    assert sim.cancel_task("build") == Cancelled.CANCELLING, "a second cancel leaves it to its cleanup"
+    await sim.settle()
+    assert sim.running() == ["build"] and sim.queued() == ["deploy", "behind"]
+    first.end_cleanup()
+    await sim.drain()
+    sim.verify()
+    assert first.cleaned and sim.recorded.count(("build", "cancelled")) == 1
+    assert sim.starts()[0] == "build" and {"deploy", "behind"} <= set(sim.starts())
+    assert sim.cancel_task("build") == Cancelled.UNKNOWN
+
+  async def test_a_running_sync_task_runs_on(self, sim):
+    job = sim.add("sync", container(1), sync=True, block=GATE)
+    await sim.until(lambda: sim.running() == ["sync"])
+    assert sim.cancel_task("sync") == Cancelled.KEPT
+    sim.thread_gate.set()
+    await sim.drain()
+    sim.verify()
+    assert job.runs == 1 and sim.recorded == [("sync", "completed")]
+
+  async def test_the_restore_is_never_cancelled_waiting_or_running(self, sim):
+    running = sim.add("running", container(1), hold=True)
+    await sim.settle()
+    restore = sim.add("restore", restore=True, hold=True)
+    assert sim.cancel_task("restore") == Cancelled.KEPT
+    running.release()
+    await sim.until(lambda: sim.running() == ["restore"])
+    assert sim.cancel_task("restore") == Cancelled.KEPT
+    restore.release()
+    await sim.drain()
+    sim.verify()
+    assert sim.recorded == [("running", "completed"), ("restore", "completed")]
+
+  async def test_an_unknown_id_changes_nothing(self, sim):
+    job = sim.add("deploy", container(1), hold=True)
+    await sim.settle()
+    notified = sim.notified
+    assert sim.queue.cancel_task("nobody") == Cancelled.UNKNOWN and sim.notified == notified
+    job.release()
+    await sim.drain()
     sim.verify()
 
 

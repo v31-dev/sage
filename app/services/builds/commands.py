@@ -1,5 +1,6 @@
 """The writes of the builds' rows: a build's start, its commit and its end by its task's id, the rows a restart cut
-off, and those whose image a registry no longer holds."""
+off, and those whose image a registry no longer holds. Each tells the Builds page when it wrote a row."""
+from services.builds.updates import builds_changed
 from services.db.models import Application, Build, Worker
 from services.db.writes import write
 from utils.common import utcnow
@@ -20,13 +21,16 @@ def begin_build(task_id: str, application_id: int, hostname: str, ref: str, buil
     now = utcnow()
     Build.create(task_id=task_id, application=application_id, worker=hostname, ref=ref, build_hash=build_hash,
                  status="running", started_at=now)
+  builds_changed()
   return None
 
 
 def resolve_build(task_id: str, sha: str):
   """Records the commit the running build's ref resolved to."""
   with write():
-    Build.update(sha=sha, updated_at=utcnow()).where((Build.task_id == task_id) & (Build.status == "running")).execute()
+    updated = Build.update(sha=sha, updated_at=utcnow()).where((Build.task_id == task_id) & (Build.status == "running")).execute()
+  if updated:
+    builds_changed()
 
 
 def settle_build(task_id: str, status: str, reason: str | None = None, digest: str | None = None):
@@ -34,16 +38,21 @@ def settle_build(task_id: str, status: str, reason: str | None = None, digest: s
   the reason. A row gone with its application or worker, or already ended, is left as it is."""
   now = utcnow()
   with write():
-    Build.update(status=status, reason=reason, digest=digest, finished_at=now, updated_at=now).where(
+    updated = Build.update(status=status, reason=reason, digest=digest, finished_at=now, updated_at=now).where(
         (Build.task_id == task_id) & (Build.status == "running")).execute()
+  if updated:
+    builds_changed()
 
 
 def interrupt_builds() -> int:
   """Ends every running build as interrupted: none survives a restart or a platform restore. How many it ended."""
   now = utcnow()
   with write():
-    return Build.update(status="interrupted", reason=INTERRUPTED, finished_at=now, updated_at=now).where(
+    interrupted = Build.update(status="interrupted", reason=INTERRUPTED, finished_at=now, updated_at=now).where(
         Build.status == "running").execute()
+  if interrupted:
+    builds_changed()
+  return interrupted
 
 
 def forget_builds(hostname: str, task_ids: set[str]) -> int:
@@ -51,5 +60,8 @@ def forget_builds(hostname: str, task_ids: set[str]) -> int:
   if not task_ids:
     return 0
   with write():
-    return Build.delete().where((Build.worker == hostname) & Build.task_id.in_(task_ids)
-                                & (Build.status == "succeeded")).execute()
+    forgotten = Build.delete().where((Build.worker == hostname) & Build.task_id.in_(task_ids)
+                                     & (Build.status == "succeeded")).execute()
+  if forgotten:
+    builds_changed()
+  return forgotten

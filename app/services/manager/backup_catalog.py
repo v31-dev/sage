@@ -8,7 +8,7 @@ from datetime import timedelta
 from functools import partial
 
 import config
-from services.applications.commands import delete_application, delete_volume
+from services.applications.commands import check_application_deletion, delete_application, delete_volume
 from services.backups.catalog import UNFINISHED, CatalogPlan, CatalogRow, reconcile_catalog
 from services.backups.commands import apply_catalog, mark_deleted, set_backup_note
 from services.backups.download import download_link
@@ -185,8 +185,11 @@ class BackupCatalogMixin:
     self.request_volume_archives_deletion([volume])
 
   def request_application_deletion(self, application_id: int):
-    """Deletes the application (`delete_application`), then queues the deletion of each of its volumes' archives in
-    the configured store; their rows went with it."""
+    """Deletes the application once it may be (`check_application_deletion`), after cancelling its builds, which can
+    outlive its containers, then queues the deletion of each of its volumes' archives in the configured store; their
+    rows and its builds' went with it."""
+    check_application_deletion(application_id)
+    self.cancel_builds(application_id)
     volumes = list(Volume.select().where(Volume.application == application_id))
     delete_application(application_id)
     self.request_volume_archives_deletion(volumes)

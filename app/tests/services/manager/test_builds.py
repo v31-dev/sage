@@ -12,15 +12,20 @@ from services.applications.deploy_input import capture_deploy_config
 from services.builds.commands import INTERRUPTED
 from services.builds.decisions import build_hash
 from services.db.models import Application, Build, Container, Worker
+from services.manager.backup_catalog import BackupCatalogMixin
 from services.tailscale import Tailscale
+from services.updates import UpdateSource
+from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from services.workers import commands as worker_commands
 from services.workers.rendering import BUILD_UNIT, build_scope
 from services.workers.state import Workers
 from tests.services.manager.test_containers import BUILT, PAGE, SHA, Lifecycle
 from tests.services.manager.test_containers import Worker as ShellWorker
 from tests.services.manager.test_containers import deployed, events, intent, place, placement_file, report_memory, worker_record
+from utils.common import utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
+from utils.queue import Cancelled
 
 pytestmark = pytest.mark.usefixtures("thread_connections", "in_task")
 
@@ -489,3 +494,178 @@ class TestBuildWorkers:
   async def test_discovery_on_a_worker_without_builds_does_nothing(self, manager, worker_host, worker):
     await manager.discover_builds("w1")
     assert not (worker_host.state / "curled").exists()
+
+
+def hold_builds(worker_host, monkeypatch) -> asyncio.Event:
+  """Builds on the worker wait at their build script until the event is set."""
+  real, release = worker_host.exec_command, asyncio.Event()
+
+  async def held(hostname, command, **options):
+    if command.endswith("/build.sh"):
+      await release.wait()
+    return await real(hostname, command, **options)
+
+  monkeypatch.setattr(worker_host, "exec_command", held)
+  return release
+
+
+async def until_resolved(manager, build_id):
+  """Start what can start until the build resolved its ref, so it runs its build script."""
+  manager.task_queue.dispatch_tick()
+  while build_of(build_id) is None or build_of(build_id).sha is None:
+    await asyncio.sleep(0)
+
+
+class TestCancel:
+  async def test_a_running_build_cancelled_by_its_id_is_recorded_cancelled_and_its_deploy_refused_without_a_notice(
+          self, manager, worker_host, container, git, builder, running, notices, monkeypatch):
+    hold_builds(worker_host, monkeypatch)
+    manager.request_deploy(container.id)
+    build_id = manager.task_queue.snapshot()["queued"][0]["task_id"]
+    await until_resolved(manager, build_id)
+    assert manager.cancel_build(build_id) == Cancelled.CANCELLING
+    await drain(manager)
+    assert (build_of(build_id).status, build_of(build_id).reason) == ("cancelled", "it was cancelled")
+    assert not (worker_host.state / "build-arguments").exists()
+    assert (worker_record(container), worker_host.runtime(container)) == (deployed(container), running)
+    assert events(container)[-1] == ("deploy", "rejected", {"refusal": "build_failed", "detail": "it was cancelled"})
+    assert notices() == []
+
+  async def test_a_queued_build_is_removed_and_its_deploy_refused(self, manager, worker_host, container, git, builder, running):
+    manager.request_deploy(container.id)
+    build_id = manager.task_queue.snapshot()["queued"][0]["task_id"]
+    assert manager.cancel_build(build_id) == Cancelled.REMOVED
+    assert [name for name, *_ in queued(manager)] == ["deploy"]
+    await drain(manager)
+    assert build_of(build_id) is None
+    assert events(container)[-1] == ("deploy", "rejected", {"refusal": "build_missing"})
+
+  async def test_cancelling_a_build_leaves_a_newer_one_of_its_application_alone(
+          self, manager, worker_host, container, git, builder, monkeypatch):
+    release = hold_builds(worker_host, monkeypatch)
+    manager.request_deploy(container.id)
+    first = manager.task_queue.snapshot()["queued"][0]["task_id"]
+    await until_resolved(manager, first)
+    manager.request_deploy(container.id)
+    newer = next(task["task_id"] for task in manager.task_queue.snapshot()["queued"] if task["name"] == "build")
+    assert manager.cancel_build(first) == Cancelled.CANCELLING
+    release.set()
+    await drain(manager)
+    assert (build_of(first).status, build_of(newer).status) == ("cancelled", "succeeded")
+    assert worker_record(container).applied.build == newer
+
+  async def test_only_a_build_queued_or_running_is_cancelled(self, manager, worker_host, container, git, builder):
+    deploy = manager.request_deploy(container.id)
+    build_id = manager.task_queue.snapshot()["queued"][0]["task_id"]
+    for task_id in ("nobody", deploy):
+      with pytest.raises(LookupError, match="This build is no longer queued or running."):
+        manager.cancel_build(task_id)
+    await drain(manager)
+    with pytest.raises(LookupError):
+      manager.cancel_build(build_id)
+    assert build_of(build_id).status == "succeeded"
+
+
+class Deleting(BackupCatalogMixin, Lifecycle):
+  """The manager as an application's deletion reaches it."""
+
+
+@pytest.fixture
+def deleting():
+  manager = Deleting()
+  yield manager
+  manager.pool.shutdown(wait=False, cancel_futures=True)
+
+
+class TestApplicationDeletion:
+  async def test_it_cancels_the_running_build_and_takes_its_rows(self, deleting, worker_host, git, builder, monkeypatch, notices):
+    hold_builds(worker_host, monkeypatch)
+    deploy = capture_deploy_config(git.id)
+    deleting.add_task(**deleting.build_request(git, "w1", deploy, "b1"))
+    await until_resolved(deleting, "b1")
+    deleting.request_application_deletion(git.id)
+    assert not Application.select().exists() and not Build.select().exists()
+    await drain(deleting)
+    assert not (worker_host.state / "build-arguments").exists() and not Build.select().exists()
+    assert notices() == []
+
+  async def test_it_removes_a_queued_build(self, deleting, worker_host, git, builder):
+    deleting.add_task(**deleting.build_request(git, "w1", capture_deploy_config(git.id), "b1"))
+    deleting.request_application_deletion(git.id)
+    assert deleting.task_queue.snapshot() == {"running": [], "queued": []}
+    assert not Application.select().exists()
+
+  async def test_one_refused_for_its_containers_cancels_nothing(self, deleting, worker_host, container, git, builder):
+    deleting.request_deploy(container.id)
+    before = queued(deleting)
+    with pytest.raises(Conflict, match="An application with containers can't be deleted."):
+      deleting.request_application_deletion(git.id)
+    assert queued(deleting) == before and Application.select().exists()
+
+
+def registry_running(hostname):
+  WorkerReports().accept(hostname, [Snapshot(
+      at=utcnow(), host=HostReading(*([None] * 13)), traefik_reachable=True,
+      containers={"registry": ContainerReading(name="registry", status="running", image="", labels={}, exit_code=0,
+                                               oom_killed=False, started_at=1, finished_at=None, health=None,
+                                               cpu_percent=None, mem_bytes=None, net_rx_bytes=None, net_tx_bytes=None)})])
+
+
+class TestBuildsPage:
+  async def test_it_shows_the_registries_their_images_and_the_builds_queued_running_and_finished(
+          self, manager, worker_host, container, git, builder):
+    Worker.create(hostname="w2", subdomain="blue", builds=True)
+    Worker.create(hostname="w3", subdomain="green")
+    registry_running("w1")
+    manager.request_deploy(container.id)
+    await drain(manager)
+    first = Build.get()
+    (worker_host.state / "build-fails").write_text("ERROR: failed to solve\n")
+    Application.update(args="A=1").where(Application.id == git.id).execute()
+    manager.request_deploy(container.id)
+    await drain(manager)
+    failed = Build.get(Build.task_id != first.task_id)
+    deploy = manager.request_deploy(container.id)
+    queued_id = manager.task_queue.snapshot()["queued"][0]["task_id"]
+
+    page = manager.builds_page()
+    application = {"id": git.id, "name": "web", "label": "Web", "project": {"name": "demo", "label": "Demo"}}
+    assert page["registries"] == [
+        {"worker": "w1", "host": REGISTRY, "status": "running", "images": [{
+            "repository": str(git.id), "tag": f"{SHA}-{first.build_hash}", "digest": BUILT, "application": application,
+            "build": first.task_id, "built_at": first.finished_at}]},
+        {"worker": "w2", "host": "registry.blue.int.example.test", "status": None, "images": []}]
+    [active] = page["active"]
+    assert active == {"task_id": queued_id, "status": "queued", "application": application, "worker": "w1", "ref": None,
+                      "sha": None, "reason": None, "queued_at": active["queued_at"], "started_at": None,
+                      "finished_at": None, "deploys": [{"task_id": deploy, "worker": "w1"}]}
+    assert [(build["task_id"], build["status"], build["sha"], build["application"], build["deploys"])
+            for build in page["finished"]] == [(failed.task_id, "failed", SHA, application, []),
+                                               (first.task_id, "succeeded", SHA, application, [])]
+    assert "failed to solve" in page["finished"][0]["reason"]
+
+  async def test_a_running_build_shows_its_ref_and_commit_once_resolved(
+          self, manager, worker_host, container, git, builder, monkeypatch):
+    release = hold_builds(worker_host, monkeypatch)
+    manager.request_deploy(container.id)
+    build_id = manager.task_queue.snapshot()["queued"][0]["task_id"]
+    await until_resolved(manager, build_id)
+    [active] = manager.builds_page()["active"]
+    assert (active["status"], active["ref"], active["sha"], active["started_at"] is not None) == ("running", "main", SHA, True)
+    assert manager.builds_page()["finished"] == []
+    release.set()
+    await drain(manager)
+
+  def test_the_queue_tells_the_page_when_a_build_is_queued_starts_or_ends_and_nothing_else(
+          self, manager, container, git, builder, signals):
+    _, fact = manager.builds_queue_facts()
+    fact.check()
+    signals.clear()
+    manager.request_build_discovery("w1")
+    fact.check()
+    assert (UpdateSource.BUILDS, None) not in signals
+    manager.request_deploy(container.id)
+    fact.check()
+    assert signals.count((UpdateSource.BUILDS, None)) == 1
+    fact.check()
+    assert signals.count((UpdateSource.BUILDS, None)) == 1

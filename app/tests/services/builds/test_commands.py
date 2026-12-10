@@ -1,5 +1,6 @@
 from services.builds.commands import CANCELLED, INTERRUPTED, begin_build, forget_builds, interrupt_builds, resolve_build, settle_build
 from services.db.models import Application, Build, Worker
+from services.updates import UpdateSource
 
 
 def row(task_id):
@@ -66,3 +67,19 @@ def test_builds_go_with_their_application_and_their_worker(application, worker):
   begin_build("t2", application.id, "w1", "", "h")
   Application.delete().where(Application.id == application.id).execute()
   assert Build.select().count() == 0
+
+
+def test_each_write_of_a_row_tells_the_builds_page_and_a_write_that_changes_none_says_nothing(application, worker, signals):
+  Worker.update(builds=True).execute()
+  builds = (UpdateSource.BUILDS, None)
+  assert begin_build("t1", application.id + 1, "w1", "", "h") == "application" and signals == []
+  begin_build("t1", application.id, "w1", "", "h")
+  resolve_build("t1", "a" * 40)
+  settle_build("t1", "succeeded", digest="sha256:x")
+  assert signals == [builds] * 3
+  signals.clear()
+  resolve_build("t1", "b" * 40)
+  settle_build("t1", "failed", "x")
+  assert interrupt_builds() == 0 and forget_builds("w1", {"gone"}) == 0 and signals == []
+  begin_build("t2", application.id, "w1", "", "h")
+  assert interrupt_builds() == 1 and forget_builds("w1", {"t1"}) == 1 and signals == [builds] * 3
