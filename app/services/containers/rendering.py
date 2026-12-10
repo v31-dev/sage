@@ -1,6 +1,7 @@
-"""The files a deployment writes into its placement, rendered from its frozen deploy inputs."""
+"""What a deployment writes on its worker, rendered from its frozen deploy inputs: the files of its placement."""
 import hashlib
 import json
+import re
 import shlex
 from dataclasses import dataclass
 from string import Template
@@ -13,34 +14,45 @@ from services.containers.placement import bridge_name, runtime_name, volume_dir
 from services.containers.record import Authority
 from values.key_values import parse_multiline_kv
 
-COMPOSE_TEMPLATES = {"docker": "dockerhub-compose.yml", "git": "gitrepo-compose.yml"}
-# The Compose templates' digest, part of every deployment's hash: they ship in the image, so it is worked out once.
-COMPOSE_DIGEST = hashlib.sha256(b"".join(
-    name.encode() + (config.TEMPLATES_DIR / "worker/application" / name).read_bytes()
-    for name in sorted(COMPOSE_TEMPLATES.values()))).hexdigest()[:16]
+COMPOSE_TEMPLATE = config.TEMPLATES_DIR / "worker/application/compose.yml"
+# The Compose template's digest, part of every deployment's hash: it ships in the image, so it is worked out once.
+COMPOSE_DIGEST = hashlib.sha256(COMPOSE_TEMPLATE.read_bytes()).hexdigest()[:16]
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+PULLED = re.compile(rf"Digest: ({DIGEST.pattern})")
 
 
 @dataclass(frozen=True)
 class PlacementFile:
-  path: str  # relative to the placement directory
+  path: str  # relative to the folder it goes in
   content: str
   mode: int
 
 
 def deployment_hash(deploy: DeployConfig) -> str:
-  """What a deployment of `deploy` applies: its inputs and the Compose templates."""
+  """What a deployment of `deploy` applies: its inputs and the Compose template."""
   return hashlib.sha256(f"{deploy.content_hash}:{COMPOSE_DIGEST}".encode()).hexdigest()
 
 
-def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: str, worker: str,
-                     home: str) -> tuple[PlacementFile, ...]:
-  """The env file, each build secret (a Docker application has none) and the Compose file. The project's env, with
-  SAGE_WORKER_HOSTNAME, fills the `${KEY}` references in the env, build args, build secrets and command."""
-  project_env = [*parse_multiline_kv(deploy.project_env, lambda key, value: (key, value)), ("SAGE_WORKER_HOSTNAME", worker)]
-  env, args, build_secrets, command = deploy.env, deploy.args, deploy.build_secrets, deploy.command
-  for key, value in project_env:
-    env, args, build_secrets, command = (text.replace("${" + key + "}", value) for text in (env, args, build_secrets, command))
-  secrets = parse_multiline_kv(build_secrets, lambda key, value: (key, value), strip_quotes=True)
+def with_project_env(deploy: DeployConfig) -> tuple[str, str, str, str]:
+  """The env, build args, build secrets and command, with the project's env filling their `${KEY}` references."""
+  texts = (deploy.env, deploy.args, deploy.build_secrets, deploy.command)
+  for key, value in parse_multiline_kv(deploy.project_env, lambda key, value: (key, value)):
+    texts = tuple(text.replace("${" + key + "}", value) for text in texts)
+  return texts
+
+
+def pinned_image(image: str, pulled: list[str]) -> str:
+  """The image by the digest its pull printed last (`Digest: sha256:…`), in place of any digest it named; a ValueError
+  when the pull printed none."""
+  digests = [match[1] for line in pulled if (match := PULLED.fullmatch(line.strip()))]
+  if not digests:
+    raise ValueError("The pull did not say which image it got.")
+  return f"{image.split('@')[0]}@{digests[-1]}"
+
+
+def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: str, home: str, image: str) -> tuple[PlacementFile, ...]:
+  """The env file and the Compose file, which runs `image`, already on the worker."""
+  env, _, _, command = with_project_env(deploy)
   check = dict(deploy.health_check) if deploy.health_check is not None else None
   if deploy.emergency_mode or (check is not None and check["mode"] == "none"):
     healthcheck = "    healthcheck:\n      disable: true"
@@ -52,8 +64,7 @@ def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: 
                    f"      interval: {check['interval']}s\n      timeout: {check['timeout']}s\n"
                    f"      retries: {check['retries']}\n      start_period: {check['start_period']}s")
 
-  template = (config.TEMPLATES_DIR / "worker/application" / COMPOSE_TEMPLATES[deploy.type]).read_text()
-  compose = Template(template).substitute(
+  compose = Template(COMPOSE_TEMPLATE.read_text()).substitute(
       RUNTIME_NAME=runtime_name(authority.container_id),
       APPLICATIONS_SLICE=config.APPLICATIONS_SLICE,
       INSTANCE_ID=authority.instance_id,
@@ -62,12 +73,7 @@ def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: 
       BRIDGE_NAME=bridge_name(authority.container_id),
       DEPLOYMENT_ID=deployment_id,
       APPLICATION=deploy.qualified_name,
-      IMAGE=deploy.image or "",
-      REPO=deploy.repo or "",
-      DOCKERFILE=deploy.path,
-      BUILD_ARGS=", ".join(parse_multiline_kv(args, lambda key, value: json.dumps(f"{key}={value}"), strip_quotes=True)),
-      BUILD_SECRETS=", ".join(name for name, _ in secrets),
-      SECRETS_BLOCK="secrets:\n" + "\n".join(f"  {name}:\n    file: ./secrets/{name}" for name, _ in secrets) if secrets else "",
+      IMAGE=json.dumps(image),
       # Exec form passes each token literally. Blank leaves `command:` null, so the image's CMD runs; an empty
       # string would replace it with nothing.
       COMMAND=f"[{', '.join(json.dumps(token) for token in shlex.split(command))}]"
@@ -87,6 +93,4 @@ def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: 
   # Parsed only to refuse a malformed file: dumping it again would drop the template's quotes, and Compose reads YAML
   # 1.2, where an unquoted id such as 5555555555555e55 is a number.
   yaml.safe_load(compose)
-  return (PlacementFile(".env", env, 0o600),
-          *(PlacementFile(f"secrets/{name}", value, 0o600) for name, value in secrets),
-          PlacementFile("docker-compose.yml", compose, 0o644))
+  return PlacementFile(".env", env, 0o600), PlacementFile("docker-compose.yml", compose, 0o644)

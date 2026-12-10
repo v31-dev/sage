@@ -1,8 +1,11 @@
-from services.db.models import Worker
-from services.db.writes import get, trim, write
+from services.builds.updates import builds_changed
+from services.db.models import Build, Worker
+from services.db.writes import get, merged, save_changes, trim, write
 from services.domains.updates import domain_changed, domains_changed
 from services.updates import Updates, UpdateSource
 from utils.errors import Conflict
+
+WORKER_FIELDS = ("subdomain", "builds")
 
 
 def add_worker(hostname: str, subdomain: str | None) -> Worker:
@@ -19,29 +22,35 @@ def add_worker(hostname: str, subdomain: str | None) -> Worker:
     return Worker.create(hostname=hostname, subdomain=subdomain)
 
 
-def set_worker_subdomain(hostname: str, subdomain: str | None) -> bool:
-  """Whether the subdomain changed. The worker's pages are told, and those of its internal and TCP names, which are
-  under it."""
-  subdomain = trim(subdomain) or None
-  if subdomain is None:
+def update_worker(hostname: str, fields: dict) -> set[str]:
+  """Changes what is sent of its subdomain and whether it runs builds; the names of the fields it changed. Builds turned
+  off take its builds' rows with them, since its registry goes. The worker's pages are told, and those of its internal
+  and TCP names when its subdomain, which they are under, changed."""
+  if "subdomain" in fields and not trim(fields["subdomain"]):
     raise ValueError("A worker without a subdomain is not allowed.")
+  if "builds" in fields and not isinstance(fields["builds"], bool):
+    raise ValueError("Builds are either on or off.")
   with write():
     worker = get(Worker, Worker.hostname == hostname)
     if worker.removing:
       raise Conflict("A worker being removed can't be changed.")
-    if worker.subdomain == subdomain:
-      return False
-    if Worker.select().where((Worker.subdomain == subdomain) & (Worker.hostname != hostname)).exists():
-      raise Conflict(f"A worker with subdomain {subdomain} already exists.")
-    worker.subdomain = subdomain
-    worker.save()
-    domains = list(worker.domains)
-  Updates().changed(UpdateSource.WORKER_LIST)
-  Updates().changed(UpdateSource.WORKER_ENTRY, hostname)
-  for domain in domains:
-    domain_changed(domain)
-  domains_changed()
-  return True
+    config = merged(worker, fields, WORKER_FIELDS)
+    if (config["subdomain"] != worker.subdomain
+            and Worker.select().where((Worker.subdomain == config["subdomain"]) & (Worker.hostname != hostname)).exists()):
+      raise Conflict(f"A worker with subdomain {config['subdomain']} already exists.")
+    changed = save_changes(worker, config)
+    forgotten = Build.delete().where(Build.worker == hostname).execute() if "builds" in changed and not worker.builds else 0
+    domains = list(worker.domains) if "subdomain" in changed else None
+  if changed:
+    Updates().changed(UpdateSource.WORKER_LIST)
+    Updates().changed(UpdateSource.WORKER_ENTRY, hostname)
+  if forgotten:
+    builds_changed()
+  if domains is not None:
+    for domain in domains:
+      domain_changed(domain)
+    domains_changed()
+  return changed
 
 
 def removal_refusal(worker: Worker) -> str | None:

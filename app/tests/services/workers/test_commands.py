@@ -1,8 +1,9 @@
 import pytest
 
-from services.db.models import Container, Domain, Worker, WorkerEvent
+from services.builds.commands import begin_build
+from services.db.models import Build, Container, Domain, Worker, WorkerEvent
 from services.updates import UpdateSource
-from services.workers.commands import add_worker, mark_removal, remove_worker, set_worker_subdomain
+from services.workers.commands import add_worker, mark_removal, remove_worker, update_worker
 from utils.errors import Conflict
 
 
@@ -47,26 +48,26 @@ class TestSubdomain:
     return Domain.create(name="shop", type="internal", port=80, container=container, namespace_worker=worker.hostname)
 
   def test_a_new_subdomain_is_stored_and_tells_the_workers_pages_and_those_of_its_internal_names(self, internal, signals):
-    assert set_worker_subdomain("w1", " blue ") is True
+    assert update_worker("w1", {"subdomain": " blue "}) == {"subdomain"}
     assert stored("w1").subdomain == "blue"
     assert set(signals) == {(UpdateSource.WORKER_LIST, None), (UpdateSource.WORKER_ENTRY, "w1"), (UpdateSource.DOMAINS, None),
                             (UpdateSource.APPLICATION, "demo/web"), (UpdateSource.WORKER_CONTAINERS, "w1")}
 
   def test_a_worker_without_domains_tells_its_own_pages(self, db, signals):
     add_worker("w1", "eu1")
-    set_worker_subdomain("w1", "eu2")
+    update_worker("w1", {"subdomain": "eu2"})
     assert {(UpdateSource.WORKER_LIST, None), (UpdateSource.WORKER_ENTRY, "w1")} <= set(signals)
 
   def test_the_same_subdomain_changes_nothing_and_says_nothing(self, db, signals):
     add_worker("w1", "eu1")
-    assert set_worker_subdomain("w1", "eu1") is False
+    assert update_worker("w1", {"subdomain": "eu1"}) == set()
     assert signals == []
 
   def test_one_another_worker_has_is_refused(self, db, signals):
     add_worker("w1", "eu1")
     add_worker("w2", "eu2")
     with pytest.raises(Conflict, match="A worker with subdomain eu1 already exists."):
-      set_worker_subdomain("w2", "eu1")
+      update_worker("w2", {"subdomain": "eu1"})
     assert stored("w2").subdomain == "eu2"
     assert signals == []
 
@@ -78,12 +79,64 @@ class TestSubdomain:
   def test_an_invalid_subdomain_is_refused(self, db, subdomain, error, message):
     add_worker("w1", "eu1")
     with pytest.raises(error, match=message):
-      set_worker_subdomain("w1", subdomain)
+      update_worker("w1", {"subdomain": subdomain})
     assert stored("w1").subdomain == "eu1"
 
   def test_a_missing_worker_is_not_found(self, db):
     with pytest.raises(LookupError, match="Worker not found."):
-      set_worker_subdomain("nobody", "eu1")
+      update_worker("nobody", {"subdomain": "eu1"})
+
+
+class TestBuilds:
+  def test_a_worker_is_added_without_builds(self, db):
+    assert add_worker("w1", "eu1").builds is False
+
+  def test_turning_them_on_is_stored_and_tells_the_workers_pages_only(self, db, signals):
+    add_worker("w1", "eu1")
+    assert update_worker("w1", {"builds": True}) == {"builds"}
+    assert stored("w1").builds is True
+    assert set(signals) == {(UpdateSource.WORKER_LIST, None), (UpdateSource.WORKER_ENTRY, "w1")}
+
+  def test_turning_them_off_deletes_its_builds_and_tells_the_builds_page_only_when_it_had_some(self, application, signals):
+    add_worker("w1", "eu1")
+    update_worker("w1", {"builds": True})
+    update_worker("w1", {"builds": False})
+    assert (UpdateSource.BUILDS, None) not in signals
+    update_worker("w1", {"builds": True})
+    begin_build("b1", application.id, "w1", "", "h")
+    signals.clear()
+    update_worker("w1", {"builds": False})
+    assert not Build.select().exists() and (UpdateSource.BUILDS, None) in signals
+
+  def test_the_same_value_changes_nothing_and_says_nothing(self, db, signals):
+    add_worker("w1", "eu1")
+    assert update_worker("w1", {"subdomain": "eu1", "builds": False}) == set()
+    assert signals == []
+
+  def test_both_change_in_one_write(self, db):
+    add_worker("w1", "eu1")
+    assert update_worker("w1", {"subdomain": "eu2", "builds": True}) == {"subdomain", "builds"}
+    assert (stored("w1").subdomain, stored("w1").builds) == ("eu2", True)
+
+  @pytest.mark.parametrize("fields, message", [
+      ({"builds": "yes"}, "Builds are either on or off."),
+      ({"builds": 1}, "Builds are either on or off."),
+      ({"builds": None}, "Builds are either on or off."),
+      ({"builds": True, "subdomain": ""}, "A worker without a subdomain is not allowed."),
+      ({"builds": True, "removing": False}, "Unknown fields: removing."),
+  ])
+  def test_an_invalid_change_is_refused_whole(self, db, fields, message):
+    add_worker("w1", "eu1")
+    with pytest.raises(ValueError, match=message):
+      update_worker("w1", fields)
+    assert (stored("w1").subdomain, stored("w1").builds) == ("eu1", False)
+
+  def test_a_worker_being_removed_cant_be_changed(self, db):
+    add_worker("w1", "eu1")
+    mark_removal("w1")
+    with pytest.raises(Conflict, match="A worker being removed can't be changed."):
+      update_worker("w1", {"builds": True})
+    assert stored("w1").builds is False
 
 
 class TestRemove:

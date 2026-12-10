@@ -4,6 +4,7 @@ import ApplicationLogs from '@/pages/ApplicationLogs.vue'
 import ApplicationMetrics from '@/pages/ApplicationMetrics.vue'
 import Applications from '@/pages/Applications'
 import Backup from '@/pages/Backup'
+import Builds from '@/pages/Builds'
 import Domains from '@/pages/Domains'
 import CloudflareSettings from '@/pages/Settings/CloudflareSettings.vue'
 import Home from '@/pages/Home.vue'
@@ -54,6 +55,7 @@ describe('resolving an address', () => {
     ['/workers/w1/metrics', 'WorkerMetrics', { hostname: 'w1' }],
     ['/backups', 'Backups', {}],
     ['/tasks', 'Tasks', {}],
+    ['/builds', 'Builds', {}],
     ['/system', 'System', {}],
     ['/domains', 'Domains', {}],
     ['/requests', 'Requests', {}],
@@ -79,6 +81,7 @@ describe('resolving an address', () => {
     ['Requests', Requests],
     ['System', System],
     ['Tasks', Tasks],
+    ['Builds', Builds],
     ['Workers', Workers],
     ['Worker', Worker],
     ['WorkerMetrics', WorkerMetrics],
@@ -93,7 +96,7 @@ describe('resolving an address', () => {
   })
 
   it('has a route for each of those pages and no other', () => {
-    expect(router.getRoutes().filter(route => !route.redirect)).toHaveLength(18)
+    expect(router.getRoutes().filter(route => !route.redirect)).toHaveLength(19)
   })
 
   it('sends the address of a project on to the overview', async () => {

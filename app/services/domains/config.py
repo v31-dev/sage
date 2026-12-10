@@ -7,7 +7,7 @@ import config
 from services.applications.rules import response_headers
 from services.containers.placement import runtime_name
 from services.db.models import Container, Domain, DomainCaller
-from services.workers.rendering import worker_scope
+from services.workers.rendering import REGISTRY_NAME, worker_scope
 from utils.common import OPAQUE_ID, fill
 
 ROUTING_TEMPLATES = {
@@ -23,6 +23,8 @@ ARTIFACTS = {"file": ("domain-", ".yml"), "dns": ("sage-domain-", "")}
 # The first line of a routing file, naming the domain and the fingerprint it was rendered from.
 ROUTE_HEADER = "# sage-domain"
 RESERVED_DOMAIN_NAMES = {"core", "int", "discovery"}
+# Sage's own names under a worker's subdomain, which no internal or TCP domain takes.
+RESERVED_INTERNAL_NAMES = {REGISTRY_NAME}
 # The fields of a Domain's application that its route carries (`DomainConfig.capture`).
 ROUTE_FIELDS = {"response_headers"}
 

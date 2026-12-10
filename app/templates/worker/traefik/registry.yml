@@ -1,0 +1,17 @@
+# The registry of this worker, which runs builds, for the tailnet only.
+http:
+  routers:
+    registry:
+      rule: Host(`${HOST}`)
+      entrypoints:
+        - websecure
+      middlewares:
+        - tailscale-only
+      service: registry
+      tls: {}
+
+  services:
+    registry:
+      loadBalancer:
+        servers:
+          - url: http://registry:5000

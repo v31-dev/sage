@@ -3,6 +3,7 @@ connected, how its setup went, what its newest report says, which of its tasks a
 removal was asked for."""
 import ipaddress
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -11,7 +12,7 @@ from services.containers.placement import runtime_name
 from services.domains import discovery
 from services.domains.config import domain_artifact_owner
 from services.worker_reports import Received, is_current
-from services.workers.rendering import PRIVATE_RANGES, TRAEFIK_CONTAINER, TRAEFIK_FOLDERS
+from services.workers.rendering import PRIVATE_RANGES, REGISTRY_ROUTE, TRAEFIK_CONTAINER, TRAEFIK_FOLDERS
 from utils.common import OPAQUE_ID
 
 STATUSES = ("removing", "adding", "rebooting", "checking", "offline", "not ready", "online")
@@ -24,9 +25,9 @@ TASKS = {"remove_worker": "removing", "add_worker": "adding", "reboot_worker": "
 
 @dataclass(frozen=True)
 class WorkerReport:
-  """How much is known of the worker from its reports, and what the newest says of its stack and of Traefik: the
-  services of its stack that do not run, each service's status (`missing` when it is not listed), and how many
-  containers it lists."""
+  """How much is known of the worker from its reports, and what the newest says of its stack and of Traefik: every
+  service of its stack that does not run, essential or not, each service's status (`missing` when it is not listed),
+  and how many containers it lists."""
   knowledge: str
   traefik_reachable: bool | None = None
   stack_down: tuple[str, ...] = ()
@@ -60,12 +61,26 @@ class WorkerView:
     return None if self.status == "checking" else self.status == "online"
 
 
-def report_of(received: Received | None, now: datetime) -> WorkerReport:
+def stack_services(builds: bool) -> list[str]:
+  """The services of the stack expected on a worker, in the table's order: those for builds only where `builds` says
+  it runs them."""
+  return [name for name in config.WORKER_STACK_SERVICES if builds or name not in config.BUILD_STACK_SERVICES]
+
+
+def split_stack(services: Sequence[str]) -> tuple[list[str], list[str]]:
+  """The services of the worker's stack among `services`, in their order, split into the essential ones, whose
+  readiness the worker depends on, and the others."""
+  essential = [name for name in services if config.WORKER_STACK_SERVICES[name]]
+  return essential, [name for name in services if name not in essential]
+
+
+def report_of(received: Received | None, now: datetime, builds: bool) -> WorkerReport:
+  """What the newest report says of the services of the stack expected on a worker that runs builds or not."""
   if received is None:
     return WorkerReport("unobserved")
   snapshot = received.snapshot
   stack = tuple((name, snapshot.containers[name].status if name in snapshot.containers else "missing")
-                for name in config.WORKER_STACK_SERVICES)
+                for name in stack_services(builds))
   return WorkerReport("known" if is_current(received.arrived_at, now) else "stale", snapshot.traefik_reachable,
                       tuple(name for name, status in stack if status != "running"), stack, len(snapshot.containers))
 
@@ -83,8 +98,9 @@ def connectivity(ssh: str, tunnel: str | None) -> str:
 
 def decide_worker(facts: WorkerFacts) -> WorkerView:
   """The status, in precedence order: its removal, a task under way, how it answers (`connectivity`), how its setup
-  went, then what its reports say. A worker that has not reported yet is checking during REPORT_STARTUP_GRACE_SECONDS after the Manager
-  starts and not ready after it: the grace never makes it ready."""
+  went, then what its reports say, where only an essential service of its stack being down makes it not ready. A worker
+  that has not reported yet is checking during REPORT_STARTUP_GRACE_SECONDS after the Manager starts and not ready after
+  it: the grace never makes it ready."""
   if facts.removing:
     return WorkerView("removing")
   task = next((TASKS[name] for name in TASKS if name in facts.tasks), None)
@@ -110,8 +126,8 @@ def decide_worker(facts: WorkerFacts) -> WorkerView:
     return WorkerView("not ready", "not_reporting")
   if report.knowledge == "stale":
     return WorkerView("not ready", "not_reporting")
-  if report.stack_down:
-    return WorkerView("not ready", "stack_down", ", ".join(report.stack_down))
+  if essential_down := split_stack(report.stack_down)[0]:
+    return WorkerView("not ready", "stack_down", ", ".join(essential_down))
   if report.traefik_reachable is not True:
     return WorkerView("not ready", "traefik_down" if report.traefik_reachable is False else "traefik_unchecked")
   return WorkerView("online")
@@ -155,23 +171,24 @@ def discovery_member(ssh: str, tunnel: str | None, setup: str | None, address: s
   return None if answers in ("unknown", "tailnet_unreachable") or seconds_since_start < config.UNKNOWN_HOLD_SECONDS else False
 
 
-# Why a worker set up but not ready gets its stack started: part of it is down, Traefik does not answer, or it is
-# silent (for longer than WORKER_STACK_SILENCE_SECONDS).
+# Why a worker set up but not ready gets its stack started: an essential service of it is down, Traefik does not answer,
+# or it is silent (for longer than WORKER_STACK_SILENCE_SECONDS).
 REPAIRED = ("stack_down", "traefik_down", "not_reporting")
 CORRECTIONS = ("remove", "converge", "repair")
 
 
 def correction(removing: bool, ssh: str, setup: str | None, address: str | None, setup_address: str | None,
-               reason: str | None, silent_seconds: float, since_setup_failure: float | None,
-               since_removal_failure: float | None, since_stack_repair: float | None,
+               reason: str | None, ready: bool | None, stack_down: Sequence[str], silent_seconds: float,
+               since_setup_failure: float | None, since_removal_failure: float | None, since_stack_repair: float | None,
                platform_tunnel: str | None = None, setup_platform_tunnel: str | None = None) -> str | None:
   """What observation asks for the worker, one of CORRECTIONS or None, given the address and platform tunnel id its last
-  setup applied, the seconds since it last reported and since the Manager's last failed setup, failed removal and stack
-  repair of it (None when none). A worker marked for removal is removed once its SSH server's answer is known,
-  WORKER_SETUP_RETRY_SECONDS after a failed removal, and nothing else is done to it. Else an addressable worker is
-  converged when not set up since the Manager started or since it came back, when its address or the platform tunnel
-  changed, or WORKER_SETUP_RETRY_SECONDS after a failed or refused setup; and a worker set up but not ready because of
-  its stack gets the stack repaired, once per WORKER_STACK_REPAIR_COOLDOWN_SECONDS."""
+  setup applied, whether it is ready, the services of its stack its newest report lists as not running, the seconds since
+  it last reported and since the Manager's last failed setup, failed removal and stack repair of it (None when none). A
+  worker marked for removal is removed once its SSH server's answer is known, WORKER_SETUP_RETRY_SECONDS after a failed
+  removal, and nothing else is done to it. Else an addressable worker is converged when not set up since the Manager
+  started or since it came back, when its address or the platform tunnel changed, or WORKER_SETUP_RETRY_SECONDS after a
+  failed or refused setup; and a worker set up gets the stack repaired when it is not ready because of its stack, or is
+  ready with a service of it not running, once per WORKER_STACK_REPAIR_COOLDOWN_SECONDS."""
   if removing:
     if ssh in ("reachable", "unreachable") and (
             since_removal_failure is None or since_removal_failure >= config.WORKER_SETUP_RETRY_SECONDS):
@@ -183,8 +200,9 @@ def correction(removing: bool, ssh: str, setup: str | None, address: str | None,
           or (platform_tunnel is not None and setup_platform_tunnel != platform_tunnel)
           or (setup != "succeeded" and (since_setup_failure is None or since_setup_failure >= config.WORKER_SETUP_RETRY_SECONDS))):
     return "converge"
-  if (setup == "succeeded" and reason in REPAIRED
-          and (reason != "not_reporting" or silent_seconds > config.WORKER_STACK_SILENCE_SECONDS)
+  if (setup == "succeeded"
+          and ((reason in REPAIRED and (reason != "not_reporting" or silent_seconds > config.WORKER_STACK_SILENCE_SECONDS))
+               or (ready and stack_down))
           and (since_stack_repair is None or since_stack_repair >= config.WORKER_STACK_REPAIR_COOLDOWN_SECONDS)):
     return "repair"
   return None
@@ -201,17 +219,19 @@ def reboot_outcome(baseline_boot_id: str, boot_id: str | None, ready: bool | Non
   return "verified" if ready is True else "not_ready"
 
 
-def stray_traefik_files(listing: list[str]) -> list[str]:
+def stray_traefik_files(listing: list[str], builds: bool) -> list[str]:
   """The entries of a listing of `TRAEFIK_FOLDERS` (`rendering.traefik_files_command`) in none of the forms this
-  version writes there: the stack's `config.yml`, the certificates' `certs.yml` and `managed` folder, the Domains'
-  routing files and the discovery files. What an older version left, removed when the stack is written."""
+  version writes there for a worker that runs builds or not: the stack's `config.yml`, the registry's route on a worker
+  that runs builds, the certificates' `certs.yml` and `managed` folder, the Domains' routing files and the discovery
+  files. What an older version or an earlier setup left, removed when the stack is written."""
   dynamic, certs = TRAEFIK_FOLDERS
+  stack_files = ("config.yml", "certs.yml", *((REGISTRY_ROUTE,) if builds else ()))
 
   def stray(path: str) -> bool:
     folder, _, name = path.rpartition("/")
     if folder == certs:
       return name != "managed"
-    return folder == dynamic and not (name in ("config.yml", "certs.yml") or domain_artifact_owner("file", name)
+    return folder == dynamic and not (name in stack_files or domain_artifact_owner("file", name)
                                       or (name.startswith(discovery.PREFIX) and name.endswith(discovery.SUFFIX)))
   return sorted(path for path in (line.strip() for line in listing) if stray(path))
 

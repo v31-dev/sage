@@ -3,7 +3,7 @@ import logging
 from services.history import record_task, task_history_filters
 from services.updates import Fact, UpdateFeed, Updates, UpdateSource
 from utils.executor import LANES
-from utils.queue import Added
+from utils.queue import Added, Cancelled
 
 from .lifecycle import REQUESTS
 from .settings import SETTING_SECTIONS
@@ -27,10 +27,14 @@ TASK_NAMES = frozenset({*REQUESTS,
                         "publish_discovery_dns",
                         "observe_workers",
                         "converge_worker",
+                        "build",
+                        "discover_builds",
+                        "clean_registry",
                         "repair_worker_stack",
                         "sync_traefik_networks",
                         "attach_traefik_networks",
                         "cleanup_worker_tmp",
+                        "prune_worker",
                         "add_worker",
                         "remove_worker",
                         "reboot_worker",
@@ -74,6 +78,9 @@ class QueueMixin:
 
   def cancel_tasks(self, key: tuple[str, ...] | None = None, name: str | None = None, scope: str | None = None) -> list[str]:
     return self.task_queue.cancel(key, name, scope)
+
+  def cancel_task(self, task_id: str) -> Cancelled:
+    return self.task_queue.cancel_task(task_id)
 
   def is_busy(self, scopes: frozenset[str]) -> bool:
     return self.task_queue.is_busy(scopes)

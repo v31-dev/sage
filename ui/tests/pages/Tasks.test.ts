@@ -60,6 +60,7 @@ function running(id: string): QueueTask {
     queued_at: at(0),
     started_at: at(1),
     quiet: false,
+    after: null,
   }
 }
 

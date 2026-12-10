@@ -181,7 +181,8 @@ unreachable; tailnet traffic reaches every port the manager container listens on
     {"action": "accept", "src": ["tag:sage-worker"], "dst": ["tag:sage:9001"]},
     // Manager → workers: SSH (Tailscale SSH)
     {"action": "accept", "src": ["tag:sage"], "dst": ["tag:sage-worker:22"]},
-    // Internal and TCP app domains (*.<subdomain>.int) and internal discovery, served by workers
+    // Internal and TCP app domains (*.<subdomain>.int), internal discovery and the registries of workers that run
+    // builds, served by workers
     {"action": "accept", "src": ["autogroup:member", "tag:sage-worker"], "dst": ["tag:sage-worker:443,8443"]},
     // Optional, for a container's shell: your admins' devices → workers: SSH
     {"action": "accept", "src": ["autogroup:admin"], "dst": ["tag:sage-worker:22"]}
@@ -195,6 +196,12 @@ unreachable; tailnet traffic reaches every port the manager container listens on
 }
 ```
 
+A worker enabled for builds (on its page's Edit) also serves a registry: to itself on its loopback
+(`127.0.0.1:5000`), and to the other workers on 443 at `registry.<subdomain>.int.<DOMAIN>`, which they pull from: like
+the internal domains, it answers tailnet addresses only, and it has no login of its own. `registry` can't be the name of an internal or TCP domain. A Git
+application is deployed only while a worker enabled for builds is online: one of them builds its image (one of its
+targets when it can), and its containers pull it from there.
+
 Open a shell, in a running container's menu, gives a command to run in your own terminal: `tailscale ssh` to the
 container's worker as root, then `docker exec` into the container, as its user. It works only from a device the
 policy allows SSH to the workers, as the two optional rules give your tailnet's admins; leave them out and no device
@@ -205,7 +212,8 @@ ends when the container is deployed, stopped or deleted.
 ### Workers
 
 A worker is a Linux machine with systemd, nftables (`nft`) and Docker (including the Compose
-plugin) that joins the tailnet with Tailscale SSH enabled:
+plugin) that joins the tailnet with Tailscale SSH enabled; a worker enabled for builds also needs Docker's Buildx plugin,
+`git` and `curl`, and one whose volumes are backed up `curl`:
 
 ```bash
 tailscale up --ssh --auth-key=tskey-auth-...   # a key tagged tag:sage-worker

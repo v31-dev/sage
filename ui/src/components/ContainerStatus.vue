@@ -82,7 +82,9 @@ const deployedAt = computed(() => props.container.target.record?.applied?.commit
       class="flex items-center justify-between gap-2 text-sm"
       data-queued
     >
-      <span class="text-muted-foreground">{{ OPERATION_LABELS[request.operation] }} waiting</span>
+      <span class="text-muted-foreground">
+        {{ OPERATION_LABELS[request.operation] }} waiting{{ request.after ? ' for its build' : '' }}
+      </span>
     </div>
   </div>
 </template>

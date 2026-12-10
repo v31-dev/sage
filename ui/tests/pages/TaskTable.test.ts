@@ -33,6 +33,7 @@ const queued: QueueTask = {
   queued_at: at(0),
   started_at: null,
   quiet: false,
+  after: null,
 }
 
 function table(row: QueueTask | FinishedTask, section: 'queued' | 'finished') {

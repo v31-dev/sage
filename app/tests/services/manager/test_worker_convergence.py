@@ -20,7 +20,8 @@ from services.manager.workers import WorkersMixin
 from services.tailscale import CommandError, Tailscale
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from services.workers import commands
-from services.workers.rendering import (WORKER_UNIT, InfraInputs, firewall_fingerprint, infra_fingerprint, remove_edge_network_command,
+from services.workers.decisions import stack_services
+from services.workers.rendering import (BUILD_UNIT, WORKER_UNIT, InfraInputs, firewall_fingerprint, infra_fingerprint, remove_edge_network_command,
                                         render_firewall, stack_scope, worker_scope)
 from services.workers.state import Workers, is_workable
 from tests.services.manager.test_containers import Worker as ShellWorker
@@ -33,14 +34,14 @@ HOME = "/opt/sage"
 
 class Hosts:
   """The tailnet and the workers on it as convergence sees them: each worker's SSH fact and address, its files by path,
-  the commands run on it, a command that fails (`fails`, a part of it), the stack's services that run (`running`), the
-  resolvers Docker recorded for its containers (`resolvers`, None for none recorded), its applications' networks
-  (`networks`, a line each as Docker lists them) with Traefik's aliases on them (`traefik_aliases`), and the machines the
-  tailnet listed (`listed`, hostname to address; None while not known)."""
+  the commands run on it, a command that fails (`fails`, a part of it) or fails while it may still run (`hangs`), the stack's
+  services that run (`running`), the resolvers Docker recorded for its containers (`resolvers`, None for none recorded),
+  its applications' networks (`networks`, a line each as Docker lists them) with Traefik's aliases on them
+  (`traefik_aliases`), and the machines the tailnet listed (`listed`, hostname to address; None while not known)."""
 
   def __init__(self):
-    self.found, self.addresses, self.files, self.fails = {}, {}, {}, None
-    self.running, self.mem_total_kb = set(config.WORKER_STACK_SERVICES), 979204
+    self.found, self.addresses, self.files, self.fails, self.hangs = {}, {}, {}, None, None
+    self.running, self.mem_total_kb = set(stack_services(False)), 979204
     self.edge_subnets, self.edge_network, self.resolvers = ["172.22.0.0/16"], True, "1.1.1.1 8.8.8.8"
     self.networks, self.traefik_aliases = [], []
     self.answering, self.boots, self.commands, self.forgotten, self.on_boot = set(), [], [], [], None
@@ -83,6 +84,8 @@ class Hosts:
     self.commands.append(command)
     if self.fails and self.fails in command:
       raise Exception(f"Error executing command on {hostname}: exit code 1")
+    if self.hangs and self.hangs in command:
+      raise CommandError(f"Error executing command on {hostname}: its connection was lost", running=True)
     if command == "cat /proc/sys/kernel/random/boot_id":
       boot = self.boots.pop(0) if len(self.boots) > 1 else self.boots[0]
       if self.on_boot:
@@ -123,6 +126,8 @@ class Hosts:
       return 0, ['time="2026-11-17T11:06:27Z" level=warning msg="a warning on stderr"', *sorted(self.running)]
     if " up -d --force-recreate --quiet-pull " in command:
       self.running |= set(command.split(" --quiet-pull ", 1)[1].split())
+    if " rm -sf " in command:
+      self.running -= set(command.split(" rm -sf ", 1)[1].split())
     return 0, []
 
   async def sync_file(self, hostname, src, dst, keys=None, formatter=None, timeout=120, mode=0o644):
@@ -196,7 +201,7 @@ class Manager(WorkersMixin, DomainsMixin, LifecycleMixin, QueueMixin):
     self.worker_state = self.workers_state_fact()
     self.setup_failures, self.stack_repairs, self.removal_failures = {}, {}, {}
     self.applied, self.reconciled, self.discovered, self.renewals, self.distributions = [], 0, 0, 0, []
-    self.forced, self.container_observations = [], 0
+    self.forced, self.container_observations, self.build_discoveries = [], 0, []
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None, notify=self._queue_changed)
 
   def request_domain_applies(self, domain_ids):
@@ -222,6 +227,9 @@ class Manager(WorkersMixin, DomainsMixin, LifecycleMixin, QueueMixin):
 
   def request_container_observation(self):
     self.container_observations += 1
+
+  def request_build_discovery(self, hostname):
+    self.build_discoveries.append(hostname)
 
 
 @pytest.fixture
@@ -264,10 +272,10 @@ def monotonic(monkeypatch):
   return clock
 
 
-def fingerprint(address="100.64.0.2", edge_subnets=("172.22.0.0/16",)):
+def fingerprint(address="100.64.0.2", edge_subnets=("172.22.0.0/16",), subdomain="red", builds=False):
   return infra_fingerprint(InfraInputs("w1", address, "100.64.0.1", "example.test", "tunnel-platform",
                                        "tunnel-sage-example.test-w1", config.VERSION, config.REPORT_INTERVAL_SECONDS,
-                                       edge_subnets))
+                                       edge_subnets, subdomain, builds))
 
 
 def events():
@@ -278,7 +286,7 @@ def requested(manager):
   return [(task["name"], task["key"], task["scopes"], task["quiet"]) for task in manager.task_queue.snapshot()["queued"]]
 
 
-def report(hostname="w1", running=config.WORKER_STACK_SERVICES, at=datetime(2026, 1, 1, 9)):
+def report(hostname="w1", running=stack_services(False), at=datetime(2026, 1, 1, 9)):
   readings = {name: ContainerReading(name=name, status="running", image="", labels={}, exit_code=0, oom_killed=False, started_at=1,
                                      finished_at=None, health=None, cpu_percent=None, mem_bytes=None, net_rx_bytes=None,
                                      net_tx_bytes=None) for name in running}
@@ -304,6 +312,7 @@ class TestConvergence:
     assert (Workers().setup("w1"), Workers().setup_address("w1"), Workers().setup_platform_tunnel("w1")) == (
         "succeeded", "100.64.0.2", "tunnel-platform")
     assert events() == [("infrastructure", "admitted"), ("infrastructure", "succeeded")]
+    assert WorkerEvent.get(action="infrastructure", transition="succeeded").reason is None
     steps = ["Claimed for this Sage.", "Its stack is out of date (changed): writing its files and restarting it.",
              "Firewall installed (changed).", "Set up at 100.64.0.2."]
     assert [message for message in caplog.messages if message in steps] == steps
@@ -462,6 +471,50 @@ class TestConvergence:
     assert "w1" in manager.setup_failures
     assert events() == [("infrastructure", "admitted"), ("infrastructure", "failed")]
 
+  @pytest.mark.parametrize("fails", ["up -d --wait", "restart traefik", "restart telegraf"])
+  async def test_an_essential_service_that_cannot_start_or_restart_fails_the_setup_before_the_others_are_touched(
+          self, manager, hosts, worker, fails):
+    hosts.fails = fails
+    with pytest.raises(TaskFailed):
+      await manager.converge_worker("w1")
+    assert (Workers().setup("w1"), hosts.stamp("w1", "infra")) == ("failed", None)
+    assert events() == [("infrastructure", "admitted"), ("infrastructure", "failed")]
+    assert not any(" vector" in command for command in hosts.commands)
+
+  async def test_a_service_that_is_not_essential_and_cannot_start_is_removed_and_the_setup_still_succeeds(
+          self, manager, hosts, worker, caplog):
+    hosts.fails = "--force-recreate --quiet-pull vector"
+    await manager.converge_worker("w1")
+    assert (Workers().setup("w1"), hosts.stamp("w1", "infra")) == ("succeeded", fingerprint())
+    assert hosts.running == set(stack_services(False)) - {"vector"}
+    assert events() == [("infrastructure", "admitted"), ("infrastructure", "succeeded")]
+    assert WorkerEvent.get(action="infrastructure", transition="succeeded").reason == {"failed": ["vector"]}
+    assert [record.getMessage() for record in caplog.records if record.levelname == "WARNING"] == [
+        "Removing vector, which could not be started: Error executing command on w1: exit code 1"]
+
+  async def test_a_service_that_is_not_essential_whose_removal_fails_too_fails_the_setup(self, manager, hosts, worker):
+    hosts.fails = " vector"
+    with pytest.raises(TaskFailed):
+      await manager.converge_worker("w1")
+    assert (Workers().setup("w1"), hosts.stamp("w1", "infra")) == ("failed", None)
+    assert events() == [("infrastructure", "admitted"), ("infrastructure", "failed")]
+
+  async def test_a_service_that_is_not_essential_whose_command_may_still_run_fails_the_setup_and_is_not_removed(
+          self, manager, hosts, worker):
+    hosts.hangs = "--force-recreate --quiet-pull vector"
+    with pytest.raises(TaskFailed):
+      await manager.converge_worker("w1")
+    assert (Workers().setup("w1"), hosts.stamp("w1", "infra")) == ("failed", None)
+    assert not any(" rm -sf " in command for command in hosts.commands)
+
+  async def test_a_service_that_is_not_essential_and_cannot_start_leaves_a_setup_of_a_stack_up_to_date_succeeded(
+          self, manager, hosts, worker):
+    await manager.converge_worker("w1")
+    hosts.running -= {"vector"}
+    hosts.fails = "--force-recreate --quiet-pull vector"
+    await manager.converge_worker("w1")
+    assert Workers().setup("w1") == "succeeded" and "vector" not in hosts.running
+
   async def test_a_success_clears_the_failure(self, manager, hosts, worker):
     manager.setup_failures["w1"] = 1.0
     await manager.converge_worker("w1")
@@ -552,7 +605,53 @@ class TestStackRepair:
     hosts.running -= stopped
     await manager.repair_worker_stack("w1")
     assert events() == recorded
-    assert notices() == [("warning", "Worker w1: restarted Sage's services that had stopped.", WORKER_PAGE)] * bool(stopped)
+    assert notices() == [("warning", "Worker w1: restarted telegraf.", WORKER_PAGE)] * bool(stopped)
+
+  async def test_a_repair_names_the_services_it_started_and_those_it_could_not(self, manager, hosts, worker, notices, caplog):
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    hosts.running -= {"telegraf", "vector"}
+    hosts.fails = "--force-recreate --quiet-pull vector"
+    await manager.repair_worker_stack("w1")
+    assert events() == [("repair", "succeeded")]
+    assert WorkerEvent.get(action="repair").reason == {"started": ["telegraf"], "failed": ["vector"]}
+    assert notices() == [("warning", "Worker w1: restarted telegraf; could not restart vector.", WORKER_PAGE)]
+    assert hosts.running == set(stack_services(False)) - {"vector"}
+    assert [record.getMessage() for record in caplog.records if record.name == "services.manager.workers" and record.levelname == "WARNING"] == [
+        "Could not start vector: Error executing command on w1: exit code 1"]
+
+  async def test_a_repair_succeeds_when_only_a_service_that_is_not_essential_could_not_be_started(self, manager, hosts, worker, notices):
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    hosts.running -= {"vector"}
+    hosts.fails = "--force-recreate --quiet-pull vector"
+    await manager.repair_worker_stack("w1")
+    assert events() == [("repair", "succeeded")]
+    assert WorkerEvent.get(action="repair").reason == {"started": [], "failed": ["vector"]}
+    assert notices() == [("warning", "Worker w1: could not restart vector.", WORKER_PAGE)]
+    assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False)]
+
+  async def test_a_repair_fails_when_an_essential_service_cannot_be_started_and_leaves_the_others_alone(
+          self, manager, hosts, worker, notices):
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    hosts.running -= {"telegraf", "vector"}
+    hosts.fails = "--force-recreate --quiet-pull telegraf"
+    with pytest.raises(Exception, match="exit code 1"):
+      await manager.repair_worker_stack("w1")
+    assert (events(), notices(), requested(manager)) == ([], [], [])
+    assert not any(" vector" in command for command in hosts.commands)
+
+  async def test_a_repair_starts_the_essential_services_before_the_others(self, manager, hosts, worker):
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    hosts.running -= {"vector", "telegraf"}
+    await manager.repair_worker_stack("w1")
+    assert [command.split(" --quiet-pull ", 1)[1] for command in hosts.commands if " up -d " in command] == ["telegraf", "vector"]
+
+  async def test_a_service_that_is_not_essential_whose_command_may_still_run_fails_the_repair(self, manager, hosts, worker, notices):
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    hosts.running -= {"telegraf", "vector"}
+    hosts.hangs = "--force-recreate --quiet-pull vector"
+    with pytest.raises(CommandError) as error:
+      await manager.repair_worker_stack("w1")
+    assert error.value.running and (events(), notices(), requested(manager)) == ([], [], [])
 
   async def test_a_repair_recreates_only_the_services_that_are_not_running(self, manager, hosts, worker, caplog):
     caplog.set_level("INFO")
@@ -561,7 +660,7 @@ class TestStackRepair:
     await manager.repair_worker_stack("w1")
     assert "Started the stopped parts of its stack: telegraf, cloudflared." in caplog.messages
     assert [command.split(" --quiet-pull ", 1)[1] for command in hosts.commands if " up -d " in command] == ["telegraf cloudflared"]
-    assert hosts.running == set(config.WORKER_STACK_SERVICES)
+    assert hosts.running == set(stack_services(False))
 
   async def test_a_repair_that_had_to_create_the_edge_network_starts_the_stack_then_asks_for_the_workers_setup(
           self, manager, hosts, worker):
@@ -569,7 +668,7 @@ class TestStackRepair:
     hosts.running -= {"traefik", "cloudflared", "cloudflared-discovery"}
     hosts.edge_network = False
     await manager.repair_worker_stack("w1")
-    assert hosts.edge_network and hosts.running == set(config.WORKER_STACK_SERVICES)
+    assert hosts.edge_network and hosts.running == set(stack_services(False))
     assert Workers().setup("w1") == "succeeded"
     assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False),
                                   ("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
@@ -594,10 +693,13 @@ class TestStackRepair:
     await manager.repair_worker_stack("w1")
     assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False)]
 
-  async def test_a_repair_with_every_service_running_starts_nothing(self, manager, hosts, worker):
+  async def test_a_repair_with_every_service_running_starts_nothing_and_records_nothing(self, manager, hosts, worker, notices, caplog):
+    caplog.set_level("INFO")
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     await manager.repair_worker_stack("w1")
     assert not any(" up -d " in command for command in hosts.commands)
+    assert (events(), notices()) == ([], [])
+    assert "Worker w1's stack has nothing to start." in caplog.messages
 
   @pytest.mark.parametrize("found, setup", [("unreachable", "succeeded"), ("reachable", None), ("reachable", "failed")])
   async def test_a_worker_no_longer_reachable_and_set_up_by_the_time_it_runs_is_left_alone(
@@ -802,6 +904,7 @@ class TestTraefikNetworks:
 
 LEFTOVERS = stop_units_command(WORKER_UNIT)
 PLACEMENT_LEFTOVERS = stop_units_command(UNIT_PREFIX)
+BUILD_LEFTOVERS = stop_units_command(BUILD_UNIT)
 
 
 class TestLeftovers:
@@ -827,9 +930,24 @@ class TestLeftovers:
                    or "docker network rm" in command for command in hosts.commands)
     assert Workers().setup("w1") == "failed"
 
-  async def test_a_setup_stops_placement_leftovers_on_its_own_worker(self, manager, hosts, worker):
+  async def test_a_setup_stops_placement_and_build_leftovers_on_its_own_worker(self, manager, hosts, worker):
     await manager.converge_worker("w1")
-    assert PLACEMENT_LEFTOVERS in hosts.commands
+    assert PLACEMENT_LEFTOVERS in hosts.commands and BUILD_LEFTOVERS in hosts.commands
+
+  async def test_a_setup_whose_build_leftovers_cannot_be_stopped_fails_before_its_stack(self, manager, hosts, worker, notices):
+    hosts.fails = BUILD_LEFTOVERS
+    with pytest.raises(TaskFailed):
+      await manager.converge_worker("w1")
+    assert hosts.commands[-1] == BUILD_LEFTOVERS and hosts.stack("w1") == {}
+
+  async def test_a_removal_stops_build_leftovers_before_the_stack(self, manager, hosts, provider, worker):
+    await manager.converge_worker("w1")
+    hosts.answering.add("w1")
+    hosts.commands.clear()
+    commands.mark_removal("w1")
+    await manager.remove_worker("w1")
+    down = next(index for index, command in enumerate(hosts.commands) if "down --remove-orphans" in command)
+    assert hosts.commands.index(BUILD_LEFTOVERS) < down
 
   @pytest.mark.parametrize("task", ["repair_worker_stack", "sync_traefik_networks", "attach_traefik_networks"])
   async def test_a_stack_task_whose_leftovers_cannot_be_stopped_runs_nothing_else(self, manager, hosts, worker, task):
@@ -860,7 +978,7 @@ class TestLeftovers:
     if task == "remove_worker":
       commands.mark_removal("w1")
     await getattr(manager, task)("w1")
-    assert LEFTOVERS not in hosts.commands and PLACEMENT_LEFTOVERS not in hosts.commands
+    assert not {LEFTOVERS, PLACEMENT_LEFTOVERS, BUILD_LEFTOVERS} & set(hosts.commands)
 
 
 class TestTmpCleanup:
@@ -894,13 +1012,14 @@ class TestTmpCleanup:
     monkeypatch.setattr(config, "WORKER_TMP_DIR", str(tmp_path / "home" / "tmp"))
     return shell
 
+  @pytest.mark.parametrize("left", ["placement", "build"])
   @pytest.mark.parametrize("stays", [False, True], ids=["stopped", "still running"])
-  async def test_the_folders_entries_go_only_once_nothing_a_placements_command_left_runs(
-          self, manager, shell, tmp_path, stays, caplog):
+  async def test_the_folders_entries_go_only_once_nothing_a_placements_command_or_a_build_left_runs(
+          self, manager, shell, tmp_path, stays, left, caplog):
     caplog.set_level("INFO")
     (tmp_path / "home" / "tmp" / "run").mkdir(parents=True)
     (tmp_path / "home" / "tmp" / "file.tmp").touch()
-    shell.leave_unit("0f0f0f0f0f0f0f0f")
+    shell.leave_unit("0f0f0f0f0f0f0f0f", prefix=BUILD_UNIT if left == "build" else None)
     if stays:
       shell.flag("units-stay")
       with pytest.raises(CommandError):
@@ -993,9 +1112,13 @@ class TestRequests:
     await manager.observe_workers()
     assert requested(manager) == [("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
 
-  async def test_a_set_up_worker_with_its_stack_down_gets_it_repaired_once_per_cooldown(self, manager, hosts, worker, monotonic):
+  @pytest.mark.parametrize("running", [("vector", "telegraf", "cloudflared", "cloudflared-discovery"),
+                                       ("traefik", "telegraf", "cloudflared", "cloudflared-discovery")],
+                           ids=["an essential service down", "a service that is not essential down"])
+  async def test_a_set_up_worker_with_a_service_of_its_stack_down_gets_it_repaired_once_per_cooldown(
+          self, manager, hosts, worker, monotonic, running):
     Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform")
-    report(running=config.WORKER_STACK_SERVICES[1:])
+    report(running=running)
     await manager.observe_workers()
     assert requested(manager) == [("repair_worker_stack", ["repair_worker_stack", "w1"], ["worker:w1:stack"], False)]
     manager.task_queue.cancel(scope="worker")
@@ -1207,7 +1330,7 @@ class TestBeingRemoved:
     commands.mark_removal("w1")
     await manager.observe_workers()
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
-    report(running=config.WORKER_STACK_SERVICES[1:])
+    report(running=("vector", "telegraf", "cloudflared", "cloudflared-discovery"))
     await manager.observe_workers()
     assert requested(manager) == [("remove_worker", ["remove_worker", "w1"], [worker_scope("w1")], False)]
 
@@ -1257,7 +1380,7 @@ class TestBeingRemoved:
     with pytest.raises(Conflict, match="A worker being removed can't be restarted."):
       manager.request_reboot("w1")
     with pytest.raises(Conflict, match="A worker being removed can't be changed."):
-      commands.set_worker_subdomain("w1", "blue")
+      commands.update_worker("w1", {"subdomain": "blue"})
     assert (requested(manager), Worker.get_by_id("w1").subdomain) == ([], "red")
 
 
@@ -1358,7 +1481,7 @@ class TestSubdomain:
     await asyncio.wait_for(inside.wait(), 2)
     manager.request_convergence("w1")
     assert requested(manager) == []
-    commands.set_worker_subdomain("w1", "blue")
+    commands.update_worker("w1", {"subdomain": "blue"})
     manager.worker_subdomain_changed("w1")
     manager.request_convergence("w1")
     assert [(name, key) for name, key, *_ in requested(manager)] == [("converge_worker", ["converge_worker", "w1"])]
@@ -1385,3 +1508,80 @@ class TestSubdomain:
                   namespace_worker="w2")
     manager.worker_subdomain_changed("w1")
     assert manager.applied == [under]
+
+
+class TestBuilds:
+  @pytest.fixture
+  def builder(self, worker):
+    Worker.update(builds=True).where(Worker.hostname == "w1").execute()
+    return Worker.get_by_id("w1")
+
+  async def test_a_worker_with_builds_gets_its_registry_and_its_route_started_with_the_other_services_that_are_not_essential(
+          self, manager, hosts, builder):
+    await manager.converge_worker("w1")
+    stack = hosts.stack("w1")
+    assert "  registry:\n" in stack["docker-compose.yml"][0]
+    assert "Host(`registry.red.int.example.test`)" in stack["traefik/dynamic/registry.yml"][0]
+    assert hosts.stamp("w1", "infra") == fingerprint(builds=True)
+    assert [command.split(" --quiet-pull ", 1)[1] for command in hosts.commands if "--force-recreate" in command] == [
+        "vector registry"]
+    assert "registry" in hosts.running and Workers().setup("w1") == "succeeded"
+    assert manager.build_discoveries == ["w1"]
+    assert f"rm -rf {HOME}/registry" not in hosts.commands
+
+  async def test_turning_builds_on_or_off_rewrites_the_stack_and_off_removes_the_registry_and_its_route(
+          self, manager, hosts, builder):
+    await manager.converge_worker("w1")
+    commands.update_worker("w1", {"builds": False})
+    hosts.commands.clear()
+    await manager.converge_worker("w1")
+    stack = hosts.stack("w1")
+    assert "registry" not in stack["docker-compose.yml"][0] and "traefik/dynamic/registry.yml" not in stack
+    assert hosts.stamp("w1", "infra") == fingerprint()
+    assert any(command.startswith("rm -rf -- ") and "traefik/dynamic/registry.yml" in command for command in hosts.commands)
+    up = next(command for command in hosts.commands if " up -d --wait " in command)
+    assert "--remove-orphans" in up and "registry" not in up
+    assert [command.split(" --quiet-pull ", 1)[1] for command in hosts.commands if "--force-recreate" in command] == ["vector"]
+    assert hosts.commands.index(f"rm -rf {HOME}/registry") > hosts.commands.index(up)
+    assert manager.build_discoveries == ["w1"]
+
+  async def test_a_registry_storage_that_cannot_be_removed_leaves_the_setup_succeeded(self, manager, hosts, worker):
+    hosts.fails = f"rm -rf {HOME}/registry"
+    await manager.converge_worker("w1")
+    assert Workers().setup("w1") == "succeeded"
+
+  async def test_a_new_subdomain_moves_the_registrys_route(self, manager, hosts, builder):
+    await manager.converge_worker("w1")
+    commands.update_worker("w1", {"subdomain": "blue"})
+    await manager.converge_worker("w1")
+    assert "Host(`registry.blue.int.example.test`)" in hosts.stack("w1")["traefik/dynamic/registry.yml"][0]
+    assert hosts.stamp("w1", "infra") == fingerprint(subdomain="blue", builds=True)
+
+  async def test_a_registry_that_cannot_start_is_removed_with_vector_and_the_setup_still_succeeds(self, manager, hosts, builder):
+    hosts.fails = "--force-recreate --quiet-pull vector registry"
+    await manager.converge_worker("w1")
+    assert Workers().setup("w1") == "succeeded"
+    assert WorkerEvent.get(action="infrastructure", transition="succeeded").reason == {"failed": ["vector", "registry"]}
+    assert not {"vector", "registry"} & hosts.running
+
+  async def test_a_repair_starts_a_stopped_registry_on_a_worker_with_builds(self, manager, hosts, builder, notices):
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    hosts.running -= {"registry"}
+    await manager.repair_worker_stack("w1")
+    assert "registry" in hosts.running
+    assert notices() == [("warning", "Worker w1: restarted registry.", WORKER_PAGE)]
+
+  async def test_a_repair_never_starts_a_registry_on_a_worker_without_builds(self, manager, hosts, worker, notices):
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    await manager.repair_worker_stack("w1")
+    assert "registry" not in hosts.running and not any("--force-recreate" in command for command in hosts.commands)
+    assert (events(), notices()) == ([], [])
+
+  async def test_a_stopped_registry_is_repaired_while_the_worker_stays_online(self, manager, hosts, builder, monotonic):
+    hosts.running -= {"registry"}
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform")
+    report(running=hosts.running)
+    manager.worker_state.check()
+    assert manager.worker_state.last["w1"].view.status == "online"
+    await manager.observe_workers()
+    assert [name for name, *_ in requested(manager)] == ["repair_worker_stack"]

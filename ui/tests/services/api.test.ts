@@ -35,7 +35,7 @@ describe('the requests a container refuses', () => {
   ) =>
     ({
       live,
-      queued: queued.map(operation => ({ operation, task_id: 't1' })),
+      queued: queued.map(operation => ({ operation, task_id: 't1', after: null })),
       view: { headline, config: 'current', reason: null, detail: null },
     }) as api.Container
 
@@ -403,6 +403,8 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
     undefined,
   ],
   ['fetchTasks', () => api.fetchTasks(), 'GET', '/api/tasks/', {}, undefined],
+  ['fetchBuilds', () => api.fetchBuilds(), 'GET', '/api/builds/', {}, undefined],
+  ['cancelBuild', () => api.cancelBuild('b1'), 'POST', '/api/builds/b1/cancel', {}, undefined],
   ['fetchTaskHistory', () => api.fetchTaskHistory(), 'GET', '/api/tasks/history', {}, undefined],
   [
     'fetchTaskHistory, filtered, the newest 100',

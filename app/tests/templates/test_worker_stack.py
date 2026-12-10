@@ -27,8 +27,17 @@ def vector_sink():
   return vector_config()["sinks"]["fastapi_http"]
 
 
+def stack_text():
+  """The stack's Compose template as a worker that runs builds gets it, with the registry's service in it."""
+  return (TEMPLATES / "docker-compose.yml").read_text().replace("${REGISTRY}", (TEMPLATES / "registry" / "service.yml").read_text())
+
+
+def stack_document():
+  return yaml.safe_load(stack_text())
+
+
 def service(name):
-  return yaml.safe_load((TEMPLATES / "docker-compose.yml").read_text())["services"][name]
+  return stack_document()["services"][name]
 
 
 def telegraf_service():
@@ -103,7 +112,7 @@ class TestApplicationHeaders:
 
 
 class TestLeastPrivilege:
-  @pytest.mark.parametrize("name", ["traefik", "cloudflared", "cloudflared-discovery", "vector", "telegraf"])
+  @pytest.mark.parametrize("name", ["traefik", "cloudflared", "cloudflared-discovery", "vector", "telegraf", "registry"])
   def test_every_service_drops_its_capabilities_gains_no_privileges_and_has_a_read_only_root(self, name):
     definition = service(name)
     assert definition["cap_drop"] == ["ALL"]
@@ -112,7 +121,7 @@ class TestLeastPrivilege:
     assert not definition.get("privileged")
 
   def test_only_traefik_keeps_a_capability_the_one_to_bind_its_ports(self):
-    stack = yaml.safe_load((TEMPLATES / "docker-compose.yml").read_text())["services"]
+    stack = stack_document()["services"]
     assert {name: definition["cap_add"] for name, definition in stack.items() if "cap_add" in definition} == {
         "traefik": ["NET_BIND_SERVICE"]}
 
@@ -145,8 +154,8 @@ class TestMemoryLimits:
   """Their executables are large and the kernel keeps the pages it has read in the container's memory, which on a
   small worker is memory the applications could use."""
 
-  @pytest.mark.parametrize("name", ["telegraf", "vector"])
-  def test_the_log_and_metric_collectors_have_a_memory_limit_that_swap_does_not_extend(self, name):
+  @pytest.mark.parametrize("name", ["telegraf", "vector", "registry"])
+  def test_the_log_and_metric_collectors_and_the_registry_have_a_memory_limit_that_swap_does_not_extend(self, name):
     limits = service(name)
     assert limits["mem_limit"].endswith("m")
     assert limits["memswap_limit"] == limits["mem_limit"]
@@ -171,7 +180,7 @@ class TestTheEdge:
     assert dynamic["tcp"]["middlewares"]["tailscale-only-tcp"]["ipAllowList"]["sourceRange"] == ["100.64.0.0/10"]
 
   def test_every_service_runs_an_exact_release(self):
-    stack = yaml.safe_load((TEMPLATES / "docker-compose.yml").read_text())["services"]
+    stack = stack_document()["services"]
     for name, definition in stack.items():
       _, _, tag = definition["image"].rpartition(":")
       assert re.fullmatch(r"v?\d+(\.\d+)+(-alpine)?", tag), f"{name} runs {definition['image']}"
@@ -186,7 +195,7 @@ class TestTheEdge:
     assert networks["default"]["gw_priority"] > (networks["edge"] or {}).get("gw_priority", 0)
 
   def test_only_traefik_and_the_tunnels_are_on_the_edge_network_which_the_setup_creates(self):
-    stack = yaml.safe_load((TEMPLATES / "docker-compose.yml").read_text())
+    stack = stack_document()
     assert stack["networks"]["edge"] == {"name": EDGE_NETWORK, "external": True}
     assert set(service("traefik")["networks"]) == {"default", "edge"}
     assert {name for name, definition in stack["services"].items() if "edge" in definition.get("networks", [])} == {
@@ -197,16 +206,16 @@ class TestTheEdge:
     assert service("traefik")["ports"] == ["${TS_IP}:443:443", "${TS_IP}:8443:8443"]
 
 
-COMPOSE_TEMPLATES = ["docker-compose.yml", "application/dockerhub-compose.yml", "application/gitrepo-compose.yml"]
+COMPOSE_TEMPLATES = ["docker-compose.yml", "application/compose.yml"]
 
 
 # The placeholders that stand for whole lines of their own, left blank.
-WHOLE_LINES = re.compile(r"\$\{(SECRETS_BLOCK|EMERGENCY_MODE|HEALTHCHECK|LIMITS)\}")
+WHOLE_LINES = re.compile(r"\$\{(EMERGENCY_MODE|HEALTHCHECK|LIMITS)\}")
 
 
 def compose_services(name):
   """A Compose template with every ${PLACEHOLDER} filled by a stand-in, as the manager fills them."""
-  text = WHOLE_LINES.sub("", (TEMPLATES / name).read_text())
+  text = WHOLE_LINES.sub("", stack_text() if name == "docker-compose.yml" else (TEMPLATES / name).read_text())
   return yaml.safe_load(re.sub(r"\$\{(\w+)\}", "x", text))["services"]
 
 
@@ -227,21 +236,21 @@ class TestContainerLogs:
 
 
 class TestApplicationPrivileges:
-  @pytest.mark.parametrize("name", ["application/dockerhub-compose.yml", "application/gitrepo-compose.yml"])
+  @pytest.mark.parametrize("name", ["application/compose.yml"])
   def test_an_application_gains_no_privileges_and_opens_no_raw_sockets(self, name):
     [definition] = compose_services(name).values()
     assert definition["cap_drop"] == ["NET_RAW"]
     assert definition["security_opt"] == ["no-new-privileges:true"]
     assert "cap_add" not in definition and not definition.get("privileged")
 
-  @pytest.mark.parametrize("name", ["application/dockerhub-compose.yml", "application/gitrepo-compose.yml"])
+  @pytest.mark.parametrize("name", ["application/compose.yml"])
   def test_an_application_has_no_docker_restart_policy_and_the_stack_keeps_its_own(self, name):
     [definition] = compose_services(name).values()
     assert "restart" not in definition
     assert all(service["restart"] == "unless-stopped" for service in compose_services("docker-compose.yml").values())
 
 
-@pytest.mark.parametrize("name", ["application/dockerhub-compose.yml", "application/gitrepo-compose.yml"])
+@pytest.mark.parametrize("name", ["application/compose.yml"])
 def test_a_placements_project_service_and_container_share_its_runtime_name(name):
   text = WHOLE_LINES.sub("", (TEMPLATES / name).read_text())
   document = yaml.safe_load(re.sub(r"\$\{(\w+)\}", lambda m: "sage-0123456789abcdef" if m[1] == "RUNTIME_NAME" else "x", text))

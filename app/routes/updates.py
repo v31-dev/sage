@@ -20,6 +20,8 @@ TOPICS = {
     UpdateTopic.RELEASE: Topic(lambda: Releases().latest(), frozenset({UpdateSource.RELEASE})),
     UpdateTopic.WORKERS: Topic(lambda: Manager().worker_list(), frozenset({UpdateSource.WORKER_LIST})),
     UpdateTopic.DOMAINS: Topic(lambda: Manager().domains_page(), frozenset({UpdateSource.DOMAINS})),
+    # Each build worker's registry runs as its newest report says, and its name follows its subdomain.
+    UpdateTopic.BUILDS: Topic(lambda: Manager().builds_page(), frozenset({UpdateSource.BUILDS, UpdateSource.WORKER_LIST})),
     # One worker, followed by hostname, and one application, followed by `<project>/<name>`: the sources are keyed by it.
     UpdateTopic.WORKER: Topic(lambda hostname: Manager().worker_page(hostname),
                               frozenset({UpdateSource.WORKER_ENTRY, UpdateSource.WORKER_CONTAINERS}), parameterised=True),

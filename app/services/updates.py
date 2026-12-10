@@ -37,6 +37,7 @@ class UpdateSource(StrEnum):
   WORKER_CONTAINERS = "worker_containers"  # keyed by hostname: a container of the worker, or what its page shows of its application, was written
   # a domain, or what the Domains page shows of one (its container, its application, its worker's subdomain), was written
   DOMAINS = "domains"
+  BUILDS = "builds"                  # a Build row was written, a build was queued, started or ended, or what the Builds page shows of an application
 
 
 @unique
@@ -52,6 +53,7 @@ class UpdateTopic(StrEnum):
   WORKER = "worker"            # one worker: `worker:<hostname>`
   DOMAINS = "domains"
   APPLICATION = "application"  # one application: `application:<project>/<name>`
+  BUILDS = "builds"
 
 
 @unique

@@ -3,6 +3,7 @@ import shutil
 
 import config
 from services.base import Base
+from services.builds.commands import interrupt_builds
 from services.certs import Certs
 from services.db import migration_log
 from services.db.database import Database
@@ -19,6 +20,7 @@ from utils.queue import TaskQueue
 
 from .backup_catalog import BackupCatalogMixin
 from .backups import BackupsMixin
+from .builds import BuildsMixin
 from .certificates import CertificatesMixin
 from .containers import ContainersMixin
 from .discovery import DiscoveryMixin
@@ -35,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 class Manager(
     ContainersMixin,
+    BuildsMixin,
     BackupsMixin,
     LifecycleMixin,
     BackupCatalogMixin,
@@ -64,7 +67,7 @@ class Manager(
 
       # What each owner works out from the queue at every change of it.
       self.queue_facts = [*self.tasks_queue_facts(), *self.containers_queue_facts(), *self.domains_queue_facts(),
-                          *self.workers_queue_facts(), *self.platform_queue_facts(),
+                          *self.workers_queue_facts(), *self.builds_queue_facts(), *self.platform_queue_facts(),
                           *self.backup_catalog_queue_facts(), *self.settings_queue_facts()]
       self.container_state = self.containers_state_fact()
       self.worker_state = self.workers_state_fact()
@@ -80,6 +83,9 @@ class Manager(
 
       # Initialize all services
       Database()
+      # No build survives a restart: the rows it left running are settled before anything can start one.
+      if interrupted := interrupt_builds():
+        logger.info(f"{interrupted} builds were interrupted when Sage stopped.")
       Logs().start_capture()
       WorkerReports()
       Tailscale()

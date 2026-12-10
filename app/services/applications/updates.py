@@ -1,3 +1,4 @@
+from services.builds.updates import builds_changed
 from services.db.models import Application, Container
 from services.updates import Updates, UpdateSource
 
@@ -15,9 +16,10 @@ def container_changed(container: Container):
 
 
 def hosts_changed(application: Application):
-  """What the pages of the workers show of an application (its label, its project's) was written, besides the
-  application itself."""
+  """What the pages of the workers and the Builds page show of an application (its label, its project's) was
+  written, besides the application itself."""
   application_changed(application)
+  builds_changed()
   hostnames = {container.worker_id for container in application.containers}
   for hostname in hostnames:
     Updates().changed(UpdateSource.WORKER_CONTAINERS, hostname)

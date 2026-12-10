@@ -18,7 +18,7 @@ from services.history import record_container_event
 from services.logs import Logs
 from services.notification import Notifications
 from services.tailscale import CommandError, Tailscale, still_running
-from services.workers.rendering import WORKER_UNIT
+from services.workers.rendering import BUILD_UNIT, WORKER_UNIT
 from utils.common import new_id, utcnow
 from utils.errors import Conflict
 from utils.executor import LOGS_EXECUTOR, run_in_executor_with_context
@@ -71,6 +71,10 @@ REFUSALS = {
     "volume_deleted": "a volume it was requested with was deleted",
     "cpu_limit": "its CPU limit is more than its worker has",
     "emergency": "it is in Emergency mode",
+    "leftovers": "what earlier work on it left running could not be stopped",
+    "build_failed": "its image could not be built",
+    "build_missing": "no image of its inputs was built for it",
+    "pull_failed": "its image could not be pulled",
 }
 
 
@@ -82,18 +86,21 @@ NAMES = {"deploy": "Deploy", "stop": "Stop", "delete": "Delete", "force_delete":
 
 
 class Refused(Exception):
-  """A pre-check of an operation that refuses it, with the refusal (one of REFUSALS)."""
+  """A pre-check of an operation that refuses it, with the refusal (one of REFUSALS) and what failed, if anything,
+  which a notice tells unless what failed already told it (`notify`)."""
 
-  def __init__(self, refusal: str):
+  def __init__(self, refusal: str, detail: str | None = None, notify: bool = True):
     super().__init__(refusal)
     self.refusal = refusal
+    self.detail = detail
+    self.notify = notify
 
 
 class Rejected(TaskFailed):
-  """An operation refused at its start, failing its task with what REFUSALS says of `refusal`."""
+  """An operation refused at its start, failing its task with what REFUSALS says of `refusal`, and `detail`."""
 
-  def __init__(self, refusal: str):
-    super().__init__(REFUSALS[refusal])
+  def __init__(self, refusal: str, detail: str | None = None):
+    super().__init__(REFUSALS[refusal] + (f": {detail}" if detail else ""))
     self.refusal = refusal
 
 
@@ -141,15 +148,17 @@ class LifecycleMixin:
 
   def lifecycle_request(self, container: Container, name: str, task, inputs: dict, params: dict | None = None,
                         scopes: tuple[str, ...] = (), labels: dict[str, str] | None = None, resume: bool = False,
-                        intent: tuple[str, ...] = (), checked: bool = False) -> dict:
+                        intent: tuple[str, ...] = (), checked: bool = False, after: str | None = None,
+                        intent_params: dict | None = None) -> dict:
     """The arguments of `add_task` for the request `name` on the container, in its slot (`REQUESTS`), its key the slot, the container and
     `intent` (what of the container it asks, so that only a request for the same replaces a waiting one), standing to
     the others as `PRECEDENCE` says in the queue's own admission: a Stop or a Delete removes the container's queued requests it outranks and
     cancels its running ones as the queue takes it, and a request is refused while one that outranks it is pending or running. Any request
     but a Delete is refused first when the container refuses it (`request_refusal`), unless the caller `checked` that. One of `INTENTS` is recorded as
-    the container's intent as its task starts, and cleared at its outcome; a Stop's or a Delete's (`TAKE_OVER`) only
-    once it succeeds, so a failed one is asked again. A request `resume`d from its intent
-    replaces nothing and cancels nothing: one queued or running with its key does it instead."""
+    the container's intent as its task starts, with `intent_params` (what its resume needs), and cleared at its outcome;
+    a Stop's or a Delete's (`TAKE_OVER`) only once it succeeds, so a failed one is asked again. A request `resume`d from
+    its intent replaces nothing and cancels nothing: one queued or running with its key does it instead. `after`: the
+    task it waits for, added with it (`TaskQueue.add_task`)."""
     slot, on_conflict = REQUESTS[name]
     forced, intended = name == "force_delete", INTENTS.get(name)
     if resume:
@@ -166,7 +175,7 @@ class LifecycleMixin:
       # Only an outcome clears it: a cancelled coroutine leaves it, for the restart to resume or for the request that
       # cancelled it to replace as it starts.
       async def task(**arguments):
-        commands.record_intent(container.id, intended)
+        commands.record_intent(container.id, intended, intent_params)
         try:
           await body(**arguments)
         except Exception:
@@ -178,7 +187,7 @@ class LifecycleMixin:
     return dict(
         task=task, key=(slot, container.id, *intent, *(("force",) if forced else ())), name=name, scopes={scope, *scopes},
         executor="main", params={"container_id": container.id, **(params or {})}, inputs=inputs,
-        labels={**self.container_labels(container), **(labels or {})}, on_conflict=on_conflict, **admission)
+        labels={**self.container_labels(container), **(labels or {})}, on_conflict=on_conflict, after=after, **admission)
 
   @staticmethod
   def container_labels(container: Container) -> dict[str, str]:
@@ -220,10 +229,11 @@ class LifecycleMixin:
     """The container and the record that begins the operation on it, once its record was read and nothing refuses it;
     None when the container is gone. `prepare`, awaited with the container and its record under this Sage's current
     authority (None without one), checks what the operation itself needs, raising `Refused`, and gives the baseline
-    it records. A refusal is recorded and fails the task (`Rejected`), with the record untouched. A forced operation on a worker
-    that can't be asked begins with no record. One that takes old work over (`TAKE_OVER`) records the operation it
-    interrupts as interrupted, and begins with the failure it inherits from it (`inherited_failure`) as its reason; a
-    refusal of it sends a notice too, since it is asked again until it succeeds."""
+    it records. A refusal is recorded and fails the task (`Rejected`), with the record untouched; one with a detail, what
+    failed in `prepare`, sends a notice with it unless that was noticed already. A forced operation on a worker that can't be asked begins with no
+    record. One that takes old work over (`TAKE_OVER`) records the operation it interrupts as interrupted, and begins
+    with the failure it inherits from it (`inherited_failure`) as its reason; a refusal of it sends a notice too, since
+    it is asked again until it succeeds."""
     container = Container.get_or_none(Container.id == container_id)
     if container is None:
       logger.info(f"Container {container_id} was deleted before its {contract}; nothing to do.")
@@ -236,20 +246,25 @@ class LifecycleMixin:
       record_container_event(container, contract, "admitted", reason={"worker": "unreachable"})
       return container, None
     kept = target.record if target.record is not None and target.record.authority == authority else None
-    baseline = None
+    baseline = detail = None
+    notify = True
     if refusal is None and prepare is not None:
       try:
         baseline = await prepare(container, kept)
       except Refused as refused:
-        refusal = refused.refusal
+        refusal, detail, notify = refused.refusal, refused.detail, refused.notify
     if refusal is not None:
-      record_container_event(container, contract, "rejected", reason={"refusal": refusal})
-      logger.error(f"{NAMES[contract]} refused: {REFUSALS[refusal]}.")
-      if contract in TAKE_OVER:
-        name, page = self.container_notice(container)
+      record_container_event(container, contract, "rejected",
+                             reason={"refusal": refusal, **({"detail": detail} if detail else {})})
+      logger.error(f"{NAMES[contract]} refused: {REFUSALS[refusal]}" + (f": {detail}" if detail else "."))
+      name, page = self.container_notice(container)
+      if detail and notify:
+        Notifications().notify(f"{NAMES[contract]} of {name} was refused, so it was left as it was: {REFUSALS[refusal]}: "
+                               f"{detail}", "error", page, (contract, container.id))
+      elif contract in TAKE_OVER:
         Notifications().notify(f"{NAMES[contract]} of {name} was refused: {REFUSALS[refusal]}.", "error", page,
                                (contract, container.id))
-      raise Rejected(refusal)
+      raise Rejected(refusal, detail)
     interrupted = kept.operation if kept is not None and kept.operation is not None and kept.operation.phase != "settled" else None
     if contract in TAKE_OVER and interrupted is not None:
       record_container_event(container, interrupted.contract, "interrupted", interrupted.id,
@@ -298,6 +313,13 @@ class LifecycleMixin:
           timeout=30)
     except Exception as error:
       raise CommandError(f"What earlier work on it left running could not be stopped: {error}", running=True) from error
+
+  async def stop_build_leftovers(self, hostname: str):
+    """Stops what earlier builds on the worker left running; a `running` CommandError when that is not confirmed."""
+    try:
+      await Tailscale().exec_command(hostname, stop_units_command(BUILD_UNIT), timeout=30)
+    except Exception as error:
+      raise CommandError(f"What earlier builds left running could not be stopped: {error}", running=True) from error
 
   async def stop_runtime(self, hostname: str, container_id: str, options: str = "") -> datetime:
     """Stops the container's runtime on the worker (`options` for `docker compose down`); when the worker verified it

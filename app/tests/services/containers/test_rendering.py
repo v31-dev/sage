@@ -1,5 +1,6 @@
 import dataclasses
 import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -9,12 +10,14 @@ from services.applications.deploy_input import DeployConfig
 from services.containers import rendering
 from services.containers.placement import LABELS
 from services.containers.record import Authority
-from services.containers.rendering import deployment_hash, render_placement
+from services.containers.rendering import deployment_hash, pinned_image, render_placement
 
 RENDERED = Path(__file__).parent / "rendered"
 # Ids that YAML 1.2, which Compose reads, takes for numbers unless they are quoted.
 AUTHORITY = Authority("1234567e89012345", "0000000000000123", "2222222222222222")
 DEPLOYMENT = "5555555555555e55"
+DIGEST = "sha256:" + "ab" * 32
+IMAGES = {"docker": f"nginx:1.27@{DIGEST}", "git": "sage-2222222222222222:t1"}
 
 DOCKER = DeployConfig(
     qualified_name="shop-web", type="docker", image="nginx:1.27", repo=None, path="Dockerfile",
@@ -28,10 +31,11 @@ GIT = DeployConfig(
 
 
 def render(deploy):
-  return {file.path: (file.content, file.mode) for file in render_placement(deploy, AUTHORITY, DEPLOYMENT, "w1", "/opt/sage")}
+  return {file.path: (file.content, file.mode)
+          for file in render_placement(deploy, AUTHORITY, DEPLOYMENT, "/opt/sage", IMAGES[deploy.type])}
 
 
-def test_a_deployments_hash_follows_its_inputs_and_the_compose_templates(monkeypatch):
+def test_a_deployments_hash_follows_its_inputs_and_the_compose_template(monkeypatch):
   before = deployment_hash(DOCKER)
   assert re.fullmatch("[0-9a-f]{64}", before)
   assert deployment_hash(dataclasses.replace(DOCKER, qualified_name="other-name")) == before
@@ -47,16 +51,36 @@ def test_a_deployments_hash_follows_its_inputs_and_the_compose_templates(monkeyp
 def test_a_docker_deployment_is_its_env_file_and_its_compose_file():
   files = render(DOCKER)
   assert list(files) == [".env", "docker-compose.yml"]
-  assert files[".env"] == ("DB=postgres://db\nHOST=w1\nKEEP=${UNKNOWN}", 0o600)
+  assert files[".env"] == ("DB=postgres://db\nHOST=${SAGE_WORKER_HOSTNAME}\nKEEP=${UNKNOWN}", 0o600)
   assert files["docker-compose.yml"] == ((RENDERED / "docker.yml").read_text(), 0o644)
 
 
-def test_a_git_deployment_has_a_private_file_for_each_build_secret():
+def test_a_git_deployment_runs_its_built_image_and_keeps_no_build_secret():
   files = render(GIT)
-  assert list(files) == [".env", "secrets/NPM_TOKEN", "secrets/OTHER", "docker-compose.yml"]
-  assert (files[".env"], files["secrets/NPM_TOKEN"], files["secrets/OTHER"]) == (
-      ("TOKEN=abc", 0o600), ("abc", 0o600), ("s3cr3t", 0o600))
+  assert list(files) == [".env", "docker-compose.yml"]
+  assert files[".env"] == ("TOKEN=abc", 0o600)
   assert files["docker-compose.yml"] == ((RENDERED / "git.yml").read_text(), 0o644)
+
+
+@pytest.mark.parametrize("deploy", [DOCKER, GIT], ids=["docker", "git"])
+def test_a_deployment_runs_the_image_it_got_and_never_pulls_or_builds(deploy):
+  [service] = yaml.safe_load(render(deploy)["docker-compose.yml"][0])["services"].values()
+  assert (service["image"], service["pull_policy"], "build" in service) == (IMAGES[deploy.type], "never", False)
+
+
+@pytest.mark.parametrize("image, expected", [
+    ("nginx", f"nginx@{DIGEST}"), ("nginx:1.27", f"nginx:1.27@{DIGEST}"),
+    ("ghcr.io/org/app:1@sha256:" + "cd" * 32, f"ghcr.io/org/app:1@{DIGEST}")])
+def test_a_pulled_image_runs_by_the_digest_its_pull_printed(image, expected):
+  pulled = ["1.27: Pulling from library/nginx", "Digest: sha256:" + "00" * 32, f"Digest: {DIGEST}",
+            "Status: Image is up to date for nginx:1.27", "docker.io/library/nginx:1.27"]
+  assert pinned_image(image, pulled) == expected
+
+
+@pytest.mark.parametrize("pulled", [[], ["Status: Downloaded newer image"], ["Digest: sha256:short"]])
+def test_a_pull_that_names_no_digest_is_an_error(pulled):
+  with pytest.raises(ValueError, match="did not say which image"):
+    pinned_image("nginx", pulled)
 
 
 def test_a_blank_command_leaves_the_images_own_and_a_command_is_passed_token_by_token():
@@ -140,6 +164,7 @@ def test_a_placement_has_a_network_of_its_own_named_and_labelled_by_its_containe
 
 
 def test_inputs_that_break_the_compose_file_are_refused():
+  check = {"mode": "custom", "command": "true", "interval": "1\n  bad: [", "timeout": 5, "retries": 2, "start_period": 0}
   with pytest.raises(yaml.YAMLError):
-    render_placement(DeployConfig(**{**DOCKER.__dict__, "type": "git", "path": "a: b"}), AUTHORITY, DEPLOYMENT, "w1",
-                     "/opt/sage")
+    render_placement(dataclasses.replace(DOCKER, health_check=tuple(check.items())), AUTHORITY, DEPLOYMENT, "/opt/sage",
+                     IMAGES["docker"])

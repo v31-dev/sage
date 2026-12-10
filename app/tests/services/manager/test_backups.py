@@ -1860,9 +1860,9 @@ class TestRestoreRequests:
 
 
 class TestEarlierWorkStoppedFirst:
-  LEFT_RECOVERING = ["deploy", "stop", "delete", "reset", "reboot_start", "backup_stopped", "backup_preserve"]
-  RESTORES = ["restore_stopped", "restore_live"]
-  WRITERS = [*LEFT_RECOVERING, *RESTORES]
+  LEFT_RECOVERING = ["stop", "delete", "reset", "reboot_start", "backup_stopped", "backup_preserve"]
+  UNTOUCHED = ["deploy", "restore_stopped", "restore_live"]
+  WRITERS = [*LEFT_RECOVERING, *UNTOUCHED]
 
   async def writer(self, manager, worker_host, container, volumes, dump, contract):
     """The container set up as the task of `contract` admits it, and that task's call."""
@@ -1908,8 +1908,9 @@ class TestEarlierWorkStoppedFirst:
 
   @staticmethod
   def acts(command) -> bool:
-    """Whether the command changes the runtime or the volumes."""
-    return (command.startswith("docker compose") and not command.endswith(" ps -q")) or command.endswith(("/backup.sh", "/restore_apply.sh"))
+    """Whether the command changes the runtime, the volumes or the images."""
+    return ((command.startswith(("docker compose", "docker pull")) and not command.endswith(" ps -q"))
+            or command.endswith(("/backup.sh", "/restore_apply.sh", "/build.sh")))
 
   @pytest.mark.parametrize("contract", WRITERS)
   async def test_it_stops_what_earlier_work_left_running_before_it_acts(
@@ -1949,8 +1950,8 @@ class TestEarlierWorkStoppedFirst:
     assert (record.operation.contract, record.operation.phase) == (contract, "recovering")
     assert not any(self.acts(command) for command in log) and worker_host.runtime(container) == before
 
-  @pytest.mark.parametrize("contract", RESTORES)
-  async def test_a_restore_whose_earlier_work_cannot_be_stopped_runs_nothing_and_leaves_the_container_untouched(
+  @pytest.mark.parametrize("contract", UNTOUCHED)
+  async def test_a_deploy_or_restore_whose_earlier_work_cannot_be_stopped_runs_nothing_and_leaves_the_container_untouched(
           self, manager, worker_host, store, container, volumes, dump, contract):
     run = await self.writer(manager, worker_host, container, volumes, dump, contract)
     before_runtime, before_record = worker_host.runtime(container), worker_record(container)

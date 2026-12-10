@@ -25,6 +25,7 @@ from services.containers.rendering import deployment_hash
 from services.containers.targets import Containers
 from services.db.models import Application, Container, ContainerEvent, Domain, Instance, Volume
 from services.logs import Logs
+from services.manager.builds import BuildsMixin
 from services.manager.containers import ContainersMixin
 from services.manager.lifecycle import NAMES, LifecycleMixin, mark
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
@@ -39,14 +40,48 @@ from utils.queue import TaskQueue
 WORKER_CLOCK = 1767268800
 WORKER_BOOT_ID = "00000000-0000-0000-0000-000000000001"
 VERIFIED = datetime(2026, 1, 1, 12, 0, 1)
+PULLED = "sha256:" + "ab" * 32
+BUILT = "sha256:" + "cd" * 32
+SHA = "5" * 40
 
 DOCKER = """#!/bin/sh
 # The worker's Docker: one runtime file per Compose project under $FAKE_DOCKER, and flags there that make it fail. A
 # runtime's Docker container is `id-<project>` until it is recreated (`replaced`). A command exec'd in a running one
 # runs here with the environment it is given; the host process ids of a container's processes are in `processes-<name>`.
+# A pull prints `PULLED`'s digest, and one from a build worker's registry fails unless the registry holds it. A build keeps its arguments, its secrets and the units active as it runs, pushes its
+# image as `BUILT` into `registry/<repository>/<tag>` and writes its metadata file; `build-fails` holds what a failed
+# build prints.
 state="$FAKE_DOCKER"
 for last; do :; done
 case "$1 $2 $4" in
+  "pull "*)
+    echo "$2" >> "$state/pulled"
+    [ -e "$state/pull-fails" ] && { echo "Error response from daemon: manifest unknown"; exit 1; }
+    case "$2" in
+      *.int.*/*@sha256:*|127.0.0.1:5000/*@sha256:*)
+        name="${2#*/}"
+        [ -e "$state/registry/${name%%:*}/${2##*@}" ] || { echo "Error response from daemon: manifest unknown"; exit 1; } ;;
+    esac
+    echo "Pulling from $2"
+    echo "Digest: PULLED"
+    ;;
+  "buildx build"*)
+    echo "$@" > "$state/build-arguments"
+    ls "$state" | grep '^unit-' > "$state/units-at-build"
+    previous=
+    for argument; do
+      [ "$previous" = "--tag" ] && tag="$argument"
+      [ "$previous" = "--metadata-file" ] && metadata="$argument"
+      [ "$previous" = "--secret" ] && cp "${argument#*,src=}" "$state/secret-$(echo "${argument%%,*}" | cut -d= -f2)"
+      previous="$argument"
+    done
+    [ -e "$state/build-fails" ] && { cat "$state/build-fails"; exit 1; }
+    name="${tag#*/}"
+    mkdir -p "$state/registry/${name%%:*}"
+    echo BUILT > "$state/registry/${name%%:*}/${name#*:}"
+    touch "$state/registry/${name%%:*}/BUILT"
+    printf '{\n  "containerimage.digest": "BUILT",\n  "image.name": "%s"\n}\n' "$tag" > "$metadata"
+    ;;
   "compose -p stop")
     [ -e "$state/stop-fails" ] && { echo "stop failed"; exit 1; }
     [ -e "$state/runtime-$3" ] && sed -i 's/^running|/exited|/' "$state/runtime-$3"
@@ -90,6 +125,44 @@ esac
 exit 0
 """
 
+CURL = """#!/bin/sh
+# The registries' answers to `curl -I`: what `registry/` holds (a tag's file holds its digest), none while
+# `registry-down`; with `-w` only the status, else the status line and the digest. Each URL asked is kept in `curled`.
+state="$FAKE_DOCKER"
+for url; do :; done
+echo "$url" >> "$state/curled"
+path="${url#http*://*/v2/}"
+digest=
+if [ -e "$state/registry-down" ]; then
+  code=502
+elif [ -z "$path" ]; then
+  code=200
+elif [ -e "$state/registry/${path%%/manifests/*}/${path##*/manifests/}" ]; then
+  code=200
+  digest=$(cat "$state/registry/${path%%/manifests/*}/${path##*/manifests/}")
+  [ -n "$digest" ] || digest="${path##*/manifests/}"
+else
+  code=404
+fi
+case " $* " in
+  *" -w "*) printf '%s' "$code" ;;
+  *) printf 'HTTP/2 %s\r\n' "$code"; [ -n "$digest" ] && printf 'docker-content-digest: %s\r\n' "$digest"; printf '\r\n' ;;
+esac
+exit 0
+"""
+
+GIT = """#!/bin/sh
+# The worker's git: `ls-remote` keeps its arguments and the config its env gives it, and prints `refs` (by default the
+# default branch at `SHA`), or fails with `ls-remote-fails`.
+state="$FAKE_DOCKER"
+shift
+echo "$@" > "$state/ls-remote-arguments"
+[ -n "$GIT_CONFIG_COUNT" ] && printf 'GIT_CONFIG_COUNT=%s\nGIT_CONFIG_KEY_0=%s\nGIT_CONFIG_VALUE_0=%s\n' \
+  "$GIT_CONFIG_COUNT" "$GIT_CONFIG_KEY_0" "$GIT_CONFIG_VALUE_0" > "$state/git-env"
+[ -e "$state/ls-remote-fails" ] && { echo "fatal: could not read Username: terminal prompts disabled"; exit 128; }
+cat "$state/refs" 2>/dev/null || printf 'SHA\tHEAD\nSHA\trefs/heads/main\n'
+"""
+
 SYSTEMCTL = """#!/bin/sh
 # The worker's systemd: a file `unit-<name>` under $FAKE_DOCKER for each active unit; `units-stay` keeps them active
 # through a stop.
@@ -112,7 +185,9 @@ class Worker:
     self.state.mkdir()
     binaries = root / "bin"
     binaries.mkdir()
-    for name, script in (("docker", DOCKER), ("systemctl", SYSTEMCTL), ("date", f"#!/bin/sh\necho {WORKER_CLOCK}\n")):
+    docker = DOCKER.replace("PULLED", PULLED).replace("BUILT", BUILT).replace("SHA", SHA)
+    for name, script in (("docker", docker), ("git", GIT.replace("SHA", SHA)), ("systemctl", SYSTEMCTL), ("curl", CURL),
+                         ("date", f"#!/bin/sh\necho {WORKER_CLOCK}\n")):
       (binaries / name).write_text(script)
       (binaries / name).chmod(stat.S_IRWXU)
     self.env = {**os.environ, "PATH": f"{binaries}:{os.environ['PATH']}", "FAKE_DOCKER": str(self.state)}
@@ -120,6 +195,7 @@ class Worker:
     self.breaks_at = None
     self.records_fail = False
     self.loses = None
+    self.cancels_at = None
     self.boot_id = WORKER_BOOT_ID
 
   def flag(self, *names):
@@ -138,9 +214,9 @@ class Worker:
     (self.state / f"runtime-{runtime_name(container.id)}").write_text(
         "|".join([status, deployment, authority.instance_id, authority.state_generation, authority.container_id]) + "\n")
 
-  def leave_unit(self, container_id):
-    """A unit of the placement's runtime commands, left active."""
-    (self.state / f"unit-{placement_unit(container_id)}-{len(self.units())}").touch()
+  def leave_unit(self, container_id, prefix=None):
+    """A unit of the placement's runtime commands (or of `prefix`'s), left active."""
+    (self.state / f"unit-{prefix or placement_unit(container_id)}-{len(self.units())}").touch()
 
   def units(self) -> list[str]:
     return sorted(path.name.removeprefix("unit-") for path in self.state.glob("unit-*"))
@@ -157,6 +233,8 @@ class Worker:
   async def exec_command(self, hostname, command, timeout=300, unit=None, listing=False):
     """Runs the command; a tracked one holding `loses` instead loses its connection, its unit not stopped."""
     self.answer(command)
+    if self.cancels_at is not None and self.cancels_at in command:
+      raise asyncio.CancelledError()
     if unit is not None and self.loses is not None and self.loses in command:
       raise CommandError(f"Error executing command on {hostname}: gone It may still be running.", running=True)
     if "/proc/sys/kernel/random/boot_id" in command:
@@ -183,7 +261,7 @@ class Worker:
     Path(dst).chmod(mode)
 
 
-class Lifecycle(ContainersMixin, LifecycleMixin, QueueMixin):
+class Lifecycle(ContainersMixin, BuildsMixin, LifecycleMixin, QueueMixin):
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=2)
     self.queue_facts = []
@@ -297,7 +375,7 @@ class TestDeploy:
     assert operation.verified_on_worker_at == VERIFIED
     assert worker_host.runtime(container) == f"running {operation.id}"
     assert Containers().target(container.id) == TargetRead("present", record)
-    assert events(container) == [("deploy", "admitted", None), ("deploy", "succeeded", None)]
+    assert events(container) == [("deploy", "admitted", None), ("deploy", "succeeded", {"image": f"nginx@{PULLED}"})]
 
   async def test_a_deploy_writes_the_env_file_private_and_the_compose_file(self, manager, worker_host, container, application):
     Application.update(env="GREETING=hi").where(Application.id == application.id).execute()
@@ -337,16 +415,11 @@ class TestDeploy:
     assert "Volume folders kept for /data; removed: 0123456789abcdef." in caplog.messages
     assert f"Running deployment {worker_record(container).operation.id}, verified." in caplog.messages
 
-  async def test_a_git_deploy_writes_its_build_secrets_private_and_drops_old_ones(
-          self, manager, worker_host, container, application):
-    Application.update(type="git", image=None, repo="https://github.com/user/api.git", build_secrets="TOKEN=abc").where(
-        Application.id == application.id).execute()
-    (placement_file(container, "secrets")).mkdir(parents=True)
-    placement_file(container, "secrets/OLD").write_text("old")
+  async def test_a_docker_deploy_runs_and_records_the_image_by_the_digest_its_pull_got(self, manager, worker_host, container):
     await deploy(manager, container)
-    secret = placement_file(container, "secrets/TOKEN")
-    assert (secret.read_text(), stat.S_IMODE(secret.stat().st_mode)) == ("abc", 0o600)
-    assert not placement_file(container, "secrets/OLD").exists()
+    assert worker_record(container).applied.image == f"nginx@{PULLED}"
+    assert f'image: "nginx@{PULLED}"' in placement_file(container, "docker-compose.yml").read_text()
+    assert not (worker_host.state / "build-arguments").exists()
 
   async def test_a_deploy_that_fails_again_is_noticed_again_only_after_one_succeeded_between(
           self, manager, worker_host, container, notices):
@@ -449,6 +522,68 @@ class TestDeploy:
     worker_host.boot_id = ""
     with pytest.raises(Exception, match="Unexpected answer from the worker"):
       await manager.inspect_runtime(container.worker_id, container.id)
+
+
+def report_memory(container, megabytes):
+  WorkerReports().accept(container.worker_id, [Snapshot(
+      at=VERIFIED, host=replace(HostReading(*([None] * 13)), mem_total=megabytes * 2**20), containers={},
+      traefik_reachable=True)])
+
+
+class TestImageRefusals:
+  """The image is pulled before the container is stopped: one that can't be is a refusal, which leaves the record and
+  the running container as they were and says why (a Git application's build is `test_builds`)."""
+
+  @pytest.fixture
+  def running(self, worker_host, container):
+    """The container running its deployment d0, as its record says."""
+    place(container, deployed(container))
+    worker_host.run(container, "running d0")
+    return "running d0"
+
+  async def test_an_image_that_cannot_be_got_refuses_the_deploy_untouched_with_a_notice_and_clears_its_intent(
+          self, manager, worker_host, container, application, notices, running):
+    worker_host.flag("pull-fails")
+    manager.request_deploy(container.id)
+    await manager.run()
+
+    assert (worker_record(container), worker_host.runtime(container), intent(container)) == (
+        deployed(container), running, None)
+    [(action, transition, reason)] = events(container)
+    assert (action, transition, reason["refusal"], "manifest unknown" in reason["detail"]) == (
+        "deploy", "rejected", "pull_failed", True)
+    [(level, content, link)] = notices()
+    assert content.startswith("Deploy of Demo / Web on w1 was refused, so it was left as it was: its image could not be pulled: ")
+    assert (level, "manifest unknown" in content, link) == ("error", True, PAGE)
+
+  async def test_a_pull_that_names_no_digest_is_refused(self, manager, worker_host, container, running, monkeypatch):
+    real = worker_host.exec_command
+
+    async def silent_pull(hostname, command, **options):
+      if command.startswith("docker pull"):
+        return 0, ["Status: Downloaded newer image for nginx"]
+      return await real(hostname, command, **options)
+
+    monkeypatch.setattr(worker_host, "exec_command", silent_pull)
+    with pytest.raises(TaskFailed, match="its image could not be pulled: The pull did not say which image it got"):
+      await deploy(manager, container)
+    assert worker_record(container) == deployed(container)
+
+  async def test_leftover_units_are_stopped_before_the_image_is_got(self, manager, worker_host, container, application):
+    worker_host.leave_unit(container.id)
+    await deploy(manager, container)
+    assert worker_host.units() == []
+
+  async def test_leftover_units_that_cannot_be_stopped_refuse_it_before_any_pull(
+          self, manager, worker_host, container, application, notices, running):
+    worker_host.leave_unit(container.id)
+    worker_host.flag("units-stay")
+    with pytest.raises(TaskFailed, match="what earlier work on it left running could not be stopped"):
+      await deploy(manager, container)
+    assert (worker_record(container), worker_host.runtime(container)) == (deployed(container), running)
+    assert not (worker_host.state / "pulled").exists()
+    assert events(container)[0][2]["refusal"] == "leftovers"
+    assert [level for level, _, _ in notices()] == ["error"]
 
 
 class TestStop:
@@ -894,9 +1029,9 @@ class TestIntent:
     async def holds(container_id, deploy):
       await release.wait()
 
-    def recording(container_id, name):
+    def recording(container_id, name, params=None):
       written.append(name)
-      record_intent(container_id, name)
+      record_intent(container_id, name, params)
 
     monkeypatch.setattr(commands, "record_intent", recording)
     manager.deploy_container = holds

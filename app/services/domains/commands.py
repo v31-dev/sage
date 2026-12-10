@@ -1,6 +1,6 @@
 from services.db.models import Application, Container, Domain, DomainCaller
 from services.db.writes import get, merged, save_changes, write
-from services.domains.config import RESERVED_DOMAIN_NAMES, validate_port
+from services.domains.config import RESERVED_DOMAIN_NAMES, RESERVED_INTERNAL_NAMES, validate_port
 from services.domains.updates import domain_changed
 from utils.errors import Conflict
 from values.names import normalize_origins
@@ -24,6 +24,8 @@ def _settle(config: dict, sent: set[str], domain_id: str, container_worker: str)
     name, namespace = config["name"], config["namespace_worker_id"]
     if config["type"] == "public" and name in RESERVED_DOMAIN_NAMES:
       raise ValueError(f"'{name}' is reserved for Sage's own addresses.")
+    if config["type"] != "public" and name in RESERVED_INTERNAL_NAMES:
+      raise ValueError(f"'{name}' is reserved for Sage's own addresses under a worker's subdomain.")
     in_namespace = Domain.namespace_worker == namespace if namespace else Domain.namespace_worker.is_null()
     if Domain.select().where((Domain.name == name) & in_namespace & (Domain.id != domain_id)).exists():
       raise Conflict(f"'{name}' is already a public domain." if namespace is None

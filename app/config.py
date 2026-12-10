@@ -118,9 +118,14 @@ REPORT_UNKNOWN_LIMIT = 100
 # minutes ago.
 WORKER_METRICS_STALE_SECONDS = 180
 
-# The services of the worker stack, which `docker compose up -d` starts and which are also the names
-# of their containers.
-WORKER_STACK_SERVICES = ("traefik", "vector", "telegraf", "cloudflared", "cloudflared-discovery")
+# The services of the worker stack, which `docker compose up -d` starts and which are also the names of their
+# containers, each with whether it is essential: a worker is not ready while an essential service is down, since they
+# serve its traffic (Traefik, the tunnels) or send the reports its readiness is decided from (Telegraf). One that is not
+# essential is started again when it is down, but doesn't take the worker out of service.
+WORKER_STACK_SERVICES = {"traefik": True, "vector": False, "telegraf": True, "cloudflared": True, "cloudflared-discovery": True,
+                         "registry": False}
+# The services of the worker stack that only a worker enabled for builds runs.
+BUILD_STACK_SERVICES = ("registry",)
 # The systemd slice every application container runs in, capped at the worker's memory less this reserve, which the
 # host and the stack keep.
 APPLICATIONS_SLICE = "sage-apps.slice"
@@ -140,8 +145,8 @@ PING_TIMEOUT_SECONDS = 3
 WORKER_REBOOT_LIMIT_SECONDS = 300
 WORKER_REBOOT_POLL_SECONDS = 10
 
-# A worker whose stack is down (or silent for this long) gets `docker compose up -d`, at most
-# once per cooldown.
+# A worker that is set up and has a service of its stack down, or is silent for this long, gets the services not
+# running started, at most once per cooldown.
 WORKER_STACK_SILENCE_SECONDS = 60
 WORKER_STACK_REPAIR_COOLDOWN_SECONDS = 60
 # A worker whose setup failed or was refused is set up again at most this often while it answers.
@@ -152,8 +157,18 @@ WORKER_SETUP_RETRY_SECONDS = 300
 # deadline before it gives up on a worker that answers nothing.
 COMMAND_KILL_AFTER_SECONDS = 5
 COMMAND_WAIT_GRACE_SECONDS = 15
-# A container's `docker compose up --build --wait` (a Git build, an image pull and the health check), and its `down`,
-# `stop` or `start`.
+# A Git application's image build on its build worker, and an image's pull before a container is stopped.
+BUILD_TIMEOUT_SECONDS = 1800
+PULL_TIMEOUT_SECONDS = 900
+# A build's resolution of its Git ref to a commit, and a look at a registry.
+GIT_RESOLVE_TIMEOUT_SECONDS = 120
+REGISTRY_CHECK_TIMEOUT_SECONDS = 60
+# The daily housekeeping: a worker's images created and build cache last used longer ago than this, and no container
+# uses, are pruned; the prune and a registry's garbage collection get these timeouts.
+WORKER_PRUNE_AFTER_HOURS = 168
+WORKER_PRUNE_TIMEOUT_SECONDS = 600
+REGISTRY_COLLECT_TIMEOUT_SECONDS = 600
+# A container's `docker compose up --wait` (its start and health check), and its `down`, `stop` or `start`.
 CONTAINER_UP_TIMEOUT_SECONDS = 900
 CONTAINER_DOWN_TIMEOUT_SECONDS = 60
 # A volume's archive and upload on its worker, or its download and unpacking.

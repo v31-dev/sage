@@ -14,9 +14,11 @@ from utils.common import utcnow
 
 @dataclass(frozen=True)
 class QueuedRequest:
-  """A request waiting its turn on the container: its operation and its task."""
+  """A request waiting its turn on the container: its operation, its task and the task it waits for (a Deploy's
+  build)."""
   operation: str
   task_id: str
+  after: str | None = None
 
 
 @dataclass(frozen=True)

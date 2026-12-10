@@ -4,6 +4,7 @@ from services.applications.rules import (apply_type, validate_backup_schedule, v
 from services.applications.transfer import application_export, project_export, read_file
 from services.applications.updates import application_changed, container_changed, hosts_changed
 from services.backups.catalog import UNFINISHED
+from services.builds.updates import builds_changed
 from services.db.models import Application, Backup, Container, Project, Volume, Worker
 from services.db.writes import get, merged, save_changes, trim, write
 from utils.errors import Conflict
@@ -109,14 +110,23 @@ def patch_application(application_id: int, fields: dict) -> set[str]:
   return changed
 
 
+def check_application_deletion(application_id: int) -> Application:
+  """The application, which can be deleted: a LookupError when it is gone, a Conflict while it has containers."""
+  application = get(Application, Application.id == application_id)
+  if application.containers.exists():
+    raise Conflict("An application with containers can't be deleted.")
+  return application
+
+
 def delete_application(application_id: int):
+  """Deletes the application, refused as `check_application_deletion` says, with its volumes, their backup rows and
+  its builds."""
   with write():
-    application = get(Application, Application.id == application_id)
-    if application.containers.exists():
-      raise Conflict("An application with containers can't be deleted.")
+    application = check_application_deletion(application_id)
     application.delete_instance()
     _count_applications(application.project_id)
   application_changed(application)
+  builds_changed()
 
 
 def create_volume(application_id: int, name: str, path: str, backup_schedule: dict | None = None,

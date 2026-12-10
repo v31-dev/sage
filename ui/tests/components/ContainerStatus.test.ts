@@ -150,14 +150,14 @@ describe('the requests waiting their turn', () => {
   it('lists each in its turn, with nothing to act on', () => {
     const wrapper = mountStatus({
       queued: [
-        { operation: 'deploy', task_id: 't1' },
-        { operation: 'backup_automatic', task_id: 't2' },
+        { operation: 'deploy', task_id: 't1', after: 'b1' },
+        { operation: 'backup_automatic', task_id: 't2', after: null },
       ],
     })
     const rows = wrapper.findAll('[data-queued]')
 
     expect(rows.map(row => [row.text(), row.find('button').exists()])).toEqual([
-      ['Deploy waiting', false],
+      ['Deploy waiting for its build', false],
       ['Automatic backup waiting', false],
     ])
   })

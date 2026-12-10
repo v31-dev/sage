@@ -25,7 +25,7 @@ Scope tables and workflows live in [Resources and scopes](../docs/operations.md#
 - **Operation contracts:** pre-checks run before effects (failed pre-checks make no lifecycle changes). Execution and restart recovery share one contract. A successful user action supersedes a prior failure (history retains it); maintenance preserves committed intent; observations alone never authorize starting a container.
 - **Restarts & steady state:** unstarted queued tasks are cancelled on exit (accepted loss for user requests); started work resumes from persisted intent or recovers from target records. Share one reconciliation path across startup, reconnect, and restore. Normal restarts wait until required sources are known — never treat unknown as bad.
 - **Bounded unknown:** unknown facts hold back convergence for a couple of minutes at most; unresponsive sources become known from history on their own owner. Unreported downstream facts stay unknown without altering dependents (e.g., a reporting failure faults the worker, not its containers).
-- **Deploy behavior:** Deploy all shares one frozen snapshot. Config drift marks a container dirty without stopping it. Zero downtime is not a requirement — stop the target and confirm before build/pull/apply; failures report error without auto-rollback.
+- **Deploy behavior:** Deploy all shares one frozen snapshot. Config drift marks a container dirty without stopping it. Zero downtime is not a requirement, but the image is pulled before the stop (a failure there refuses the Deploy and leaves the container running); a Git image is built by its own `build` task on a build worker, which the Deploy waits for and runs by digest, and a resumed Deploy never builds; then stop the target and confirm before apply; apply failures report error without auto-rollback.
 
 ### Resource Contracts (read before changing lifecycles)
 
@@ -64,12 +64,12 @@ Mechanics and tables live in [Operation Queue](../docs/backend.md#operation-queu
 
 - All remote/long concurrency runs through `TaskQueue` (`utils/queue.py`). Routes and scheduler triggers call Manager `request_*` functions; only `main.py` imports `scheduler`.
 - Register task names (`TASK_NAMES`) and scope roots in `services/manager/queue.py`, lanes in `utils/executor.py`, and keep [Task Catalog](../docs/operations.md#task-catalog) in sync.
-- **Keys vs. scopes:** admission compares **keys** (`DEDUP`, `REPLACE`, `REVISE`, `QUEUE`); mutual exclusion is strictly **hierarchical scopes** (FIFO on conflict; non-conflicting tasks run concurrently). Use `add_tasks` for all-or-nothing bulk admission.
+- **Keys vs. scopes:** admission compares **keys** (`DEDUP`, `REPLACE`, `REVISE`, `QUEUE`); mutual exclusion is strictly **hierarchical scopes** (FIFO on conflict; non-conflicting tasks run concurrently). Use `add_tasks` for all-or-nothing bulk admission, and its `after` for a task that waits for another admitted with it.
 - `refused_by` and `cancels` match by `(name, key_prefix)`, never by scope. Queue readers identify tasks by key/scope/name, never `params`.
 - **Scope coverage:** every remote writer holds the resource's package-built scope (outside [Writers without a scope](../docs/operations.md#writers-without-a-scope)). Hold both sides when mutating a two-root or sibling-scope resource (single side only removes). Re-verify scopes built from mutable bindings at task start before I/O. Never release a scope while children still run outside declared exceptions.
 - **Lanes:** every scoped task runs on `main`; `common` (1 thread) is only for scopeless housekeeping. Never rely on lane size for mutual exclusion.
 - **Task lifecycle:**
-  - Persist task-lifetime intent (`Container.intent`) as the task's first step, never around `add_task`.
+  - Persist task-lifetime intent (`Container.intent`, with `intent_params` its resume needs) as the task's first step, never around `add_task`.
   - Pass IDs/flags in `params` and frozen snapshots/sessions in `inputs` (never ORM objects). Re-fetch rows and re-check observations at task start (missing rows/stale observations return quietly; refused pre-checks record as rejected).
   - Use `DEDUP` for identical repeats or work backed by a periodic pass; use `REPLACE` when a change must run after an in-flight task.
   - Trigger follow-ups from task completion, state `Fact` callbacks, or scheduled passes — never queue facts.
