@@ -61,6 +61,13 @@ def tmp_cleanup_command(tmp_dir: str, stop_command: str) -> str:
           f"&& find {tmp_dir} -mindepth 1 -maxdepth 1 ! -newer \"$mark\" -exec rm -rf {{}} +")
 
 
+def prune_command(stop_command: str, hours: int) -> str:
+  """Runs `stop_command` to stop leftover units, then removes the images no container uses that were created more than
+  `hours` ago and the build cache last used more than `hours` ago."""
+  return (f"{{ {stop_command}; }} && docker image prune -a -f --filter until={hours}h "
+          f"&& docker builder prune -f --filter until={hours}h")
+
+
 # What every application bridge's interface name starts with, and no other interface's: the firewall matches them by it.
 APPLICATION_BRIDGE_PREFIX = "sage"
 # What the application bridges may not reach: the tailnet, other private networks and link-local addresses (cloud
@@ -78,6 +85,7 @@ FIREWALL_UNIT_PATH = f"/etc/systemd/system/{FIREWALL_UNIT}"
 # The stack's container with no `dns` of its own, whose `resolv.conf` records the resolvers Docker gives an application.
 DEFAULT_DNS_CONTAINER = "cloudflared"
 TRAEFIK_CONTAINER = "traefik"
+REGISTRY_CONTAINER = "registry"
 # The firewall's files under the worker's home, and the templates they come from under the worker templates.
 FIREWALL_FILES = ("firewall/sage.nft", f"firewall/{FIREWALL_UNIT}")
 

@@ -3,7 +3,8 @@ what a registry answered, and which build worker builds."""
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime, timedelta
 
 from services.applications.deploy_input import DeployConfig
 from services.containers.rendering import DIGEST, with_project_env
@@ -12,6 +13,11 @@ COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 # The line of a build's metadata file (`buildx build --metadata-file`) that names the image it pushed.
 PUSHED = re.compile(rf'"containerimage\.digest"\s*:\s*"({DIGEST.pattern})"')
 STATUS = re.compile(r"HTTP/[0-9.]+\s+(\d{3})\b")
+# An image reference by digest, as a container names the image it was created from.
+IMAGE_DIGEST = re.compile(rf"@({DIGEST.pattern})")
+# The repositories and tags a build pushes: an application's id, and `<commit>-<build hash>`.
+REPOSITORY = re.compile(r"[0-9]+")
+TAG = re.compile(r"[0-9a-f]+-[0-9a-f]+")
 
 
 def parse_repo(repo: str) -> tuple[str, str, str]:
@@ -96,3 +102,49 @@ def build_worker(enabled: Sequence[str], online: set[str], targets: Sequence[str
   candidates = sorted(name for name in enabled if name in online)
   preferred = [name for name in candidates if name in targets] or candidates
   return min(preferred, key=lambda name: (load.get(name, 0), name), default=None)
+
+
+def used_digests(lines: list[str]) -> set[str]:
+  """The digests of the images a worker's containers use, from their image references (`docker ps -a`), each that
+  names one (`…@sha256:…`)."""
+  return {match[1] for line in lines if (match := IMAGE_DIGEST.search(line))}
+
+
+def parse_catalog(text: str) -> list[str]:
+  """The repositories a registry's catalog lists that a build could have pushed: an application's id each."""
+  repositories = json.loads(text or "{}").get("repositories") or []
+  return sorted(name for name in repositories if isinstance(name, str) and REPOSITORY.fullmatch(name))
+
+
+def parse_tags(lines: list[str]) -> dict[str, list[str]]:
+  """Each repository's tags, from `rendering.tags_command`'s lines; a repository the registry didn't answer for has
+  none."""
+  tags = {}
+  for line in lines:
+    repository, _, text = line.strip().partition(" ")
+    if not REPOSITORY.fullmatch(repository):
+      continue
+    try:
+      listed = json.loads(text).get("tags") or [] if text else []
+    except ValueError:
+      listed = []
+    tags[repository] = [tag for tag in listed if isinstance(tag, str) and TAG.fullmatch(tag)]
+  return tags
+
+
+def parse_digests(lines: list[str]) -> dict[str, str]:
+  """Each manifest URL's digest, from `rendering.digests_command`'s lines, those the registry gave one for."""
+  digests = {}
+  for line in lines:
+    url, _, digest = line.strip().partition(" ")
+    if url and DIGEST.fullmatch(digest.strip()):
+      digests[url] = digest.strip()
+  return digests
+
+
+def unused_digests(listed: Iterable[str], in_use: set[str], newest: Mapping[str, datetime], now: datetime,
+                   retention: timedelta) -> set[str]:
+  """Of the digests a registry holds (`listed`), those to delete: no container on any worker uses it (`in_use`), and
+  either no build row names it or the newest that does (`newest`, by when it started) is older than `retention`."""
+  return {digest for digest in listed if digest not in in_use
+          and (digest not in newest or newest[digest] < now - retention)}

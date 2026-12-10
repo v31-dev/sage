@@ -1,4 +1,4 @@
-from services.builds.commands import CANCELLED, INTERRUPTED, begin_build, forget_builds, interrupt_builds, resolve_build, settle_build
+from services.builds.commands import CANCELLED, INTERRUPTED, begin_build, forget_builds, forget_digests, interrupt_builds, resolve_build, settle_build
 from services.db.models import Application, Build, Worker
 from services.updates import UpdateSource
 
@@ -83,3 +83,15 @@ def test_each_write_of_a_row_tells_the_builds_page_and_a_write_that_changes_none
   assert interrupt_builds() == 0 and forget_builds("w1", {"gone"}) == 0 and signals == []
   begin_build("t2", application.id, "w1", "", "h")
   assert interrupt_builds() == 1 and forget_builds("w1", {"t1"}) == 1 and signals == [builds] * 3
+
+
+def test_the_cleanup_forgets_the_workers_builds_of_the_digests_it_deleted(application, worker):
+  Worker.create(hostname="w2", subdomain="blue", builds=True)
+  Worker.update(builds=True).execute()
+  for task_id, hostname, digest in (("t1", "w1", "sha256:a"), ("t2", "w1", "sha256:a"), ("t3", "w1", "sha256:b"),
+                                    ("t4", "w2", "sha256:a")):
+    begin_build(task_id, application.id, hostname, "", "h")
+    settle_build(task_id, "succeeded", digest=digest)
+  assert forget_digests("w1", {"sha256:a"}) == 2
+  assert forget_digests("w1", set()) == 0
+  assert sorted(build.task_id for build in Build.select()) == ["t3", "t4"]

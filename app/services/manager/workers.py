@@ -27,8 +27,8 @@ from services.workers.decisions import (TASKS, addressable, alias_changes, corre
                                         worker_claim_refusal, worker_owner)
 from services.workers.rendering import (BUILD_UNIT, DEFAULT_DNS_CONTAINER, EDGE_NETWORK_CREATED, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH,
                                         REGISTRY_DIR, TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, edge_network_command,
-                                        firewall_fingerprint, infra_fingerprint, remove_edge_network_command, render_firewall, render_infrastructure,
-                                        stack_scope, tmp_cleanup_command, traefik_files_command, worker_scope)
+                                        firewall_fingerprint, infra_fingerprint, prune_command, remove_edge_network_command, render_firewall,
+                                        render_infrastructure, stack_scope, tmp_cleanup_command, traefik_files_command, worker_scope)
 from services.workers.state import Workers, WorkerState, is_addressable, is_workable, worker_payload, worker_state
 from utils.common import get_env, utcnow
 from utils.errors import Conflict
@@ -47,6 +47,12 @@ OBSERVED = ("offline", "not ready", "online")
 # Why a reboot was not confirmed in time, by how far it got.
 REBOOT_FAILURES = {"old_boot": "it did not restart", "not_ready": "it restarted but is not ready",
                    "unknown": "it did not answer"}
+
+
+def leftovers_stop_command() -> str:
+  """Stops what placements' runtime commands and builds left running on a worker, failing while any of it still runs:
+  what a task holding the whole worker stops before it removes files or images that work may use."""
+  return f"{{ {stop_units_command(UNIT_PREFIX)}; }} && {{ {stop_units_command(BUILD_UNIT)}; }}"
 
 
 class WorkersMixin:
@@ -486,9 +492,28 @@ class WorkersMixin:
       logger.info(f"Worker {hostname} is not there to clean up; nothing to do.")
       return
     await Tailscale().exec_command(
-        hostname, tmp_cleanup_command(config.WORKER_TMP_DIR, f"{{ {stop_units_command(UNIT_PREFIX)}; }} && {{ {stop_units_command(BUILD_UNIT)}; }}"),
+        hostname, tmp_cleanup_command(config.WORKER_TMP_DIR, leftovers_stop_command()),
         timeout=120, unit=WORKER_UNIT)
     logger.info("Temp folder cleaned.")
+
+  def request_worker_prune(self):
+    """Queues, for each worker reachable and set up, the removal of the images no container uses and the build cache,
+    those older than `WORKER_PRUNE_AFTER_HOURS`, once what placements' commands and builds left running is stopped. It
+    holds the whole worker, so no Deploy pulls an image there meanwhile, and runs as a `sage-worker` unit, which a lost
+    connection stops before its task ends."""
+    for worker in Worker.select(Worker.hostname):
+      if is_workable(worker.hostname):
+        self.add_task(task=self.prune_worker, key=("prune_worker", worker.hostname), scopes={worker_scope(worker.hostname)},
+                      executor="main", params={"hostname": worker.hostname}, labels={"Worker": worker.hostname})
+
+  async def prune_worker(self, hostname: str):
+    if not is_workable(hostname):
+      logger.info(f"Worker {hostname} is not there to prune; nothing to do.")
+      return
+    _, lines = await Tailscale().exec_command(hostname, prune_command(leftovers_stop_command(), config.WORKER_PRUNE_AFTER_HOURS),
+                                              timeout=config.WORKER_PRUNE_TIMEOUT_SECONDS, unit=WORKER_UNIT, listing=True)
+    reclaimed = [" ".join(line.split()) for line in lines if line.strip().startswith("Total")]
+    logger.info(f"Images and build cache pruned: {'; '.join(reclaimed) or 'nothing reclaimed'}.")
 
   def request_add_worker(self, host: str | None, subdomain: str | None) -> tuple[str, str]:
     """Adds the machine the tailnet listed at the last observation (`Tailscale.listed_peers`) with that hostname (any

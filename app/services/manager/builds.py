@@ -2,15 +2,19 @@
 worker's build lock, and the discovery of the builds whose images a registry no longer holds."""
 import asyncio
 import logging
+from datetime import timedelta
+
+from peewee import fn
 
 import config
 from services.applications.deploy_input import DeployConfig
 from services.applications.updates import application_changed
 from services.builds import commands
-from services.builds.decisions import (build_context, build_hash, build_tag, build_worker, manifest_answer, parse_repo, pushed_digest, resolved_sha,
-                                       vanished)
+from services.builds.decisions import (build_context, build_hash, build_tag, build_worker, manifest_answer, parse_catalog, parse_digests, parse_repo,
+                                       parse_tags, pushed_digest, resolved_sha, unused_digests, used_digests, vanished)
 from services.builds.payload import active_builds, finished_build, queued_build, registry_payload, registry_status
-from services.builds.rendering import ls_remote_command, manifest_command, probe_command, registry_url, render_build, render_run_files
+from services.builds.rendering import (catalog_command, collect_command, delete_command, digests_command, ls_remote_command, manifest_command,
+                                       probe_command, registry_url, render_build, render_run_files, tags_command)
 from services.containers.decisions import build_failure
 from services.db.models import Application, Build, Project, Worker
 from services.notification import Notifications
@@ -18,7 +22,7 @@ from services.tailscale import Tailscale
 from services.updates import Fact, UpdateSource
 from services.worker_reports import WorkerReports
 from services.workers.decisions import report_of, workable
-from services.workers.rendering import BUILD_UNIT, build_scope, registry_host
+from services.workers.rendering import BUILD_UNIT, REGISTRY_CONTAINER, REGISTRY_DIR, WORKER_UNIT, build_scope, registry_host, stack_scope
 from services.workers.state import Workers, is_workable
 from utils.common import get_env, new_id, utcnow
 from utils.errors import Conflict
@@ -228,3 +232,71 @@ class BuildsMixin:
     forgotten = commands.forget_builds(hostname, gone)
     logger.info(f"{len(builds)} builds looked for in {registry}: {forgotten} no longer there"
                 + ("" if answers.get(probe) == "200" else f"; the registry answered {answers.get(probe, 'nothing')}, so all are kept") + ".")
+
+  def request_registry_cleanup(self):
+    """Queues, for each worker that runs builds and is reachable and set up, the cleanup of its registry, holding its
+    build lock and its stack, so no build pushes and no stack repair starts the registry meanwhile."""
+    for worker in Worker.select(Worker.hostname).where(Worker.builds):
+      if is_workable(worker.hostname):
+        self.add_task(task=self.clean_registry, key=("clean_registry", worker.hostname),
+                      scopes={build_scope(worker.hostname), stack_scope(worker.hostname)}, executor="main",
+                      params={"hostname": worker.hostname}, labels={"Worker": worker.hostname})
+
+  async def clean_registry(self, hostname: str):
+    """Deletes from the worker's registry the images no container on any worker uses whose newest build is older than
+    `RETENTION_DAYS` or that no build names (`unused_digests`), with their builds' rows, then collects the storage they
+    held with the registry stopped. Nothing is deleted while a worker's containers can't be listed, and a worker that no
+    longer runs builds or isn't set up is left alone."""
+    worker = Worker.get_or_none(Worker.hostname == hostname)
+    if worker is None or not worker.builds or not is_workable(hostname):
+      logger.info(f"Worker {hostname} doesn't run builds or isn't online; nothing to clean up.")
+      return
+    await self.stop_build_leftovers(hostname)
+    await self.stop_leftovers(hostname)
+    in_use = set()
+    for other in Worker.select(Worker.hostname).where(~Worker.removing):
+      if not is_workable(other.hostname):
+        logger.info(f"Worker {other.hostname} isn't online, so which images its containers use isn't known; nothing is "
+                    "deleted until the next cleanup.")
+        return
+      try:
+        _, lines = await Tailscale().exec_command(other.hostname, "docker ps -a --format '{{.Image}}'", timeout=30,
+                                                  listing=True)
+      except Exception as error:
+        logger.warning(f"The containers on {other.hostname} could not be listed, so nothing is deleted until the next "
+                       f"cleanup: {error}")
+        return
+      in_use |= used_digests(lines)
+    registry = registry_host(worker.subdomain, get_env("DOMAIN"))
+    _, catalog = await Tailscale().exec_command(hostname, catalog_command(registry),
+                                                timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS, listing=True)
+    repositories = parse_catalog("".join(catalog))
+    tags = parse_tags((await Tailscale().exec_command(
+        hostname, tags_command(registry, repositories), timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS + 20 * len(repositories),
+        listing=True))[1]) if repositories else {}
+    manifests = [registry_url(registry, repository, tag) for repository, listed in tags.items() for tag in listed]
+    digests = parse_digests((await Tailscale().exec_command(
+        hostname, digests_command(manifests), timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS + 20 * len(manifests),
+        listing=True))[1]) if manifests else {}
+    held = {}
+    for url, digest in digests.items():
+      held.setdefault(digest, set()).add(url.split("/v2/", 1)[1].split("/manifests/", 1)[0])
+    newest = {digest: started for digest, started in Build.select(Build.digest, fn.MAX(Build.started_at))
+              .where((Build.worker == hostname) & Build.digest.in_(list(held))).group_by(Build.digest).tuples()}
+    unused = unused_digests(held, in_use, newest, utcnow(), timedelta(days=config.RETENTION_DAYS))
+    if not unused:
+      logger.info(f"{len(held)} images in {registry}, none to delete.")
+      return
+    deletes = [registry_url(registry, repository, digest) for digest in sorted(unused) for repository in sorted(held[digest])]
+    _, lines = await Tailscale().exec_command(hostname, delete_command(deletes),
+                                              timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS + 20 * len(deletes), listing=True)
+    answers = {url: code for code, _, url in (line.strip().partition(" ") for line in lines) if url}
+    deleted = {digest for digest in unused
+               if all(answers.get(registry_url(registry, repository, digest)) in ("202", "404") for repository in held[digest])}
+    forgotten = commands.forget_digests(hostname, deleted)
+    logger.info(f"{len(deleted)} of {len(held)} images deleted from {registry}, with {forgotten} builds"
+                + (f"; {len(unused - deleted)} could not be deleted" if unused - deleted else "") + ".")
+    if deleted:
+      await Tailscale().exec_command(hostname, collect_command(REGISTRY_CONTAINER, f"{config.WORKER_HOME_DIR}/{REGISTRY_DIR}"),
+                                     timeout=config.REGISTRY_COLLECT_TIMEOUT_SECONDS, unit=WORKER_UNIT)
+      logger.info("The registry's storage is collected.")

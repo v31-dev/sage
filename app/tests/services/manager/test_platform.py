@@ -664,7 +664,8 @@ class TestCleanup:
     manager.request_cleanup()
     assert sorted(queued(manager)) == [(("logs_cleanup",), [], "common", False), (("metrics_cleanup",), ["metrics"], "main", False),
                                        (("purge_history",), [], "common", False), (("safety_copies_cleanup",), [], "common", False)]
-    assert manager.requested == ["request_worker_tmp_cleanup", "request_backup_retention"] * 2
+    assert manager.requested == ["request_worker_tmp_cleanup", "request_worker_prune", "request_registry_cleanup",
+                                 "request_backup_retention"] * 2
 
   async def test_a_cleanup_asked_for_while_one_runs_queues_none_of_its_parts(self, manager, cleaned):
     manager.request_cleanup()

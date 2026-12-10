@@ -1,5 +1,7 @@
 """The writes of the builds' rows: a build's start, its commit and its end by its task's id, the rows a restart cut
 off, and those whose image a registry no longer holds. Each tells the Builds page when it wrote a row."""
+from datetime import datetime
+
 from services.builds.updates import builds_changed
 from services.db.models import Application, Build, Worker
 from services.db.writes import write
@@ -65,3 +67,26 @@ def forget_builds(hostname: str, task_ids: set[str]) -> int:
   if forgotten:
     builds_changed()
   return forgotten
+
+
+def forget_digests(hostname: str, digests: set[str]) -> int:
+  """Deletes the worker's builds of the `digests` its registry no longer holds, after its cleanup deleted them; how
+  many."""
+  if not digests:
+    return 0
+  with write():
+    forgotten = Build.delete().where((Build.worker == hostname) & Build.digest.in_(digests)).execute()
+  if forgotten:
+    builds_changed()
+  return forgotten
+
+
+def purge_builds(before: datetime) -> int:
+  """Deletes the builds that ended without an image (failed, cancelled or interrupted) before `before`; how many. A
+  succeeded build stays as long as its image does."""
+  with write():
+    purged = Build.delete().where((Build.status != "succeeded") & (Build.status != "running")
+                                  & (Build.finished_at < before)).execute()
+  if purged:
+    builds_changed()
+  return purged

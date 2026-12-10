@@ -84,3 +84,45 @@ def render_build(deploy: DeployConfig, context: str, image: str, run: str) -> st
   for name, _ in build_secrets(deploy):
     command += ["--secret", f"id={name},src={run}/secrets/{name}"]
   return f"{shlex.join([*command, context])} && cat {run}/metadata.json"
+
+
+def catalog_command(host: str) -> str:
+  """Prints the repositories the registry at `host` holds, as its catalog's JSON (`decisions.parse_catalog`)."""
+  return f"{NEEDS_CURL}; curl -sS -f --max-time 30 {shlex.quote(registry_url(host) + '_catalog?n=1000')}"
+
+
+def tags_command(host: str, repositories: list[str]) -> str:
+  """Prints a line `<repository> <its tags' JSON>` for each of `repositories` (`decisions.parse_tags`), the JSON empty
+  when the registry didn't answer."""
+  urls = " ".join(f"{shlex.quote(repository)}={shlex.quote(registry_url(host) + repository + '/tags/list?n=1000')}"
+                  for repository in repositories)
+  return (f"{NEEDS_CURL}; for entry in {urls}; do "
+          'printf \'%s %s\\n\' "${entry%%=*}" "$(curl -sS -f --max-time 20 "${entry#*=}")"; done')
+
+
+def digests_command(urls: list[str]) -> str:
+  """Asks for each manifest of `urls` (`HEAD`), printing a line `<url> <its digest>` for each, the digest empty when
+  the registry gave none (`decisions.parse_digests`)."""
+  accept = "Accept: " + ", ".join(MANIFEST_TYPES)
+  return (f"{NEEDS_CURL}; for url in {' '.join(shlex.quote(url) for url in urls)}; do "
+          f"digest=$(curl -s -I --max-time 20 -H {shlex.quote(accept)} \"$url\" | tr -d '\\r' "
+          "| awk 'tolower($1) == \"docker-content-digest:\" { print $2 }'); "
+          'echo "$url $digest"; done')
+
+
+def delete_command(urls: list[str]) -> str:
+  """Deletes each manifest of `urls`, by digest, printing a line `<status> <url>` for each, `000` when it got no
+  answer."""
+  accept = "Accept: " + ", ".join(MANIFEST_TYPES)
+  return (f"{NEEDS_CURL}; for url in {' '.join(shlex.quote(url) for url in urls)}; do "
+          f"code=$(curl -s -o /dev/null -X DELETE --max-time 20 -w '%{{http_code}}' -H {shlex.quote(accept)} \"$url\"); "
+          'echo "${code:-000} $url"; done')
+
+
+def collect_command(container: str, storage: str) -> str:
+  """Stops the registry's `container`, removes from its `storage` the blobs no manifest uses and the manifests no tag
+  names, with the registry's own image, and starts it again whatever the collection did; fails when either failed."""
+  return (f"image=$(docker inspect -f '{{{{.Config.Image}}}}' {container}) && docker stop {container} >/dev/null && "
+          f"{{ docker run --rm --entrypoint registry -v {storage}:/var/lib/registry \"$image\" "
+          "garbage-collect /etc/distribution/config.yml --delete-untagged; status=$?; "
+          f"docker start {container} >/dev/null || status=1; exit $status; }}")

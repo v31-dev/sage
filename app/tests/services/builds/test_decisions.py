@@ -1,10 +1,11 @@
 import dataclasses
+from datetime import datetime, timedelta
 
 import pytest
 
 from services.applications.deploy_input import DeployConfig
-from services.builds.decisions import (build_context, build_hash, build_tag, build_worker, manifest_answer, parse_repo, pushed_digest, resolved_sha,
-                                       vanished)
+from services.builds.decisions import (build_context, build_hash, build_tag, build_worker, manifest_answer, parse_catalog, parse_digests, parse_repo,
+                                       parse_tags, pushed_digest, resolved_sha, unused_digests, used_digests, vanished)
 
 SHA = "a" * 40
 DIGEST = "sha256:" + "ab" * 32
@@ -99,3 +100,32 @@ def test_only_a_registry_that_answers_and_a_404_prove_an_image_is_gone():
 ])
 def test_a_target_builds_when_it_is_an_online_build_worker_else_the_least_busy_online_one(enabled, online, targets, load, expected):
   assert build_worker(enabled, online, targets, load) == expected
+
+
+def test_the_images_containers_use_are_those_they_name_by_digest():
+  other = "sha256:" + "cd" * 32
+  assert used_digests([f"registry.red.int.example.com/7:{SHA}-h@{DIGEST}", "traefik:v3.7.19", f"nginx:1.27@{other}", "",
+                       "sha256:" + "ef" * 32]) == {DIGEST, other}
+
+
+def test_a_catalog_names_only_the_repositories_a_build_could_have_pushed():
+  assert parse_catalog('{"repositories": ["12", "7", "library/nginx", "x7"]}') == ["12", "7"]
+  assert parse_catalog('{"repositories": null}') == parse_catalog("") == []
+
+
+def test_each_repository_has_the_tags_a_build_could_have_pushed_and_none_when_its_registry_did_not_answer():
+  lines = [f'7 {{"name": "7", "tags": ["{SHA}-ab12", "latest"]}}', '12 {"name": "12", "tags": null}', "9 ", "13 not json",
+           'nginx {"tags": ["1"]}']
+  assert parse_tags(lines) == {"7": [f"{SHA}-ab12"], "12": [], "9": [], "13": []}
+
+
+def test_a_manifest_has_the_digest_its_registry_gave():
+  assert parse_digests([f"https://r/v2/7/manifests/a {DIGEST}", "https://r/v2/7/manifests/b ", "https://r/v2/7/manifests/c x"]) == {
+      "https://r/v2/7/manifests/a": DIGEST}
+
+
+def test_an_image_is_deleted_once_no_container_uses_it_and_its_newest_build_is_past_retention_or_none_names_it():
+  now, retention = datetime(2026, 12, 10), timedelta(days=14)
+  old, young, used, unnamed = ("sha256:" + digit * 64 for digit in "1234")
+  newest = {old: now - timedelta(days=15), young: now - timedelta(days=13), used: now - timedelta(days=30)}
+  assert unused_digests([old, young, used, unnamed], {used}, newest, now, retention) == {old, unnamed}
