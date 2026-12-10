@@ -250,6 +250,18 @@ class TestNextToStart:
   def test_tasks_without_scopes_start_together(self):
     assert self.names(QueueState.RUNNING, [queued("a"), queued("b")]) == ["a", "b"]
 
+  @pytest.mark.parametrize("where", ["queue", "running"])
+  def test_a_task_after_another_waits_while_that_one_is_pending_or_running_and_keeps_its_turn(self, where):
+    build = queued("build", "worker:w1:build")
+    deploy = replace(queued("deploy", "worker:w2:container:c1"), after=build.task_id)
+    later = queued("later", "worker:w2:container:c1")
+    queue, running = ([build, deploy, later], []) if where == "queue" else ([deploy, later], [build])
+    assert self.names(QueueState.RUNNING, queue, running=running) == (["build"] if where == "queue" else [])
+
+  def test_a_task_after_one_that_left_the_queue_starts(self):
+    deploy = replace(queued("deploy", "worker:w2:container:c1"), after="gone")
+    assert self.names(QueueState.RUNNING, [deploy]) == ["deploy"]
+
   def test_while_restoring_the_tasks_queued_before_the_restore_start_as_usual(self):
     queue = [queued("a", "worker:w1"), queued("b", "worker:w1:container:c1"), queued("c", "settings:s3")]
     assert self.names(QueueState.RESTORING, queue, running=[queued("p", "certificate")], restore=RESTORE) == ["a", "c"]

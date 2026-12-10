@@ -25,6 +25,7 @@ from services.containers.rendering import deployment_hash
 from services.containers.targets import Containers
 from services.db.models import Application, Container, ContainerEvent, Domain, Instance, Volume
 from services.logs import Logs
+from services.manager.builds import BuildsMixin
 from services.manager.containers import ContainersMixin
 from services.manager.lifecycle import NAMES, LifecycleMixin, mark
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
@@ -41,20 +42,40 @@ WORKER_BOOT_ID = "00000000-0000-0000-0000-000000000001"
 VERIFIED = datetime(2026, 1, 1, 12, 0, 1)
 PULLED = "sha256:" + "ab" * 32
 BUILT = "sha256:" + "cd" * 32
+SHA = "5" * 40
 
 DOCKER = """#!/bin/sh
 # The worker's Docker: one runtime file per Compose project under $FAKE_DOCKER, and flags there that make it fail. A
 # runtime's Docker container is `id-<project>` until it is recreated (`replaced`). A command exec'd in a running one
 # runs here with the environment it is given; the host process ids of a container's processes are in `processes-<name>`.
-# A pull prints `PULLED`'s digest; a build keeps its arguments, its secrets and the units active as it runs, and tags an
-# image whose id is `BUILT`; `build-fails` holds what a failed build prints.
+# A pull prints `PULLED`'s digest, and one from a build worker's registry fails unless the registry holds it. The Git
+# image's `ls-remote` keeps its arguments and its env file and prints `refs` (by default the default branch at `SHA`),
+# or fails with `ls-remote-fails`. A build keeps its arguments, its secrets and the units active as it runs, pushes its
+# image as `BUILT` into `registry/<repository>/<tag>` and writes its metadata file; `build-fails` holds what a failed
+# build prints.
 state="$FAKE_DOCKER"
 for last; do :; done
 case "$1 $2 $4" in
   "pull "*)
+    echo "$2" >> "$state/pulled"
     [ -e "$state/pull-fails" ] && { echo "Error response from daemon: manifest unknown"; exit 1; }
+    case "$2" in
+      *.int.*/*@sha256:*)
+        name="${2#*/}"
+        [ -e "$state/registry/${name%%:*}/${2##*@}" ] || { echo "Error response from daemon: manifest unknown"; exit 1; } ;;
+    esac
     echo "Pulling from $2"
     echo "Digest: PULLED"
+    ;;
+  "run "*)
+    echo "$@" > "$state/ls-remote-arguments"
+    previous=
+    for argument; do
+      [ "$previous" = "--env-file" ] && cp "$argument" "$state/git-env"
+      previous="$argument"
+    done
+    [ -e "$state/ls-remote-fails" ] && { echo "fatal: could not read Username: terminal prompts disabled"; exit 128; }
+    cat "$state/refs" 2>/dev/null || printf 'SHA\tHEAD\nSHA\trefs/heads/main\n'
     ;;
   "buildx build"*)
     echo "$@" > "$state/build-arguments"
@@ -62,15 +83,16 @@ case "$1 $2 $4" in
     previous=
     for argument; do
       [ "$previous" = "--tag" ] && tag="$argument"
+      [ "$previous" = "--metadata-file" ] && metadata="$argument"
       [ "$previous" = "--secret" ] && cp "${argument#*,src=}" "$state/secret-$(echo "${argument%%,*}" | cut -d= -f2)"
       previous="$argument"
     done
     [ -e "$state/build-fails" ] && { cat "$state/build-fails"; exit 1; }
-    touch "$state/image-$tag"
-    ;;
-  "image inspect"*)
-    [ -e "$state/image-$last" ] || { echo "Error: No such image: $last"; exit 1; }
-    echo "BUILT"
+    name="${tag#*/}"
+    mkdir -p "$state/registry/${name%%:*}"
+    echo BUILT > "$state/registry/${name%%:*}/${name#*:}"
+    touch "$state/registry/${name%%:*}/BUILT"
+    printf '{\n  "containerimage.digest": "BUILT",\n  "image.name": "%s"\n}\n' "$tag" > "$metadata"
     ;;
   "compose -p stop")
     [ -e "$state/stop-fails" ] && { echo "stop failed"; exit 1; }
@@ -115,6 +137,32 @@ esac
 exit 0
 """
 
+CURL = """#!/bin/sh
+# The registries' answers to `curl -I`: what `registry/` holds (a tag's file holds its digest), none while
+# `registry-down`; with `-w` only the status, else the status line and the digest.
+state="$FAKE_DOCKER"
+for url; do :; done
+echo "$url" >> "$state/curled"
+path="${url#https://*/v2/}"
+digest=
+if [ -e "$state/registry-down" ]; then
+  code=502
+elif [ -z "$path" ]; then
+  code=200
+elif [ -e "$state/registry/${path%%/manifests/*}/${path##*/manifests/}" ]; then
+  code=200
+  digest=$(cat "$state/registry/${path%%/manifests/*}/${path##*/manifests/}")
+  [ -n "$digest" ] || digest="${path##*/manifests/}"
+else
+  code=404
+fi
+case " $* " in
+  *" -w "*) printf '%s' "$code" ;;
+  *) printf 'HTTP/2 %s\r\n' "$code"; [ -n "$digest" ] && printf 'docker-content-digest: %s\r\n' "$digest"; printf '\r\n' ;;
+esac
+exit 0
+"""
+
 SYSTEMCTL = """#!/bin/sh
 # The worker's systemd: a file `unit-<name>` under $FAKE_DOCKER for each active unit; `units-stay` keeps them active
 # through a stop.
@@ -137,8 +185,9 @@ class Worker:
     self.state.mkdir()
     binaries = root / "bin"
     binaries.mkdir()
-    docker = DOCKER.replace("PULLED", PULLED).replace("BUILT", BUILT)
-    for name, script in (("docker", docker), ("systemctl", SYSTEMCTL), ("date", f"#!/bin/sh\necho {WORKER_CLOCK}\n")):
+    docker = DOCKER.replace("PULLED", PULLED).replace("BUILT", BUILT).replace("SHA", SHA)
+    for name, script in (("docker", docker), ("systemctl", SYSTEMCTL), ("curl", CURL),
+                         ("date", f"#!/bin/sh\necho {WORKER_CLOCK}\n")):
       (binaries / name).write_text(script)
       (binaries / name).chmod(stat.S_IRWXU)
     self.env = {**os.environ, "PATH": f"{binaries}:{os.environ['PATH']}", "FAKE_DOCKER": str(self.state)}
@@ -165,9 +214,9 @@ class Worker:
     (self.state / f"runtime-{runtime_name(container.id)}").write_text(
         "|".join([status, deployment, authority.instance_id, authority.state_generation, authority.container_id]) + "\n")
 
-  def leave_unit(self, container_id):
-    """A unit of the placement's runtime commands, left active."""
-    (self.state / f"unit-{placement_unit(container_id)}-{len(self.units())}").touch()
+  def leave_unit(self, container_id, prefix=None):
+    """A unit of the placement's runtime commands (or of `prefix`'s), left active."""
+    (self.state / f"unit-{prefix or placement_unit(container_id)}-{len(self.units())}").touch()
 
   def units(self) -> list[str]:
     return sorted(path.name.removeprefix("unit-") for path in self.state.glob("unit-*"))
@@ -212,7 +261,7 @@ class Worker:
     Path(dst).chmod(mode)
 
 
-class Lifecycle(ContainersMixin, LifecycleMixin, QueueMixin):
+class Lifecycle(ContainersMixin, BuildsMixin, LifecycleMixin, QueueMixin):
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=2)
     self.queue_facts = []
@@ -372,24 +421,6 @@ class TestDeploy:
     assert f'image: "nginx@{PULLED}"' in placement_file(container, "docker-compose.yml").read_text()
     assert not (worker_host.state / "build-arguments").exists()
 
-  async def test_a_git_deploy_builds_with_its_secrets_from_a_private_folder_gone_after_and_runs_what_it_built(
-          self, manager, worker_host, container, application):
-    Application.update(type="git", image=None, repo="https://github.com/user/api.git", build_secrets="TOKEN=abc").where(
-        Application.id == application.id).execute()
-    placement_file(container, "secrets").mkdir(parents=True)
-    placement_file(container, "secrets/OLD").write_text("old")
-    await deploy(manager, container)
-    arguments = (worker_host.state / "build-arguments").read_text().split()
-    assert arguments[arguments.index("--cgroup-parent") + 1] == "/sage.slice/sage-apps.slice"
-    assert arguments[arguments.index("--tag") + 1] == f"{runtime_name(container.id)}:t1"
-    assert (worker_host.state / "secret-TOKEN").read_text() == "abc"
-    assert not any(Path(config.WORKER_TMP_DIR).glob("build-*"))
-    assert not placement_file(container, "secrets").exists()
-    assert f'image: "{runtime_name(container.id)}:t1"' in placement_file(container, "docker-compose.yml").read_text()
-    record = worker_record(container)
-    assert record.applied.image == BUILT
-    assert events(container)[-1] == ("deploy", "succeeded", {"image": BUILT})
-
   async def test_a_deploy_that_fails_again_is_noticed_again_only_after_one_succeeded_between(
           self, manager, worker_host, container, notices):
     place(container, deployed(container))
@@ -493,11 +524,6 @@ class TestDeploy:
       await manager.inspect_runtime(container.worker_id, container.id)
 
 
-def git(application):
-  Application.update(type="git", image=None, repo="https://github.com/user/api.git").where(
-      Application.id == application.id).execute()
-
-
 def report_memory(container, megabytes):
   WorkerReports().accept(container.worker_id, [Snapshot(
       at=VERIFIED, host=replace(HostReading(*([None] * 13)), mem_total=megabytes * 2**20), containers={},
@@ -505,8 +531,8 @@ def report_memory(container, megabytes):
 
 
 class TestImageRefusals:
-  """The image is built or pulled before the container is stopped: one that can't be is a refusal, which leaves the
-  record and the running container as they were and says why."""
+  """The image is pulled before the container is stopped: one that can't be is a refusal, which leaves the record and
+  the running container as they were and says why (a Git application's build is `test_builds`)."""
 
   @pytest.fixture
   def running(self, worker_host, container):
@@ -515,37 +541,20 @@ class TestImageRefusals:
     worker_host.run(container, "running d0")
     return "running d0"
 
-  @pytest.mark.parametrize("kind", ["docker", "git"])
   async def test_an_image_that_cannot_be_got_refuses_the_deploy_untouched_with_a_notice_and_clears_its_intent(
-          self, manager, worker_host, container, application, notices, running, kind):
-    if kind == "git":
-      git(application)
-      (worker_host.state / "build-fails").write_text("ERROR: failed to solve: failed to read dockerfile\n")
-    else:
-      worker_host.flag("pull-fails")
+          self, manager, worker_host, container, application, notices, running):
+    worker_host.flag("pull-fails")
     manager.request_deploy(container.id)
     await manager.run()
 
     assert (worker_record(container), worker_host.runtime(container), intent(container)) == (
         deployed(container), running, None)
     [(action, transition, reason)] = events(container)
-    refusal, said = {"docker": ("pull_failed", "manifest unknown"), "git": ("build_failed", "failed to read dockerfile")}[kind]
-    assert (action, transition, reason["refusal"], said in reason["detail"]) == ("deploy", "rejected", refusal, True)
+    assert (action, transition, reason["refusal"], "manifest unknown" in reason["detail"]) == (
+        "deploy", "rejected", "pull_failed", True)
     [(level, content, link)] = notices()
-    words = {"docker": "its image could not be pulled", "git": "its image could not be built"}[kind]
-    assert content.startswith(f"Deploy of Demo / Web on w1 was refused, so it was left as it was: {words}: ")
-    assert (level, said in content, link) == ("error", True, PAGE)
-
-  @pytest.mark.parametrize("printed", ['process "/bin/sh -c npm ci" did not complete successfully: exit code: 137', "Killed"])
-  async def test_a_build_out_of_memory_says_so_with_the_workers_memory(
-          self, manager, worker_host, container, application, running, printed):
-    git(application)
-    report_memory(container, 2048)
-    (worker_host.state / "build-fails").write_text(printed + "\n")
-    with pytest.raises(TaskFailed, match="its image could not be built: it ran out of memory on worker w1, which has 2048 MB, "
-                                         "1536 MB of it for its applications and their builds"):
-      await deploy(manager, container)
-    assert (worker_record(container), worker_host.runtime(container)) == (deployed(container), running)
+    assert content.startswith("Deploy of Demo / Web on w1 was refused, so it was left as it was: its image could not be pulled: ")
+    assert (level, "manifest unknown" in content, link) == ("error", True, PAGE)
 
   async def test_a_pull_that_names_no_digest_is_refused(self, manager, worker_host, container, running, monkeypatch):
     real = worker_host.exec_command
@@ -560,52 +569,21 @@ class TestImageRefusals:
       await deploy(manager, container)
     assert worker_record(container) == deployed(container)
 
-  @pytest.mark.parametrize("kind", ["docker", "git"])
-  async def test_leftover_units_are_stopped_before_the_image_is_got(self, manager, worker_host, container, application, kind):
-    if kind == "git":
-      git(application)
+  async def test_leftover_units_are_stopped_before_the_image_is_got(self, manager, worker_host, container, application):
     worker_host.leave_unit(container.id)
     await deploy(manager, container)
     assert worker_host.units() == []
-    if kind == "git":
-      assert (worker_host.state / "units-at-build").read_text() == ""
 
-  async def test_leftover_units_that_cannot_be_stopped_refuse_it_before_any_build(
+  async def test_leftover_units_that_cannot_be_stopped_refuse_it_before_any_pull(
           self, manager, worker_host, container, application, notices, running):
-    git(application)
     worker_host.leave_unit(container.id)
     worker_host.flag("units-stay")
     with pytest.raises(TaskFailed, match="what earlier work on it left running could not be stopped"):
       await deploy(manager, container)
     assert (worker_record(container), worker_host.runtime(container)) == (deployed(container), running)
-    assert not (worker_host.state / "build-arguments").exists()
+    assert not (worker_host.state / "pulled").exists()
     assert events(container)[0][2]["refusal"] == "leftovers"
     assert [level for level, _, _ in notices()] == ["error"]
-
-  async def test_a_failed_upload_of_the_build_removes_the_secrets_already_written(
-          self, manager, worker_host, container, application, running, monkeypatch):
-    Application.update(type="git", image=None, repo="https://github.com/user/api.git", build_secrets="TOKEN=abc").where(
-        Application.id == application.id).execute()
-    real = worker_host.sync_file
-
-    async def script_upload_fails(hostname, src, dst, *arguments, **options):
-      if dst.endswith("/build.sh"):
-        raise Exception(f"Syncing file to {hostname} timed out: {dst}")
-      return await real(hostname, src, dst, *arguments, **options)
-
-    monkeypatch.setattr(worker_host, "sync_file", script_upload_fails)
-    with pytest.raises(TaskFailed, match="its image could not be built: Syncing file"):
-      await deploy(manager, container)
-    assert not any(Path(config.WORKER_TMP_DIR).glob("build-*"))
-    assert (worker_record(container), worker_host.runtime(container)) == (deployed(container), running)
-
-  async def test_a_cancel_during_the_build_leaves_the_record_and_the_container_untouched(
-          self, manager, worker_host, container, application, running):
-    git(application)
-    worker_host.cancels_at = "build.sh"
-    with pytest.raises(asyncio.CancelledError):
-      await deploy(manager, container)
-    assert (worker_record(container), worker_host.runtime(container), events(container)) == (deployed(container), running, [])
 
 
 class TestStop:
@@ -1051,9 +1029,9 @@ class TestIntent:
     async def holds(container_id, deploy):
       await release.wait()
 
-    def recording(container_id, name):
+    def recording(container_id, name, params=None):
       written.append(name)
-      record_intent(container_id, name)
+      record_intent(container_id, name, params)
 
     monkeypatch.setattr(commands, "record_intent", recording)
     manager.deploy_container = holds

@@ -34,6 +34,7 @@ const task: QueueTask = {
   started_at: '2026-01-01T12:00:05',
   queued_at: '2026-01-01T12:00:00',
   quiet: false,
+  after: null,
 }
 
 async function open(shown: QueueTask = task) {

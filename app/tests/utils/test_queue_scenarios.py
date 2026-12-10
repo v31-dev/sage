@@ -191,15 +191,15 @@ class Sim:
     """Requests added in one call, each (label, scopes, options), as a bulk request does."""
     before = self.before()
     jobs = [self.job(label, scopes, **options) for label, scopes, options in requests]
-    if len(jobs) > 1:
-      with self.lock:
-        self.lists.append(jobs)
     answers = self.queue.add_tasks(*(dict(
         task=job.task, key=job.key, name=job.name, scopes=set(job.scopes), executor=job.lane, params={"label": job.label},
         labels={"Job": job.label}, task_id=job.label, on_conflict=job.on_conflict, quiet=job.quiet,
-        refused_by=job.refused_by, cancels=job.cancels) for job in jobs))
+        refused_by=job.refused_by, cancels=job.cancels, after=job.after) for job in jobs))
     for job, added in zip(jobs, answers):
       job.added = added
+    if len(jobs) > 1:
+      with self.lock:
+        self.lists.append(jobs)
     if before:
       self.check_admission(jobs, before)
     return jobs
@@ -211,8 +211,9 @@ class Sim:
     return snapshot["running"], snapshot["queued"], self.queue.state
 
   def job(self, label, scopes, key=None, name=None, on_conflict=OnConflict.DEDUP, quiet=False, refused_by=(),
-          cancels=(), **options):
+          cancels=(), after=None, **options):
     job = Job(self, label, key or (label,), scopes, on_conflict=on_conflict, quiet=quiet, name=name, **options)
+    job.after = after
     job.refused_by, job.cancels = (tuple((named, tuple(prefix)) for named, prefix in entries)
                                    for entries in (refused_by, cancels))
     with self.lock:
@@ -329,10 +330,12 @@ class Sim:
     if restores and not pending and not snapshot["running"]:
       return restores
     held = [set(entry["scopes"]) for entry in snapshot["running"]]
+    waiting = {entry["task_id"] for entry in snapshot["running"] + snapshot["queued"]}
     starts = []
     for entry in pending:
       scopes = set(entry["scopes"])
-      if not any(conflict(scopes, other) for other in held):
+      after = self.jobs[entry["task_id"]].after
+      if (after is None or after not in waiting) and not any(conflict(scopes, other) for other in held):
         starts.append(entry["task_id"])
       held.append(scopes)
     return starts
@@ -818,6 +821,148 @@ class TestBroadWork:
     sim.verify()
 
 
+# --- a task after another
+
+def build(sim, label, worker, application="a1", **options):
+  """An application's build on a build worker's build lock: the latest replaces a pending one and cancels a running
+  one."""
+  return label, [f"worker:{worker}:build"], dict(key=("build", application), name="build", on_conflict=OnConflict.REPLACE,
+                                                 cancels=[("build", ("build", application))], **options)
+
+
+def deploy_after(label, index, after, **options):
+  return label, [container(index)], dict(key=("lifecycle", f"c{index}"), name="deploy", on_conflict=OnConflict.REVISE,
+                                         after=after, **options)
+
+
+class TestAfter:
+  async def test_a_task_waits_while_its_build_runs_and_starts_when_it_finishes(self, sim):
+    first, deploy = sim.add_together(build(sim, "build", "w0", hold=True), deploy_after("deploy", 1, "build"))
+    await sim.settle()
+    assert sim.running() == ["build"] and sim.queued() == ["deploy"]
+    assert [entry["after"] for entry in sim.queue.snapshot()["queued"]] == ["build"]
+    first.release()
+    await sim.drain()
+    sim.verify()
+    assert sim.starts() == ["build", "deploy"]
+
+  @pytest.mark.parametrize("fail", ["task", "error"])
+  async def test_a_failed_build_releases_its_tasks(self, sim, fail):
+    first, deploy = sim.add_together(build(sim, "build", "w0", hold=True, fail=fail), deploy_after("deploy", 1, "build"))
+    await sim.settle()
+    first.release()
+    await sim.drain()
+    sim.verify()
+    assert sim.starts() == ["build", "deploy"] and ("build", "failed") in sim.recorded
+
+  async def test_a_running_build_cancelled_releases_its_tasks_and_cancelling_it_cancels_none_of_them(self, sim):
+    sim.add_together(build(sim, "build", "w0", hold=True), deploy_after("deploy#1", 1, "build"),
+                     deploy_after("deploy#2", 2, "build", hold=True))
+    await sim.settle()
+    stop = sim.add("stop", container(3), key=("stop", "c3"), cancels=[("build", ("build", "a1"))])
+    assert sim.jobs["build"].targeted
+    await sim.until(lambda: "deploy#2" in sim.running())
+    sim.jobs["deploy#2"].release()
+    await sim.drain()
+    sim.verify()
+    assert stop.outcome == Outcome.ACCEPTED
+    assert ("build", "cancelled") in sim.recorded
+    assert {("deploy#1", "completed"), ("deploy#2", "completed")} <= set(sim.recorded)
+
+  async def test_a_running_build_named_by_several_requests_is_cancelled_once(self, sim):
+    first, = sim.add_together(build(sim, "build", "w0", hold=True))
+    await sim.settle()
+    cancelled = []
+    handle = sim.queue._handles["build"]
+    original = handle.cancel
+    handle.cancel = lambda *args: cancelled.append(1) or original(*args)
+    sim.add_together(*((f"stop#{index}", [container(index)], dict(key=("stop", f"c{index}"),
+                                                                  cancels=[("build", ("build", "a1"))]))
+                       for index in range(3)))
+    await sim.drain()
+    sim.verify()
+    assert cancelled == [1] and sim.recorded.count(("build", "cancelled")) == 1
+
+  async def test_a_pending_build_superseded_releases_its_tasks_behind_the_new_one(self, sim):
+    busy = sim.add("busy", "worker:w0:build", hold=True)
+    await sim.settle()
+    sim.add_together(build(sim, "build#1", "w0"), deploy_after("deploy#1", 1, "build#1", hold=True))
+    await sim.settle()
+    assert sim.queued() == ["build#1", "deploy#1"]
+    sim.add_together(build(sim, "build#2", "w0"), deploy_after("deploy#2", 2, "build#2"))
+    await sim.until(lambda: "deploy#1" in sim.running())
+    assert sim.queued() == ["build#2", "deploy#2"] and ("build#1", "cancelled") in sim.recorded
+    busy.release()
+    sim.jobs["deploy#1"].release()
+    await sim.drain()
+    sim.verify()
+    assert sim.starts() == ["busy", "deploy#1", "build#2", "deploy#2"]
+
+  async def test_a_waiting_task_holds_its_turn_on_its_scopes(self, sim):
+    first, deploy = sim.add_together(build(sim, "build", "w0", hold=True), deploy_after("deploy", 1, "build"))
+    later = sim.add("later", container(1), key=("later", "c1"))
+    elsewhere = sim.add("elsewhere", container(2), key=("elsewhere", "c2"), hold=True)
+    await sim.settle()
+    assert sim.running() == ["build", "elsewhere"] and sim.queued() == ["deploy", "later"]
+    first.release()
+    elsewhere.release()
+    await sim.drain()
+    sim.verify()
+    assert sim.starts().index("deploy") < sim.starts().index("later")
+
+  async def test_no_deadlock_with_host_wide_tasks_between_two_build_workers(self, sim):
+    """Deploys on w0 and w1 each wait for a build on the other worker, and each worker's host-wide task waits behind
+    the Deploy on it: the builds hold only their build locks, ahead of everything that waits on them."""
+    builds = []
+    for worker, target, index in (("w0", "w1", 1), ("w1", "w0", 0)):
+      jobs = sim.add_together(build(sim, f"build-{worker}", worker, application=worker, hold=True),
+                              (f"deploy-{target}", [f"worker:{target}:container:c{index}"],
+                               dict(key=("lifecycle", f"c{index}"), name="deploy", on_conflict=OnConflict.REVISE,
+                                    after=f"build-{worker}")))
+      builds.append(jobs[0])
+    converges = [sim.add(f"converge-{worker}", f"worker:{worker}", key=("converge", worker)) for worker in ("w0", "w1")]
+    await sim.settle()
+    assert sorted(sim.running()) == ["build-w0", "build-w1"]
+    assert sim.queued() == ["deploy-w1", "deploy-w0", "converge-w0", "converge-w1"]
+    for job in builds:
+      job.release()
+    await sim.drain()
+    sim.verify()
+    assert all(job.runs == 1 for job in converges)
+    starts = sim.starts()
+    for worker in ("w0", "w1"):
+      assert starts.index(f"deploy-{worker}") < starts.index(f"converge-{worker}")
+
+  async def test_a_busy_deploy_withholds_the_build_added_with_it(self, sim):
+    running = lifecycle(sim, "deploy#0", 1, "deploy", hold=True)
+    old, = sim.add_together(build(sim, "build#0", "w0", hold=True))
+    await sim.settle()
+    new, deploy = sim.add_together(build(sim, "build#1", "w0"), deploy_after("deploy#1", 1, "build#1"))
+    assert (new.outcome, deploy.outcome) == (Outcome.WITHHELD, Outcome.BUSY)
+    assert not old.targeted and sim.running() == ["deploy#0", "build#0"] and sim.queued() == []
+    running.release()
+    old.release()
+    await sim.drain()
+    sim.verify()
+
+  async def test_after_names_an_earlier_task_accepted_with_it_or_nothing_is_queued(self, sim):
+    with pytest.raises(ValueError, match="earlier task added with it"):
+      sim.add_together(deploy_after("deploy#1", 1, "build#1"), build(sim, "build#1", "w0"))
+    with pytest.raises(ValueError, match="earlier task added with it"):
+      sim.add_together(deploy_after("deploy#2", 2, "elsewhere"))
+    first = sim.add("check", "settings:s3", key=("check",), hold=True)
+    await sim.settle()
+    with pytest.raises(ValueError, match="not one already queued or running"):
+      sim.add_together(("check#2", ["settings:s3"], dict(key=("check",))), deploy_after("deploy#3", 3, "check#2"))
+    assert sim.queued() == [] and sim.running() == ["check"]
+    first.release()
+    await sim.drain()
+    sim.verify_admission = False
+    for label in ("deploy#1", "build#1", "deploy#2", "check#2", "deploy#3"):
+      sim.jobs.pop(label)
+    sim.verify()
+
+
 # --- restore
 
 class TestRestore:
@@ -1122,6 +1267,11 @@ class TestAdmission:
           key=rng.choice(KEYS), on_conflict=rng.choice(list(OnConflict)), quiet=rng.random() < 0.4,
           delay=rng.uniform(0, 0.006), fail=rng.choice([None, None, None, "error"]), **random_precedence(rng)))
           for part in range(rng.choice([1, 2, 2, 3]))]
+      # Later requests may wait for the first, unless it could be absorbed by a task with its key.
+      if requests[0][2]["on_conflict"] != OnConflict.DEDUP:
+        for _, _, options in requests[1:]:
+          if rng.random() < 0.5:
+            options["after"] = requests[0][0]
       sim.add_together(*requests)
       await asyncio.sleep(rng.uniform(0, 0.002))
     await sim.drain()

@@ -14,6 +14,7 @@ from services.backups.decisions import platform_restore_refusal, slot_due
 from services.backups.keys import (BACKUP_TIMESTAMP_FORMAT, PLATFORM_BACKUP_SUFFIX, PLATFORM_PREFIX, archive_name, archive_write_scope,
                                    platform_backup_key, taken_at, timestamp_from_key)
 from services.backups.metadata import validate_note, write_backup_metadata
+from services.builds.commands import interrupt_builds
 from services.containers.targets import Containers
 from services.db import migrations
 from services.db.database import Database
@@ -207,8 +208,8 @@ class PlatformMixin:
     state: every other request is refused, the tasks queued before it have finished, and the API refuses changes and
     the ingest API the workers' reports. It downloads the backup from the store it was requested for and installs it
     (`Database.install`: the configuration replaced, the history and the Backup rows started empty), keeps the
-    configured S3 settings, installs the other settings' consumers, and clears what is held in memory of the old
-    configuration; then the restoring state ends and what runs at startup is requested. A failure before the install
+    configured S3 settings, installs the other settings' consumers, clears what is held in memory of the old
+    configuration and settles the builds the backup holds running as interrupted; then the restoring state ends and what runs at startup is requested. A failure before the install
     leaves the database as it was and still runs the startup requests to reconcile any follow-ups refused while draining."""
     restored = False
     try:
@@ -229,6 +230,8 @@ class PlatformMixin:
         consumer.install(saved.values, saved.revision)
       for owner in (Containers(), Workers(), Domains()):
         owner.clear()
+      # Before the queue reopens: no build survives a restore either.
+      interrupt_builds()
       await Tailscale().retain([worker.hostname for worker in Worker.select(Worker.hostname)])
       for held in (self.setup_failures, self.stack_repairs, self.removal_failures):
         held.clear()

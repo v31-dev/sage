@@ -11,7 +11,7 @@ import config
 from services.db import encryption
 from services.db.database import Database
 from services.db.migration_log import migration_runs
-from services.db.models import Domain, DomainCaller, Worker
+from services.db.models import Build, Container, Domain, DomainCaller, Worker
 from services.db.models import db as database
 
 T = "2026-01-01 00:00:00"
@@ -35,7 +35,7 @@ ROWS = [
     application(3, "web"), application(4, "db"),
     f"INSERT INTO worker VALUES ('w1', '{T}', '{T}', 'red', 0)",
     f"INSERT INTO worker VALUES ('w2', '{T}', '{T}', 'blue', 1)",
-    f"INSERT INTO container VALUES ('c1', '{T}', '{T}', 3, 'w1', NULL)",
+    f"INSERT INTO container VALUES ('c1', '{T}', '{T}', 3, 'w1', 'deploy')",
     f"INSERT INTO container VALUES ('c2', '{T}', '{T}', 4, 'w2', NULL)",
     domain("d1", "registry", "internal", 5000, "c1", "w1"),
     domain("d2", "registry", "tcp", 5432, "c2", "w2"),
@@ -75,6 +75,12 @@ def test_every_worker_comes_through_without_builds(migrated):
       ("w1", "red", False, False), ("w2", "blue", True, False)]
 
 
+def test_builds_start_with_no_rows_and_each_intent_is_kept_without_params(migrated):
+  assert Build.select().count() == 0
+  assert [(row.id, row.intent, row.intent_params) for row in Container.select().order_by(Container.id)] == [
+      ("c1", "deploy", None), ("c2", None, None)]
+
+
 def test_the_internal_and_tcp_domains_named_registry_go_with_their_callers_and_the_others_stay(migrated):
   assert [(row.id, row.name, row.type) for row in Domain.select().order_by(Domain.id)] == [
       ("d3", "registry", "public"), ("d4", "shop", "internal")]
@@ -97,6 +103,7 @@ def test_the_run_says_what_it_changed_with_the_ids(migrated):
   [run] = migration_runs()
   messages = [line["message"] for line in run["lines"]]
   assert "Workers get builds, off for every worker." in messages
+  assert "Builds get their table, and containers their intent's params, none." in messages
   assert [message for message in messages if message.startswith("Deleted the")] == [
       "Deleted the internal domain [registry.red.int.example.test] ([d1]) of [shop-web] on worker [w1]: `registry` is "
       "now the name of a build worker's registry.",

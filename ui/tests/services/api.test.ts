@@ -35,7 +35,7 @@ describe('the requests a container refuses', () => {
   ) =>
     ({
       live,
-      queued: queued.map(operation => ({ operation, task_id: 't1' })),
+      queued: queued.map(operation => ({ operation, task_id: 't1', after: null })),
       view: { headline, config: 'current', reason: null, detail: null },
     }) as api.Container
 

@@ -1,5 +1,4 @@
-"""What a deployment writes on its worker, rendered from its frozen deploy inputs: the files of its placement and, for
-a Git application, the build of its image."""
+"""What a deployment writes on its worker, rendered from its frozen deploy inputs: the files of its placement."""
 import hashlib
 import json
 import re
@@ -40,27 +39,6 @@ def with_project_env(deploy: DeployConfig) -> tuple[str, str, str, str]:
   for key, value in parse_multiline_kv(deploy.project_env, lambda key, value: (key, value)):
     texts = tuple(text.replace("${" + key + "}", value) for text in texts)
   return texts
-
-
-def slice_path(name: str) -> str:
-  """The cgroup path of a systemd slice, nested under the slices its dashes name: `a-b.slice` is `/a.slice/a-b.slice`."""
-  parts = name.removesuffix(".slice").split("-")
-  return "".join(f"/{'-'.join(parts[:end])}.slice" for end in range(1, len(parts) + 1))
-
-
-def render_build(deploy: DeployConfig, tag: str, run: str) -> tuple[tuple[PlacementFile, ...], str]:
-  """A Git application's build in the folder `run`: each build secret's file in it, and the command that builds the
-  repository's Dockerfile with the build args and those secrets, tagged `tag`, its `RUN` steps in the applications'
-  slice so they share its memory limit."""
-  _, args, build_secrets, _ = with_project_env(deploy)
-  secrets = parse_multiline_kv(build_secrets, lambda key, value: (key, value), strip_quotes=True)
-  command = ["docker", "buildx", "build", "--progress", "plain", "--cgroup-parent", slice_path(config.APPLICATIONS_SLICE),
-             "--file", deploy.path, "--tag", tag]
-  for argument in parse_multiline_kv(args, lambda key, value: f"{key}={value}", strip_quotes=True):
-    command += ["--build-arg", argument]
-  for name, _ in secrets:
-    command += ["--secret", f"id={name},src={run}/secrets/{name}"]
-  return tuple(PlacementFile(f"secrets/{name}", value, 0o600) for name, value in secrets), shlex.join([*command, deploy.repo])
 
 
 def pinned_image(image: str, pulled: list[str]) -> str:

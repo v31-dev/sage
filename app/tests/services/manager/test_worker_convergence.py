@@ -21,7 +21,7 @@ from services.tailscale import CommandError, Tailscale
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from services.workers import commands
 from services.workers.decisions import stack_services
-from services.workers.rendering import (WORKER_UNIT, InfraInputs, firewall_fingerprint, infra_fingerprint, remove_edge_network_command,
+from services.workers.rendering import (BUILD_UNIT, WORKER_UNIT, InfraInputs, firewall_fingerprint, infra_fingerprint, remove_edge_network_command,
                                         render_firewall, stack_scope, worker_scope)
 from services.workers.state import Workers, is_workable
 from tests.services.manager.test_containers import Worker as ShellWorker
@@ -201,7 +201,7 @@ class Manager(WorkersMixin, DomainsMixin, LifecycleMixin, QueueMixin):
     self.worker_state = self.workers_state_fact()
     self.setup_failures, self.stack_repairs, self.removal_failures = {}, {}, {}
     self.applied, self.reconciled, self.discovered, self.renewals, self.distributions = [], 0, 0, 0, []
-    self.forced, self.container_observations = [], 0
+    self.forced, self.container_observations, self.build_discoveries = [], 0, []
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None, notify=self._queue_changed)
 
   def request_domain_applies(self, domain_ids):
@@ -227,6 +227,9 @@ class Manager(WorkersMixin, DomainsMixin, LifecycleMixin, QueueMixin):
 
   def request_container_observation(self):
     self.container_observations += 1
+
+  def request_build_discovery(self, hostname):
+    self.build_discoveries.append(hostname)
 
 
 @pytest.fixture
@@ -901,6 +904,7 @@ class TestTraefikNetworks:
 
 LEFTOVERS = stop_units_command(WORKER_UNIT)
 PLACEMENT_LEFTOVERS = stop_units_command(UNIT_PREFIX)
+BUILD_LEFTOVERS = stop_units_command(BUILD_UNIT)
 
 
 class TestLeftovers:
@@ -926,9 +930,24 @@ class TestLeftovers:
                    or "docker network rm" in command for command in hosts.commands)
     assert Workers().setup("w1") == "failed"
 
-  async def test_a_setup_stops_placement_leftovers_on_its_own_worker(self, manager, hosts, worker):
+  async def test_a_setup_stops_placement_and_build_leftovers_on_its_own_worker(self, manager, hosts, worker):
     await manager.converge_worker("w1")
-    assert PLACEMENT_LEFTOVERS in hosts.commands
+    assert PLACEMENT_LEFTOVERS in hosts.commands and BUILD_LEFTOVERS in hosts.commands
+
+  async def test_a_setup_whose_build_leftovers_cannot_be_stopped_fails_before_its_stack(self, manager, hosts, worker, notices):
+    hosts.fails = BUILD_LEFTOVERS
+    with pytest.raises(TaskFailed):
+      await manager.converge_worker("w1")
+    assert hosts.commands[-1] == BUILD_LEFTOVERS and hosts.stack("w1") == {}
+
+  async def test_a_removal_stops_build_leftovers_before_the_stack(self, manager, hosts, provider, worker):
+    await manager.converge_worker("w1")
+    hosts.answering.add("w1")
+    hosts.commands.clear()
+    commands.mark_removal("w1")
+    await manager.remove_worker("w1")
+    down = next(index for index, command in enumerate(hosts.commands) if "down --remove-orphans" in command)
+    assert hosts.commands.index(BUILD_LEFTOVERS) < down
 
   @pytest.mark.parametrize("task", ["repair_worker_stack", "sync_traefik_networks", "attach_traefik_networks"])
   async def test_a_stack_task_whose_leftovers_cannot_be_stopped_runs_nothing_else(self, manager, hosts, worker, task):
@@ -959,7 +978,7 @@ class TestLeftovers:
     if task == "remove_worker":
       commands.mark_removal("w1")
     await getattr(manager, task)("w1")
-    assert LEFTOVERS not in hosts.commands and PLACEMENT_LEFTOVERS not in hosts.commands
+    assert not {LEFTOVERS, PLACEMENT_LEFTOVERS, BUILD_LEFTOVERS} & set(hosts.commands)
 
 
 class TestTmpCleanup:
@@ -1506,6 +1525,8 @@ class TestBuilds:
     assert [command.split(" --quiet-pull ", 1)[1] for command in hosts.commands if "--force-recreate" in command] == [
         "vector registry"]
     assert "registry" in hosts.running and Workers().setup("w1") == "succeeded"
+    assert manager.build_discoveries == ["w1"]
+    assert f"rm -rf {HOME}/registry" not in hosts.commands
 
   async def test_turning_builds_on_or_off_rewrites_the_stack_and_off_removes_the_registry_and_its_route(
           self, manager, hosts, builder):
@@ -1520,6 +1541,13 @@ class TestBuilds:
     up = next(command for command in hosts.commands if " up -d --wait " in command)
     assert "--remove-orphans" in up and "registry" not in up
     assert [command.split(" --quiet-pull ", 1)[1] for command in hosts.commands if "--force-recreate" in command] == ["vector"]
+    assert hosts.commands.index(f"rm -rf {HOME}/registry") > hosts.commands.index(up)
+    assert manager.build_discoveries == ["w1"]
+
+  async def test_a_registry_storage_that_cannot_be_removed_leaves_the_setup_succeeded(self, manager, hosts, worker):
+    hosts.fails = f"rm -rf {HOME}/registry"
+    await manager.converge_worker("w1")
+    assert Workers().setup("w1") == "succeeded"
 
   async def test_a_new_subdomain_moves_the_registrys_route(self, manager, hosts, builder):
     await manager.converge_worker("w1")

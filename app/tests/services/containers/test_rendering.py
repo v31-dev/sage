@@ -10,7 +10,7 @@ from services.applications.deploy_input import DeployConfig
 from services.containers import rendering
 from services.containers.placement import LABELS
 from services.containers.record import Authority
-from services.containers.rendering import deployment_hash, pinned_image, render_build, render_placement, slice_path
+from services.containers.rendering import deployment_hash, pinned_image, render_placement
 
 RENDERED = Path(__file__).parent / "rendered"
 # Ids that YAML 1.2, which Compose reads, takes for numbers unless they are quoted.
@@ -66,33 +66,6 @@ def test_a_git_deployment_runs_its_built_image_and_keeps_no_build_secret():
 def test_a_deployment_runs_the_image_it_got_and_never_pulls_or_builds(deploy):
   [service] = yaml.safe_load(render(deploy)["docker-compose.yml"][0])["services"].values()
   assert (service["image"], service["pull_policy"], "build" in service) == (IMAGES[deploy.type], "never", False)
-
-
-def test_a_build_has_a_private_file_for_each_build_secret_and_builds_in_the_applications_slice():
-  secrets, command = render_build(GIT, "sage-2222222222222222:t1", "/opt/sage/tmp/build-1")
-  assert [(file.path, file.content, file.mode) for file in secrets] == [
-      ("secrets/NPM_TOKEN", "abc", 0o600), ("secrets/OTHER", "s3cr3t", 0o600)]
-  assert shlex.split(command) == [
-      "docker", "buildx", "build", "--progress", "plain", "--cgroup-parent", "/sage.slice/sage-apps.slice",
-      "--file", "docker/Dockerfile", "--tag", "sage-2222222222222222:t1",
-      "--build-arg", "VERSION=1.2", "--build-arg", "QUOTED=x y",
-      "--secret", "id=NPM_TOKEN,src=/opt/sage/tmp/build-1/secrets/NPM_TOKEN",
-      "--secret", "id=OTHER,src=/opt/sage/tmp/build-1/secrets/OTHER",
-      "https://github.com/user/api.git#main"]
-
-
-def test_a_build_without_args_or_secrets_has_neither_and_its_inputs_stay_one_argument_each():
-  deploy = dataclasses.replace(GIT, args="", build_secrets="", path="my dir/Dockerfile; rm -rf /")
-  secrets, command = render_build(deploy, "sage-2222222222222222:t1", "/run")
-  assert secrets == ()
-  assert "--build-arg" not in command and "--secret" not in command
-  assert shlex.split(command)[8] == "my dir/Dockerfile; rm -rf /"
-
-
-@pytest.mark.parametrize("name, path", [("sage-apps.slice", "/sage.slice/sage-apps.slice"), ("a.slice", "/a.slice"),
-                                        ("a-b-c.slice", "/a.slice/a-b.slice/a-b-c.slice")])
-def test_a_slices_cgroup_path_nests_it_under_the_slices_its_dashes_name(name, path):
-  assert slice_path(name) == path
 
 
 @pytest.mark.parametrize("image, expected", [

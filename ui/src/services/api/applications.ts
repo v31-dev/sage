@@ -51,6 +51,8 @@ export interface Application extends ApplicationSummary {
   project: { name: string; label: string }
   volumes: Volume[]
   containers: Container[]
+  // A build of its image is queued or running, which a Deploy asked now cancels.
+  building: boolean
 }
 
 export type ContainerHeadline =
@@ -136,10 +138,11 @@ export const OPERATION_LABELS: Record<ContainerOperation | HistoryAction, string
   health: 'Health',
 }
 
-// A request waiting its turn on the container.
+// A request waiting its turn on the container, and the task it waits for (a Deploy's build).
 export interface QueuedRequest {
   operation: ContainerOperation
   task_id: string
+  after: string | null
 }
 
 // A step of an operation on the container; its lines are those of the task `task_id`.

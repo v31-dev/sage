@@ -1,0 +1,101 @@
+import dataclasses
+
+import pytest
+
+from services.applications.deploy_input import DeployConfig
+from services.builds.decisions import (build_context, build_hash, build_tag, build_worker, manifest_answer, parse_repo, pushed_digest, resolved_sha,
+                                       vanished)
+
+SHA = "a" * 40
+DIGEST = "sha256:" + "ab" * 32
+GIT = DeployConfig(
+    qualified_name="shop-api", type="git", image=None, repo="https://github.com/user/api.git#main",
+    path="Dockerfile", env="TOKEN=${TOKEN}", args="VERSION=${VERSION}", build_secrets="NPM_TOKEN=${TOKEN}",
+    command="run", project_env="TOKEN=abc\nVERSION=1.2", volumes=())
+
+
+@pytest.mark.parametrize("repo, expected", [
+    ("https://github.com/user/api.git", ("https://github.com/user/api.git", "", "")),
+    ("https://github.com/user/api.git#main", ("https://github.com/user/api.git", "main", "")),
+    ("https://github.com/user/api.git#v1.2:services/api", ("https://github.com/user/api.git", "v1.2", "services/api")),
+    ("https://github.com/user/api.git:services/api", ("https://github.com/user/api.git:services/api", "", "")),
+])
+def test_a_repository_is_its_url_its_ref_and_its_folder(repo, expected):
+  assert parse_repo(repo) == expected
+
+
+def test_the_build_hash_follows_what_the_build_takes_and_nothing_else():
+  before = build_hash(GIT)
+  for changed in (dict(repo="https://github.com/user/api.git#dev"), dict(path="other/Dockerfile"), dict(args="VERSION=2"),
+                  dict(build_secrets="NPM_TOKEN=other"), dict(project_env="TOKEN=xyz\nVERSION=1.2"),
+                  dict(project_env="TOKEN=abc\nVERSION=1.3")):
+    assert build_hash(dataclasses.replace(GIT, **changed)) != before, changed
+  for kept in (dict(env="OTHER=1"), dict(command="other"), dict(memory_limit_mb=64), dict(qualified_name="x-y"),
+               dict(emergency_mode=True)):
+    assert build_hash(dataclasses.replace(GIT, **kept)) == before, kept
+
+
+def test_the_build_hash_holds_no_secret_in_the_clear():
+  assert "abc" not in build_hash(GIT) and len(build_hash(GIT)) == 64
+
+
+def test_the_tag_and_the_context_name_the_commit():
+  assert build_tag(7, SHA, "f" * 64) == f"7:{SHA}-{'f' * 64}"
+  assert build_context("https://h/u/r.git", SHA, "") == f"https://h/u/r.git#{SHA}"
+  assert build_context("https://h/u/r.git", SHA, "api") == f"https://h/u/r.git#{SHA}:api"
+
+
+LISTING = [f"{'1' * 40}\trefs/heads/v1", f"{'2' * 40}\trefs/tags/v1", f"{'3' * 40}\trefs/tags/v1^{{}}",
+           f"{'4' * 40}\trefs/heads/main", f"{'5' * 40}\tHEAD"]
+
+
+@pytest.mark.parametrize("ref, listing, expected", [
+    ("v1", LISTING, "3" * 40), ("v1", LISTING[:2], "2" * 40), ("v1", LISTING[:1], "1" * 40), ("main", LISTING, "4" * 40),
+    ("", LISTING, "5" * 40), (SHA, [], SHA)])
+def test_a_ref_resolves_to_an_annotated_tags_commit_a_tag_a_branch_or_the_default_branch(ref, listing, expected):
+  assert resolved_sha(ref, listing) == expected
+
+
+@pytest.mark.parametrize("ref, message", [("gone", "no branch or tag gone"), ("", "no default branch")])
+def test_a_ref_the_repository_lacks_is_an_error(ref, message):
+  with pytest.raises(ValueError, match=message):
+    resolved_sha(ref, ["garbage", f"{'4' * 40}\trefs/heads/main" if ref else "nothing"])
+
+
+def test_a_registrys_answer_is_its_last_status_with_its_digest():
+  assert manifest_answer(["HTTP/2 200", "content-type: application/vnd.oci.image.index.v1+json",
+                          f"docker-content-digest: {DIGEST}", ""]) == (200, DIGEST)
+  assert manifest_answer(["HTTP/1.1 404 Not Found", "Content-Type: application/json"]) == (404, None)
+  assert manifest_answer(["HTTP/1.1 301 Moved", f"Docker-Content-Digest: {DIGEST}", "HTTP/2 404"]) == (404, None)
+  assert manifest_answer([]) == (None, None)
+
+
+def test_a_pushed_digest_is_the_last_one_its_metadata_names():
+  lines = ["#9 pushing manifest", '  "containerimage.descriptor": {', f'    "digest": "sha256:{"00" * 32}",',
+           f'  "containerimage.digest": "{DIGEST}",', '  "image.name": "r/1:x"']
+  assert pushed_digest(lines) == DIGEST
+  with pytest.raises(ValueError, match="did not say"):
+    pushed_digest(lines[:3])
+
+
+def test_only_a_registry_that_answers_and_a_404_prove_an_image_is_gone():
+  manifests = {"b1": "https://r/v2/1/manifests/x", "b2": "https://r/v2/1/manifests/y", "b3": "https://r/v2/2/manifests/z"}
+  answers = {"https://r/v2/": "200", "https://r/v2/1/manifests/x": "404", "https://r/v2/1/manifests/y": "200",
+             "https://r/v2/2/manifests/z": "000"}
+  assert vanished(answers, "https://r/v2/", manifests) == {"b1"}
+  for probe in ("502", "000", None):
+    assert vanished({**answers, "https://r/v2/": probe}, "https://r/v2/", manifests) == set()
+
+
+@pytest.mark.parametrize("enabled, online, targets, load, expected", [
+    (["a", "b", "c"], {"a", "b", "c"}, ["c"], {}, "c"),
+    (["a", "b", "c"], {"a", "b", "c"}, ["b", "c"], {"b": 2, "c": 1}, "c"),
+    (["a", "b", "c"], {"a", "b", "c"}, ["b", "c"], {}, "b"),
+    (["a", "b", "c"], {"a", "b"}, ["c"], {"a": 1}, "b"),
+    (["a", "b"], {"a", "b"}, ["x"], {}, "a"),
+    (["b", "a"], {"a", "b"}, [], {"a": 3, "b": 3}, "a"),
+    (["a", "b"], set(), ["a"], {}, None),
+    ([], {"a"}, ["a"], {}, None),
+])
+def test_a_target_builds_when_it_is_an_online_build_worker_else_the_least_busy_online_one(enabled, online, targets, load, expected):
+  assert build_worker(enabled, online, targets, load) == expected

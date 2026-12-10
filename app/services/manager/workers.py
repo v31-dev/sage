@@ -25,7 +25,7 @@ from services.workers import commands
 from services.workers.decisions import (TASKS, addressable, alias_changes, correction, dns_exceptions, edge_subnets, parse_aliases, parse_networks,
                                         reboot_outcome, split_stack, stack_services, stray_traefik_files, traefik_network_changes,
                                         worker_claim_refusal, worker_owner)
-from services.workers.rendering import (DEFAULT_DNS_CONTAINER, EDGE_NETWORK_CREATED, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH,
+from services.workers.rendering import (DEFAULT_DNS_CONTAINER, EDGE_NETWORK_CREATED, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH, REGISTRY_DIR,
                                         TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, edge_network_command,
                                         firewall_fingerprint, infra_fingerprint, remove_edge_network_command, render_firewall, render_infrastructure,
                                         stack_scope, tmp_cleanup_command, traefik_files_command, worker_scope)
@@ -212,7 +212,8 @@ class WorkersMixin:
                          labels={"Worker": hostname}, on_conflict=OnConflict.REPLACE if changed else OnConflict.DEDUP).task_id
 
   async def converge_worker(self, hostname: str, force: bool = False):
-    """Brings the worker's stack in line with Sage: claims it, removes the routing files there of Domains gone or bound
+    """Brings the worker's stack in line with Sage: claims it once what earlier stack starts, placements' runtime
+    commands and builds left running there is stopped, removes the routing files there of Domains gone or bound
     to another worker, makes its tunnel and its `*.<subdomain>.int` record, and writes the stack's files and starts it
     when its infra stamp differs (or on force), else starts what is stopped; a service that is not essential and can't be
     started fails nothing, and is removed when the stack's files were written. It then installs the firewall of the
@@ -220,7 +221,8 @@ class WorkersMixin:
     its own or the shared discovery certificate does not cover its names, else for their copy to it when it did not
     apply the current ones (its `certs` stamp), and once it is set up for the pass over the Domains' artifacts;
     forced, for its certificates, the routes of the Domains routed to it and its discovery files to be written again
-    whatever their stamps say. Another Sage's worker is refused and left alone."""
+    whatever their stamps say. Without builds, a former registry's storage is removed, best effort; with builds, once
+    set up, the discovery of its builds is asked for. Another Sage's worker is refused and left alone."""
     worker = Worker.get_or_none(Worker.hostname == hostname)
     address = Tailscale().address(hostname)
     if worker is None or worker.removing or not addressable(Tailscale().ssh(hostname), address):
@@ -240,6 +242,7 @@ class WorkersMixin:
         return
       await self.stop_leftovers(hostname)
       await Tailscale().exec_command(hostname, stop_units_command(UNIT_PREFIX), timeout=30)
+      await self.stop_build_leftovers(hostname)
       if revisions.get("owner") != f"{instance_id} {cloudflare.domain}":
         await Workers().write_revision(hostname, "owner", f"{instance_id} {cloudflare.domain}")
         logger.info("Claimed for this Sage.")
@@ -289,6 +292,14 @@ class WorkersMixin:
       else:
         logger.info("Its stack is up to date.")
         await self._start_stack(hostname, worker.builds)
+      if not worker.builds:
+        # Its registry is gone with its builds, which its rows went with; what it held is housekeeping.
+        try:
+          await Tailscale().exec_command(hostname, f"rm -rf {home}/{REGISTRY_DIR}", timeout=120)
+        except Exception as error:
+          if still_running(error):
+            raise
+          logger.warning(f"The storage of its former registry could not be removed; its next setup tries again: {error}")
       await self._attach_traefik(hostname)
       _, resolv_conf = await Tailscale().exec_command(
           hostname, f"cat \"$(docker inspect -f '{{{{.ResolvConfPath}}}}' {DEFAULT_DNS_CONTAINER})\"", timeout=30, listing=True)
@@ -321,6 +332,8 @@ class WorkersMixin:
       moved = Workers().setup_address(hostname) != address
       Workers().record_setup(hostname, "succeeded", address, platform_tunnel)
       self.setup_failures.pop(hostname, None)
+      if worker.builds:
+        self.request_build_discovery(hostname)
       if moved:
         logger.info("Its address changed: Traefik's networks on every worker follow.")
         self.request_traefik_networks()
@@ -544,6 +557,7 @@ class WorkersMixin:
         owner = worker_owner(await Workers().read_revisions(hostname))
         if owner is not None and owner[0] == Instance.get().id:
           await self.stop_leftovers(hostname)
+          await self.stop_build_leftovers(hostname)
           await Tailscale().exec_command(
               hostname, f"docker compose -f {home}/docker-compose.yml down --remove-orphans && {remove_edge_network_command()} "
               f"&& (! test -e {FIREWALL_UNIT_PATH} || systemctl disable --now --quiet {FIREWALL_UNIT}) "

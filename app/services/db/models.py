@@ -90,9 +90,29 @@ class Container(BaseModel):
   worker = ForeignKeyField(Worker, backref="containers")
   # What the user asked of it that has not reached its outcome: a restart resumes it. Not its status.
   intent = ChoiceField(("deploy", "stop", "delete"), null=True)
+  # What its intent's request needs to be resumed (a Deploy's build), written and cleared with the intent.
+  intent_params = JSONField(null=True)
 
   class Meta:
     indexes = ((("application", "worker"), True),)
+
+
+class Build(BaseModel):
+  """A build of an application's image on a build worker, for a Deploy, by its task's id: what its worker's registry
+  holds once it succeeded (`digest`, tagged `<application id>:<sha>-<build_hash>`), and its history. Gone with its
+  application or its worker, whose registry goes with it."""
+  task_id = CharField(primary_key=True)
+  application = ForeignKeyField(Application, backref="builds", on_delete="CASCADE")
+  worker = ForeignKeyField(Worker, backref="registry_builds", on_delete="CASCADE")
+  # The ref asked for (empty for the repository's default branch), and the commit it resolved to.
+  ref = CharField()
+  sha = CharField(null=True)
+  digest = CharField(null=True)
+  build_hash = CharField()
+  status = ChoiceField(("running", "succeeded", "failed", "cancelled", "interrupted"))
+  reason = CharField(null=True)
+  started_at = DateTimeField()
+  finished_at = DateTimeField(null=True)
 
 
 class Domain(BaseModel):

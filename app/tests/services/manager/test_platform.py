@@ -20,7 +20,7 @@ from services.containers.targets import Containers
 from services.db import migrations
 from services.db.database import Database
 from services.db.migration_log import record
-from services.db.models import Backup, ContainerEvent, Instance, Notification, Worker, db
+from services.db.models import Backup, Build, ContainerEvent, Instance, Notification, Worker, db
 from services.domains.decisions import ApplyOutcome
 from services.domains.state import Domains
 from services.logs import Logs
@@ -478,6 +478,19 @@ class TestRestore:
     assert steps[0] == f"Downloaded and decrypted the backup taken at {taken_at(backup.s3_path)}."
     assert steps[1].startswith("Installed it (migration run ") and steps[1].endswith("); settings and memory reloaded.")
     assert len(steps) == 2
+
+  async def test_the_builds_a_backup_holds_running_are_interrupted_before_the_queue_reopens(self, manager, stores, worker, application):
+    Settings().set("s3", STORE_A)
+    Build.create(task_id="b1", application=application, worker="w1", ref="", build_hash="h", status="running", started_at=utcnow())
+    Build.create(task_id="b2", application=application, worker="w1", ref="", build_hash="h", status="succeeded",
+                 started_at=utcnow(), digest="sha256:x")
+    await take(manager)
+    states = []
+    real = manager.end_restore
+    manager.end_restore = lambda: states.append([build.status for build in Build.select().order_by(Build.task_id)]) or real()
+    manager.request_platform_restore(Backup.get().id)
+    await manager.run()
+    assert states == [["interrupted", "succeeded"]]
 
   async def test_a_failed_download_changes_nothing_and_reconciles(self, manager, stores, backup, caplog):
     caplog.set_level("INFO")

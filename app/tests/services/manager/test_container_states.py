@@ -16,6 +16,7 @@ from services.containers.rendering import deployment_hash
 from services.containers.targets import Containers
 from services.db.models import Application, Container, ContainerEvent, Domain, Instance, Project, Worker
 from services.history import record_container_event
+from services.manager.builds import BuildsMixin
 from services.manager.containers import ContainersMixin
 from services.manager.lifecycle import LifecycleMixin
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
@@ -66,7 +67,7 @@ class WorkerHosts:
     path.write_text(content)
 
 
-class Manager(ContainersMixin, LifecycleMixin, QueueMixin):
+class Manager(ContainersMixin, BuildsMixin, LifecycleMixin, QueueMixin):
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=2)
     self.queue_facts = self.containers_queue_facts()
@@ -752,7 +753,7 @@ class TestQueuedRequests:
   def test_a_request_waiting_its_turn_is_in_the_payload(self, manager, containers, operation):
     task_id = getattr(manager, f"request_{operation}")(containers[0].id)
     [payload, other] = manager.container_payloads(containers)
-    assert (payload["queued"], payload["live"], other["queued"]) == ([{"operation": operation, "task_id": task_id}], None, [])
+    assert (payload["queued"], payload["live"], other["queued"]) == ([{"operation": operation, "task_id": task_id, "after": None}], None, [])
 
   def test_a_deploy_waiting_its_turn_leaves_the_view_as_it_is(self, manager, containers):
     before = view(manager, containers[0])

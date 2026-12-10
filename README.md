@@ -198,7 +198,9 @@ unreachable; tailnet traffic reaches every port the manager container listens on
 
 A worker enabled for builds (on its page's Edit) also serves a registry on 443, at
 `registry.<subdomain>.int.<DOMAIN>`, which the other workers pull from: like the internal domains, it answers tailnet
-addresses only, and it has no login of its own. `registry` can't be the name of an internal or TCP domain.
+addresses only, and it has no login of its own. `registry` can't be the name of an internal or TCP domain. A Git
+application is deployed only while a worker enabled for builds is online: one of them builds its image (one of its
+targets when it can), and its containers pull it from there.
 
 Open a shell, in a running container's menu, gives a command to run in your own terminal: `tailscale ssh` to the
 container's worker as root, then `docker exec` into the container, as its user. It works only from a device the
@@ -210,7 +212,8 @@ ends when the container is deployed, stopped or deleted.
 ### Workers
 
 A worker is a Linux machine with systemd, nftables (`nft`) and Docker (including the Compose
-plugin) that joins the tailnet with Tailscale SSH enabled:
+plugin) that joins the tailnet with Tailscale SSH enabled; a worker enabled for builds also needs Docker's Buildx plugin
+and `curl`, and one whose volumes are backed up `curl`:
 
 ```bash
 tailscale up --ssh --auth-key=tskey-auth-...   # a key tagged tag:sage-worker

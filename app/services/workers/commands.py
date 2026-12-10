@@ -1,4 +1,4 @@
-from services.db.models import Worker
+from services.db.models import Build, Worker
 from services.db.writes import get, merged, save_changes, trim, write
 from services.domains.updates import domain_changed, domains_changed
 from services.updates import Updates, UpdateSource
@@ -22,8 +22,9 @@ def add_worker(hostname: str, subdomain: str | None) -> Worker:
 
 
 def update_worker(hostname: str, fields: dict) -> set[str]:
-  """Changes what is sent of its subdomain and whether it runs builds; the names of the fields it changed. The worker's
-  pages are told, and those of its internal and TCP names when its subdomain, which they are under, changed."""
+  """Changes what is sent of its subdomain and whether it runs builds; the names of the fields it changed. Builds turned
+  off take its builds' rows with them, since its registry goes. The worker's pages are told, and those of its internal
+  and TCP names when its subdomain, which they are under, changed."""
   if "subdomain" in fields and not trim(fields["subdomain"]):
     raise ValueError("A worker without a subdomain is not allowed.")
   if "builds" in fields and not isinstance(fields["builds"], bool):
@@ -37,6 +38,8 @@ def update_worker(hostname: str, fields: dict) -> set[str]:
             and Worker.select().where((Worker.subdomain == config["subdomain"]) & (Worker.hostname != hostname)).exists()):
       raise Conflict(f"A worker with subdomain {config['subdomain']} already exists.")
     changed = save_changes(worker, config)
+    if "builds" in changed and not worker.builds:
+      Build.delete().where(Build.worker == hostname).execute()
     domains = list(worker.domains) if "subdomain" in changed else None
   if changed:
     Updates().changed(UpdateSource.WORKER_LIST)

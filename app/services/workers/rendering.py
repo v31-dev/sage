@@ -18,6 +18,11 @@ def stack_scope(hostname: str) -> str:
   return f"{worker_scope(hostname)}:stack"
 
 
+def build_scope(hostname: str) -> str:
+  """The queue's scope of the worker's builds: one at a time, a sibling of its stack and its containers."""
+  return f"{worker_scope(hostname)}:build"
+
+
 # The network of the stack's tunnels and Traefik, named in the Compose template.
 EDGE_NETWORK = "sage_edge"
 # The line `edge_network_command` prints when it had to create the network.
@@ -65,6 +70,8 @@ PRIVATE_RANGES = ("100.64.0.0/10", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/1
 FIREWALL_TABLE = "sage"
 # The name prefix of the systemd units the stack's starts and a removal's cleanup run as.
 WORKER_UNIT = "sage-worker"
+# The name prefix of the systemd units a build's commands run as.
+BUILD_UNIT = "sage-build"
 FIREWALL_UNIT = "sage-firewall.service"
 # Where the unit is installed: systemd reads it from there before any other filesystem is mounted.
 FIREWALL_UNIT_PATH = f"/etc/systemd/system/{FIREWALL_UNIT}"
@@ -82,6 +89,8 @@ INFRA_TEMPLATES = ("docker-compose.yml", "registry/service.yml", "worker.env", "
 # Traefik's dynamic files.
 REGISTRY_NAME = "registry"
 REGISTRY_ROUTE = "registry.yml"
+# The registry's storage, under the worker's home.
+REGISTRY_DIR = "registry"
 
 
 def registry_host(subdomain: str, domain: str) -> str:

@@ -20,7 +20,9 @@ import {
   type Container,
   type Volume,
 } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 import { container } from '../helpers/containers'
+import { worker } from '../helpers/workers'
 
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/services/api', async importOriginal => ({
@@ -120,8 +122,54 @@ describe('Deploy', () => {
     expect(wrapper.get('button').attributes('disabled') !== undefined).toBe(disabled)
   })
 
+  it('asks first while a build of the application is queued or running, then deploys', async () => {
+    const one = stopped('c1')
+    const { wrapper } = mountButton(DeployApplicationButton, {
+      application: { ...application([one]), building: true },
+      container: one,
+    })
+    const trigger = wrapper.get('button')
+
+    expect(trigger.attributes('data-body')).toContain('Deploying again cancels the current build.')
+    await trigger.trigger('click')
+    await flushPromises()
+
+    expect(deployContainer).toHaveBeenCalledWith('demo', 'web', 'c1')
+  })
+
   it.each([
-    ['a Stop waits', stopped('c1', { queued: [{ operation: 'stop', task_id: 't1' }] })],
+    ['no worker', [], true],
+    ['a worker without builds', [worker('w1')], true],
+    [
+      'a worker with builds that is not set up',
+      [worker('w1', 'offline', { builds: true, setup: null })],
+      true,
+    ],
+    [
+      'a worker with builds that is unreachable',
+      [worker('w1', 'offline', { builds: true, ssh: 'unreachable' })],
+      true,
+    ],
+    ['a worker with builds being removed', [worker('w1', 'removing', { builds: true })], true],
+    [
+      'a worker with builds reachable and set up',
+      [worker('w1', 'not ready', { builds: true })],
+      false,
+    ],
+  ])('of a Git application with %s is disabled: %s', (_name, workers, disabled) => {
+    useAppStore().workers = workers
+    const { wrapper } = mountButton(DeployApplicationButton, {
+      application: { ...application([stopped('c1')]), type: 'git' },
+    })
+
+    expect(wrapper.get('button').attributes('disabled') !== undefined).toBe(disabled)
+  })
+
+  it.each([
+    [
+      'a Stop waits',
+      stopped('c1', { queued: [{ operation: 'stop', task_id: 't1', after: null }] }),
+    ],
     [
       'a failed Stop waits to be asked again',
       stopped('c1', {
@@ -177,7 +225,10 @@ describe('Stop', () => {
 
   it.each([
     ['a Delete runs', container({ live: 'delete' })],
-    ['a Delete waits', container({ queued: [{ operation: 'delete', task_id: 't1' }] })],
+    [
+      'a Delete waits',
+      container({ queued: [{ operation: 'delete', task_id: 't1', after: null }] }),
+    ],
     [
       'a failed Delete waits to be asked again',
       container({ view: { headline: 'deleting', config: 'current', reason: null, detail: null } }),
@@ -227,7 +278,7 @@ describe('Stop', () => {
     ],
     [
       'a Deploy waits',
-      container({ queued: [{ operation: 'deploy', task_id: 't1' }] }),
+      container({ queued: [{ operation: 'deploy', task_id: 't1', after: null }] }),
       'Cancel',
       false,
     ],
@@ -244,14 +295,14 @@ describe('Stop', () => {
     ['stopped with nothing on it', stopped('c1'), 'Stop', true],
     [
       'stopped with a backup waiting',
-      stopped('c1', { queued: [{ operation: 'backup', task_id: 't1' }] }),
+      stopped('c1', { queued: [{ operation: 'backup', task_id: 't1', after: null }] }),
       'Cancel',
       false,
     ],
     ['its Stop runs', container({ live: 'stop' }), 'Cancel', true],
     [
       'its Stop waits behind the Deploy it cancels',
-      container({ live: 'deploy', queued: [{ operation: 'stop', task_id: 't1' }] }),
+      container({ live: 'deploy', queued: [{ operation: 'stop', task_id: 't1', after: null }] }),
       'Cancel',
       true,
     ],
@@ -335,9 +386,12 @@ describe('Delete', () => {
 
   it.each([
     ['running', { live: 'delete' as const }],
-    ['waiting', { queued: [{ operation: 'delete' as const, task_id: 't1' }] }],
+    ['waiting', { queued: [{ operation: 'delete' as const, task_id: 't1', after: null }] }],
     ['running, forced', { live: 'force_delete' as const }],
-    ['waiting, forced', { queued: [{ operation: 'force_delete' as const, task_id: 't1' }] }],
+    [
+      'waiting, forced',
+      { queued: [{ operation: 'force_delete' as const, task_id: 't1', after: null }] },
+    ],
   ])('is disabled while a Delete is %s', (_name, overrides) => {
     const one = container(overrides)
     const { wrapper } = mountButton(DeleteContainerButton, {
@@ -469,7 +523,7 @@ describe('a volume delete', () => {
     ],
     [
       'a stopped container with a Deploy waiting',
-      [stopped('c1', { queued: [{ operation: 'deploy', task_id: 't1' }] })],
+      [stopped('c1', { queued: [{ operation: 'deploy', task_id: 't1', after: null }] })],
     ],
   ])('is disabled with %s, and says why', (_name, containers) => {
     const { wrapper, button } = mountCard(containers)

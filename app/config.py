@@ -157,9 +157,12 @@ WORKER_SETUP_RETRY_SECONDS = 300
 # deadline before it gives up on a worker that answers nothing.
 COMMAND_KILL_AFTER_SECONDS = 5
 COMMAND_WAIT_GRACE_SECONDS = 15
-# A Git application's image build and a Docker application's image pull, both before its container is stopped.
+# A Git application's image build on its build worker, and an image's pull before a container is stopped.
 BUILD_TIMEOUT_SECONDS = 1800
 PULL_TIMEOUT_SECONDS = 900
+# A build's resolution of its Git ref to a commit (the Git image's pull included), and a look at a registry.
+GIT_RESOLVE_TIMEOUT_SECONDS = 120
+REGISTRY_CHECK_TIMEOUT_SECONDS = 60
 # A container's `docker compose up --wait` (its start and health check), and its `down`, `stop` or `start`.
 CONTAINER_UP_TIMEOUT_SECONDS = 900
 CONTAINER_DOWN_TIMEOUT_SECONDS = 60
