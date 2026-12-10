@@ -531,6 +531,32 @@ class TestCancel:
     assert events(container)[-1] == ("deploy", "rejected", {"refusal": "build_failed", "detail": "it was cancelled"})
     assert notices() == []
 
+  async def test_a_build_cancelled_while_it_removes_its_folder_after_finding_its_image_is_recorded_cancelled(
+          self, manager, worker_host, container, git, builder, running, monkeypatch):
+    manager.request_deploy(container.id)
+    await drain(manager)
+    applied = worker_record(container)
+    real, removing = worker_host.exec_command, asyncio.Event()
+
+    async def held(hostname, command, **options):
+      if command.startswith("rm -rf ") and "/build-" in command and not removing.is_set():
+        removing.set()
+        await asyncio.Event().wait()
+      return await real(hostname, command, **options)
+
+    monkeypatch.setattr(worker_host, "exec_command", held)
+    manager.request_deploy(container.id)
+    build_id = manager.task_queue.snapshot()["queued"][0]["task_id"]
+    while not removing.is_set():
+      manager.task_queue.dispatch_tick()
+      await asyncio.sleep(0)
+    assert manager.cancel_build(build_id) == Cancelled.CANCELLING
+    await drain(manager)
+    assert (build_of(build_id).status, build_of(build_id).reason) == ("cancelled", "it was cancelled")
+    assert events(container)[-1] == ("deploy", "rejected", {"refusal": "build_failed", "detail": "it was cancelled"})
+    assert worker_record(container) == applied
+    assert not any(Path(config.WORKER_TMP_DIR).glob("build-*"))
+
   async def test_a_queued_build_is_removed_and_its_deploy_refused(self, manager, worker_host, container, git, builder, running):
     manager.request_deploy(container.id)
     build_id = manager.task_queue.snapshot()["queued"][0]["task_id"]

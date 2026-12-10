@@ -144,7 +144,8 @@ class BuildsMixin:
     if refusal is not None:
       self._build_failed(application_id, hostname, f"worker {hostname} {'is not online' if refusal == 'offline' else 'no longer runs builds'}")
     worker = Worker.get(Worker.hostname == hostname)
-    run, built = f"{config.WORKER_TMP_DIR}/build-{new_id()}", False
+    # The folder holds the secrets written so far until the build script, which removes it as it ends, takes it over.
+    run, left = f"{config.WORKER_TMP_DIR}/build-{new_id()}", True
     files = render_run_files(deploy)
     try:
       await self.stop_build_leftovers(hostname)
@@ -170,11 +171,16 @@ class BuildsMixin:
                                     # After the keys are filled, so a placeholder in an argument is never filled.
                                     formatter=lambda text: text.replace("${BUILD_COMMAND}", render_build(
                                         deploy, build_context(url, sha, folder), f"{registry}/{tag}", run)))
-        built = True
+        left = False
         _, lines = await Tailscale().exec_command(hostname, f"{run}/build.sh", timeout=config.BUILD_TIMEOUT_SECONDS,
                                                   unit=BUILD_UNIT)
         digest = pushed_digest(lines)
         logger.info(f"Built and pushed {registry}/{tag} as {digest}.")
+      if left:
+        await self._remove_run(hostname, run)
+        left = False
+      # After every await, so a cancel always reaches the handler below while the row is running.
+      commands.settle_build(build_id, "succeeded", digest=digest)
     except asyncio.CancelledError:
       commands.settle_build(build_id, "cancelled", commands.CANCELLED)
       raise
@@ -186,13 +192,16 @@ class BuildsMixin:
       commands.settle_build(build_id, "failed", reason)
       self._build_failed(application_id, hostname, reason)
     finally:
-      # The build script removes its folder as it ends; without it, the folder holds the secrets written so far.
-      if not built:
-        try:
-          await Tailscale().exec_command(hostname, f"rm -rf {run}", timeout=30)
-        except Exception as error:
-          logger.warning(f"The build's folder {run} could not be removed; the daily temp cleanup removes it: {error}")
-    commands.settle_build(build_id, "succeeded", digest=digest)
+      if left:
+        await self._remove_run(hostname, run)
+
+  @staticmethod
+  async def _remove_run(hostname: str, run: str):
+    """Removes the build's folder; a failure is logged, and the daily temp cleanup removes it."""
+    try:
+      await Tailscale().exec_command(hostname, f"rm -rf {run}", timeout=30)
+    except Exception as error:
+      logger.warning(f"The build's folder {run} could not be removed; the daily temp cleanup removes it: {error}")
 
   def _build_failed(self, application_id: int, hostname: str, reason: str):
     """Notices the build's failure, for the Deploys waiting on it, which are refused, and fails its task."""
