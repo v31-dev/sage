@@ -1,6 +1,7 @@
 """Builds of Git applications on build workers and the Deploys that run them by digest, against the real queue and a
 worker whose commands run in a local shell (`test_containers.Worker`)."""
 import asyncio
+import base64
 import time
 from pathlib import Path
 
@@ -146,7 +147,9 @@ class TestDeploy:
     manager.request_deploy(container.id)
     await drain(manager)
     assert "s3cr3t-t0ken" not in (worker_host.state / "ls-remote-arguments").read_text()
-    assert (worker_host.state / "git-env").read_text().startswith("GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=http.extraHeader\n")
+    token = base64.b64encode(b"x-access-token:s3cr3t-t0ken").decode()
+    assert (worker_host.state / "git-env").read_text() == (
+        f"GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=http.extraHeader\nGIT_CONFIG_VALUE_0=Authorization: basic {token}\n")
     assert [(worker_host.state / f"secret-{name}").read_text() for name in ("GIT_AUTH_TOKEN", "NPM")] == ["s3cr3t-t0ken", "abc"]
     assert not any(Path(config.WORKER_TMP_DIR).glob("build-*"))
 
@@ -181,11 +184,14 @@ class TestFailures:
     assert build.reason == ("it ran out of memory on worker w1, which has 2048 MB, 1536 MB of it for its applications and "
                             "their builds")
 
-  @pytest.mark.parametrize("refs, said", [("", "The repository has no branch or tag main."), (None, "could not read Username")])
+  @pytest.mark.parametrize("refs, said", [("", "The repository has no branch or tag main."), (None, "could not read Username"),
+                                          ("no git", "git: not found")])
   async def test_a_ref_that_cannot_be_resolved_fails_the_build_before_it_builds(
           self, manager, worker_host, container, git, builder, refs, said):
     if refs is None:
       worker_host.flag("ls-remote-fails")
+    elif refs == "no git":
+      (worker_host.state.parent / "bin" / "git").write_text('#!/bin/sh\necho "sh: 1: git: not found"\nexit 127\n')
     else:
       (worker_host.state / "refs").write_text(refs)
     manager.request_deploy(container.id)

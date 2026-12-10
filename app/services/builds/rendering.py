@@ -8,8 +8,6 @@ from services.applications.deploy_input import DeployConfig
 from services.containers.rendering import PlacementFile, with_project_env
 from values.key_values import parse_multiline_kv
 
-# Run for `git ls-remote`, which a worker isn't required to have.
-GIT_IMAGE = "alpine/git:2.56.1"
 # Every kind of manifest a build's image can have: an index (an image with attestations) or a manifest, OCI or Docker.
 MANIFEST_TYPES = ("application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json",
                   "application/vnd.docker.distribution.manifest.list.v2+json",
@@ -32,25 +30,26 @@ def build_secrets(deploy: DeployConfig) -> list[tuple[str, str]]:
 
 def render_run_files(deploy: DeployConfig) -> tuple[PlacementFile, ...]:
   """The private files of a build's folder: each build secret's, and with a `GIT_AUTH_TOKEN` among them, the env of its
-  ref's resolution, which sends the token as BuildKit does (Basic, user `x-access-token`) without it on a command line."""
+  ref's resolution, sourced by its shell, which sends the token as BuildKit does (Basic, user `x-access-token`)
+  without it on a command line."""
   secrets = build_secrets(deploy)
   files = [PlacementFile(f"secrets/{name}", value, 0o600) for name, value in secrets]
   token = dict(secrets).get("GIT_AUTH_TOKEN")
   if token:
     header = "Authorization: basic " + base64.b64encode(f"x-access-token:{token}".encode()).decode()
-    files.append(PlacementFile(GIT_ENV, f"GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=http.extraHeader\nGIT_CONFIG_VALUE_0={header}\n",
-                               0o600))
+    files.append(PlacementFile(GIT_ENV, f"GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=http.extraHeader\n"
+                               f"GIT_CONFIG_VALUE_0={shlex.quote(header)}\n", 0o600))
   return tuple(files)
 
 
 def ls_remote_command(url: str, ref: str, run: str, token: bool) -> str:
   """Lists the refs of the repository that `ref` may name (its default branch without one), for
-  `decisions.resolved_sha`, in the Git image, with the token's env from the build's folder (`render_run_files`)."""
+  `decisions.resolved_sha`, with the worker's `git` and the token's env from the build's folder (`render_run_files`)."""
   patterns = ["HEAD"] if not ref else [f"refs/tags/{ref}^{{}}", f"refs/tags/{ref}", f"refs/heads/{ref}"]
-  command = ["docker", "run", "--rm", "--network", "host", "-e", "GIT_TERMINAL_PROMPT=0",
-             *(["--env-file", f"{run}/{GIT_ENV}"] if token else []), GIT_IMAGE, "ls-remote", url, *patterns]
+  command = f"GIT_TERMINAL_PROMPT=0 git ls-remote {shlex.join([url, *patterns])}"
   # Tailscale SSH ignores a new folder's mode, so the folder is locked down before anything reads it.
-  return f"mkdir -p {run} && chmod 700 {run} && {shlex.join(command)}"
+  return (f"mkdir -p {run} && chmod 700 {run} && "
+          + (f"( set -a && . {run}/{GIT_ENV} && set +a && {command} )" if token else command))
 
 
 def registry_url(host: str, repository: str = "", reference: str = "") -> str:

@@ -5,7 +5,7 @@ import shlex
 import pytest
 
 from services.applications.deploy_input import DeployConfig
-from services.builds.rendering import GIT_IMAGE, ls_remote_command, manifest_command, probe_command, render_build, render_run_files, slice_path
+from services.builds.rendering import ls_remote_command, manifest_command, probe_command, render_build, render_run_files, slice_path
 
 GIT = DeployConfig(
     qualified_name="shop-api", type="git", image=None, repo="https://github.com/user/api.git#main",
@@ -40,20 +40,18 @@ def test_a_git_token_reaches_the_refs_resolution_as_buildkit_sends_it_in_a_priva
   deploy = dataclasses.replace(GIT, build_secrets="GIT_AUTH_TOKEN=${TOKEN}")
   [secret, env] = render_run_files(deploy)
   assert (secret.path, secret.content, env.path, env.mode) == ("secrets/GIT_AUTH_TOKEN", "abc", "git.env", 0o600)
-  header = env.content.splitlines()[2].removeprefix("GIT_CONFIG_VALUE_0=Authorization: basic ")
   assert env.content.splitlines()[:2] == ["GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader"]
-  assert base64.b64decode(header).decode() == "x-access-token:abc"
+  [value] = shlex.split(env.content.splitlines()[2].removeprefix("GIT_CONFIG_VALUE_0="))
+  assert base64.b64decode(value.removeprefix("Authorization: basic ")).decode() == "x-access-token:abc"
   command = ls_remote_command("https://github.com/user/api.git", "v1", "/run", token=True)
   assert "abc" not in command
-  assert command.startswith("mkdir -p /run && chmod 700 /run && ")
-  assert shlex.split(command.removeprefix("mkdir -p /run && chmod 700 /run && ")) == [
-      "docker", "run", "--rm", "--network", "host", "-e", "GIT_TERMINAL_PROMPT=0", "--env-file", "/run/git.env",
-      GIT_IMAGE, "ls-remote", "https://github.com/user/api.git", "refs/tags/v1^{}", "refs/tags/v1", "refs/heads/v1"]
+  assert command == ("mkdir -p /run && chmod 700 /run && ( set -a && . /run/git.env && set +a && GIT_TERMINAL_PROMPT=0 "
+                     "git ls-remote https://github.com/user/api.git 'refs/tags/v1^{}' refs/tags/v1 refs/heads/v1 )")
 
 
 def test_without_a_ref_the_default_branch_is_listed_and_without_a_token_no_env_is_read():
   command = ls_remote_command("https://github.com/user/api.git", "", "/run", token=False)
-  assert "--env-file" not in command and shlex.split(command)[-2:] == ["https://github.com/user/api.git", "HEAD"]
+  assert command == "mkdir -p /run && chmod 700 /run && GIT_TERMINAL_PROMPT=0 git ls-remote https://github.com/user/api.git HEAD"
 
 
 @pytest.mark.parametrize("command", [manifest_command("https://r/v2/1/manifests/x"), probe_command(["https://r/v2/", "https://r/v2/1/manifests/x"])])

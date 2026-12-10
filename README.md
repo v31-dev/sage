@@ -212,8 +212,8 @@ ends when the container is deployed, stopped or deleted.
 ### Workers
 
 A worker is a Linux machine with systemd, nftables (`nft`) and Docker (including the Compose
-plugin) that joins the tailnet with Tailscale SSH enabled; a worker enabled for builds also needs Docker's Buildx plugin
-and `curl`, and one whose volumes are backed up `curl`:
+plugin) that joins the tailnet with Tailscale SSH enabled; a worker enabled for builds also needs Docker's Buildx plugin,
+`git` and `curl`, and one whose volumes are backed up `curl`:
 
 ```bash
 tailscale up --ssh --auth-key=tskey-auth-...   # a key tagged tag:sage-worker

@@ -48,9 +48,7 @@ DOCKER = """#!/bin/sh
 # The worker's Docker: one runtime file per Compose project under $FAKE_DOCKER, and flags there that make it fail. A
 # runtime's Docker container is `id-<project>` until it is recreated (`replaced`). A command exec'd in a running one
 # runs here with the environment it is given; the host process ids of a container's processes are in `processes-<name>`.
-# A pull prints `PULLED`'s digest, and one from a build worker's registry fails unless the registry holds it. The Git
-# image's `ls-remote` keeps its arguments and its env file and prints `refs` (by default the default branch at `SHA`),
-# or fails with `ls-remote-fails`. A build keeps its arguments, its secrets and the units active as it runs, pushes its
+# A pull prints `PULLED`'s digest, and one from a build worker's registry fails unless the registry holds it. A build keeps its arguments, its secrets and the units active as it runs, pushes its
 # image as `BUILT` into `registry/<repository>/<tag>` and writes its metadata file; `build-fails` holds what a failed
 # build prints.
 state="$FAKE_DOCKER"
@@ -66,16 +64,6 @@ case "$1 $2 $4" in
     esac
     echo "Pulling from $2"
     echo "Digest: PULLED"
-    ;;
-  "run "*)
-    echo "$@" > "$state/ls-remote-arguments"
-    previous=
-    for argument; do
-      [ "$previous" = "--env-file" ] && cp "$argument" "$state/git-env"
-      previous="$argument"
-    done
-    [ -e "$state/ls-remote-fails" ] && { echo "fatal: could not read Username: terminal prompts disabled"; exit 128; }
-    cat "$state/refs" 2>/dev/null || printf 'SHA\tHEAD\nSHA\trefs/heads/main\n'
     ;;
   "buildx build"*)
     echo "$@" > "$state/build-arguments"
@@ -163,6 +151,18 @@ esac
 exit 0
 """
 
+GIT = """#!/bin/sh
+# The worker's git: `ls-remote` keeps its arguments and the config its env gives it, and prints `refs` (by default the
+# default branch at `SHA`), or fails with `ls-remote-fails`.
+state="$FAKE_DOCKER"
+shift
+echo "$@" > "$state/ls-remote-arguments"
+[ -n "$GIT_CONFIG_COUNT" ] && printf 'GIT_CONFIG_COUNT=%s\nGIT_CONFIG_KEY_0=%s\nGIT_CONFIG_VALUE_0=%s\n' \
+  "$GIT_CONFIG_COUNT" "$GIT_CONFIG_KEY_0" "$GIT_CONFIG_VALUE_0" > "$state/git-env"
+[ -e "$state/ls-remote-fails" ] && { echo "fatal: could not read Username: terminal prompts disabled"; exit 128; }
+cat "$state/refs" 2>/dev/null || printf 'SHA\tHEAD\nSHA\trefs/heads/main\n'
+"""
+
 SYSTEMCTL = """#!/bin/sh
 # The worker's systemd: a file `unit-<name>` under $FAKE_DOCKER for each active unit; `units-stay` keeps them active
 # through a stop.
@@ -186,7 +186,7 @@ class Worker:
     binaries = root / "bin"
     binaries.mkdir()
     docker = DOCKER.replace("PULLED", PULLED).replace("BUILT", BUILT).replace("SHA", SHA)
-    for name, script in (("docker", docker), ("systemctl", SYSTEMCTL), ("curl", CURL),
+    for name, script in (("docker", docker), ("git", GIT.replace("SHA", SHA)), ("systemctl", SYSTEMCTL), ("curl", CURL),
                          ("date", f"#!/bin/sh\necho {WORKER_CLOCK}\n")):
       (binaries / name).write_text(script)
       (binaries / name).chmod(stat.S_IRWXU)

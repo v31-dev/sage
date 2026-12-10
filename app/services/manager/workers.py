@@ -25,8 +25,8 @@ from services.workers import commands
 from services.workers.decisions import (TASKS, addressable, alias_changes, correction, dns_exceptions, edge_subnets, parse_aliases, parse_networks,
                                         reboot_outcome, split_stack, stack_services, stray_traefik_files, traefik_network_changes,
                                         worker_claim_refusal, worker_owner)
-from services.workers.rendering import (DEFAULT_DNS_CONTAINER, EDGE_NETWORK_CREATED, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH, REGISTRY_DIR,
-                                        TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, edge_network_command,
+from services.workers.rendering import (BUILD_UNIT, DEFAULT_DNS_CONTAINER, EDGE_NETWORK_CREATED, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH,
+                                        REGISTRY_DIR, TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, edge_network_command,
                                         firewall_fingerprint, infra_fingerprint, remove_edge_network_command, render_firewall, render_infrastructure,
                                         stack_scope, tmp_cleanup_command, traefik_files_command, worker_scope)
 from services.workers.state import Workers, WorkerState, is_addressable, is_workable, worker_payload, worker_state
@@ -470,7 +470,8 @@ class WorkersMixin:
 
   def request_worker_tmp_cleanup(self):
     """Queues, for each worker reachable and set up, the removal of what its temp folder (`WORKER_TMP_DIR`) held when
-    the cleanup started, taking its marker before stopping what placements' runtime commands left running. It holds the
+    the cleanup started, taking its marker before stopping what placements' runtime commands and builds left running
+    (whose run folders are there). It holds the
     whole worker, so no work of this Sage writes there meanwhile, and it runs as a `sage-worker` unit, which a lost
     connection stops before its task ends so later work is left alone — unless that stop can't be confirmed, which
     fails the task as possibly still running (bounded by its 120 + 5 s timeout)."""
@@ -485,7 +486,7 @@ class WorkersMixin:
       logger.info(f"Worker {hostname} is not there to clean up; nothing to do.")
       return
     await Tailscale().exec_command(
-        hostname, tmp_cleanup_command(config.WORKER_TMP_DIR, stop_units_command(UNIT_PREFIX)),
+        hostname, tmp_cleanup_command(config.WORKER_TMP_DIR, f"{{ {stop_units_command(UNIT_PREFIX)}; }} && {{ {stop_units_command(BUILD_UNIT)}; }}"),
         timeout=120, unit=WORKER_UNIT)
     logger.info("Temp folder cleaned.")
 

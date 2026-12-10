@@ -1012,13 +1012,14 @@ class TestTmpCleanup:
     monkeypatch.setattr(config, "WORKER_TMP_DIR", str(tmp_path / "home" / "tmp"))
     return shell
 
+  @pytest.mark.parametrize("left", ["placement", "build"])
   @pytest.mark.parametrize("stays", [False, True], ids=["stopped", "still running"])
-  async def test_the_folders_entries_go_only_once_nothing_a_placements_command_left_runs(
-          self, manager, shell, tmp_path, stays, caplog):
+  async def test_the_folders_entries_go_only_once_nothing_a_placements_command_or_a_build_left_runs(
+          self, manager, shell, tmp_path, stays, left, caplog):
     caplog.set_level("INFO")
     (tmp_path / "home" / "tmp" / "run").mkdir(parents=True)
     (tmp_path / "home" / "tmp" / "file.tmp").touch()
-    shell.leave_unit("0f0f0f0f0f0f0f0f")
+    shell.leave_unit("0f0f0f0f0f0f0f0f", prefix=BUILD_UNIT if left == "build" else None)
     if stays:
       shell.flag("units-stay")
       with pytest.raises(CommandError):
