@@ -1,0 +1,70 @@
+import { formatDate } from '@/lib/utils'
+import {
+  OPERATION_LABELS,
+  WORKER_EVENT_LABELS,
+  type ContainerEvent,
+  type WorkerEvent,
+} from '@/services/api'
+
+export type ResourceEvent = ContainerEvent | WorkerEvent
+
+// Each operation whose task holds its lines is listed once by its newest event; events without a task stay individually.
+export function dedupeEventRuns<T extends ResourceEvent>(events: readonly T[]): T[] {
+  const seen = new Set<string>()
+  return events.filter(event => {
+    if (!event.task_id) return true
+    if (seen.has(event.task_id)) return false
+    seen.add(event.task_id)
+    return true
+  })
+}
+
+export const eventRunKey = (event: ResourceEvent): string => event.task_id ?? `event-${event.id}`
+
+export function formatContainerEventSummary(event: ContainerEvent): string {
+  if (event.action === 'health') {
+    const { health, failing_streak: streak } = (event.reason ?? {}) as {
+      health?: string
+      failing_streak?: number | null
+    }
+    if (health !== 'unhealthy') return 'Health: healthy again'
+    const failed = !streak
+      ? ''
+      : streak === 1
+        ? ', failed once'
+        : `, failed ${streak} times in a row`
+    return `Health: unhealthy${failed}`
+  }
+  const action = OPERATION_LABELS[event.action as keyof typeof OPERATION_LABELS] ?? event.action
+  return `${action} ${event.transition}`
+}
+
+export function formatContainerEventOption(event: ContainerEvent): string {
+  return `${formatDate(event.created_at)} - ${formatContainerEventSummary(event)}`
+}
+
+export function formatWorkerEventSummary(event: WorkerEvent): string {
+  const action = WORKER_EVENT_LABELS[event.action] ?? event.action
+  if (event.transition === 'observed' && event.reason) {
+    const from = typeof event.reason.from === 'string' ? event.reason.from : ''
+    const to = typeof event.reason.to === 'string' ? event.reason.to : ''
+    if (from && to) return `${action}: ${from} → ${to}`
+    if (to) return `${action}: ${to}`
+  }
+  return `${action} ${event.transition}`
+}
+
+export function formatWorkerEventOption(event: WorkerEvent): string {
+  return `${formatDate(event.created_at)} - ${formatWorkerEventSummary(event)}`
+}
+
+export function formatEventReason(reason: Record<string, unknown> | null): string {
+  if (!reason) return ''
+  const entries = Object.entries(reason).filter(
+    ([, value]) => value !== null && value !== undefined && value !== ''
+  )
+  if (entries.length === 0) return ''
+  return entries
+    .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
+    .join(' · ')
+}

@@ -1,29 +1,29 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from '@/components/ui/dialog'
+import { computed, ref } from 'vue'
 import { ScrollText } from 'lucide-vue-next'
-import StateIndicator from '@/components/StateIndicator.vue'
+import LogDialog from '@/components/LogDialog.vue'
 import TaskLogs from '@/components/TaskLogs.vue'
-import KeyValueLines from './KeyValueLines.vue'
-import { taskTimes, type TaskSection } from './times'
 import { taskIndicator } from '@/lib/indicators'
 import { LINK_CLASS } from '@/lib/tone'
 import { type FinishedTask, type QueueTask } from '@/services/api'
+import KeyValueLines from './KeyValueLines.vue'
+import { taskTimes, type TaskSection } from './times'
 
 const props = defineProps<{ task: QueueTask | FinishedTask; section: TaskSection }>()
 const isOpen = ref(false)
+
+const labelEntries = computed(() => Object.entries(props.task.labels))
 </script>
 
 <template>
-  <Dialog v-model:open="isOpen">
-    <DialogTrigger asChild>
+  <LogDialog
+    v-model:open="isOpen"
+    :title="props.task.name"
+    :copy-id="props.task.task_id"
+    :indicator="taskIndicator(props.task.status)"
+    mono-title
+  >
+    <template #trigger>
       <button
         :title="`View logs for task ${props.task.task_id}`"
         :class="['inline-flex items-center gap-0.5 font-mono text-xs cursor-pointer', LINK_CLASS]"
@@ -31,22 +31,11 @@ const isOpen = ref(false)
         <ScrollText class="w-3 h-3 shrink-0" />
         {{ props.task.task_id }}
       </button>
-    </DialogTrigger>
-    <DialogContent class="flex flex-col sm:max-w-6xl">
-      <DialogHeader>
-        <div class="flex flex-wrap items-center justify-center gap-2 sm:justify-start sm:pr-8">
-          <DialogTitle class="font-mono">{{ props.task.name }}</DialogTitle>
-          <StateIndicator v-bind="taskIndicator(props.task.status)" show-label />
-        </div>
-        <DialogDescription class="text-xs" data-subjects>
-          <span class="font-mono">{{ props.task.task_id }}</span>
-          <span v-for="(value, name) in props.task.labels" :key="name">
-            · {{ name }}: <span class="text-foreground">{{ value }}</span>
-          </span>
-        </DialogDescription>
-      </DialogHeader>
+    </template>
+
+    <template #info>
       <div
-        class="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 rounded-lg border bg-card p-4 text-xs sm:grid-cols-2 sm:gap-x-8"
+        class="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 sm:grid-cols-2 sm:gap-x-8"
       >
         <dl
           class="contents sm:grid sm:grid-cols-[max-content_minmax(0,1fr)] sm:content-start sm:gap-x-4 sm:gap-y-1"
@@ -56,6 +45,14 @@ const isOpen = ref(false)
           <template v-for="time in taskTimes(props.task, props.section)" :key="time.label">
             <dt class="text-muted-foreground">{{ time.label }}</dt>
             <dd data-time>{{ time.value }}</dd>
+          </template>
+          <template v-if="labelEntries.length">
+            <dt class="text-muted-foreground">Subjects</dt>
+            <dd class="space-y-0.5" data-subjects>
+              <div v-for="[name, value] in labelEntries" :key="name">
+                <span class="text-muted-foreground">{{ name }}:</span> {{ value }}
+              </div>
+            </dd>
           </template>
         </dl>
         <dl
@@ -76,9 +73,8 @@ const isOpen = ref(false)
           </template>
         </dl>
       </div>
-      <div class="flex min-h-0 flex-1 flex-col">
-        <TaskLogs v-if="isOpen" :taskId="props.task.task_id" />
-      </div>
-    </DialogContent>
-  </Dialog>
+    </template>
+
+    <TaskLogs v-if="isOpen" :taskId="props.task.task_id" />
+  </LogDialog>
 </template>

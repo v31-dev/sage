@@ -1,7 +1,12 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import EventLogsButton from '@/pages/Application/EventLogsButton.vue'
-import type { Container, ContainerEvent } from '@/services/api'
+import { fetchContainerEvents, type Container, type ContainerEvent } from '@/services/api'
+
+vi.mock('@/services/api', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/services/api')>()),
+  fetchContainerEvents: vi.fn(),
+}))
 
 const inline = { template: '<div><slot /></div>' }
 const stubs = {
@@ -9,9 +14,9 @@ const stubs = {
   DialogTrigger: inline,
   DialogContent: inline,
   DialogHeader: inline,
-  DialogTitle: inline,
+  DialogTitle: { template: '<h2 data-title><slot /></h2>' },
   DialogDescription: inline,
-  DialogFooter: inline,
+  CopyButton: { props: ['text'], template: '<button data-copy :data-text="text" />' },
   SelectTrigger: inline,
   SelectContent: inline,
   SelectValue: inline,
@@ -45,8 +50,13 @@ const event = (
   created_at: '2026-01-01T12:00:00',
 })
 
-function setup(events: ContainerEvent[]) {
-  const container = { id: 'c1', worker: { hostname: 'w1' }, events } as unknown as Container
+function setup(events: ContainerEvent[] = []) {
+  vi.mocked(fetchContainerEvents).mockResolvedValue(events)
+  const container = {
+    id: 'c1',
+    worker: { hostname: 'w1', subdomain: 'red' },
+    application: { name: 'web', label: 'Web', project: { name: 'demo', label: 'Demo' } },
+  } as unknown as Container
   return mount(EventLogsButton, { props: { container }, global: { stubs } })
 }
 
@@ -58,12 +68,20 @@ async function open(wrapper: ReturnType<typeof setup>) {
   await flushPromises()
 }
 
+beforeEach(() => {
+  vi.mocked(fetchContainerEvents).mockReset()
+})
+
 describe('the event logs', () => {
-  it('show the newest operation at first: its task', async () => {
+  it('fetches events on demand and shows the newest task with a copyable task ID', async () => {
     const wrapper = setup([event('t2', 'stop'), event('t1')])
 
+    expect(fetchContainerEvents).not.toHaveBeenCalled()
     await open(wrapper)
 
+    expect(fetchContainerEvents).toHaveBeenCalledWith('demo', 'web', 'c1')
+    expect(wrapper.get('[data-title]').text()).toBe('Event Logs · w1')
+    expect(wrapper.get('[data-log-dialog-id]').text()).toContain('t2')
     expect(wrapper.get('[data-logs]').text()).toBe('t2')
   })
 
@@ -86,7 +104,7 @@ describe('the event logs', () => {
     ])
   })
 
-  it('name a health change by what it was, and show no logs for it', async () => {
+  it('name a health change by what it was, and show a clean no-logs message for it', async () => {
     const wrapper = setup([
       event(null, 'health', 'observed', { health: 'healthy' }),
       event(null, 'health', 'observed', { health: 'unhealthy', failing_streak: 3 }),
@@ -103,6 +121,7 @@ describe('the event logs', () => {
       'Health: unhealthy',
     ])
     expect(wrapper.find('[data-logs]').exists()).toBe(false)
+    expect(wrapper.get('[data-no-logs]').text()).toContain('no task logs')
   })
 
   it('show the logs of an operation chosen after a health change', async () => {
@@ -113,23 +132,26 @@ describe('the event logs', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-logs]').text()).toBe('t1')
+    expect(wrapper.get('[data-log-dialog-id]').text()).toContain('t1')
   })
 
-  it('show the operation chosen', async () => {
-    const wrapper = setup([event('t2', 'stop'), event('t1')])
-    await open(wrapper)
+  it('show empty and error states cleanly', async () => {
+    const empty = setup([])
+    await open(empty)
+    expect(empty.get('[data-empty]').text()).toContain('No events recorded yet')
 
-    wrapper.findComponent(stubs.Select).vm.$emit('update:modelValue', 't1')
-    await flushPromises()
-
-    expect(wrapper.get('[data-logs]').text()).toBe('t1')
-  })
-
-  it('show nothing for a container without events', async () => {
-    const wrapper = setup([])
-
-    await open(wrapper)
-
-    expect(wrapper.find('[data-logs]').exists()).toBe(false)
+    vi.mocked(fetchContainerEvents).mockRejectedValueOnce(new Error('Network error'))
+    const failing = mount(EventLogsButton, {
+      props: {
+        container: {
+          id: 'c1',
+          worker: { hostname: 'w1', subdomain: 'red' },
+          application: { name: 'web', label: 'Web', project: { name: 'demo', label: 'Demo' } },
+        } as unknown as Container,
+      },
+      global: { stubs },
+    })
+    await open(failing)
+    expect(failing.get('[data-error]').text()).toBe('Network error')
   })
 })

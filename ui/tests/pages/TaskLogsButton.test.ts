@@ -50,13 +50,14 @@ async function open(shown: QueueTask = task) {
 describe('the task log dialog', () => {
   beforeEach(() => setActivePinia(createPinia()))
 
-  it('is headed by the task name and status, with its id and labels below', async () => {
+  it('is headed by the task name, status, and copyable task id, with subjects in the info card', async () => {
     const wrapper = await open()
 
     expect(wrapper.text()).toContain('deploy_application')
     expect(wrapper.text()).toContain('running')
+    expect(wrapper.get('[data-log-dialog-id]').text()).toContain('t1')
     expect(wrapper.get('[data-subjects]').text().replace(/\s+/g, ' ')).toBe(
-      't1 · Application: shop / web'
+      'Application: shop / web'
     )
   })
 
@@ -87,7 +88,8 @@ describe('the task log dialog', () => {
   it('leaves out the labels and params a task does not have', async () => {
     const wrapper = await open({ ...task, labels: {}, params: {} })
 
-    expect(wrapper.get('[data-subjects]').text()).toBe('t1')
+    expect(wrapper.get('[data-log-dialog-id]').text()).toContain('t1')
+    expect(wrapper.find('[data-subjects]').exists()).toBe(false)
     expect(wrapper.find('[data-scopes]').exists()).toBe(true)
     expect(wrapper.find('[data-params]').exists()).toBe(false)
   })

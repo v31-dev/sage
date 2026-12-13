@@ -1,6 +1,7 @@
 import { request } from '@/lib/api'
 import type { Fields } from './_common'
 import type { Container } from './applications'
+import type { Build, BuildApplication } from './builds'
 import type { MetricsPoint } from './metrics'
 import type { TunnelStatus } from './settings'
 
@@ -73,10 +74,45 @@ export interface WorkerListItem {
   updated_at: string
 }
 
+export interface WorkerEvent {
+  id: number
+  action: string
+  transition: string
+  operation_id: string | null
+  reason: Record<string, unknown> | null
+  task_id: string | null
+  created_at: string
+}
+
+export const WORKER_EVENT_LABELS: Record<string, string> = {
+  add: 'Add worker',
+  remove: 'Remove worker',
+  configure: 'Configure',
+  infrastructure: 'Setup',
+  repair: 'Stack repair',
+  reboot: 'Restart',
+  connectivity: 'Connectivity',
+  readiness: 'Readiness',
+  ownership: 'Ownership',
+}
+
+export interface WorkerRegistryBuild extends Build {
+  application: BuildApplication
+}
+
+export interface WorkerRegistry {
+  host: string
+  cleaning: boolean
+  active_builds: WorkerRegistryBuild[]
+  images: WorkerRegistryBuild[]
+}
+
 export interface Worker extends WorkerListItem {
   containers: Container[]
   // Why the manager would refuse its removal now (containers or internal domains on it); null when it would not.
   removal_refusal: string | null
+  // Present when `builds` is enabled on this worker; null otherwise.
+  registry?: WorkerRegistry | null
 }
 
 // A worker's newest minute of metrics, as the worker list holds it while it is recent: the minute's peaks and the
@@ -108,3 +144,11 @@ export const resyncWorker = (hostname: string) =>
 
 export const deleteWorker = (hostname: string) =>
   request<{ task_id: string }>('DELETE', `/workers/${hostname}`)
+
+export const fetchWorkerEvents = (hostname: string, limit?: number) =>
+  request<WorkerEvent[]>('GET', `/workers/${hostname}/events`, {
+    query: { limit: limit ?? null },
+  })
+
+export const cleanWorkerRegistry = (hostname: string) =>
+  request<{ task_id: string }>('POST', `/workers/${hostname}/registry/cleanup`)

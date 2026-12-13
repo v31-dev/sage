@@ -191,7 +191,6 @@ export interface Container extends ContainerReference {
   shell_command: string
   // The build a Git container's last deployment ran; null for Docker apps or containers never deployed.
   build?: DeployedBuild | null
-  events: ContainerEvent[]
   created_at: string
   updated_at: string
 }
@@ -353,6 +352,16 @@ export const stopContainer = (project: string, application: string, id: string) 
 export const deleteContainer = (project: string, application: string, id: string, force = false) =>
   request<{ task_id: string }>('DELETE', containerPath(project, application, id), {
     query: { force: force || null },
+  })
+
+export const fetchContainerEvents = (
+  project: string,
+  application: string,
+  id: string,
+  limit?: number
+) =>
+  request<ContainerEvent[]>('GET', `${containerPath(project, application, id)}/events`, {
+    query: { limit: limit ?? null },
   })
 
 export const createVolume = (project: string, application: string, data: Fields) =>

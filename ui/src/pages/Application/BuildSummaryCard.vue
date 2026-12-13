@@ -4,6 +4,7 @@ import { ExternalLink } from 'lucide-vue-next'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import CancelBuildButton from '@/components/CancelBuildButton.vue'
+import CopyButton from '@/components/CopyButton.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
 import { buildIndicator } from '@/lib/indicators'
 import { ENTITY_LINK_CLASS, TONES } from '@/lib/tone'
@@ -102,7 +103,10 @@ const times = computed(() => {
         </div>
         <div data-build-id>
           <dt class="text-muted-foreground">Build ID</dt>
-          <dd class="mt-0.5 font-mono text-muted-foreground">{{ props.build.task_id }}</dd>
+          <dd class="mt-0.5 inline-flex items-center gap-1 font-mono text-muted-foreground">
+            <span>{{ props.build.task_id }}</span>
+            <CopyButton :text="props.build.task_id" compact />
+          </dd>
         </div>
       </dl>
 

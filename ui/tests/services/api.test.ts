@@ -566,6 +566,30 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
       source: { project: 'ops', application: 'postgres', volume: 'pgdata' },
     },
   ],
+  [
+    'fetchContainerEvents',
+    () => api.fetchContainerEvents('demo', 'web', 'c1', 50),
+    'GET',
+    `${APP}/containers/c1/events`,
+    { limit: '50' },
+    undefined,
+  ],
+  [
+    'fetchWorkerEvents',
+    () => api.fetchWorkerEvents('w1', 50),
+    'GET',
+    '/api/workers/w1/events',
+    { limit: '50' },
+    undefined,
+  ],
+  [
+    'cleanWorkerRegistry',
+    () => api.cleanWorkerRegistry('w1'),
+    'POST',
+    '/api/workers/w1/registry/cleanup',
+    {},
+    undefined,
+  ],
 ]
 
 describe('every call', () => {

@@ -1,19 +1,7 @@
 <script setup lang="ts">
-import { ref, computed, useAttrs } from 'vue'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from '@/components/ui/dialog'
+import { computed, ref, useAttrs } from 'vue'
+import { Logs } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
-
-defineOptions({ inheritAttrs: false })
-const props = withDefaults(defineProps<Props>(), {})
-import { Field, FieldGroup, FieldLabel, FieldSet } from '@/components/ui/field'
 import {
   Select,
   SelectContent,
@@ -21,108 +9,143 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-
+import { Spinner } from '@/components/ui/spinner'
+import CopyButton from '@/components/CopyButton.vue'
+import LogDialog from '@/components/LogDialog.vue'
 import TaskLogs from '@/components/TaskLogs.vue'
+import {
+  dedupeEventRuns,
+  eventRunKey,
+  formatContainerEventOption,
+  formatContainerEventSummary,
+  formatEventReason,
+} from '@/lib/events'
 import { formatDate } from '@/lib/utils'
-import { type Container, type ContainerEvent, OPERATION_LABELS } from '@/services/api'
-import { Logs } from 'lucide-vue-next'
+import { fetchContainerEvents, type Container, type ContainerEvent } from '@/services/api'
 
-interface Props {
-  container: Container
-}
+defineOptions({ inheritAttrs: false })
 
+const props = defineProps<{ container: Container }>()
 const attrs = useAttrs()
 
-const isEventLogsDialogOpen = ref(false)
+const isOpen = ref(false)
+const loading = ref(false)
+const error = ref('')
+const events = ref<ContainerEvent[]>([])
 const selectedRun = ref('')
+let loads = 0
 
-// Each operation whose task holds its lines, by its newest event, and each event without a task, which has no lines
-// (a health change a report showed); newest first, as the events come.
-const runs = computed(() => {
-  const seen = new Set<string>()
-  return props.container.events.filter(event => {
-    if (!event.task_id) return true
-    if (seen.has(event.task_id)) return false
-    seen.add(event.task_id)
-    return true
-  })
-})
-const runKey = (event: ContainerEvent) => event.task_id ?? `event-${event.id}`
-const selectedEvent = computed(() => runs.value.find(event => runKey(event) === selectedRun.value))
+const runs = computed(() => dedupeEventRuns(events.value))
+const selectedEvent = computed(() =>
+  runs.value.find(event => eventRunKey(event) === selectedRun.value)
+)
+const selectedReason = computed(() => formatEventReason(selectedEvent.value?.reason ?? null))
+const applicationLabel = computed(
+  () => `${props.container.application.project.label} / ${props.container.application.label}`
+)
 
-function label(event: ContainerEvent) {
-  const date = formatDate(event.created_at)
-  if (event.action === 'health') {
-    const { health, failing_streak: streak } = (event.reason ?? {}) as {
-      health?: string
-      failing_streak?: number | null
-    }
-    if (health !== 'unhealthy') return `${date} - Health: healthy again`
-    const failed = !streak
-      ? ''
-      : streak === 1
-        ? ', failed once'
-        : `, failed ${streak} times in a row`
-    return `${date} - Health: unhealthy${failed}`
+async function load() {
+  const current = ++loads
+  loading.value = true
+  error.value = ''
+  try {
+    const fetched = await fetchContainerEvents(
+      props.container.application.project.name,
+      props.container.application.name,
+      props.container.id
+    )
+    if (current !== loads) return
+    events.value = fetched
+    const nextRuns = dedupeEventRuns(fetched)
+    selectedRun.value = nextRuns[0] ? eventRunKey(nextRuns[0]) : ''
+  } catch (err) {
+    if (current !== loads) return
+    error.value = err instanceof Error ? err.message : 'Failed to load event logs'
+  } finally {
+    if (current === loads) loading.value = false
   }
-  const action = OPERATION_LABELS[event.action as keyof typeof OPERATION_LABELS] ?? event.action
-  return `${date} - ${action} ${event.transition}`
-}
-
-function openEventLogsDialog() {
-  selectedRun.value = runs.value[0] ? runKey(runs.value[0]) : ''
-  isEventLogsDialogOpen.value = true
-}
-
-function closeEventLogsDialog() {
-  isEventLogsDialogOpen.value = false
 }
 </script>
 
 <template>
-  <Dialog :key="props.container.id" v-model:open="isEventLogsDialogOpen">
-    <DialogTrigger asChild>
-      <Button v-bind="attrs" variant="outline" size="sm" @click="openEventLogsDialog">
+  <LogDialog
+    :key="props.container.id"
+    v-model:open="isOpen"
+    :title="`Event Logs · ${props.container.worker.hostname}`"
+    :copy-id="selectedEvent?.task_id ?? null"
+    copy-id-label="Task"
+  >
+    <template #trigger>
+      <Button v-bind="attrs" variant="outline" size="sm" @click="load">
         <Logs />
         Event Logs
       </Button>
-    </DialogTrigger>
-    <DialogContent class="flex flex-col sm:max-w-6xl">
-      <DialogHeader>
-        <DialogTitle>Event Logs</DialogTitle>
-        <DialogDescription
-          >Event logs for worker {{ props.container.worker.hostname }}</DialogDescription
+    </template>
+
+    <template #info>
+      <dl
+        class="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 sm:grid-cols-2 sm:gap-x-8"
+      >
+        <div
+          class="contents sm:grid sm:grid-cols-[max-content_minmax(0,1fr)] sm:content-start sm:gap-x-4 sm:gap-y-1"
         >
-      </DialogHeader>
-      <FieldSet>
-        <FieldGroup>
-          <Field>
-            <FieldLabel for="event-select"> Select Event </FieldLabel>
-            <Select v-model="selectedRun" :disabled="selectedRun === ''">
-              <SelectTrigger id="event-select">
-                <SelectValue placeholder="No events available" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="event in runs" :key="runKey(event)" :value="runKey(event)">
-                  {{ label(event) }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </Field>
-        </FieldGroup>
-      </FieldSet>
-      <div class="flex min-h-0 flex-1 flex-col">
-        <TaskLogs
-          v-if="selectedEvent?.task_id"
-          :key="selectedEvent.task_id"
-          :taskId="selectedEvent.task_id"
-        />
-      </div>
-      <DialogFooter>
-        <Button size="sm" type="button" variant="outline" @click="closeEventLogsDialog">
-          Close
-        </Button>
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>
+          <dt class="text-muted-foreground">Application</dt>
+          <dd>{{ applicationLabel }}</dd>
+          <dt class="text-muted-foreground">Worker</dt>
+          <dd class="font-mono">{{ props.container.worker.hostname }}</dd>
+          <dt class="text-muted-foreground">Container</dt>
+          <dd class="inline-flex items-center gap-1 font-mono">
+            <span>{{ props.container.id }}</span>
+            <CopyButton :text="props.container.id" compact />
+          </dd>
+        </div>
+        <div
+          v-if="selectedEvent"
+          class="contents sm:grid sm:grid-cols-[max-content_minmax(0,1fr)] sm:content-start sm:gap-x-4 sm:gap-y-1"
+        >
+          <dt class="text-muted-foreground">Event</dt>
+          <dd data-event-summary>{{ formatContainerEventSummary(selectedEvent) }}</dd>
+          <dt class="text-muted-foreground">Recorded</dt>
+          <dd>{{ formatDate(selectedEvent.created_at) }}</dd>
+          <template v-if="selectedReason">
+            <dt class="text-muted-foreground">Details</dt>
+            <dd class="break-words font-mono" data-event-reason>{{ selectedReason }}</dd>
+          </template>
+        </div>
+      </dl>
+    </template>
+
+    <template v-if="!loading && !error && runs.length > 0" #controls>
+      <Select v-model="selectedRun">
+        <SelectTrigger id="event-select" class="w-full" aria-label="Select event">
+          <SelectValue placeholder="Select event" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem v-for="event in runs" :key="eventRunKey(event)" :value="eventRunKey(event)">
+            {{ formatContainerEventOption(event) }}
+          </SelectItem>
+        </SelectContent>
+      </Select>
+    </template>
+
+    <div v-if="loading" class="flex justify-center py-8" data-loading>
+      <Spinner class="animate-spin" />
+    </div>
+    <p v-else-if="error" class="text-sm text-destructive" data-error>{{ error }}</p>
+    <p
+      v-else-if="runs.length === 0"
+      class="py-8 text-center text-sm text-muted-foreground"
+      data-empty
+    >
+      No events recorded yet.
+    </p>
+    <TaskLogs
+      v-else-if="selectedEvent?.task_id"
+      :key="selectedEvent.task_id"
+      :taskId="selectedEvent.task_id"
+    />
+    <p v-else class="py-8 text-center text-sm text-muted-foreground" data-no-logs>
+      This event has no task logs.
+    </p>
+  </LogDialog>
 </template>
