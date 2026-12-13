@@ -7,7 +7,7 @@ Durable UI-wide rules. Read root [../AGENTS.md](../AGENTS.md) first; feature spe
   - `components/ui/`: shadcn-vue primitives (add via shadcn rather than hand-rolling HTML/CSS or extra UI libraries; excluded from lint and coverage).
   - `components/layout/`: app shell only (`AppSidebar`, `Header`, `Footer`, banners/overlays).
   - `components/`: cross-page shared primitives and widgets used by 2+ features. Single-page sub-components live beside their owning page in `pages/<Feature>/`.
-  - `lib/`: pure, framework-free TypeScript (transport clients, tones, pure indicator mappers in `lib/indicators.ts`, formatters); never imports stores, components, or pages.
+  - `lib/`: non-component TypeScript (transport clients, pure indicator mappers in `lib/indicators.ts`, tones, formatters); no Vue component lifecycle hooks, stores, components, or pages.
   - `composables/`: reusable Vue reactive/lifecycle hooks (`use*`).
   - `stores/`: Pinia stores for global reactive state and store-backed selectors only — pure stateless mappers belong in `lib/`.
 - **Component patterns & linting:**
