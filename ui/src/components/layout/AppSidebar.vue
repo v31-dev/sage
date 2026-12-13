@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { SidebarProps } from '@/components/ui/sidebar'
 import { useRoute } from 'vue-router'
-import { computed, watch } from 'vue'
+import { computed, watch, type Component } from 'vue'
 import {
   Activity,
   Bell,
@@ -34,19 +34,18 @@ import SocketStatus from '@/components/layout/SocketStatus.vue'
 import type { Indicator } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 
-const route = useRoute()
-const appStore = useAppStore()
-const { isMobile, setOpenMobile, state: sidebarState } = useSidebar()
-
 const props = withDefaults(defineProps<SidebarProps>(), {
   collapsible: 'icon',
 })
+const route = useRoute()
+const appStore = useAppStore()
+const { isMobile, setOpenMobile, state: sidebarState } = useSidebar()
 
 interface MenuInterface {
   name: string
   path?: string
   url?: string
-  icon?: any
+  icon?: Component
   indicator?: Indicator
 }
 

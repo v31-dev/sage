@@ -58,7 +58,7 @@ const deleteDisabled = computed(() =>
 )
 
 const isEditVolumeDialogOpen = ref(false)
-const volume = ref({
+const editForm = ref({
   name: '',
   path: '',
   backup_schedule: null as BackupSchedule | null,
@@ -70,23 +70,23 @@ const isClickedEditVolumeConfirm = ref(false)
 
 function openEditVolumeDialog() {
   editVolumeErrorMessage.value = ''
-  volume.value.name = props.volume.name
-  volume.value.path = props.volume.path
-  volume.value.backup_schedule = props.volume.backup_schedule
-  volume.value.backup_command = props.volume.backup_command ?? ''
-  volume.value.restore_command = props.volume.restore_command ?? ''
+  editForm.value.name = props.volume.name
+  editForm.value.path = props.volume.path
+  editForm.value.backup_schedule = props.volume.backup_schedule
+  editForm.value.backup_command = props.volume.backup_command ?? ''
+  editForm.value.restore_command = props.volume.restore_command ?? ''
   isEditVolumeDialogOpen.value = true
 }
 
 async function onClickEditVolumeConfirm() {
   editVolumeErrorMessage.value = ''
 
-  if (!volume.value.name.trim()) {
+  if (!editForm.value.name.trim()) {
     editVolumeErrorMessage.value = 'Please enter a volume name'
     return
   }
 
-  if (!volume.value.path.trim()) {
+  if (!editForm.value.path.trim()) {
     editVolumeErrorMessage.value = 'Please enter a volume path'
     return
   }
@@ -94,9 +94,9 @@ async function onClickEditVolumeConfirm() {
   try {
     isClickedEditVolumeConfirm.value = true
     await updateVolume(props.application.project.name, props.application.name, props.volume.name, {
-      ...volume.value,
-      backup_command: volume.value.backup_command || null,
-      restore_command: volume.value.restore_command || null,
+      ...editForm.value,
+      backup_command: editForm.value.backup_command || null,
+      restore_command: editForm.value.restore_command || null,
     })
     isEditVolumeDialogOpen.value = false
     await props.loadApplication()
@@ -198,24 +198,24 @@ async function onClickConfirmDelete() {
         <FieldGroup>
           <Field>
             <FieldLabel for="edit-volume-name"> Name </FieldLabel>
-            <Input id="edit-volume-name" v-model="volume.name" placeholder="e.g. data" />
+            <Input id="edit-volume-name" v-model="editForm.name" placeholder="e.g. data" />
           </Field>
           <Field>
             <FieldLabel for="edit-volume-path"> Path </FieldLabel>
             <Input
               id="edit-volume-path"
-              v-model="volume.path"
+              v-model="editForm.path"
               placeholder="e.g. /var/lib/postgresql"
             />
           </Field>
           <BackupScheduleField
             :id="`edit-volume-backup-${props.volume.id}`"
-            v-model="volume.backup_schedule"
+            v-model="editForm.backup_schedule"
           />
           <VolumeCommandFields
             :id="`edit-volume-${props.volume.id}`"
-            v-model:backup-command="volume.backup_command"
-            v-model:restore-command="volume.restore_command"
+            v-model:backup-command="editForm.backup_command"
+            v-model:restore-command="editForm.restore_command"
           />
           <Field>
             <FieldError v-if="editVolumeErrorMessage">{{ editVolumeErrorMessage }}</FieldError>
@@ -227,17 +227,17 @@ async function onClickConfirmDelete() {
           size="sm"
           type="button"
           variant="outline"
-          @click="isEditVolumeDialogOpen = false"
           :disabled="isClickedEditVolumeConfirm"
+          @click="isEditVolumeDialogOpen = false"
         >
           Cancel
         </Button>
         <Button
           size="sm"
+          :disabled="isClickedEditVolumeConfirm || !editForm.name.trim()"
           @click="onClickEditVolumeConfirm"
-          :disabled="isClickedEditVolumeConfirm || !volume.name.trim()"
         >
-          <Spinner class="animate-spin" v-if="isClickedEditVolumeConfirm" />
+          <Spinner v-if="isClickedEditVolumeConfirm" class="animate-spin" />
           Save
         </Button>
       </DialogFooter>

@@ -13,10 +13,8 @@ import StateIndicator from '@/components/StateIndicator.vue'
 import KeyValueLines from './KeyValueLines.vue'
 import TaskLogsButton from './TaskLogsButton.vue'
 import { rowTimes, type TaskSection } from './times'
+import { taskIndicator } from '@/lib/indicators'
 import { type QueueTask, type FinishedTask } from '@/services/api'
-import { useAppStore } from '@/stores/app'
-
-const appStore = useAppStore()
 
 const props = defineProps<{
   rows: (QueueTask | FinishedTask)[]
@@ -43,7 +41,7 @@ const finished = computed(() => props.section === 'finished')
       <TableRow v-for="t in props.rows" :key="t.task_id" class="align-top">
         <TableCell>
           <div class="flex items-center gap-1.5">
-            <StateIndicator v-if="finished" v-bind="appStore.taskIndicator(t.status)" />
+            <StateIndicator v-if="finished" v-bind="taskIndicator(t.status)" />
             <TaskLogsButton :task="t" :section="props.section" />
           </div>
         </TableCell>

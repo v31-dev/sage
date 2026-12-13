@@ -5,7 +5,10 @@ import { type ContainerMetricsPoint } from '@/services/api'
 export function processContainerData(
   series: Array<{ label: string; points: ContainerMetricsPoint[] }>
 ) {
-  const recordsByTimestamp = new Map<number, Record<string, any>>()
+  const recordsByTimestamp = new Map<
+    number,
+    { date: Date; [key: string]: number | Date | string | null }
+  >()
   const names = new Set<string>()
   let memMax = 0
   let netMax = 0

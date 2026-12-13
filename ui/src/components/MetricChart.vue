@@ -32,7 +32,7 @@ interface Props {
   unit: string
   yMax?: number
   height?: string
-  type: 'area' | 'line' | 'bar'
+  type?: 'area' | 'line' | 'bar'
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -92,7 +92,7 @@ function formatYAxis(d: number) {
   return props.unit ? `${d.toFixed(0)} ${props.unit}` : d.toFixed(0)
 }
 
-function tooltipColor(_: any, i: number) {
+function tooltipColor(_: unknown, i: number) {
   return props.series[i]?.color
 }
 </script>

@@ -7,12 +7,12 @@ import { io } from 'socket.io-client'
 
 export interface SocketLike {
   connected: boolean
-  on(event: string, listener: (...args: any[]) => void): unknown
+  on(event: string, listener: (...args: never[]) => void): unknown
   emit(event: string, ...args: unknown[]): unknown
   connect(): unknown
   disconnect(): unknown
   io: {
-    on(event: string, listener: (...args: any[]) => void): unknown
+    on(event: string, listener: (...args: never[]) => void): unknown
     engine?: {
       transport: { name: string }
       on(event: string, listener: (transport: { name: string }) => void): unknown
@@ -29,8 +29,8 @@ export const connection = reactive<{
 
 interface Watcher {
   topic: string
-  load: () => Promise<any>
-  onData: (data: any) => void
+  load: () => Promise<unknown>
+  onData: (data: unknown) => void
   onNotFound?: () => void
   // A state that was loaded before one was pushed is older than it, and is dropped.
   dropsOlderLoads: boolean
@@ -58,7 +58,7 @@ export class UpdatesClient {
     onState: (state: T) => void,
     onNotFound?: () => void
   ) {
-    return this.watch(topic, load, onState, true, onNotFound)
+    return this.watch(topic, load, data => onState(data as T), true, onNotFound)
   }
 
   /**
@@ -66,13 +66,13 @@ export class UpdatesClient {
    * the manager pushes. `first` settles with the first load, or rejects if it fails.
    */
   watchFeed<T>(topic: string, load: () => Promise<T[]>, onRows: (rows: T[]) => void) {
-    return this.watch(topic, load, onRows, false)
+    return this.watch(topic, load, data => onRows(data as T[]), false)
   }
 
   private watch(
     topic: string,
-    load: () => Promise<any>,
-    onData: (data: any) => void,
+    load: () => Promise<unknown>,
+    onData: (data: unknown) => void,
     dropsOlderLoads: boolean,
     onNotFound?: () => void
   ) {

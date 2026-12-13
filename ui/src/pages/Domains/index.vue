@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
 import DomainCard from '@/components/DomainCard.vue'
+import { containerIndicator } from '@/lib/indicators'
 import { watchState } from '@/lib/updates'
 import { type DomainsResponse, fetchDomains } from '@/services/api'
 import { useAppStore } from '@/stores/app'
@@ -56,7 +57,7 @@ const indicators = computed(() =>
   Object.fromEntries(
     state.value.containers.map(container => [
       container.id,
-      appStore.containerIndicator(container.view.headline, container.view.reason),
+      containerIndicator(container.view.headline, container.view.reason),
     ])
   )
 )

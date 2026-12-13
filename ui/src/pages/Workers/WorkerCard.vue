@@ -10,17 +10,16 @@ import { type WorkerListItem, type WorkerMetricSummary } from '@/services/api'
 import PercentageBar from '@/components/PercentageBar.vue'
 import SectionTitle from '@/components/SectionTitle.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
-import { useAppStore } from '@/stores/app'
+import { pathIndicator, workerIndicator, workerReason } from '@/lib/indicators'
 import { TONES } from '@/lib/tone'
 
 interface Props {
   worker: WorkerListItem
 }
 
-const router = useRouter()
-const appStore = useAppStore()
-
 const props = withDefaults(defineProps<Props>(), {})
+
+const router = useRouter()
 
 const mbps = (kbps: number | null | undefined) =>
   kbps == null ? null : Math.round((kbps / 1000) * 10) / 10
@@ -54,14 +53,14 @@ function goToMetrics(hostname: string) {
       <CardTitle>
         <SectionTitle :title="props.worker.hostname">
           <StateIndicator
-            v-bind="appStore.workerIndicator(props.worker.view.status, props.worker.view.reason)"
-            :tooltip="appStore.workerReason(props.worker.view)"
+            v-bind="workerIndicator(props.worker.view.status, props.worker.view.reason)"
+            :tooltip="workerReason(props.worker.view)"
             show-label
           />
           <StateIndicator
             v-if="props.worker.path"
             class="ml-2"
-            v-bind="appStore.pathIndicator(props.worker.path)"
+            v-bind="pathIndicator(props.worker.path)"
             show-label
           />
           <Badge

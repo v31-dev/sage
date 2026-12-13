@@ -5,7 +5,9 @@ import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card'
 import { type ApplicationSummary, type Project } from '@/services/api'
 import SectionTitle from '@/components/SectionTitle.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
-import { useAppStore } from '@/stores/app'
+import { applicationIndicator } from '@/lib/indicators'
+
+const props = withDefaults(defineProps<Props>(), {})
 
 const router = useRouter()
 
@@ -13,10 +15,6 @@ interface Props {
   project: Project
   application: ApplicationSummary
 }
-
-const appStore = useAppStore()
-
-const props = withDefaults(defineProps<Props>(), {})
 
 function goToApplication(application: ApplicationSummary) {
   router.push(`/applications/${props.project.name}/${application.name}`)
@@ -31,7 +29,7 @@ function goToApplication(application: ApplicationSummary) {
     <CardHeader>
       <CardTitle class="line-clamp-2">
         <SectionTitle :title="props.application.label">
-          <StateIndicator v-bind="appStore.applicationIndicator(props.application)" show-label />
+          <StateIndicator v-bind="applicationIndicator(props.application)" show-label />
         </SectionTitle>
       </CardTitle>
     </CardHeader>

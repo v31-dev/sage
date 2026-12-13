@@ -128,11 +128,11 @@ const hasContainers = computed(() => containerChartData.value.colors.length > 0)
                 <button
                   v-for="p in periods"
                   :key="p"
-                  @click="period = p"
                   :class="[
                     'px-3 py-1 rounded transition-colors whitespace-nowrap',
                     period === p ? 'bg-primary text-primary-foreground' : 'hover:bg-muted',
                   ]"
+                  @click="period = p"
                 >
                   {{ p }}
                 </button>

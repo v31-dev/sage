@@ -128,7 +128,7 @@ function goBack() {
       <Card v-else-if="isNotFound">
         <CardContent class="flex flex-col items-center justify-center py-12">
           <p class="mb-4 text-lg text-muted-foreground">Worker {{ hostname }} not found</p>
-          <Button size="sm" @click="goBack" variant="outline"> Back to Workers </Button>
+          <Button size="sm" variant="outline" @click="goBack"> Back to Workers </Button>
         </CardContent>
       </Card>
     </div>

@@ -101,13 +101,13 @@ async function onClickCreateAppConfirm() {
           size="sm"
           type="button"
           variant="outline"
-          @click="isCreateAppDialogOpen = false"
           :disabled="isClickedCreateAppConfirm"
+          @click="isCreateAppDialogOpen = false"
         >
           Cancel
         </Button>
-        <Button size="sm" @click="onClickCreateAppConfirm" :disabled="isClickedCreateAppConfirm">
-          <Spinner class="animate-spin" v-if="isClickedCreateAppConfirm" />
+        <Button size="sm" :disabled="isClickedCreateAppConfirm" @click="onClickCreateAppConfirm">
+          <Spinner v-if="isClickedCreateAppConfirm" class="animate-spin" />
           Create
         </Button>
       </DialogFooter>

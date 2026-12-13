@@ -1,5 +1,16 @@
-# Vue 3 + TypeScript + Vite
+# Sage UI
 
-This template should help get you started developing with Vue 3 and TypeScript in Vite. The template uses Vue 3 `<script setup>` SFCs, check out the [script setup docs](https://v3.vuejs.org/api/sfc-script-setup.html#sfc-script-setup) to learn more.
+Vue 3 + TypeScript + Vite frontend for Sage. See [docs/frontend.md](../docs/frontend.md) for architecture and conventions, and [docs/development.md](../docs/development.md) for local setup.
 
-Learn more about the recommended Project Setup and IDE Support in the [Vue Docs TypeScript Guide](https://vuejs.org/guide/typescript/overview.html#project-setup).
+## Commands
+
+Run from `ui/`:
+
+```bash
+npm run dev              # Vite dev server
+npm run format:check     # Prettier check (fix: npm run format)
+npm run lint             # ESLint with zero-warning gate (fix: npm run lint:fix)
+npm run build            # vue-tsc + Vite production build
+npm run typecheck:tests  # Type-check Vitest specs
+npm test                 # Vitest run with coverage
+```

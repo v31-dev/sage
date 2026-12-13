@@ -13,10 +13,8 @@ import StateIndicator from '@/components/StateIndicator.vue'
 import TaskLogs from '@/components/TaskLogs.vue'
 import KeyValueLines from './KeyValueLines.vue'
 import { taskTimes, type TaskSection } from './times'
+import { taskIndicator } from '@/lib/indicators'
 import { type FinishedTask, type QueueTask } from '@/services/api'
-import { useAppStore } from '@/stores/app'
-
-const appStore = useAppStore()
 
 const props = defineProps<{ task: QueueTask | FinishedTask; section: TaskSection }>()
 const isOpen = ref(false)
@@ -37,7 +35,7 @@ const isOpen = ref(false)
       <DialogHeader>
         <div class="flex flex-wrap items-center justify-center gap-2 sm:justify-start sm:pr-8">
           <DialogTitle class="font-mono">{{ props.task.name }}</DialogTitle>
-          <StateIndicator v-bind="appStore.taskIndicator(props.task.status)" show-label />
+          <StateIndicator v-bind="taskIndicator(props.task.status)" show-label />
         </div>
         <DialogDescription class="text-xs" data-subjects>
           <span class="font-mono">{{ props.task.task_id }}</span>

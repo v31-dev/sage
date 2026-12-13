@@ -94,9 +94,9 @@ async function handleUpdateProject() {
             >
             <CustomInput
               id="env"
+              v-model="editFormData.env"
               type="textarea"
               secret
-              v-model="editFormData.env"
               class="resize-none"
             />
           </Field>
@@ -112,13 +112,13 @@ async function handleUpdateProject() {
           size="sm"
           type="button"
           variant="outline"
-          @click="isEditDialogOpen = false"
           :disabled="isClickedEditConfirm"
+          @click="isEditDialogOpen = false"
         >
           Cancel
         </Button>
-        <Button size="sm" @click="handleUpdateProject" :disabled="isClickedEditConfirm">
-          <Spinner class="animate-spin" v-if="isClickedEditConfirm" />
+        <Button size="sm" :disabled="isClickedEditConfirm" @click="handleUpdateProject">
+          <Spinner v-if="isClickedEditConfirm" class="animate-spin" />
           Save
         </Button>
       </DialogFooter>

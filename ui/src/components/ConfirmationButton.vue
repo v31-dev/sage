@@ -88,13 +88,13 @@ async function onClickConfirm() {
     </DialogTrigger>
     <DialogTrigger v-else asChild>
       <Button
-        @click="openDialog"
         :variant="triggerVariant ?? (destructive ? 'destructive' : 'outline')"
         size="sm"
         :disabled="disabled"
         :class="triggerClass"
+        @click="openDialog"
       >
-        <Spinner class="animate-spin" v-if="loading" />
+        <Spinner v-if="loading" class="animate-spin" />
         <component :is="icon" v-if="icon" />{{ triggerText }}
       </Button>
     </DialogTrigger>
@@ -123,12 +123,12 @@ async function onClickConfirm() {
         <Button
           size="sm"
           :variant="destructive ? 'destructive' : 'default'"
-          @click="onClickConfirm"
           :disabled="
             isClickedConfirm || (confirmPhrase !== undefined && typedPhrase !== confirmPhrase)
           "
+          @click="onClickConfirm"
         >
-          <Spinner class="animate-spin" v-if="isClickedConfirm" />
+          <Spinner v-if="isClickedConfirm" class="animate-spin" />
           {{ confirmLabel }}
         </Button>
       </DialogFooter>

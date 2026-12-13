@@ -34,7 +34,7 @@ const TRIGGERS: Record<MigrationRun['trigger'], string> = {
   restore: 'Platform restore',
 }
 
-const open = ref(false)
+const isOpen = ref(false)
 const loading = ref(false)
 const error = ref('')
 const runs = ref<MigrationRun[]>([])
@@ -42,7 +42,7 @@ const selected = ref('')
 // Only the newest load's answer is shown.
 let loads = 0
 
-const run = computed(() => runs.value.find(candidate => candidate.run === selected.value))
+const selectedRun = computed(() => runs.value.find(candidate => candidate.run === selected.value))
 
 function label(candidate: MigrationRun) {
   return `${formatDate(candidate.at)} · Sage ${candidate.release} · ${TRIGGERS[candidate.trigger]}${candidate.refused ? ' · Refused' : ''}`
@@ -70,7 +70,7 @@ watch(
   () => props.open,
   shown => {
     if (shown) {
-      open.value = true
+      isOpen.value = true
       load()
     }
   },
@@ -79,7 +79,7 @@ watch(
 </script>
 
 <template>
-  <Dialog v-model:open="open">
+  <Dialog v-model:open="isOpen">
     <DialogTrigger asChild>
       <Button variant="outline" size="sm" @click="load"><History />Migration logs</Button>
     </DialogTrigger>
@@ -110,15 +110,18 @@ watch(
             </SelectContent>
           </Select>
         </Field>
-        <Alert v-if="run?.actions" variant="destructive" data-actions-note>
+        <Alert v-if="selectedRun?.actions" variant="destructive" data-actions-note>
           <TriangleAlert />
           <AlertDescription>
-            This run left {{ run.actions }} {{ run.actions === 1 ? 'step' : 'steps' }} to do
-            manually, in the exact order shown. They're the lines marked CRITICAL at the end of the
-            log.
+            This run left {{ selectedRun.actions }}
+            {{ selectedRun.actions === 1 ? 'step' : 'steps' }} to do manually, in the exact order
+            shown. They're the lines marked CRITICAL at the end of the log.
           </AlertDescription>
         </Alert>
-        <div v-if="run" class="min-h-0 flex-1 overflow-y-auto md:border md:rounded-lg md:bg-card">
+        <div
+          v-if="selectedRun"
+          class="min-h-0 flex-1 overflow-y-auto md:border md:rounded-lg md:bg-card"
+        >
           <!-- Desktop table (md+) -->
           <table class="hidden md:table w-full caption-bottom text-sm table-fixed">
             <TableHeader class="sticky top-0 z-10 bg-muted">
@@ -130,7 +133,7 @@ watch(
             </TableHeader>
             <TableBody>
               <TableRow
-                v-for="(line, index) in run.lines"
+                v-for="(line, index) in selectedRun.lines"
                 :key="index"
                 class="align-top hover:bg-muted/30"
                 data-line
@@ -150,7 +153,7 @@ watch(
 
           <!-- Mobile cards (< md) -->
           <div class="md:hidden space-y-2">
-            <Card v-for="(line, index) in run.lines" :key="index">
+            <Card v-for="(line, index) in selectedRun.lines" :key="index">
               <CardContent class="px-3 py-2 space-y-1 text-xs">
                 <div class="flex flex-wrap gap-x-3 font-mono text-muted-foreground">
                   <span>{{ formatDate(line.ts) }}</span>
@@ -165,7 +168,7 @@ watch(
         </div>
       </template>
       <DialogFooter>
-        <Button size="sm" type="button" variant="outline" @click="open = false">Close</Button>
+        <Button size="sm" type="button" variant="outline" @click="isOpen = false">Close</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

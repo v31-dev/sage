@@ -11,6 +11,18 @@
 - Reka UI
 - Unovis
 
+## Source Layout
+
+- `ui/src/components/ui/` — shadcn-vue primitives
+- `ui/src/components/layout/` — app shell (`AppSidebar`, `Header`, `Footer`, banners and overlays)
+- `ui/src/components/` — cross-page shared primitives and widgets
+- `ui/src/pages/` — route views and feature-local sub-components
+- `ui/src/composables/` — reusable Vue reactive hooks (`use*`)
+- `ui/src/lib/` — pure TypeScript helpers (`api.ts`, `updates.ts`, `indicators.ts`, `tone.ts`, `metrics.ts`, `utils.ts`)
+- `ui/src/stores/` — Pinia global state (`app.ts`)
+- `ui/src/services/api/` — named, typed API calls and response types
+- `ui/src/router/` — Vue Router route definitions
+
 ## App Shape
 
 The frontend is a SPA under `ui/` that talks to the backend under `/api`.
@@ -146,11 +158,12 @@ that is also its accessible name. It is an icon, an icon with the label in a bad
 focused and says more there: a container's and a worker's badge is labelled by the reason the
 manager gave in a word or two (`containerIndicator(headline, reason)`,
 `workerIndicator(status, reason)`), with the reason in full in its tooltip; where only counts or a
-dot show the state (Home, the sidebar), the label is the plain state. A place that has its
-own states maps them to one of these in the app store (`sectionIndicator` for a settings
-section, `workersIndicator` for the Workers menu item, `applicationIndicator` for an
-application's counts, `containerIndicator`, `workerIndicator`, `certificateIndicator`, `tunnelIndicator`,
-`pathIndicator`, `infraIndicator`, `domainIndicator`, `buildIndicator`, `taskIndicator`). Used by the
+dot show the state (Home, the sidebar), the label is the plain state. Pure status-to-indicator and
+reason mappers live in `lib/indicators.ts` (`settingIndicator`, `applicationIndicator`,
+`containerIndicator`, `workerIndicator`, `workerReason`, `certificateIndicator`, `tunnelIndicator`,
+`pathIndicator`, `infraIndicator`, `domainIndicator`, `domainReason`, `buildIndicator`,
+`taskIndicator`); store-backed selectors (`sectionIndicator`, `workersIndicator`) live in
+`stores/app.ts`. Used by the
 settings badge and sidebar, the Workers menu item, the application, container, worker and
 task statuses, a domain's sync state and a worker's status beside its name. A title with a
 state beside it is a `SectionTitle` with the indicator in its slot. Both Domain views read the same record status:
@@ -172,7 +185,7 @@ certificate is ready only when valid and applied; its expiry is shown only with 
 Missing status stays unknown, and pending or stale material has no displayed expiry. Settings inventory expiry
 is not used for a worker's applied certificate.
 
-The app store's `certificateIndicator` maps both roles to waiting, syncing or ready. An unusable certificate
+`certificateIndicator` (`lib/indicators.ts`) maps both roles to waiting, syncing or ready. An unusable certificate
 with an update error is failed. A ready certificate whose update failed keeps its applied expiry, with a warning
 and the error shown alongside it. Connectivity and stack health keep their own states. Ordinary worker pushes
 update the fields without page polling.
@@ -203,8 +216,3 @@ The service typings mirror the backend models closely, including:
 - volumes
 - settings
 - metrics payloads
-
-## Notes
-
-- The current frontend README is still the default Vite template and should be treated as stale.
-- The real source of truth for frontend structure is the code under `ui/src/`.

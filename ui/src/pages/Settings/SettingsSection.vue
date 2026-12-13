@@ -245,8 +245,8 @@ onUnmounted(() => {
             <FieldGroup>
               <SettingField
                 v-for="field in fields"
-                :key="field.key"
                 :id="fieldId(field.key)"
+                :key="field.key"
                 :label="field.label"
                 :description="field.description"
                 :error="status?.channels?.[field.key]"
@@ -260,19 +260,19 @@ onUnmounted(() => {
                 </InputGroup>
                 <CustomInput
                   v-else-if="field.secret"
-                  secret
                   :id="fieldId(field.key)"
+                  secret
                   :model-value="values[field.key]"
-                  @update:model-value="value => updateField(field.key, value)"
                   :placeholder="field.placeholder"
+                  @update:model-value="value => updateField(field.key, value)"
                 />
                 <Input
                   v-else
                   :id="fieldId(field.key)"
                   :type="field.type"
                   :model-value="values[field.key]"
-                  @update:model-value="value => updateField(field.key, value)"
                   :placeholder="field.placeholder"
+                  @update:model-value="value => updateField(field.key, value)"
                 />
               </SettingField>
             </FieldGroup>

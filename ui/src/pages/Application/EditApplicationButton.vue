@@ -193,8 +193,8 @@ async function handleUpdateApplication() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="docker" key="docker">Docker</SelectItem>
-                <SelectItem value="git" key="git">Git</SelectItem>
+                <SelectItem key="docker" value="docker">Docker</SelectItem>
+                <SelectItem key="git" value="git">Git</SelectItem>
               </SelectContent>
             </Select>
           </Field>
@@ -244,9 +244,9 @@ async function handleUpdateApplication() {
                 <FieldLabel :for="`health-${number.key}`"> {{ number.label }} </FieldLabel>
                 <Input
                   :id="`health-${number.key}`"
+                  v-model="editFormData.healthCheck[number.key]"
                   type="number"
                   :min="number.key == 'start_period' ? 0 : 1"
-                  v-model="editFormData.healthCheck[number.key]"
                 />
               </Field>
             </div>
@@ -259,11 +259,11 @@ async function handleUpdateApplication() {
               <div class="flex gap-2">
                 <Input
                   id="memory-limit"
+                  v-model="editFormData.memory"
                   type="number"
                   min="0"
                   step="any"
                   placeholder="e.g. 512"
-                  v-model="editFormData.memory"
                 />
                 <Select v-model="editFormData.memoryUnit">
                   <SelectTrigger class="w-24" aria-label="Memory unit">
@@ -282,11 +282,11 @@ async function handleUpdateApplication() {
               >
               <Input
                 id="cpu-limit"
+                v-model="editFormData.cpus"
                 type="number"
                 min="0.1"
                 step="0.1"
                 placeholder="e.g. 0.5"
-                v-model="editFormData.cpus"
               />
             </Field>
           </div>
@@ -296,9 +296,9 @@ async function handleUpdateApplication() {
             </FieldLabelHelp>
             <CustomInput
               id="env"
+              v-model="editFormData.env"
               type="textarea"
               secret
-              v-model="editFormData.env"
               class="resize-none"
             />
           </Field>
@@ -308,9 +308,9 @@ async function handleUpdateApplication() {
             </FieldLabelHelp>
             <CustomInput
               id="args"
+              v-model="editFormData.args"
               type="textarea"
               secret
-              v-model="editFormData.args"
               class="resize-none"
             />
           </Field>
@@ -320,9 +320,9 @@ async function handleUpdateApplication() {
             </FieldLabelHelp>
             <CustomInput
               id="build_secrets"
+              v-model="editFormData.build_secrets"
               type="textarea"
               secret
-              v-model="editFormData.build_secrets"
               class="resize-none"
             />
           </Field>
@@ -343,13 +343,13 @@ async function handleUpdateApplication() {
           size="sm"
           type="button"
           variant="outline"
-          @click="isEditDialogOpen = false"
           :disabled="isClickedEditConfirm"
+          @click="isEditDialogOpen = false"
         >
           Cancel
         </Button>
-        <Button size="sm" @click="handleUpdateApplication" :disabled="isClickedEditConfirm">
-          <Spinner class="animate-spin" v-if="isClickedEditConfirm" />
+        <Button size="sm" :disabled="isClickedEditConfirm" @click="handleUpdateApplication">
+          <Spinner v-if="isClickedEditConfirm" class="animate-spin" />
           Save
         </Button>
       </DialogFooter>

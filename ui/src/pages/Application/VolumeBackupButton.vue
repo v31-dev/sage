@@ -79,7 +79,7 @@ async function onSubmit() {
   <Dialog v-model:open="isOpen">
     <DialogTrigger asChild>
       <Button size="sm" class="flex-1" variant="outline" :disabled="disabled" @click="openDialog">
-        <Spinner class="animate-spin" v-if="isRequesting" />
+        <Spinner v-if="isRequesting" class="animate-spin" />
         <CloudBackup v-else />Backup
       </Button>
     </DialogTrigger>
@@ -114,7 +114,7 @@ async function onSubmit() {
             Cancel
           </Button>
           <Button size="sm" type="submit" :disabled="disabled">
-            <Spinner class="animate-spin" v-if="isRequesting" />
+            <Spinner v-if="isRequesting" class="animate-spin" />
             <CloudBackup v-else />
             Back up
           </Button>

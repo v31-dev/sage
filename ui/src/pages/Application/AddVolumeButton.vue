@@ -84,7 +84,7 @@ async function onClickAddVolumeConfirm() {
 <template>
   <Dialog v-model:open="isAddVolumeDialogOpen">
     <DialogTrigger asChild>
-      <Button size="sm" @click="openAddVolumeDialog" class="gap-2">
+      <Button size="sm" class="gap-2" @click="openAddVolumeDialog">
         <Plus />
         Add Volume
       </Button>
@@ -122,17 +122,17 @@ async function onClickAddVolumeConfirm() {
           size="sm"
           type="button"
           variant="outline"
-          @click="isAddVolumeDialogOpen = false"
           :disabled="isClickedAddVolumeConfirm"
+          @click="isAddVolumeDialogOpen = false"
         >
           Cancel
         </Button>
         <Button
           size="sm"
-          @click="onClickAddVolumeConfirm"
           :disabled="isClickedAddVolumeConfirm || !volume.name.trim()"
+          @click="onClickAddVolumeConfirm"
         >
-          <Spinner class="animate-spin" v-if="isClickedAddVolumeConfirm" />
+          <Spinner v-if="isClickedAddVolumeConfirm" class="animate-spin" />
           Add
         </Button>
       </DialogFooter>

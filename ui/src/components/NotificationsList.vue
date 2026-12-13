@@ -181,7 +181,7 @@ onUnmounted(() => stop?.())
           </Item>
 
           <div class="flex justify-center mt-4">
-            <Button variant="outline" @click="loadMore" class="w-full" :disabled="isLoadingMore"
+            <Button variant="outline" class="w-full" :disabled="isLoadingMore" @click="loadMore"
               ><Spinner v-if="isLoadingMore" class="animate-spin" /> Load More</Button
             >
           </div>

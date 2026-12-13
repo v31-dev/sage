@@ -79,7 +79,7 @@ async function onClickAddContainerConfirm() {
 <template>
   <Dialog v-model:open="isAddContainerDialogOpen">
     <DialogTrigger asChild>
-      <Button size="sm" @click="openAddContainerDialog" class="gap-2">
+      <Button size="sm" class="gap-2" @click="openAddContainerDialog">
         <Plus :size="20" />
         New Container
       </Button>
@@ -125,17 +125,17 @@ async function onClickAddContainerConfirm() {
           size="sm"
           type="button"
           variant="outline"
-          @click="isAddContainerDialogOpen = false"
           :disabled="isClickedAddContainerConfirm"
+          @click="isAddContainerDialogOpen = false"
         >
           Cancel
         </Button>
         <Button
           size="sm"
-          @click="onClickAddContainerConfirm"
           :disabled="isClickedAddContainerConfirm || !selectedWorker"
+          @click="onClickAddContainerConfirm"
         >
-          <Spinner class="animate-spin" v-if="isClickedAddContainerConfirm" />
+          <Spinner v-if="isClickedAddContainerConfirm" class="animate-spin" />
           Add
         </Button>
       </DialogFooter>

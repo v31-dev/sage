@@ -6,24 +6,24 @@ class FakeSocket implements SocketLike {
   sent: Array<[string, ...unknown[]]> = []
   connectCalls = 0
   disconnectCalls = 0
-  private listeners: Record<string, Array<(...args: any[]) => void>> = {}
-  private managerListeners: Record<string, Array<(...args: any[]) => void>> = {}
-  private engineListeners: Record<string, Array<(...args: any[]) => void>> = {}
+  private listeners: Record<string, Array<(...args: unknown[]) => void>> = {}
+  private managerListeners: Record<string, Array<(...args: unknown[]) => void>> = {}
+  private engineListeners: Record<string, Array<(...args: unknown[]) => void>> = {}
   private acknowledgements: Array<{ topic: unknown; acknowledge: () => void }> = []
   io = {
-    on: (event: string, listener: (...args: any[]) => void) => {
-      ;(this.managerListeners[event] ??= []).push(listener)
+    on: (event: string, listener: (...args: never[]) => void) => {
+      ;(this.managerListeners[event] ??= []).push(listener as (...args: unknown[]) => void)
     },
     engine: {
       transport: { name: 'polling' },
-      on: (event: string, listener: (...args: any[]) => void) => {
-        ;(this.engineListeners[event] ??= []).push(listener)
+      on: (event: string, listener: (transport: { name: string }) => void) => {
+        ;(this.engineListeners[event] ??= []).push(listener as (...args: unknown[]) => void)
       },
     },
   }
 
-  on(event: string, listener: (...args: any[]) => void) {
-    ;(this.listeners[event] ??= []).push(listener)
+  on(event: string, listener: (...args: never[]) => void) {
+    ;(this.listeners[event] ??= []).push(listener as (...args: unknown[]) => void)
   }
   emit(event: string, ...args: unknown[]) {
     const acknowledge = args.find(arg => typeof arg === 'function') as (() => void) | undefined
@@ -102,7 +102,7 @@ function slowLoad<T>() {
 function followingState(
   client: UpdatesClient,
   topic: string,
-  loadIt: () => Promise<any> = async () => 'loaded'
+  loadIt: () => Promise<unknown> = async () => 'loaded'
 ) {
   const load = vi.fn(loadIt)
   const onData = vi.fn()
@@ -113,7 +113,7 @@ function followingState(
 function followingResource(
   client: UpdatesClient,
   topic: string,
-  loadIt: () => Promise<any> = async () => 'loaded'
+  loadIt: () => Promise<unknown> = async () => 'loaded'
 ) {
   const load = vi.fn(loadIt)
   const onData = vi.fn()
@@ -124,7 +124,7 @@ function followingResource(
 function followingFeed(
   client: UpdatesClient,
   topic: string,
-  loadIt: () => Promise<any[]> = async () => ['loaded']
+  loadIt: () => Promise<unknown[]> = async () => ['loaded']
 ) {
   const load = vi.fn(loadIt)
   const onData = vi.fn()

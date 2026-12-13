@@ -95,7 +95,7 @@ async function handleCreateProject() {
         <div class="flex items-center justify-end gap-1">
           <Dialog v-model:open="isDialogOpen">
             <DialogTrigger asChild>
-              <Button size="sm" @click="openDialog" class="gap-2">
+              <Button size="sm" class="gap-2" @click="openDialog">
                 <Plus :size="20" />
                 New Project
               </Button>
@@ -124,12 +124,12 @@ async function handleCreateProject() {
                   size="sm"
                   type="button"
                   variant="outline"
-                  @click="isDialogOpen = false"
                   :disabled="isSubmitting"
+                  @click="isDialogOpen = false"
                 >
                   Cancel
                 </Button>
-                <Button size="sm" @click="handleCreateProject" :disabled="isSubmitting">
+                <Button size="sm" :disabled="isSubmitting" @click="handleCreateProject">
                   {{ isSubmitting ? 'Creating...' : 'Create Project' }}
                 </Button>
               </DialogFooter>

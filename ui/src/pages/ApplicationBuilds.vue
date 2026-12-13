@@ -16,6 +16,7 @@ import CancelBuildButton from '@/components/CancelBuildButton.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
 import TaskLogs from '@/components/TaskLogs.vue'
 import type { APIError } from '@/lib/api'
+import { buildIndicator } from '@/lib/indicators'
 import { TONES } from '@/lib/tone'
 import { watchState } from '@/lib/updates'
 import { formatDate } from '@/lib/utils'
@@ -27,11 +28,9 @@ import {
   type Build,
 } from '@/services/api'
 import { duration } from '@/pages/Tasks/times'
-import { useAppStore } from '@/stores/app'
 
 const route = useRoute()
 const router = useRouter()
-const appStore = useAppStore()
 const project = route.params.projectId as string
 const application = route.params.appId as string
 
@@ -65,7 +64,7 @@ const missingRequested = computed(
 const isCancelling = (build: Build) => cancelling.value.has(build.task_id)
 const cancellable = (build: Build) => isBuildActive(build) && !isCancelling(build)
 const indicator = (build: Build) =>
-  appStore.buildIndicator(isCancelling(build) ? 'cancelling' : build.status)
+  buildIndicator(isCancelling(build) ? 'cancelling' : build.status)
 
 function buildHeading(build: Build) {
   return buildCommitLabel(build) || (build.status === 'queued' ? 'Queued build' : build.task_id)

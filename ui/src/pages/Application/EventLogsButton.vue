@@ -12,6 +12,7 @@ import {
 import { Button } from '@/components/ui/button'
 
 defineOptions({ inheritAttrs: false })
+const props = withDefaults(defineProps<Props>(), {})
 import { Field, FieldGroup, FieldLabel, FieldSet } from '@/components/ui/field'
 import {
   Select,
@@ -30,7 +31,6 @@ interface Props {
   container: Container
 }
 
-const props = withDefaults(defineProps<Props>(), {})
 const attrs = useAttrs()
 
 const isEventLogsDialogOpen = ref(false)
@@ -80,7 +80,7 @@ function closeEventLogsDialog() {
 </script>
 
 <template>
-  <Dialog v-model:open="isEventLogsDialogOpen" :key="props.container.id">
+  <Dialog :key="props.container.id" v-model:open="isEventLogsDialogOpen">
     <DialogTrigger asChild>
       <Button v-bind="attrs" variant="outline" size="sm" @click="openEventLogsDialog">
         <Logs />

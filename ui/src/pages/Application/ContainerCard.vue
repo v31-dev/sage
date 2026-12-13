@@ -11,6 +11,7 @@ import {
 import { RouterLink } from 'vue-router'
 import { ExternalLink } from 'lucide-vue-next'
 
+import { workerIndicator as toWorkerIndicator } from '@/lib/indicators'
 import { useAppStore } from '@/stores/app'
 import EventLogsButton from './EventLogsButton.vue'
 import DeleteContainerButton from './DeleteContainerButton.vue'
@@ -30,9 +31,9 @@ interface Props {
   loadApplication: () => Promise<void>
 }
 
-const appStore = useAppStore()
-
 const props = withDefaults(defineProps<Props>(), {})
+
+const appStore = useAppStore()
 
 const TYPE_ORDER: Record<Domain['type'], number> = { public: 0, internal: 1, tcp: 2 }
 
@@ -44,7 +45,7 @@ const domains = computed(() =>
 // The status of the container's worker in the list of workers; none before the list has loaded.
 const workerIndicator = computed(() => {
   const status = appStore.workerStatus(props.container.worker.hostname)
-  return status ? appStore.workerIndicator(status) : undefined
+  return status ? toWorkerIndicator(status) : undefined
 })
 
 const buildCommit = computed(() =>

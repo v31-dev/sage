@@ -9,6 +9,8 @@
     "preview": "vite preview",
     "format": "prettier --write src/ tests/",
     "format:check": "prettier --check src/ tests/",
+    "lint": "eslint . --max-warnings 0",
+    "lint:fix": "eslint . --fix",
     "test": "vitest run --coverage",
     "test:watch": "vitest",
     "typecheck:tests": "vue-tsc -p tests/tsconfig.json --noEmit"
@@ -34,12 +36,18 @@
     "vue-sonner": "^2.0.9"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/markdown-it": "^14.1.2",
     "@types/node": "^24.12.0",
     "@vitejs/plugin-vue": "^6.0.2",
     "@vitest/coverage-v8": "^5.0.3",
+    "@vue/eslint-config-typescript": "^14.9.0",
     "@vue/test-utils": "^2.5.1",
     "@vue/tsconfig": "^0.8.1",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-plugin-vue": "^10.13.0",
+    "globals": "^17.15.0",
     "happy-dom": "^21.0.4",
     "prettier": "^3.8.1",
     "prettier-plugin-vue": "^1.1.6",

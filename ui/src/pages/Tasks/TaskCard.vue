@@ -4,10 +4,8 @@ import StateIndicator from '@/components/StateIndicator.vue'
 import { Label } from '@/components/ui/label'
 import TaskLogsButton from './TaskLogsButton.vue'
 import { rowTimes, type TaskSection } from './times'
+import { taskIndicator } from '@/lib/indicators'
 import { type QueueTask, type FinishedTask } from '@/services/api'
-import { useAppStore } from '@/stores/app'
-
-const appStore = useAppStore()
 
 const props = defineProps<{
   task: QueueTask | FinishedTask
@@ -24,7 +22,7 @@ const props = defineProps<{
           <TaskLogsButton :task="props.task" :section="props.section" />
           <StateIndicator
             v-if="props.section === 'finished'"
-            v-bind="appStore.taskIndicator(props.task.status)"
+            v-bind="taskIndicator(props.task.status)"
             show-label
           />
         </div>

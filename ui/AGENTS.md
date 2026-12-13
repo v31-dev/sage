@@ -3,7 +3,18 @@
 Durable UI-wide rules. Read root [../AGENTS.md](../AGENTS.md) first; feature specs (forms, domains, certificates, indicators, pushed topics, API layer) live in [docs/frontend.md](../docs/frontend.md) and [docs/architecture.md](../docs/architecture.md).
 
 - **CSP & assets:** CSP allows own origin only (`SECURITY_HEADERS` in `app/values/headers.py`). Bundle icons from `lucide-vue-next`; never load external CDNs, fonts, icon APIs, or remote images.
-- **Components:** build from `ui/src/components/ui` (shadcn-vue, adding components as needed) rather than hand-rolled HTML/CSS or extra UI libraries.
+- **Directory & ownership:**
+  - `components/ui/`: shadcn-vue primitives (add via shadcn rather than hand-rolling HTML/CSS or extra UI libraries; excluded from lint and coverage).
+  - `components/layout/`: app shell only (`AppSidebar`, `Header`, `Footer`, banners/overlays).
+  - `components/`: cross-page shared primitives and widgets used by 2+ features. Single-page sub-components live beside their owning page in `pages/<Feature>/`.
+  - `lib/`: pure, framework-free TypeScript (transport clients, tones, pure indicator mappers in `lib/indicators.ts`, formatters); never imports stores, components, or pages.
+  - `composables/`: reusable Vue reactive/lifecycle hooks (`use*`).
+  - `stores/`: Pinia stores for global reactive state and store-backed selectors only — pure stateless mappers belong in `lib/`.
+- **Component patterns & linting:**
+  - Props down, emits up (`defineEmits`): avoid prop-drilling parent reload callbacks (reserve promise-returning callback props for confirmation/dialog controls that track pending state on settlement).
+  - Parameterized pages derive `computed` route params and react to changes instead of reading `route.params` once at setup.
+  - Keep components focused on one concern; split complex forms, dialogs, or page sections into sub-components so pure logic can be unit-tested directly without Pinia or full page mounts.
+  - `npm run lint` (`eslint.config.js`) enforces Vue/TypeScript rules (`<script>` → `<template>` → `<style>`, type-based macros, no `any`, no `console.log`, no direct `fetch`, no `@/services/api/*` sub-imports, `lib/` purity) with `--max-warnings 0`.
 - **UI text & refusals:** write for people — summarize user intent/state plainly without commands, file names, or Sage internals (queue, tasks, records, worker stack). In-progress toasts read "Backing up volume data", completed toasts "Domain deleted" — never "queued" or "initiated". Refusals state plainly what isn't allowed (no consequences or remedies).
 - **Conventions (specs in [docs/frontend.md](../docs/frontend.md)):**
   - Forms: example-only `"e.g. …"` placeholders, prefilled defaults, `"(optional)"` labels.

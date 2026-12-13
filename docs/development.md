@@ -230,6 +230,8 @@ Run from `ui/`:
 ```bash
 npm run format:check
 npm run format
+npm run lint
+npm run lint:fix
 npm run build
 npm run dev
 npm test
@@ -355,7 +357,7 @@ Current GitHub workflows:
     same ref cancels the older one
   - two independent jobs that run in parallel
   - backend: `ruff check`, `isort --check-only .`, `autopep8 --diff --recursive --exit-code .` and `pytest` with coverage on Python 3.14
-  - UI: `npm ci`, `npm run format:check`, `npm run build`, `npm run typecheck:tests` and `npm test` with
+  - UI: `npm ci`, `npm run format:check`, `npm run lint`, `npm run build`, `npm run typecheck:tests` and `npm test` with
     a coverage summary and artifact, on the Node version in `ui/.nvmrc`
 - `release-pr.yml`
   - runs manually through `workflow_dispatch`

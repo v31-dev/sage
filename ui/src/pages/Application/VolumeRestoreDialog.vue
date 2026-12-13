@@ -398,11 +398,11 @@ onUnmounted(() => stop?.())
             </SelectTrigger>
             <SelectContent>
               <SelectItem
-                v-for="application in applicationOptions"
-                :key="application.name"
-                :value="application.name"
+                v-for="appOption in applicationOptions"
+                :key="appOption.name"
+                :value="appOption.name"
               >
-                {{ application.label }}
+                {{ appOption.label }}
               </SelectItem>
             </SelectContent>
           </Select>
@@ -423,8 +423,12 @@ onUnmounted(() => stop?.())
               />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem v-for="volume in sourceVolumes" :key="volume.id" :value="volume.name">
-                {{ volume.name }}
+              <SelectItem
+                v-for="volOption in sourceVolumes"
+                :key="volOption.id"
+                :value="volOption.name"
+              >
+                {{ volOption.name }}
               </SelectItem>
             </SelectContent>
           </Select>
@@ -522,11 +526,11 @@ onUnmounted(() => stop?.())
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem
-                          v-for="volume in props.application.volumes"
-                          :key="volume.id"
-                          :value="volume.name"
+                          v-for="targetVol in props.application.volumes"
+                          :key="targetVol.id"
+                          :value="targetVol.name"
                         >
-                          {{ volume.name }}
+                          {{ targetVol.name }}
                         </SelectItem>
                       </SelectContent>
                     </Select>
@@ -541,7 +545,7 @@ onUnmounted(() => stop?.())
                 <div class="flex justify-end gap-2">
                   <Button size="sm" variant="outline" @click="restoringId = ''">Cancel</Button>
                   <Button size="sm" :disabled="restoreDisabled" @click="onClickRestore(backup)">
-                    <Spinner class="animate-spin" v-if="isRestoring" />
+                    <Spinner v-if="isRestoring" class="animate-spin" />
                     <ArchiveRestore v-else />Restore here
                   </Button>
                 </div>

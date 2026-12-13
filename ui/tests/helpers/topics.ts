@@ -4,9 +4,9 @@ import { watchFeed, watchState } from '@/lib/updates'
 /** One topic a page followed: what it asked for, the manager's side of it, and whether it stopped. */
 export interface Followed {
   topic: string
-  load: () => Promise<any>
+  load: () => Promise<unknown>
   /** The manager pushes this to the page. */
-  push: (data: any) => void
+  push: (data: unknown) => void
   stop: ReturnType<typeof vi.fn>
   /** Settle the page's first load. */
   loaded: () => void
@@ -23,8 +23,8 @@ export function followTopics({ pending = false } = {}) {
   const followed: Followed[] = []
   const follow = (
     topic: string,
-    load: () => Promise<any>,
-    push: (data: any) => void,
+    load: () => Promise<unknown>,
+    push: (data: unknown) => void,
     onNotFound?: () => void
   ) => {
     let loaded!: () => void

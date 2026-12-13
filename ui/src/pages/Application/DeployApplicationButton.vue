@@ -90,10 +90,10 @@ async function onClickDeploy() {
     size="sm"
     variant="success"
     class="flex-1 md:flex-initial"
-    @click="onClickDeploy"
     :disabled="disabled"
+    @click="onClickDeploy"
   >
-    <Spinner class="animate-spin" v-if="isRequesting" />
+    <Spinner v-if="isRequesting" class="animate-spin" />
     <Play v-else />{{ label }}
   </Button>
 </template>

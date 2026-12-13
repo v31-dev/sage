@@ -5,8 +5,8 @@ import { Badge } from '@/components/ui/badge'
 
 import StateIndicator from '@/components/StateIndicator.vue'
 import { type Container, OPERATION_LABELS } from '@/services/api'
+import { containerIndicator } from '@/lib/indicators'
 import { formatDateStringAgo } from '@/lib/utils'
-import { useAppStore } from '@/stores/app'
 
 // A container's state as the manager decides it, as badges: its headline, labelled by its reason with the reason in full
 // in its tooltip, how its configuration compares with its deployment, and Docker's current state when it is in error;
@@ -14,8 +14,6 @@ import { useAppStore } from '@/stores/app'
 const props = defineProps<{
   container: Container
 }>()
-
-const appStore = useAppStore()
 
 const CONFIGS: Partial<Record<Container['view']['config'], string>> = {
   dirty: 'Configuration changed',
@@ -40,7 +38,7 @@ const REASONS: Record<string, { text: string; detail?: boolean }> = {
 }
 
 const indicator = computed(() =>
-  appStore.containerIndicator(props.container.view.headline, props.container.view.reason)
+  containerIndicator(props.container.view.headline, props.container.view.reason)
 )
 
 const reason = computed(() => {

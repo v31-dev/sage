@@ -114,7 +114,7 @@ async function onConfirm() {
           Cancel
         </Button>
         <Button size="sm" :disabled="isSubmitting" @click="onConfirm">
-          <Spinner class="animate-spin" v-if="isSubmitting" />
+          <Spinner v-if="isSubmitting" class="animate-spin" />
           Add
         </Button>
       </DialogFooter>

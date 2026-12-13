@@ -38,6 +38,7 @@ import {
   type DomainStatus,
 } from '@/services/api'
 import StateIndicator from '@/components/StateIndicator.vue'
+import { containerIndicator, domainIndicator, workerIndicator } from '@/lib/indicators'
 import { formatDateStringAgo, parseDate } from '@/lib/utils'
 import { useAppStore } from '@/stores/app'
 
@@ -78,8 +79,7 @@ const domainCounts = computed(() =>
 
 const containersInTransition = computed(() =>
   containerCounts.value.reduce(
-    (total, [status, count]) =>
-      total + (appStore.containerIndicator(status).state === 'busy' ? count : 0),
+    (total, [status, count]) => total + (containerIndicator(status).state === 'busy' ? count : 0),
     0
   )
 )
@@ -232,7 +232,7 @@ onUnmounted(() => {
                     <StateIndicator
                       v-for="[status, count] in workerCounts"
                       :key="status"
-                      v-bind="appStore.workerIndicator(status)"
+                      v-bind="workerIndicator(status)"
                       :label="`${count} ${status}`"
                       show-label
                     />
@@ -300,7 +300,7 @@ onUnmounted(() => {
                   <StateIndicator
                     v-for="[status, count] in containerCounts"
                     :key="status"
-                    v-bind="appStore.containerIndicator(status)"
+                    v-bind="containerIndicator(status)"
                     :label="`${count} ${status}`"
                     show-label
                   />
@@ -339,7 +339,7 @@ onUnmounted(() => {
                   <StateIndicator
                     v-for="[status, count] in domainCounts"
                     :key="status"
-                    v-bind="appStore.domainIndicator(status)"
+                    v-bind="domainIndicator(status)"
                     :label="`${count} ${status === 'error' ? 'sync failed' : status}`"
                     show-label
                   />

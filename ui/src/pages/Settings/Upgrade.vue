@@ -295,6 +295,7 @@ onUnmounted(() => {
                 {{ publishedDate }}
               </span>
             </div>
+            <!-- eslint-disable-next-line vue/no-v-html -- sanitized via DOMPurify -->
             <div class="release-notes text-sm text-muted-foreground" v-html="renderedNotes" />
           </div>
         </CardContent>

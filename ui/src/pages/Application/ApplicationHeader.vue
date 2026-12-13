@@ -24,17 +24,16 @@ import FieldHelp from '@/components/FieldHelp.vue'
 import { type Application, deleteApplication, isBuildActive } from '@/services/api'
 import SectionTitle from '@/components/SectionTitle.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
-import { useAppStore } from '@/stores/app'
+import { applicationIndicator, buildIndicator } from '@/lib/indicators'
 
 interface Props {
   application: Application
   loadApplication: () => Promise<void>
 }
 
-const appStore = useAppStore()
-const router = useRouter()
-
 const props = withDefaults(defineProps<Props>(), {})
+
+const router = useRouter()
 
 function onClickLogs() {
   router.push(`/applications/${props.application.project.name}/${props.application.name}/logs`)
@@ -64,9 +63,9 @@ const showLatestBuild = computed(
 )
 const buildsButtonIndicator = computed(() => {
   if (!latestBuild.value) return undefined
-  if (isCancellingLatest.value) return appStore.buildIndicator('cancelling')
+  if (isCancellingLatest.value) return buildIndicator('cancelling')
   if (isBuildActive(latestBuild.value) || latestBuild.value.status === 'failed') {
-    return appStore.buildIndicator(latestBuild.value.status)
+    return buildIndicator(latestBuild.value.status)
   }
   return undefined
 })
@@ -107,8 +106,8 @@ const repoURL = computed(() => {
   const repo = props.application.repo
   if (!repo) return ''
 
-  let [base, gitref] = repo.split('#')
-  base = base?.replace(/\.git$/, '') // Remove .git suffix if present
+  const [rawBase, gitref] = repo.split('#')
+  const base = rawBase?.replace(/\.git$/, '') // Remove .git suffix if present
 
   // No branch/path specified
   if (!gitref) return base
@@ -128,7 +127,7 @@ const repoURL = computed(() => {
     <CardHeader class="border-b">
       <CardTitle>
         <SectionTitle :title="props.application.label" :size="3">
-          <StateIndicator v-bind="appStore.applicationIndicator(props.application)" show-label />
+          <StateIndicator v-bind="applicationIndicator(props.application)" show-label />
         </SectionTitle>
       </CardTitle>
       <CardAction>

@@ -20,6 +20,14 @@ import { Label } from '@/components/ui/label'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import CopyButton from '@/components/CopyButton.vue'
 import SettingField from '@/components/SettingField.vue'
+import {
+  certificateIndicator,
+  infraIndicator,
+  pathIndicator,
+  tunnelIndicator,
+  workerIndicator,
+  workerReason,
+} from '@/lib/indicators'
 import { formatDate } from '@/lib/utils'
 import {
   deleteWorker,
@@ -41,10 +49,9 @@ interface Props {
   loadWorkerStatus: () => Promise<void>
 }
 
+const props = withDefaults(defineProps<Props>(), {})
 const router = useRouter()
 const appStore = useAppStore()
-
-const props = withDefaults(defineProps<Props>(), {})
 
 const status = computed(() => props.worker.view.status)
 const restartable = computed(() => status.value === 'online' || status.value === 'not ready')
@@ -87,7 +94,7 @@ const certificates = computed(() => [
 const stack = computed(() => {
   const details = appStore.info?.settings?.cloudflare.details
   const tunnel = (name: string, status: TunnelStatus | null): StackDetail => ({
-    indicator: status ? appStore.tunnelIndicator(status) : undefined,
+    indicator: status ? tunnelIndicator(status) : undefined,
     value: status ? `${name} · ${status}` : name,
     copy: name,
   })
@@ -132,14 +139,14 @@ async function onConfirmResync() {
       <CardTitle>
         <SectionTitle :title="props.worker.hostname" :size="3">
           <StateIndicator
-            v-bind="appStore.workerIndicator(status, props.worker.view.reason)"
-            :tooltip="appStore.workerReason(props.worker.view)"
+            v-bind="workerIndicator(status, props.worker.view.reason)"
+            :tooltip="workerReason(props.worker.view)"
             show-label
           />
           <StateIndicator
             v-if="props.worker.path"
             class="ml-2"
-            v-bind="appStore.pathIndicator(props.worker.path)"
+            v-bind="pathIndicator(props.worker.path)"
             show-label
           />
           <Badge
@@ -233,18 +240,15 @@ async function onConfirmResync() {
         <FieldGroup class="mt-3 gap-5">
           <SettingField
             v-for="certificate in certificates"
-            :key="certificate.id"
             :id="`certificate-${certificate.id}`"
+            :key="certificate.id"
             :label="certificate.label"
             :description="certificate.description"
             :error="certificate.state.error ?? undefined"
             :data-certificate="certificate.id"
           >
             <div class="flex flex-col items-start gap-2">
-              <StateIndicator
-                v-bind="appStore.certificateIndicator(certificate.state)"
-                show-label
-              />
+              <StateIndicator v-bind="certificateIndicator(certificate.state)" show-label />
               <p
                 v-if="
                   certificate.state.covered && certificate.state.synced && certificate.state.expiry
@@ -263,8 +267,8 @@ async function onConfirmResync() {
         <FieldGroup v-if="stack.length" class="mt-3 gap-5">
           <SettingField
             v-for="{ container, detail } in stack"
-            :key="container.name"
             :id="`stack-${container.name}`"
+            :key="container.name"
             :label="container.name"
             :description="STACK_DESCRIPTIONS[container.name]"
             data-stack
@@ -272,7 +276,7 @@ async function onConfirmResync() {
             <div class="flex flex-col items-start gap-2">
               <StateIndicator
                 v-if="props.worker.report.knowledge === 'known'"
-                v-bind="{ ...appStore.infraIndicator(container), label: container.status }"
+                v-bind="{ ...infraIndicator(container), label: container.status }"
                 show-label
               />
               <Badge v-else variant="outline">last seen {{ container.status }}</Badge>

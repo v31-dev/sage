@@ -35,7 +35,7 @@ onUnmounted(() => stop?.())
 </script>
 
 <template>
-  <Button variant="outline" @click="onClickDiscover" :disabled="isDiscovering">
+  <Button variant="outline" :disabled="isDiscovering" @click="onClickDiscover">
     <Spinner v-if="isDiscovering" class="animate-spin" />
     <ScanSearch v-else />
     Discover Backups
