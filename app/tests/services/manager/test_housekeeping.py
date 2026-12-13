@@ -203,6 +203,22 @@ class TestRegistryCleanup:
     assert (log[0], log[1].startswith("collect run --rm --entrypoint registry"), log[2]) == ("stop", True, "start")
     assert "registry:3.1.3 garbage-collect /etc/distribution/config.yml --delete-untagged" in log[1]
     assert f"{config.WORKER_HOME_DIR}/registry:/var/lib/registry" in log[1]
+    assert BUILD_UNIT in hosts.units_run and WORKER_UNIT in hosts.units_run
+
+  async def test_a_failed_delete_requests_build_discovery(self, manager, hosts, registry, monkeypatch):
+    real_exec = hosts.exec_command
+
+    async def fail_delete(hostname, command, timeout=300, unit=None, listing=False):
+      if "-X DELETE" in command:
+        assert unit == BUILD_UNIT and not listing
+        raise CommandError("connection lost", transient=True)
+      return await real_exec(hostname, command, timeout=timeout, unit=unit, listing=listing)
+
+    monkeypatch.setattr(hosts, "exec_command", fail_delete)
+    with pytest.raises(CommandError):
+      await manager.clean_registry("w1")
+    assert [(task["name"], task["scopes"]) for task in manager.task_snapshot()["queued"]] == [
+        ("discover_builds", [build_scope("w1")])]
 
   async def test_leftover_build_and_stack_units_are_stopped_first(self, manager, hosts, registry):
     hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=BUILD_UNIT)

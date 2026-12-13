@@ -295,8 +295,13 @@ class BuildsMixin:
       logger.info(f"{len(held)} images in its registry, none to delete.")
       return
     deletes = [registry_url(repository, digest) for digest in sorted(unused) for repository in sorted(held[digest])]
-    _, lines = await Tailscale().exec_command(hostname, delete_command(deletes),
-                                              timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS + 20 * len(deletes), listing=True)
+    try:
+      _, lines = await Tailscale().exec_command(
+          hostname, delete_command(deletes),
+          timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS + 20 * len(deletes), unit=BUILD_UNIT)
+    except Exception:
+      self.request_build_discovery(hostname)
+      raise
     answers = {url: code for code, _, url in (line.strip().partition(" ") for line in lines) if url}
     deleted = {digest for digest in unused
                if all(answers.get(registry_url(repository, digest)) in ("202", "404") for repository in held[digest])}
