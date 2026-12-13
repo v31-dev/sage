@@ -45,7 +45,7 @@ class Hosts:
     self.edge_subnets, self.edge_network, self.resolvers = ["172.22.0.0/16"], True, "1.1.1.1 8.8.8.8"
     self.networks, self.traefik_aliases = [], []
     self.answering, self.boots, self.commands, self.forgotten, self.on_boot = set(), [], [], [], None
-    self.listed = {}
+    self.listed, self.units = {}, {}
 
   def listed_peers(self):
     return None if self.listed is None else dict(self.listed)
@@ -82,6 +82,7 @@ class Hosts:
 
   async def exec_command(self, hostname, command, timeout=300, unit=None, listing=False):
     self.commands.append(command)
+    self.units[command] = unit
     if self.fails and self.fails in command:
       raise Exception(f"Error executing command on {hostname}: exit code 1")
     if self.hangs and self.hangs in command:
@@ -774,6 +775,7 @@ class TestTraefikNetworks:
     await manager.attach_traefik_networks("w1", [placed.id])
     (command,) = self.changes(hosts)
     assert f"docker network connect sage-{placed.id} traefik" in command and f"sage-{other.id}" not in command
+    assert hosts.units[command] == WORKER_UNIT
     assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False)]
 
   async def test_the_change_stops_the_leftovers_of_each_container_it_holds_before_touching_a_network(

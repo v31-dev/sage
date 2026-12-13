@@ -467,7 +467,7 @@ class WorkersMixin:
         f"{{ docker network disconnect -f {name} {TRAEFIK_CONTAINER} 2>/dev/null; "
         f"docker network rm {name} >/dev/null 2>&1 || {gone.format(name)}; }}" for name in remove]
     if commands:
-      await Tailscale().exec_command(hostname, " && ".join(commands), timeout=60)
+      await Tailscale().exec_command(hostname, " && ".join(commands), timeout=60, unit=WORKER_UNIT)
       logger.info(f"Traefik on {hostname} is attached to {len(attach)} more networks and again to {len(again)} whose "
                   f"names changed; {len(remove)} unused ones removed.")
     elif not due:
