@@ -78,6 +78,10 @@ def mark_removal(hostname: str):
 
 
 def remove_worker(hostname: str):
-  """Deletes the worker's row, once its removal (`mark_removal`) has cleaned up after it."""
+  """Deletes the worker's row, once its removal (`mark_removal`) has cleaned up after it. Tells the applications whose
+  builds went with its registry."""
   with write():
-    get(Worker, Worker.hostname == hostname).delete_instance()
+    worker = get(Worker, Worker.hostname == hostname)
+    affected = {row.application_id for row in Build.select(Build.application).where(Build.worker == hostname)}
+    worker.delete_instance()
+  applications_changed(affected)

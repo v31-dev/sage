@@ -148,6 +148,18 @@ class TestRemove:
     assert not Worker.select().exists()
     assert (WorkerEvent.get().worker_id, WorkerEvent.get().subject_id) == (None, "w1")
 
+  def test_removing_a_worker_deletes_its_builds_and_tells_affected_applications_only_when_it_had_some(
+          self, application, signals):
+    add_worker("w1", "eu1")
+    remove_worker("w1")
+    assert signals == []
+    add_worker("w1", "eu1")
+    update_worker("w1", {"builds": True})
+    begin_build("b1", application.id, "w1", "", "h")
+    signals.clear()
+    remove_worker("w1")
+    assert not Build.select().exists() and signals == [(UpdateSource.APPLICATION, "demo/web")]
+
   def test_a_worker_with_containers_is_refused_and_left_unmarked(self, application, worker):
     Container.create(application=application, worker=worker)
     with pytest.raises(Conflict, match="A worker with containers can't be removed."):
