@@ -730,6 +730,12 @@ class TestApplicationBuilds:
     manager.request_deploy(container.id)
     await drain(manager)
     first = Build.get()
+    # A second deploy of the same commit produces another succeeded Build row with the same digest; the registry holds
+    # one image, keeping the newest build and preserving deployed_on across rows sharing that digest.
+    manager.request_deploy(container.id)
+    await drain(manager)
+    newest = Build.select().order_by(Build.finished_at.desc(), Build.task_id.desc()).first()
+    assert newest.task_id != first.task_id and newest.digest == first.digest
     manager.request_deploy(container.id)
     queued_id = manager.task_queue.snapshot()["queued"][0]["task_id"]
 
@@ -740,7 +746,7 @@ class TestApplicationBuilds:
     assert [(item["task_id"], item["status"], item["application"]["name"]) for item in registry["active_builds"]] == [
         (queued_id, "queued", "web")]
     assert [(item["task_id"], item["digest"], item["deployed_on"], item["application"]["name"])
-            for item in registry["images"]] == [(first.task_id, BUILT, ["w1"], "web")]
+            for item in registry["images"]] == [(newest.task_id, BUILT, ["w1"], "web")]
 
     manager.request_worker_registry_cleanup("w1")
     assert manager.worker_registry(Worker.get_by_id("w1"))["cleaning"] is True

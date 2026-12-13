@@ -19,6 +19,7 @@ from services.builds.rendering import (catalog_command, collect_command, delete_
 from services.containers.decisions import build_failure
 from services.containers.targets import Containers
 from services.db.models import Application, Build, Container, Project, Worker
+from services.history import record_worker_event
 from services.notification import Notifications
 from services.tailscale import Tailscale
 from services.updates import Fact, Updates, UpdateSource
@@ -125,15 +126,27 @@ class BuildsMixin:
         Application.id.in_({build["application_id"] for build in active}))} if active else {}
     stored = list(Build.select(Build, Application, Project).join(Application).join(Project)
                   .where((Build.worker == worker.hostname) & (Build.status == "succeeded"))
-                  .order_by(Build.finished_at.desc(), Build.task_id.desc()).limit(config.LIST_MAX_ROWS))
-    app_ids = {row.application_id for row in stored}
-    deployed_on = {}
+                  .order_by(Build.finished_at.desc(), Build.task_id.desc()))
+    unique: list[Build] = []
+    seen: set[tuple[int, str | None]] = set()
+    task_to_image: dict[str, tuple[int, str | None]] = {}
+    for row in stored:
+      key = (row.application_id, row.digest)
+      if key not in seen:
+        seen.add(key)
+        unique.append(row)
+      task_to_image[row.task_id] = key
+    unique = unique[:config.LIST_MAX_ROWS]
+    app_ids = {row.application_id for row in unique}
+    deployed_on: dict[tuple[int, str | None], list[str]] = {}
     if app_ids:
       for container in (Container.select(Container.id, Container.worker)
                         .where(Container.application.in_(app_ids)).order_by(Container.worker)):
         target = Containers().target(container.id)
         if target.record and target.record.applied and target.record.applied.build:
-          deployed_on.setdefault(target.record.applied.build, []).append(container.worker_id)
+          image_key = task_to_image.get(target.record.applied.build)
+          if image_key is not None and container.worker_id not in deployed_on.setdefault(image_key, []):
+            deployed_on[image_key].append(container.worker_id)
     return {
         "host": registry_host(worker.subdomain, get_env("DOMAIN")),
         "cleaning": cleaning,
@@ -143,9 +156,9 @@ class BuildsMixin:
             for build in active if (app := active_apps.get(build["application_id"])) is not None
         ],
         "images": [
-            {**finished_build(row, row.application.repo, deployed_on.get(row.task_id, ())),
+            {**finished_build(row, row.application.repo, deployed_on.get((row.application_id, row.digest), ())),
              "application": application_reference(row.application)}
-            for row in stored
+            for row in unique
         ],
     }
 
@@ -345,56 +358,67 @@ class BuildsMixin:
     if worker is None or not worker.builds or not is_workable(hostname):
       logger.info(f"Worker {hostname} doesn't run builds or isn't online; nothing to clean up.")
       return
-    await self.stop_build_leftovers(hostname)
-    await self.stop_leftovers(hostname)
-    in_use = set()
-    for other in Worker.select(Worker.hostname).where(~Worker.removing):
-      if not is_workable(other.hostname):
-        logger.info(f"Worker {other.hostname} isn't online, so which images its containers use isn't known; nothing is "
-                    "deleted until the next cleanup.")
-        return
-      try:
-        _, lines = await Tailscale().exec_command(other.hostname, "docker ps -a --format '{{.Image}}'", timeout=30,
-                                                  listing=True)
-      except Exception as error:
-        logger.warning(f"The containers on {other.hostname} could not be listed, so nothing is deleted until the next "
-                       f"cleanup: {error}")
-        return
-      in_use |= used_digests(lines)
-    _, catalog = await Tailscale().exec_command(hostname, catalog_command(),
-                                                timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS, listing=True)
-    repositories = parse_catalog("".join(catalog))
-    tags = parse_tags((await Tailscale().exec_command(
-        hostname, tags_command(repositories), timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS + 20 * len(repositories),
-        listing=True))[1]) if repositories else {}
-    manifests = [registry_url(repository, tag) for repository, listed in tags.items() for tag in listed]
-    digests = parse_digests((await Tailscale().exec_command(
-        hostname, digests_command(manifests), timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS + 20 * len(manifests),
-        listing=True))[1]) if manifests else {}
-    held = {}
-    for url, digest in digests.items():
-      held.setdefault(digest, set()).add(url.split("/v2/", 1)[1].split("/manifests/", 1)[0])
-    newest = {digest: started for digest, started in Build.select(Build.digest, fn.MAX(Build.started_at))
-              .where((Build.worker == hostname) & Build.digest.in_(list(held))).group_by(Build.digest).tuples()}
-    unused = unused_digests(held, in_use, newest, utcnow(), timedelta(days=config.RETENTION_DAYS))
-    if not unused:
-      logger.info(f"{len(held)} images in its registry, none to delete.")
-      return
-    deletes = [registry_url(repository, digest) for digest in sorted(unused) for repository in sorted(held[digest])]
     try:
-      _, lines = await Tailscale().exec_command(
-          hostname, delete_command(deletes),
-          timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS + 20 * len(deletes), unit=BUILD_UNIT)
-    except Exception:
-      self.request_build_discovery(hostname)
+      await self.stop_build_leftovers(hostname)
+      await self.stop_leftovers(hostname)
+      in_use = set()
+      for other in Worker.select(Worker.hostname).where(~Worker.removing):
+        if not is_workable(other.hostname):
+          logger.info(f"Worker {other.hostname} isn't online, so which images its containers use isn't known; nothing is "
+                      "deleted until the next cleanup.")
+          record_worker_event(hostname, "registry_cleanup", "rejected",
+                              reason={"worker": other.hostname, "detail": "worker is not online"})
+          return
+        try:
+          _, lines = await Tailscale().exec_command(other.hostname, "docker ps -a --format '{{.Image}}'", timeout=30,
+                                                    listing=True)
+        except Exception as error:
+          logger.warning(f"The containers on {other.hostname} could not be listed, so nothing is deleted until the next "
+                         f"cleanup: {error}")
+          record_worker_event(hostname, "registry_cleanup", "rejected",
+                              reason={"worker": other.hostname, "error": str(error)})
+          return
+        in_use |= used_digests(lines)
+      _, catalog = await Tailscale().exec_command(hostname, catalog_command(),
+                                                  timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS, listing=True)
+      repositories = parse_catalog("".join(catalog))
+      tags = parse_tags((await Tailscale().exec_command(
+          hostname, tags_command(repositories), timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS + 20 * len(repositories),
+          listing=True))[1]) if repositories else {}
+      manifests = [registry_url(repository, tag) for repository, listed in tags.items() for tag in listed]
+      digests = parse_digests((await Tailscale().exec_command(
+          hostname, digests_command(manifests), timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS + 20 * len(manifests),
+          listing=True))[1]) if manifests else {}
+      held = {}
+      for url, digest in digests.items():
+        held.setdefault(digest, set()).add(url.split("/v2/", 1)[1].split("/manifests/", 1)[0])
+      newest = {digest: started for digest, started in Build.select(Build.digest, fn.MAX(Build.started_at))
+                .where((Build.worker == hostname) & Build.digest.in_(list(held))).group_by(Build.digest).tuples()}
+      unused = unused_digests(held, in_use, newest, utcnow(), timedelta(days=config.RETENTION_DAYS))
+      if not unused:
+        logger.info(f"{len(held)} images in its registry, none to delete.")
+        record_worker_event(hostname, "registry_cleanup", "succeeded", reason={"deleted": 0, "kept": len(held)})
+        return
+      deletes = [registry_url(repository, digest) for digest in sorted(unused) for repository in sorted(held[digest])]
+      try:
+        _, lines = await Tailscale().exec_command(
+            hostname, delete_command(deletes),
+            timeout=config.REGISTRY_CHECK_TIMEOUT_SECONDS + 20 * len(deletes), unit=BUILD_UNIT)
+      except Exception:
+        self.request_build_discovery(hostname)
+        raise
+      answers = {url: code for code, _, url in (line.strip().partition(" ") for line in lines) if url}
+      deleted = {digest for digest in unused
+                 if all(answers.get(registry_url(repository, digest)) in ("202", "404") for repository in held[digest])}
+      forgotten = commands.forget_digests(hostname, deleted)
+      logger.info(f"{len(deleted)} of {len(held)} images deleted from its registry, with {forgotten} builds"
+                  + (f"; {len(unused - deleted)} could not be deleted" if unused - deleted else "") + ".")
+      if deleted:
+        await Tailscale().exec_command(hostname, collect_command(REGISTRY_CONTAINER, f"{config.WORKER_HOME_DIR}/{REGISTRY_DIR}"),
+                                       timeout=config.REGISTRY_COLLECT_TIMEOUT_SECONDS, unit=WORKER_UNIT)
+        logger.info("The registry's storage is collected.")
+      record_worker_event(hostname, "registry_cleanup", "succeeded",
+                          reason={"deleted": len(deleted), "kept": len(held) - len(deleted)})
+    except Exception as error:
+      record_worker_event(hostname, "registry_cleanup", "failed", reason={"error": str(error)})
       raise
-    answers = {url: code for code, _, url in (line.strip().partition(" ") for line in lines) if url}
-    deleted = {digest for digest in unused
-               if all(answers.get(registry_url(repository, digest)) in ("202", "404") for repository in held[digest])}
-    forgotten = commands.forget_digests(hostname, deleted)
-    logger.info(f"{len(deleted)} of {len(held)} images deleted from its registry, with {forgotten} builds"
-                + (f"; {len(unused - deleted)} could not be deleted" if unused - deleted else "") + ".")
-    if deleted:
-      await Tailscale().exec_command(hostname, collect_command(REGISTRY_CONTAINER, f"{config.WORKER_HOME_DIR}/{REGISTRY_DIR}"),
-                                     timeout=config.REGISTRY_COLLECT_TIMEOUT_SECONDS, unit=WORKER_UNIT)
-      logger.info("The registry's storage is collected.")

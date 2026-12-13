@@ -190,7 +190,7 @@ class ContainerEvent(BaseEvent):
 class WorkerEvent(BaseEvent):
   worker = ForeignKeyField(Worker, backref="events", null=True, on_delete="SET NULL")
   action = ChoiceField(("add", "remove", "configure", "infrastructure", "repair", "reboot", "connectivity", "readiness",
-                        "ownership"))
+                        "ownership", "registry_cleanup", "prune", "tmp_cleanup", "certificates"))
 
   class Meta:
     table_name = "worker_event"

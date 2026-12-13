@@ -68,10 +68,19 @@ describe('event helpers', () => {
         workerEvent({
           action: 'connectivity',
           transition: 'observed',
-          reason: { from: 'online', to: 'offline' },
+          reason: { status: 'offline', reason: 'ssh_unreachable' },
         })
       )
-    ).toBe('Connectivity: online → offline')
+    ).toBe('Connectivity: offline (ssh_unreachable)')
+    expect(
+      formatWorkerEventSummary(
+        workerEvent({
+          action: 'readiness',
+          transition: 'observed',
+          reason: { status: 'online', reason: null },
+        })
+      )
+    ).toBe('Readiness: online')
     expect(
       formatWorkerEventSummary(workerEvent({ action: 'repair', transition: 'succeeded' }))
     ).toBe('Stack repair succeeded')

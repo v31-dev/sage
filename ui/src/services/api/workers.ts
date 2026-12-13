@@ -94,6 +94,10 @@ export const WORKER_EVENT_LABELS: Record<string, string> = {
   connectivity: 'Connectivity',
   readiness: 'Readiness',
   ownership: 'Ownership',
+  registry_cleanup: 'Registry cleanup',
+  prune: 'Image prune',
+  tmp_cleanup: 'Temp cleanup',
+  certificates: 'Certificates',
 }
 
 export interface WorkerRegistryBuild extends Build {

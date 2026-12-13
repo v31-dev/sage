@@ -46,6 +46,9 @@ export function formatContainerEventOption(event: ContainerEvent): string {
 export function formatWorkerEventSummary(event: WorkerEvent): string {
   const action = WORKER_EVENT_LABELS[event.action] ?? event.action
   if (event.transition === 'observed' && event.reason) {
+    const status = typeof event.reason.status === 'string' ? event.reason.status : ''
+    const detail = typeof event.reason.reason === 'string' ? event.reason.reason : ''
+    if (status) return detail ? `${action}: ${status} (${detail})` : `${action}: ${status}`
     const from = typeof event.reason.from === 'string' ? event.reason.from : ''
     const to = typeof event.reason.to === 'string' ? event.reason.to : ''
     if (from && to) return `${action}: ${from} → ${to}`
