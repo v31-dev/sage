@@ -36,6 +36,18 @@ def get_application(project: str, application: str):
   return Manager().application_page(project, application)
 
 
+@router.get("/{application}/builds")
+def get_application_builds(project: str, application: str):
+  """The application's builds: queued, running and finished."""
+  return Manager().application_builds(project, application)
+
+
+@router.post("/{application}/builds/{task_id}/cancel")
+def cancel_build(project: str, application: str, task_id: str):
+  """Cancels the build queued or running as that task: `removed` while it was queued, `cancelling` while it runs."""
+  return {"outcome": Manager().cancel_build(find_application(project, application).id, task_id).value}
+
+
 @router.get("/{application}/logs", openapi_extra=NO_ACCESS_LOG)  # what the logs view loads
 def get_application_logs(project: str, application: str, hostname: str = "", search: str = "",
                          from_ts: datetime | None = None, to_ts: datetime | None = None, after_id: int = 0,

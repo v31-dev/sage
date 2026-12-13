@@ -20,7 +20,9 @@ TOPICS = {
     UpdateTopic.RELEASE: Topic(lambda: Releases().latest(), frozenset({UpdateSource.RELEASE})),
     UpdateTopic.WORKERS: Topic(lambda: Manager().worker_list(), frozenset({UpdateSource.WORKER_LIST})),
     UpdateTopic.DOMAINS: Topic(lambda: Manager().domains_page(), frozenset({UpdateSource.DOMAINS})),
-    # One worker, followed by hostname, and one application, followed by `<project>/<name>`: the sources are keyed by it.
+    # One worker, followed by hostname, and one application (or its builds), followed by `<project>/<name>`.
+    UpdateTopic.BUILDS: Topic(lambda name: Manager().application_builds(*name.partition("/")[::2]),
+                              frozenset({UpdateSource.APPLICATION}), parameterised=True),
     UpdateTopic.WORKER: Topic(lambda hostname: Manager().worker_page(hostname),
                               frozenset({UpdateSource.WORKER_ENTRY, UpdateSource.WORKER_CONTAINERS}), parameterised=True),
     UpdateTopic.APPLICATION: Topic(lambda name: Manager().application_page(*name.partition("/")[::2]),

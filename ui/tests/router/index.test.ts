@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import Application from '@/pages/Application'
+import ApplicationBuilds from '@/pages/ApplicationBuilds.vue'
 import ApplicationLogs from '@/pages/ApplicationLogs.vue'
 import ApplicationMetrics from '@/pages/ApplicationMetrics.vue'
 import Applications from '@/pages/Applications'
@@ -49,6 +50,7 @@ describe('resolving an address', () => {
     ['/applications/demo/web', 'Application', { projectId: 'demo', appId: 'web' }],
     ['/applications/demo/web/logs', 'ApplicationLogs', { projectId: 'demo', appId: 'web' }],
     ['/applications/demo/web/metrics', 'ApplicationMetrics', { projectId: 'demo', appId: 'web' }],
+    ['/applications/demo/web/builds', 'ApplicationBuilds', { projectId: 'demo', appId: 'web' }],
     ['/workers', 'Workers', {}],
     ['/workers/w1', 'Worker', { hostname: 'w1' }],
     ['/workers/w1/metrics', 'WorkerMetrics', { hostname: 'w1' }],
@@ -75,6 +77,7 @@ describe('resolving an address', () => {
     ['Application', Application],
     ['ApplicationLogs', ApplicationLogs],
     ['ApplicationMetrics', ApplicationMetrics],
+    ['ApplicationBuilds', ApplicationBuilds],
     ['Domains', Domains],
     ['Requests', Requests],
     ['System', System],
@@ -93,7 +96,7 @@ describe('resolving an address', () => {
   })
 
   it('has a route for each of those pages and no other', () => {
-    expect(router.getRoutes().filter(route => !route.redirect)).toHaveLength(18)
+    expect(router.getRoutes().filter(route => !route.redirect)).toHaveLength(19)
   })
 
   it('sends the address of a project on to the overview', async () => {

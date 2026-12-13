@@ -149,4 +149,19 @@ describe('the lines', () => {
     expect(wrapper.text()).toContain('down')
     expect(wrapper.text()).toContain('No logs found')
   })
+
+  it('hides the level and logger columns in compact mode', async () => {
+    const topics = followTopics()
+    const wrapper = mount(TaskLogs, { props: { taskId: 't1', compact: true } })
+    await flushPromises()
+    vi.mocked(fetchTaskLogs).mockResolvedValue(
+      logs([line(1, 'Step 1/3'), line(2, 'build failed', 'ERROR')])
+    )
+    await connect(topics.topic('task-logs:t1'))
+
+    expect(rows(wrapper)).toEqual([
+      [formatDate(TS), 'Step 1/3'],
+      [formatDate(TS), 'build failed'],
+    ])
+  })
 })

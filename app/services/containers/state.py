@@ -14,9 +14,11 @@ from utils.common import utcnow
 
 @dataclass(frozen=True)
 class QueuedRequest:
-  """A request waiting its turn on the container: its operation and its task."""
+  """A request waiting its turn on the container: its operation, its task and the task it waits for (a Deploy's
+  build)."""
   operation: str
   task_id: str
+  after: str | None = None
 
 
 @dataclass(frozen=True)
@@ -60,11 +62,12 @@ def container_reference(container: Container, state: ContainerState) -> dict:
   }
 
 
-def container_payload(container: Container, state: ContainerState, domains: list[dict], events: list[ContainerEvent]) -> dict:
+def container_payload(container: Container, state: ContainerState, domains: list[dict], events: list[ContainerEvent],
+                      build: dict | None = None) -> dict:
   """The container as its pages show it: its reference, the facts its state was decided from (its record as last read,
   its runtime, the operation running on it, whether it can be routed to and serves), the requests queued on it in
   their turn, the
-  payloads of its domains, the command for a shell in it, and its events, newest first."""
+  payloads of its domains, the command for a shell in it, the build it runs, and its events, newest first."""
   return {
       **container_reference(container, state),
       "target": asdict(state.target),
@@ -75,6 +78,7 @@ def container_payload(container: Container, state: ContainerState, domains: list
       "queued": [asdict(request) for request in state.queued],
       "domains": domains,
       "shell_command": shell_command(container.worker_id, container.id),
+      "build": build,
       "events": [{"id": event.id, "action": event.action, "transition": event.transition, "operation_id": event.operation_id,
                   "reason": event.reason, "task_id": event.task_id, "created_at": event.created_at}
                  for event in events],

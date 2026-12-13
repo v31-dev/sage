@@ -16,6 +16,8 @@ interface TaskFields {
 export interface QueueTask extends TaskFields {
   queued_at: string
   quiet: boolean
+  // The task it waits for, which was queued with it.
+  after: string | null
 }
 
 // A task that has finished: `created_at` is when it was queued, and it has no `started_at` if it was cancelled first.

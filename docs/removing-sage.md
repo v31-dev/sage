@@ -47,8 +47,9 @@ Then stop and remove what Sage left (a command that finds nothing to remove may 
 systemctl stop 'sage-run-*' 'sage-worker-*'
 docker compose -p sage down --remove-orphans
 for id in $(ls /opt/sage/containers 2>/dev/null); do
-  docker compose -p "sage-$id" down --volumes --rmi local --remove-orphans
+  docker compose -p "sage-$id" down --volumes --rmi all --remove-orphans
 done
+docker images -q --filter 'reference=sage-*' | xargs -r docker rmi -f
 docker network rm sage_edge
 systemctl disable --now sage-firewall.service
 rm -f /etc/systemd/system/sage-firewall.service
@@ -58,8 +59,9 @@ systemctl revert sage-apps.slice
 tailscale set --snat-subnet-routes=true
 ```
 
-The first lines stop the work Sage had under way, its services and the applications; then come its network, its
-firewall, its files, its limits on the applications' memory, and Tailscale's source NAT.
+The first lines stop the work Sage had under way, its services and the applications, and remove the applications'
+images, those Sage built included; then come its network, its firewall, its files, its limits on the applications'
+memory, and Tailscale's source NAT.
 
 ## 4. Stop the manager
 

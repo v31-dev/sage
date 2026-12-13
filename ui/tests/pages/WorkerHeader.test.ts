@@ -381,4 +381,30 @@ describe('the worker', () => {
     expect(call).toHaveBeenCalledWith('w1')
     expect(loadWorkerStatus).toHaveBeenCalledOnce()
   })
+
+  it('shows the Builds badge only on workers enabled for builds', () => {
+    expect(
+      mountHeader(worker('eu1', { builds: false }))
+        .wrapper.find('[data-builds-badge]')
+        .exists()
+    ).toBe(false)
+    expect(
+      mountHeader(worker('eu1', { builds: true }))
+        .wrapper.get('[data-builds-badge]')
+        .text()
+    ).toBe('Builds')
+  })
+
+  it('shows the Builds badge only on workers enabled for builds', () => {
+    expect(
+      mountHeader(worker('eu1', { builds: false }))
+        .wrapper.find('[data-builds-badge]')
+        .exists()
+    ).toBe(false)
+    expect(
+      mountHeader(worker('eu1', { builds: true }))
+        .wrapper.get('[data-builds-badge]')
+        .text()
+    ).toBe('Builds')
+  })
 })

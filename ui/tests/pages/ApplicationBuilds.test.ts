@@ -1,0 +1,222 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import ApplicationBuilds from '@/pages/ApplicationBuilds.vue'
+import type { ApplicationBuildsResponse, Build } from '@/services/api'
+
+const route = { params: { projectId: 'demo', appId: 'web' }, query: {} as Record<string, string> }
+const replace = vi.fn()
+
+const apiMocks = vi.hoisted(() => ({
+  fetchApplicationBuilds: vi.fn(),
+  cancelBuild: vi.fn(),
+}))
+
+const updatesMocks = vi.hoisted(() => ({
+  watchState: vi.fn(),
+}))
+
+vi.mock('vue-router', async () => {
+  const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
+  return {
+    ...actual,
+    useRoute: () => route,
+    useRouter: () => ({ replace }),
+  }
+})
+
+vi.mock('@/services/api', async () => {
+  const actual = await vi.importActual<typeof import('@/services/api')>('@/services/api')
+  return { ...actual, ...apiMocks }
+})
+
+vi.mock('@/lib/updates', () => updatesMocks)
+
+vi.mock('vue-sonner', () => ({
+  toast: { success: vi.fn(), error: vi.fn() },
+}))
+
+const application = {
+  id: 7,
+  name: 'web',
+  label: 'Web',
+  project: { name: 'demo', label: 'Demo' },
+}
+
+const SHA = 'a'.repeat(40)
+const DIGEST = `sha256:${'b'.repeat(64)}`
+
+function build(overrides: Partial<Build> = {}): Build {
+  return {
+    task_id: 'b1',
+    status: 'succeeded',
+    worker: 'w1',
+    ref: 'main',
+    sha: SHA,
+    commit_url: `https://github.com/user/web/commit/${SHA}`,
+    digest: DIGEST,
+    reason: null,
+    queued_at: null,
+    started_at: '2026-12-13T10:00:00Z',
+    finished_at: '2026-12-13T10:01:05Z',
+    deploys: [],
+    deployed_on: [],
+    ...overrides,
+  }
+}
+
+let push: ((next: ApplicationBuildsResponse) => void) | undefined
+let onError: (() => void) | undefined
+
+function setupWatch(response: ApplicationBuildsResponse) {
+  apiMocks.fetchApplicationBuilds.mockResolvedValue(response)
+  updatesMocks.watchState.mockImplementation((_topic, load, show, notFound) => {
+    push = show
+    onError = notFound
+    return { first: load().then(show), stop: vi.fn() }
+  })
+}
+
+function mountPage() {
+  return mount(ApplicationBuilds, {
+    global: {
+      stubs: {
+        RouterLink: { props: ['to'], template: '<a :href="String(to)"><slot /></a>' },
+        TaskLogs: {
+          props: { taskId: String, compact: Boolean },
+          template: '<div data-task-logs :data-task-id="taskId" :data-compact="String(compact)" />',
+        },
+        ConfirmationButton: {
+          props: ['triggerText', 'onConfirm'],
+          template: '<button data-cancel @click="onConfirm()">{{ triggerText }}</button>',
+        },
+      },
+    },
+  })
+}
+
+describe('ApplicationBuilds', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    route.query = {}
+    push = undefined
+    onError = undefined
+  })
+
+  it('shows the master-detail build list, latest build commit link, deployed badge, digest, and compact inline logs', async () => {
+    setupWatch({
+      application,
+      active: [],
+      finished: [
+        build({ task_id: 'b2', deployed_on: ['w1'] }),
+        build({ task_id: 'b1', status: 'failed', reason: 'boom' }),
+      ],
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(updatesMocks.watchState.mock.calls[0]?.[0]).toBe('builds:demo/web')
+    expect(wrapper.findAll('[data-build-item]')).toHaveLength(2)
+    expect(wrapper.get('[data-build-item="b2"]').find('[data-deployed-badge]').exists()).toBe(true)
+    expect(wrapper.get('[data-deployed-on]').text()).toBe('Deployed on w1')
+    expect(wrapper.find('[data-build-id]').text()).toContain('b2')
+    const commitLink = wrapper.find('[data-commit] a')
+    expect(commitLink.attributes('href')).toBe(`https://github.com/user/web/commit/${SHA}`)
+    expect(commitLink.text()).toContain(`main · ${SHA.slice(0, 7)}`)
+    expect(wrapper.find('[data-digest]').text()).toContain('b'.repeat(12))
+    expect(wrapper.find('[data-task-logs]').attributes('data-task-id')).toBe('b2')
+    expect(wrapper.find('[data-task-logs]').attributes('data-compact')).toBe('true')
+    expect(wrapper.find('[data-cancel]').exists()).toBe(false)
+
+    await wrapper.get('[data-build-item="b1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-build-id]').text()).toContain('b1')
+    expect(wrapper.find('[data-reason]').text()).toBe('boom')
+    expect(replace).toHaveBeenCalledWith({ query: { build: 'b1' } })
+  })
+
+  it('pre-selects the build named by the query parameter and warns when it is missing', async () => {
+    route.query = { build: 'b1' }
+    setupWatch({
+      application,
+      active: [],
+      finished: [
+        build({ task_id: 'b2' }),
+        build({ task_id: 'b1', status: 'failed', reason: 'boom', digest: null }),
+      ],
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('[data-build-id]').text()).toContain('b1')
+    expect(wrapper.find('[data-reason]').text()).toBe('boom')
+    expect(wrapper.find('[data-task-logs]').attributes('data-task-id')).toBe('b1')
+    expect(wrapper.find('[data-build-missing]').exists()).toBe(false)
+
+    route.query = { build: 'gone' }
+    const missing = mountPage()
+    await flushPromises()
+    expect(missing.find('[data-build-missing]').exists()).toBe(true)
+    expect(missing.find('[data-build-id]').text()).toContain('b2')
+  })
+
+  it('cancels a queued build immediately and shows cancelling for a running build', async () => {
+    const queued = build({
+      task_id: 'b3',
+      status: 'queued',
+      ref: null,
+      sha: null,
+      commit_url: null,
+      digest: null,
+      queued_at: '2026-12-13T10:02:00Z',
+      started_at: null,
+      finished_at: null,
+      deploys: [{ task_id: 'd1', worker: 'w1' }],
+    })
+    const running = build({
+      task_id: 'b2',
+      status: 'running',
+      digest: null,
+      finished_at: null,
+    })
+    setupWatch({ application, active: [queued, running], finished: [] })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('[data-build-id]').text()).toContain('b3')
+    expect(wrapper.find('[data-deploys]').text()).toContain('w1')
+
+    apiMocks.cancelBuild.mockResolvedValueOnce({ outcome: 'removed' })
+    await wrapper.find('[data-cancel]').trigger('click')
+    await flushPromises()
+    expect(apiMocks.cancelBuild).toHaveBeenLastCalledWith('demo', 'web', 'b3')
+    expect(wrapper.find('[data-build-id]').text()).toContain('b2')
+
+    apiMocks.cancelBuild.mockResolvedValueOnce({ outcome: 'cancelling' })
+    await wrapper.find('[data-cancel]').trigger('click')
+    await flushPromises()
+    expect(apiMocks.cancelBuild).toHaveBeenLastCalledWith('demo', 'web', 'b2')
+    expect(wrapper.find('[data-cancel]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Cancelling')
+
+    push?.({
+      application,
+      active: [],
+      finished: [build({ task_id: 'b2', status: 'cancelled', digest: null })],
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Cancelled')
+  })
+
+  it('shows empty and not-found states', async () => {
+    setupWatch({ application, active: [], finished: [] })
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.text()).toContain('No builds yet')
+
+    onError?.()
+    await flushPromises()
+    expect(wrapper.text()).toContain('Application not found')
+  })
+})

@@ -57,7 +57,7 @@ describe('the Backup button of a volume', () => {
       'with a backup command, a container being stopped',
       true,
       dump,
-      [container({ queued: [{ operation: 'stop', task_id: 't1' }] })],
+      [container({ queued: [{ operation: 'stop', task_id: 't1', after: null }] })],
     ],
     [
       'with a backup command, an automatic backup running',

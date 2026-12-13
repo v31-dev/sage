@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import { Logs, Activity, Trash, Github } from 'lucide-vue-next'
+import { Logs, Activity, Trash, Github, Hammer } from 'lucide-vue-next'
 import {
   Card,
   CardAction,
@@ -18,9 +18,10 @@ import DeployApplicationButton from './DeployApplicationButton.vue'
 import StopApplicationButton from './StopApplicationButton.vue'
 import EditApplicationButton, { EMERGENCY_MODE_DESCRIPTION } from './EditApplicationButton.vue'
 import ApplicationMenu from './ApplicationMenu.vue'
+import LatestBuildBanner from './LatestBuildBanner.vue'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import FieldHelp from '@/components/FieldHelp.vue'
-import { type Application, deleteApplication } from '@/services/api'
+import { type Application, deleteApplication, isBuildActive } from '@/services/api'
 import SectionTitle from '@/components/SectionTitle.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
 import { useAppStore } from '@/stores/app'
@@ -41,6 +42,44 @@ function onClickLogs() {
 
 function onClickMetrics() {
   router.push(`/applications/${props.application.project.name}/${props.application.name}/metrics`)
+}
+
+function onClickBuilds() {
+  router.push(`/applications/${props.application.project.name}/${props.application.name}/builds`)
+}
+
+// The active build whose Cancel was asked, until it ends or another takes its place.
+const cancellingBuildId = ref<string | null>(null)
+
+const latestBuild = computed(() =>
+  props.application.type === 'git' ? (props.application.latest_build ?? null) : null
+)
+const isCancellingLatest = computed(
+  () => latestBuild.value !== null && cancellingBuildId.value === latestBuild.value.task_id
+)
+const showLatestBuild = computed(
+  () =>
+    latestBuild.value !== null &&
+    (isBuildActive(latestBuild.value) || latestBuild.value.status === 'failed')
+)
+const buildsButtonIndicator = computed(() => {
+  if (!latestBuild.value) return undefined
+  if (isCancellingLatest.value) return appStore.buildIndicator('cancelling')
+  if (isBuildActive(latestBuild.value) || latestBuild.value.status === 'failed') {
+    return appStore.buildIndicator(latestBuild.value.status)
+  }
+  return undefined
+})
+
+watch(latestBuild, build => {
+  if (!isBuildActive(build)) cancellingBuildId.value = null
+})
+
+async function onLatestBuildCancelled(outcome: 'removed' | 'cancelling') {
+  if (outcome === 'cancelling' && latestBuild.value) {
+    cancellingBuildId.value = latestBuild.value.task_id
+  }
+  await props.loadApplication()
 }
 
 // The limits set, e.g. "512 MB memory · 0.5 CPUs"; empty when none is.
@@ -186,6 +225,15 @@ const repoURL = computed(() => {
           <StateIndicator state="warning" label="Enabled" show-label />
         </div>
       </div>
+      <LatestBuildBanner
+        v-if="showLatestBuild && latestBuild"
+        :project="props.application.project.name"
+        :application="props.application.name"
+        :applicationLabel="props.application.label"
+        :build="latestBuild"
+        :cancelling="isCancellingLatest"
+        @cancelled="onLatestBuildCancelled"
+      />
     </CardContent>
     <CardFooter
       class="border-t flex flex-col md:flex-row justify-between items-center gap-2 md:gap-0"
@@ -201,6 +249,17 @@ const repoURL = computed(() => {
         />
       </div>
       <div class="flex w-full gap-1 md:w-auto">
+        <Button
+          v-if="props.application.type === 'git'"
+          size="sm"
+          class="flex-1 md:flex-initial"
+          variant="outline"
+          data-builds-button
+          @click="onClickBuilds"
+        >
+          <Hammer />Builds
+          <StateIndicator v-if="buildsButtonIndicator" v-bind="buildsButtonIndicator" />
+        </Button>
         <Button size="sm" class="flex-1 md:flex-initial" variant="outline" @click="onClickLogs">
           <Logs />Logs
         </Button>

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { useRouter } from 'vue-router'
 import { computed } from 'vue'
+import { Hammer } from 'lucide-vue-next'
+import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 
@@ -62,6 +64,14 @@ function goToMetrics(hostname: string) {
             v-bind="appStore.pathIndicator(props.worker.path)"
             show-label
           />
+          <Badge
+            v-if="props.worker.builds"
+            variant="secondary"
+            class="ml-2 gap-1"
+            data-builds-badge
+          >
+            <Hammer class="size-3" />Builds
+          </Badge>
         </SectionTitle>
       </CardTitle>
     </CardHeader>

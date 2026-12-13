@@ -180,10 +180,10 @@ def _codebase():
             inferred[node.targets[0].id].add("S3Session")
     return inferred
 
-  def resolve_calls(fn: _Function) -> list[_Function]:
+  def resolve_calls(fn: _Function, nodes=None) -> list[_Function]:
     inferred = infer_local_classes(fn)
     callees: list[_Function] = []
-    for node in _own_nodes(fn.node):
+    for node in (_own_nodes(fn.node) if nodes is None else nodes):
       if not isinstance(node, ast.Call):
         continue
       func = node.func
@@ -418,19 +418,26 @@ def _task_name(keywords: dict[str, ast.AST]) -> set[str]:
   return _constant_names(key.elts[0]) if isinstance(key, ast.Tuple) and key.elts else set()
 
 
+# The builders of the worker's scopes a task can hold, and the scope that owns each prefix of the units a task stops: a
+# unit of a placement its placement, all of them the whole worker, the builds' the build lock, the stack's the stack.
+SCOPE_BUILDERS = ("placement_scope", "worker_scope", "stack_scope", "build_scope")
+UNIT_OWNERS = {"placement": "placement_scope", "UNIT_PREFIX": "worker_scope", "BUILD_UNIT": "build_scope",
+               "WORKER_UNIT": "stack_scope"}
+
+
 def _scope_builders(expr: ast.AST | None) -> frozenset[str]:
   if expr is None:
     return frozenset()
   return frozenset(name for node in ast.walk(expr) if isinstance(node, ast.Call)
-                   and (name := (_dotted(node.func) or [""])[-1]) in ("placement_scope", "worker_scope"))
+                   and (name := (_dotted(node.func) or [""])[-1]) in SCOPE_BUILDERS)
 
 
 @cache
 def _task_sites() -> list[tuple[str, frozenset[str], ast.AST | None, frozenset[str]]]:
   """Each enqueue site in the manager: where it is, the task names it can queue, its task expression and which of
-  `placement_scope` / `worker_scope` its scopes hold. A request builder (a manager method returning
-  `dict(task=<param>, key=..., name=<param>)`) is read at its callers, bound to its parameters, and holds the scopes
-  its own body builds."""
+  `SCOPE_BUILDERS` its scopes hold. A request builder (a manager method returning `dict(task=<param>, key=...,
+  name=<param>)`) is read at its callers, bound to its parameters, and holds the scopes its own body builds; a request
+  made as `dict(task=self.<method>, key=...)` elsewhere, for `add_tasks`, is a site of its own."""
   _, functions, *_ = _codebase()
   builders = {}
   for fn in functions:
@@ -455,7 +462,7 @@ def _task_sites() -> list[tuple[str, frozenset[str], ast.AST | None, frozenset[s
         continue
       called = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id if isinstance(node.func, ast.Name) else ""
       keywords = {k.arg: k.value for k in node.keywords if k.arg}
-      if called in ENQUEUE_CALLS and "task" in keywords:
+      if (called in ENQUEUE_CALLS or (called == "dict" and fn.node.name not in builders and "key" in keywords)) and "task" in keywords:
         sites.append((f"{fn.module.path}:{node.lineno}", frozenset(_task_name(keywords)), keywords["task"],
                       _scope_builders(keywords.get("scopes"))))
       elif called in builders:
@@ -495,13 +502,68 @@ def test_tasks_a_request_cancels_are_coroutines():
   assert not violations, "Tasks a Stop or Delete cancels must be coroutines:\n" + "\n".join(violations)
 
 
+def _unit_stops(body: _Function) -> tuple[list[str], set[str], bool]:
+  """What a task body reaches, through the manager's calls and `begin_lifecycle`'s `prepare`: its commands on a worker
+  that are not listings, the prefixes of the units it stops (`UNIT_OWNERS`' keys: `stop_leftovers` with a container
+  stops its placement's, without one the stack's) and whether it reaches `_attach_traefik`."""
+  _, _, _, resolve_calls, _, nested, *_ = _codebase()
+  commands, stopped, attaches, seen, stack = [], set(), False, set(), [body]
+  while stack:
+    fn = stack.pop()
+    if fn in seen or fn.module.path == "services/tailscale.py" or fn.node.name == "stop_leftovers":
+      continue
+    seen.add(fn)
+    for node in _own_nodes(fn.node):
+      if not isinstance(node, ast.Call):
+        continue
+      called = (_dotted(node.func) or [""])[-1]
+      for keyword in node.keywords:
+        scope = fn
+        while keyword.arg == "prepare" and isinstance(keyword.value, ast.Name) and scope is not None:
+          if (scope, keyword.value.id) in nested:
+            stack.append(nested[(scope, keyword.value.id)])
+            break
+          scope = scope.parent
+      if called == "stop_leftovers":
+        stopped.add("placement" if len(node.args) >= 2 or any(k.arg == "container_id" for k in node.keywords) else "WORKER_UNIT")
+      elif called == "_attach_traefik":
+        attaches = True
+      elif called == "stop_units_command":
+        prefix = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "prefix"), None)
+        if isinstance(prefix, ast.Name) and prefix.id in UNIT_OWNERS:
+          stopped.add(prefix.id)
+      elif called == "exec_command" and not (
+              any(k.arg == "listing" and isinstance(k.value, ast.Constant) and k.value.value is True for k in node.keywords)
+              and not any(k.arg == "unit" and not (isinstance(k.value, ast.Constant) and k.value.value is None)
+                          for k in node.keywords)):
+        commands.append(f"{fn.module.path}:{node.lineno}")
+    stack.extend(resolve_calls(fn))
+  return commands, stopped, attaches
+
+
+def test_tasks_stop_only_the_units_their_scopes_own():
+  """Stopping a unit stops the work in it, so a task stops only the units of a prefix whose owning scope it holds, or
+  an ancestor of it (`worker_scope`): a placement's its placement, every placement's the whole worker, the builds' the
+  worker's build lock, the stack's the stack. Otherwise it could stop the work of a task running beside it."""
+  checked, violations = set(), []
+  for where, names, task, scopes in _task_sites():
+    for body in _task_bodies(task):
+      _, stopped, _ = _unit_stops(body)
+      for prefix in stopped:
+        checked.add(prefix)
+        if not {UNIT_OWNERS[prefix], "worker_scope"} & scopes:
+          violations.append(f"{where}: {body.name} ({body.where}) stops {prefix} units holding {sorted(scopes) or 'no scope'}")
+  assert checked == set(UNIT_OWNERS), f"No task found stopping {sorted(set(UNIT_OWNERS) - checked)} units."
+  assert not violations, "Tasks must hold the scope that owns the units they stop:\n" + "\n".join(violations)
+
+
 def test_placement_writers_stop_their_leftovers():
   """A unit a cancel couldn't stop is contained only by the next writer of its placement stopping what earlier work
-  there left running (`stop_leftovers` with the container) before its runtime, volume or network steps, and by a
-  `worker_scope` task reaching `_attach_traefik` stopping all leftover placement units (`stop_units_command(UNIT_PREFIX)`).
-  Reached, not ordered: where the stop comes in the body is the body's."""
-  _, _, _, resolve_calls, *_ = _codebase()
-  checked, checked_worker, violations = set(), set(), []
+  there left running (`stop_leftovers` with the container) before its runtime, volume or network steps, by a
+  `worker_scope` task reaching `_attach_traefik` stopping all leftover placement units (`stop_units_command(UNIT_PREFIX)`),
+  and by every writer holding a worker's build lock stopping its leftover build units (`stop_units_command(BUILD_UNIT)`).
+  Reached, not ordered: where the stop comes in the body is the body's, `begin_lifecycle`'s `prepare` included."""
+  checked, checked_worker, checked_build, violations = set(), set(), set(), []
   for where, names, task, scopes in _task_sites():
     if not scopes:
       continue
@@ -509,28 +571,13 @@ def test_placement_writers_stop_their_leftovers():
     if not bodies:
       violations.append(f"{where}: task of {sorted(names)} not resolved: {ast.unparse(task) if task else None}")
     for body in bodies:
-      commands, stops, attaches, stops_all_units, seen, stack = [], False, False, False, set(), [body]
-      while stack:
-        fn = stack.pop()
-        if fn in seen or fn.module.path == "services/tailscale.py" or fn.node.name == "stop_leftovers":
-          continue
-        seen.add(fn)
-        for node in _own_nodes(fn.node):
-          if not isinstance(node, ast.Call):
-            continue
-          called = (_dotted(node.func) or [""])[-1]
-          if called == "stop_leftovers" and (len(node.args) >= 2 or any(k.arg == "container_id" for k in node.keywords)):
-            stops = True
-          elif called == "_attach_traefik":
-            attaches = True
-          elif called == "stop_units_command" and (
-                  (node.args and isinstance(node.args[0], ast.Name) and node.args[0].id == "UNIT_PREFIX")
-                  or any(k.arg == "prefix" and isinstance(k.value, ast.Name) and k.value.id == "UNIT_PREFIX" for k in node.keywords)):
-            stops_all_units = True
-          elif called == "exec_command" and not any(
-                  k.arg == "listing" and isinstance(k.value, ast.Constant) and k.value.value is True for k in node.keywords):
-            commands.append(f"{fn.module.path}:{node.lineno}")
-        stack.extend(resolve_calls(fn))
+      commands, stopped, attaches = _unit_stops(body)
+      stops, stops_all_units = "placement" in stopped, "UNIT_PREFIX" in stopped
+      if "build_scope" in scopes:
+        checked_build.add(body.name)
+        if commands and "BUILD_UNIT" not in stopped:
+          violations.append(f"{where}: {body.name} ({body.where}) runs {', '.join(sorted(set(commands)))} without stopping "
+                            "the worker's leftover build units")
       if "placement_scope" in scopes:
         checked.add(body.name)
         if commands and not stops:
@@ -543,6 +590,7 @@ def test_placement_writers_stop_their_leftovers():
                             "leftovers (`stop_units_command(UNIT_PREFIX)`)")
   assert checked, "No task holding a placement_scope was found."
   assert checked_worker, "No task holding a worker_scope reaching _attach_traefik was found."
+  assert checked_build, "No task holding a build_scope was found."
   assert not violations, "Placement writers must stop their leftovers:\n" + "\n".join(violations)
 
 
@@ -593,3 +641,54 @@ def test_no_sync_external_io_in_routes_middleware_or_info():
           seen.add(callee)
           stack.append((callee, [*path, callee.name]))
   assert not violations, "Sync external I/O reachable from routes, middleware, or GET /api:\n" + "\n".join(violations)
+
+
+def _raises_running(nodes) -> bool:
+  for node in nodes:
+    if not isinstance(node, ast.Call):
+      continue
+    called = (_dotted(node.func) or [""])[-1]
+    if called == "exec_command" and any(
+            k.arg == "unit" and not (isinstance(k.value, ast.Constant) and k.value.value is None)
+            for k in node.keywords):
+      return True
+    if called == "CommandError" and any(
+            k.arg == "running" and not (isinstance(k.value, ast.Constant) and k.value.value is False)
+            for k in node.keywords):
+      return True
+  return False
+
+
+def test_still_running_guards_cover_a_unit_command():
+  """`still_running(error)` is only True for a `CommandError(..., running=True)` (raised by `exec_command` with
+  `unit=` or by a helper that marks `running=True`). An `except` block checking `still_running(...)` whose `try` body
+  reaches none is dead code and silently swallows failures of uncontained commands."""
+  _, functions, _, resolve_calls, *_ = _codebase()
+  checked, violations = 0, []
+  for fn in functions:
+    for node in _own_nodes(fn.node):
+      if not isinstance(node, ast.Try):
+        continue
+      checks_running = any(
+          isinstance(n, ast.Call) and ((_dotted(n.func) or [""])[-1] == "still_running")
+          for handler in node.handlers for n in ast.walk(handler))
+      if not checks_running:
+        continue
+      checked += 1
+      try_nodes = [n for stmt in node.body for n in ast.walk(stmt)]
+      if _raises_running(try_nodes):
+        continue
+      seen, stack, found = set(), resolve_calls(fn, try_nodes), False
+      while stack:
+        callee = stack.pop()
+        if callee in seen:
+          continue
+        seen.add(callee)
+        if _raises_running(_own_nodes(callee.node)):
+          found = True
+          break
+        stack.extend(resolve_calls(callee))
+      if not found:
+        violations.append(f"{fn.module.path}:{node.lineno} ({fn.name}): except checks still_running() but try reaches no unit command")
+  assert checked > 0, "No try/except blocks checking still_running() were found."
+  assert not violations, "Dead still_running() guards (try block reaches no unit-bearing exec_command):\n" + "\n".join(violations)

@@ -4,6 +4,7 @@ import Applications from '@/pages/Applications'
 import Domains from '@/pages/Domains'
 import System from '@/pages/System.vue'
 import Application from '@/pages/Application'
+import ApplicationBuilds from '@/pages/ApplicationBuilds.vue'
 import ApplicationLogs from '@/pages/ApplicationLogs.vue'
 import ApplicationMetrics from '@/pages/ApplicationMetrics.vue'
 import CloudflareSettings from '@/pages/Settings/CloudflareSettings.vue'
@@ -32,6 +33,11 @@ const routes = [
     path: '/applications/:projectId/:appId/metrics',
     name: 'ApplicationMetrics',
     component: ApplicationMetrics,
+  },
+  {
+    path: '/applications/:projectId/:appId/builds',
+    name: 'ApplicationBuilds',
+    component: ApplicationBuilds,
   },
   { path: '/domains', name: 'Domains', component: Domains },
   { path: '/requests', name: 'Requests', component: Requests },

@@ -20,8 +20,8 @@ const stubs = {
   DialogFooter: inline,
 }
 
-const worker = (subdomain: string | null, status = 'online') =>
-  ({ hostname: 'w1', subdomain, view: { status } }) as unknown as Worker
+const worker = (subdomain: string | null, status = 'online', builds = false) =>
+  ({ hostname: 'w1', subdomain, builds, view: { status } }) as unknown as Worker
 
 const loadWorkerStatus = vi.fn(async () => {})
 
@@ -76,8 +76,26 @@ describe('editing a worker', () => {
     await wrapper.get('#worker-edit-subdomain').setValue(' eu2 ')
     await save(wrapper)
 
-    expect(updateWorker).toHaveBeenCalledWith('w1', { subdomain: 'eu2' })
+    expect(updateWorker).toHaveBeenCalledWith('w1', { subdomain: 'eu2', builds: false })
     expect(loadWorkerStatus).toHaveBeenCalledOnce()
+  })
+
+  it('opens with builds as the worker has them, off unless turned on, and sends what is ticked', async () => {
+    vi.mocked(updateWorker).mockResolvedValue(worker('eu1'))
+    const off = await open(worker('eu1'))
+    expect(off.get('#worker-edit-builds').attributes('aria-checked')).toBe('false')
+    expect(off.get('[data-builds]').text()).toContain(
+      "Builds share the memory of this worker's applications."
+    )
+    await off.get('#worker-edit-builds').trigger('click')
+    await save(off)
+    expect(updateWorker).toHaveBeenLastCalledWith('w1', { subdomain: 'eu1', builds: true })
+
+    const on = await open(worker('eu1', 'online', true))
+    expect(on.get('#worker-edit-builds').attributes('aria-checked')).toBe('true')
+    await on.get('#worker-edit-builds').trigger('click')
+    await save(on)
+    expect(updateWorker).toHaveBeenLastCalledWith('w1', { subdomain: 'eu1', builds: false })
   })
 
   it("shows the manager's refusal and leaves the page as it is", async () => {

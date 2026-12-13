@@ -53,6 +53,7 @@ function running(id: string, name = 'deploy'): QueueTask {
     queued_at: '2026-01-01T12:00:00',
     started_at: '2026-01-01T12:00:00',
     quiet: false,
+    after: null,
   }
 }
 

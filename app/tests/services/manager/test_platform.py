@@ -20,7 +20,7 @@ from services.containers.targets import Containers
 from services.db import migrations
 from services.db.database import Database
 from services.db.migration_log import record
-from services.db.models import Backup, ContainerEvent, Instance, Notification, Worker, db
+from services.db.models import Backup, Build, ContainerEvent, Instance, Notification, Worker, db
 from services.domains.decisions import ApplyOutcome
 from services.domains.state import Domains
 from services.logs import Logs
@@ -449,7 +449,7 @@ class TestRestore:
     Workers().record_setup("w1", "succeeded")
     for hostname, address in (("w1", "100.64.0.8"), ("w2", "100.64.0.9")):
       Tailscale()._ssh[hostname], Tailscale()._addresses[hostname] = "reachable", address
-    container = SimpleNamespace(worker_id="w1", application=SimpleNamespace(name="web", project=SimpleNamespace(name="demo")))
+    container = SimpleNamespace(worker_id="w1", application=SimpleNamespace(name="web", project_id="demo"))
     Domains().record_outcome(SimpleNamespace(id="d1", container=container), ApplyOutcome("f", True))
     return row
 
@@ -478,6 +478,19 @@ class TestRestore:
     assert steps[0] == f"Downloaded and decrypted the backup taken at {taken_at(backup.s3_path)}."
     assert steps[1].startswith("Installed it (migration run ") and steps[1].endswith("); settings and memory reloaded.")
     assert len(steps) == 2
+
+  async def test_the_builds_a_backup_holds_running_are_interrupted_before_the_queue_reopens(self, manager, stores, worker, application):
+    Settings().set("s3", STORE_A)
+    Build.create(task_id="b1", application=application, worker="w1", ref="", build_hash="h", status="running", started_at=utcnow())
+    Build.create(task_id="b2", application=application, worker="w1", ref="", build_hash="h", status="succeeded",
+                 started_at=utcnow(), digest="sha256:x")
+    await take(manager)
+    states = []
+    real = manager.end_restore
+    manager.end_restore = lambda: states.append([build.status for build in Build.select().order_by(Build.task_id)]) or real()
+    manager.request_platform_restore(Backup.get().id)
+    await manager.run()
+    assert states == [["interrupted", "succeeded"]]
 
   async def test_a_failed_download_changes_nothing_and_reconciles(self, manager, stores, backup, caplog):
     caplog.set_level("INFO")
@@ -651,7 +664,8 @@ class TestCleanup:
     manager.request_cleanup()
     assert sorted(queued(manager)) == [(("logs_cleanup",), [], "common", False), (("metrics_cleanup",), ["metrics"], "main", False),
                                        (("purge_history",), [], "common", False), (("safety_copies_cleanup",), [], "common", False)]
-    assert manager.requested == ["request_worker_tmp_cleanup", "request_backup_retention"] * 2
+    assert manager.requested == ["request_worker_tmp_cleanup", "request_worker_prune", "request_registry_cleanup",
+                                 "request_backup_retention"] * 2
 
   async def test_a_cleanup_asked_for_while_one_runs_queues_none_of_its_parts(self, manager, cleaned):
     manager.request_cleanup()

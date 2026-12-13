@@ -13,6 +13,7 @@ from services.backups.commands import apply_catalog
 from services.backups.keys import APPLICATIONS_PREFIX, BACKUP_TIMESTAMP_FORMAT, archive_write_scope, full_key, metadata_key, volume_archive_key
 from services.db.models import Backup, Volume
 from services.manager.backup_catalog import BackupCatalogMixin
+from services.manager.builds import BuildsMixin
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.s3 import S3
 from services.updates import UpdateSource
@@ -89,7 +90,7 @@ class Store:
     return deleted
 
 
-class Manager(BackupCatalogMixin, QueueMixin):
+class Manager(BackupCatalogMixin, BuildsMixin, QueueMixin):
   def __init__(self):
     self.pool, self.started_at = ThreadPoolExecutor(max_workers=1), NOW
     self.queue_facts = []

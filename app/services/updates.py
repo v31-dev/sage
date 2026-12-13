@@ -32,7 +32,7 @@ class UpdateSource(StrEnum):
   CLOUDFLARE = "cloudflare"          # whether Cloudflare is connected, and why not
   LATEST_VERSION = "latest_version"  # the newest version released
   RELEASE = "release"                # a release was fetched
-  APPLICATION = "application"        # keyed by `<project>/<name>`: the application, or a container, domain or volume of it, was written
+  APPLICATION = "application"        # keyed by `<project>/<name>`: the application, or a container, domain, volume or build of it, changed
   WORKER_ENTRY = "worker_entry"      # keyed by hostname: the worker's entry in the worker list differs
   WORKER_CONTAINERS = "worker_containers"  # keyed by hostname: a container of the worker, or what its page shows of its application, was written
   # a domain, or what the Domains page shows of one (its container, its application, its worker's subdomain), was written
@@ -52,6 +52,7 @@ class UpdateTopic(StrEnum):
   WORKER = "worker"            # one worker: `worker:<hostname>`
   DOMAINS = "domains"
   APPLICATION = "application"  # one application: `application:<project>/<name>`
+  BUILDS = "builds"            # one application's builds: `builds:<project>/<name>`
 
 
 @unique

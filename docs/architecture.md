@@ -144,15 +144,25 @@ From its network an application reaches the Internet, Traefik on that same netwo
 private: Sage's own nftables table on the worker (`inet sage`) drops what it sends to the
 tailnet (`100.64.0.0/10`), to the private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, and `fc00::/7`,
 which holds the tailnet's IPv6 range), to link-local addresses (`169.254.0.0/16` and `fe80::/10`, where a cloud's
-metadata service answers) and to the worker itself, published ports included. So an application can't reach another
-worker, the manager or another tailnet device as its worker, nor the worker's LAN or the host's services.
+metadata service answers), to loopback (`127.0.0.0/8` and `::1`) and to the worker itself, published ports included
+(those on loopback too, whatever Docker's version). So an application can't reach another worker, the manager or
+another tailnet device as its worker, nor the worker's LAN, the host's services or a build worker's registry on its
+loopback.
+
+A build's `RUN` steps run untrusted code too (the application's Dockerfile and what it downloads), on Docker's default
+bridge (`docker0`), which the table treats as an application's network: they reach the Internet and their DNS
+resolvers, and nothing else the paragraph above names. They see only their build context and layers (no host mounts,
+no Docker socket), run unprivileged and never on the host's network (Sage grants BuildKit no entitlement), and mount
+only their own application's build secrets. BuildKit cache mounts (`RUN --mount=type=cache`) are the exception: they are
+shared by id across every build on a build worker, so one application's build can change what another's reads through
+one.
 
 The table's chains run ahead of Docker's, Tailscale's and ufw's: a drop there is final whatever they allow, and what it
 lets through still goes through their rules, so it never loosens them. A private resolver Docker forwards an
 application's DNS to (a VPC resolver set as the daemon's `dns`) is let through on port 53; systemd-resolved's
 `127.0.0.53` needs nothing, since Docker reaches it from the host's own network. The worker's setup writes the table
 and `sage-firewall.service`, which loads it at boot before the network and Docker start, so no application container
-runs without it. The distribution's own `nftables` service has to stay disabled: its configuration flushes every
+or build runs without it. The distribution's own `nftables` service has to stay disabled: its configuration flushes every
 table, Sage's included.
 
 Docker gives each network a subnet from its address pools. With its defaults each network takes a whole `/16` of
@@ -285,7 +295,8 @@ free edge certificate covers only first-level names, and it keeps its record whi
 doesn't come and go with deploys; Traefik answers it while the container is active.
 
 A public name is unique among the public domains, and an internal or TCP name once on each worker (they share
-`<subdomain>.int.<domain>`). `core`, `int` and `discovery` are reserved public names.
+`<subdomain>.int.<domain>`). `core`, `int` and `discovery` are reserved public names, and `registry` is reserved under
+every worker's subdomain, where a worker that runs builds serves its registry.
 
 Names that share a **service** are listed together at discovery, apart for each namespace (public, or internal and
 TCP), and a **pool** is a group within a service. Clients without discovery support, such as webhook senders,
@@ -544,7 +555,7 @@ The task logs have the same limit as a container's shard and count towards the t
 
 ## Pushed Updates
 
-The UI keeps one Socket.IO connection to the manager (`/api/socket.io`) and follows topics over it instead of polling: the manager's status (`info`), the workers (`workers`, and one worker as `worker:<hostname>`), an application (`application:<project>/<name>`), the domains (`domains`), the tasks (`tasks`, and the finished ones as `task-history`), the backup and discovery status, the platform backups (`backups`), the release, the notifications and the logs (a task's, an application's and the requests). A page loads a topic from its REST route, and the manager pushes the whole state of a state topic each time it changes and each new row of a feed (a notification, a finished task) as it is stored; the page loads again each time the socket connects, so it makes up for what it missed. Socket.IO reconnects and falls back from WebSocket to long-polling by itself, a heartbeat every 10 s shows in an indicator at the top left of the UI, and a connection from another origin is refused. See [backend.md](backend.md) and [frontend.md](frontend.md).
+The UI keeps one Socket.IO connection to the manager (`/api/socket.io`) and follows topics over it instead of polling: the manager's status (`info`), the workers (`workers`, and one worker as `worker:<hostname>`), an application (`application:<project>/<name>`), the domains (`domains`), the builds and registries (`builds`), the tasks (`tasks`, and the finished ones as `task-history`), the backup and discovery status, the platform backups (`backups`), the release, the notifications and the logs (a task's, an application's and the requests). A page loads a topic from its REST route, and the manager pushes the whole state of a state topic each time it changes and each new row of a feed (a notification, a finished task) as it is stored; the page loads again each time the socket connects, so it makes up for what it missed. Socket.IO reconnects and falls back from WebSocket to long-polling by itself, a heartbeat every 10 s shows in an indicator at the top left of the UI, and a connection from another origin is refused. See [backend.md](backend.md) and [frontend.md](frontend.md).
 
 What is pushed, and what the API keeps:
 - **A topic is for changes a page did not make:** a background task, the manager's own checks, or another tab. Examples: a container's status while a deploy runs and when it goes to error (`application:<project>/<name>`); a worker going offline or coming back (`workers`, `worker:<hostname>`); a settings check ending (`info`); a worker removed by its background task while its page is open (the topic answers 404 and the page shows not found).

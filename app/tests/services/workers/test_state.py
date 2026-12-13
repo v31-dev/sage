@@ -118,13 +118,13 @@ class TestWorkerState:
     observed.ssh_of["w1"], observed.addresses["w1"], observed.paths["100.64.0.2"] = "reachable", "100.64.0.2", "direct"
     Workers().record_setup("w1", "succeeded")
     report()
-    state = worker_state("w1", "red", frozenset())
+    state = worker_state("w1", "red", False, frozenset())
     assert (state.view.status, state.view.ready, state.address, state.path, state.ssh, state.setup) == (
         "online", True, "100.64.0.2", "direct", "reachable", "succeeded")
 
   def test_its_certificates_are_judged_against_its_subdomain_and_what_it_applied(self, observed):
     Workers().record_certificates("w1", {"worker": "p1"})
-    assert worker_state("w1", "red", frozenset()).certificates == {"worker": {"for": ("w1", "red", {"worker": "p1"}, TEMPLATE_DIGEST)}}
+    assert worker_state("w1", "red", False, frozenset()).certificates == {"worker": {"for": ("w1", "red", {"worker": "p1"}, TEMPLATE_DIGEST)}}
 
   def test_its_tunnel_is_the_health_cloudflare_last_listed_for_its_own_tunnel(self, observed, register):
     api = Api()
@@ -134,40 +134,51 @@ class TestWorkerState:
     cloudflare.http.close()
     cloudflare.http = httpx.Client(base_url="https://cloudflare.test", transport=httpx.MockTransport(api.handle))
     cloudflare._zone_id, cloudflare._account_id = "zone1", ACCOUNT
-    assert worker_state("w1", "red", frozenset()).tunnel is None
+    assert worker_state("w1", "red", False, frozenset()).tunnel is None
     cloudflare.tunnels()
     cloudflare.http.close()
-    assert (worker_state("w1", "red", frozenset()).tunnel, worker_state("w2", "blue", frozenset()).tunnel) == ("degraded", None)
+    assert (worker_state("w1", "red", False, frozenset()).tunnel, worker_state("w2", "blue", False, frozenset()).tunnel) == ("degraded", None)
 
   def test_a_worker_never_observed_is_checking(self, observed):
-    assert worker_state("w1", "red", frozenset()).view.status == "checking"
+    assert worker_state("w1", "red", False, frozenset()).view.status == "checking"
 
   def test_a_reachable_worker_not_set_up_yet_is_checking(self, observed):
     observed.ssh_of["w1"] = "reachable"
     report()
-    assert (worker_state("w1", "red", frozenset()).view.status, worker_state("w1", "red", frozenset()).view.reason) == ("checking", "unobserved")
+    view = worker_state("w1", "red", False, frozenset()).view
+    assert (view.status, view.reason) == ("checking", "unobserved")
 
   def test_a_worker_whose_ssh_server_does_not_answer_is_offline(self, observed):
     observed.ssh_of["w1"] = "unreachable"
-    assert worker_state("w1", "red", frozenset()).view.status == "offline"
+    assert worker_state("w1", "red", False, frozenset()).view.status == "offline"
 
   def test_a_task_under_way_is_what_it_shows(self, observed):
     observed.ssh_of["w1"] = "reachable"
-    assert worker_state("w1", "red", frozenset({"reboot_worker"})).view.status == "rebooting"
+    assert worker_state("w1", "red", False, frozenset({"reboot_worker"})).view.status == "rebooting"
 
   def test_a_worker_that_never_reported_is_not_ready_once_the_grace_after_the_start_is_over(self, observed, clock):
     observed.ssh_of["w1"] = "reachable"
     Workers().record_setup("w1", "succeeded")
     WorkerReports()
-    assert worker_state("w1", "red", frozenset()).view.status == "checking"
+    assert worker_state("w1", "red", False, frozenset()).view.status == "checking"
     clock.advance(timedelta(seconds=config.REPORT_STARTUP_GRACE_SECONDS))
-    assert (worker_state("w1", "red", frozenset()).view.status, worker_state("w1", "red", frozenset()).view.reason) == ("not ready", "not_reporting")
+    view = worker_state("w1", "red", False, frozenset()).view
+    assert (view.status, view.reason) == ("not ready", "not_reporting")
+
+  def test_a_worker_with_builds_expects_its_registry_and_stays_online_without_it(self, observed):
+    observed.ssh_of["w1"], observed.addresses["w1"] = "reachable", "100.64.0.2"
+    Workers().record_setup("w1", "succeeded")
+    report(running=[name for name in config.WORKER_STACK_SERVICES if name != "registry"])
+    with_builds, without = worker_state("w1", "red", True, frozenset()), worker_state("w1", "red", False, frozenset())
+    assert (with_builds.view.status, with_builds.report.stack_down, dict(with_builds.report.stack)["registry"]) == (
+        "online", ("registry",), "missing")
+    assert (without.view.status, without.report.stack_down, "registry" in dict(without.report.stack)) == ("online", (), False)
 
   def test_traefik_not_answering_makes_it_not_ready(self, observed):
     observed.ssh_of["w1"] = "reachable"
     Workers().record_setup("w1", "succeeded")
     report(traefik=False)
-    assert worker_state("w1", "red", frozenset()).view.reason == "traefik_down"
+    assert worker_state("w1", "red", False, frozenset()).view.reason == "traefik_down"
 
 
 def test_a_worker_is_its_configuration_and_its_decided_state_with_what_it_was_decided_from(db):
@@ -179,7 +190,8 @@ def test_a_worker_is_its_configuration_and_its_decided_state_with_what_it_was_de
                       frozenset({"reboot_worker", "add_worker", "remove_worker", "converge_worker"}), "100.64.0.2", "direct",
                       certificates, "healthy")
   payload = worker_payload(worker, state, "sage-example.test-w1", {"cpu_pct": 12.0})
-  assert (payload["hostname"], payload["subdomain"], payload["address"], payload["path"]) == ("w1", "red", "100.64.0.2", "direct")
+  assert (payload["hostname"], payload["subdomain"], payload["builds"], payload["address"], payload["path"]) == (
+      "w1", "red", False, "100.64.0.2", "direct")
   assert payload["view"] == {"status": "not ready", "reason": "stack_down", "detail": "vector", "ready": False}
   assert (payload["ssh"], payload["setup"], payload["tasks"]) == (
       "reachable", "succeeded", ["add_worker", "converge_worker", "reboot_worker", "remove_worker"])

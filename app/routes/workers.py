@@ -30,8 +30,12 @@ def get_worker(hostname: str):
 
 @router.put("/{hostname}")
 def update_worker(hostname: str, data: dict = Body(...)):
-  if commands.set_worker_subdomain(hostname, data.get("subdomain")):
+  """Changes what is sent of the worker's `subdomain` and whether it runs `builds`."""
+  changed = commands.update_worker(hostname, data)
+  if "subdomain" in changed:
     Manager().worker_subdomain_changed(hostname)
+  if "builds" in changed:
+    Manager().request_convergence(hostname, changed=True)
   return Manager().worker_page(hostname)
 
 

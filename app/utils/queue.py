@@ -79,9 +79,18 @@ class QueuedTask:
   labels: dict = field(default_factory=dict)  # what people call its subjects, as they were named when it was queued
   task_id: str | None = None
   quiet: bool = False           # recorded and its lines kept only on failure (housekeeping)
+  after: str | None = None      # the id of the task it waits for, which was admitted with it ahead of it
   queued_at: datetime = field(default_factory=utcnow)
   started_at: datetime | None = None
   lines: TaskLines | None = None  # from its start: where its lines go
+
+
+class Cancelled(Enum):
+  """What `cancel_task` did with a task."""
+  REMOVED = "removed"        # it was pending: removed, recorded as cancelled
+  CANCELLING = "cancelling"  # a running coroutine: cancelled, recorded once it has ended, its scopes held until then
+  KEPT = "kept"              # never cancelled: a running sync task, whose thread can't be stopped, or the restore
+  UNKNOWN = "unknown"        # no task with the id is pending or running
 
 
 class Outcome(Enum):
@@ -155,15 +164,19 @@ def admit(state: QueueState, running: list[QueuedTask], queue: list[QueuedTask],
 def next_to_start(state: QueueState, queue: list[QueuedTask], running: list[QueuedTask],
                   restore: QueuedTask | None = None) -> list[QueuedTask]:
   """The tasks to start now, in order: none unless running or restoring; the pending tasks whose scopes conflict with
-  no running task and with no task queued before them, started or waiting; and the waiting `restore` once nothing runs
-  or waits."""
+  no running task and with no task queued before them, started or waiting; and the waiting `restore` once nothing
+  runs or waits. A task whose `after` is pending or running waits and holds back nothing; once its `after` left the
+  queue, it is a pending task like any other, at its own place."""
   if state not in (QueueState.RUNNING, QueueState.RESTORING):
     return []
   if restore is not None and not queue and not running:
     return [restore]
   taken = [task.scopes for task in running]
+  present = {task.task_id for task in (*running, *queue)}
   starting = []
   for task in queue:
+    if task.after is not None and task.after in present:
+      continue
     if not any(_scopes_conflict(task.scopes, scopes) for scopes in taken):
       starting.append(task)
     taken.append(task.scopes)
@@ -210,6 +223,7 @@ class TaskQueue:
     self._restore: QueuedTask | None = None  # the restore until it starts
     self._handles: dict[str, asyncio.Task] = {}  # each running task's coroutine, by task id
     self._cancelling: set[str] = set()  # the running tasks a request cancelled
+    self._restore_id: str | None = None  # the latest restore's id, which is never cancelled
 
   def add_task(self, **request) -> Added:
     """Request a task: accepted (queued), existing (a pending or running task with the same key does it), busy (REVISE:
@@ -242,6 +256,10 @@ class TaskQueue:
       running ones, recorded as cancelled once they have ended; their scopes stay held until then, so what waits on
       them starts after. A sync task is left to finish, since its thread can't be stopped. A task none names is left,
       whatever its key or scopes.
+    - after: with `add_tasks`, the task id of an earlier request of the same call that is accepted as a new task: this
+      one doesn't start while that one is pending or running, holding back nothing meanwhile, and once that one left
+      the queue, whatever its outcome (finished, failed, cancelled or superseded), it waits at its own place like any
+      pending task. Anything else is a ValueError, and nothing is queued.
     """
     return self.add_tasks(request)[0]
 
@@ -250,7 +268,10 @@ class TaskQueue:
     the queue as the ones before it leave it, and when one is busy or blocked none is queued, nothing is superseded
     or cancelled, and the others are withheld. Their answers, in order."""
     entries = [self._prepare(**request) for request in requests]
-    handles, cancelled = [], []
+    for index, (new_task, *_) in enumerate(entries):
+      if new_task.after is not None and new_task.after not in {earlier.task_id for earlier, *_ in entries[:index]}:
+        raise ValueError(f"A task waits only for an earlier task added with it, not {new_task.after}.")
+    handles, cancelled = {}, []
     with self._lock:
       queue, admissions = list(self._queue), []
       for new_task, on_conflict, refused_by, cancels in entries:
@@ -258,17 +279,17 @@ class TaskQueue:
         if admission.outcome == Outcome.ACCEPTED:
           queue = [task for task in queue if task not in admission.superseded] + [admission.task]
         admissions.append(admission)
+      outcomes = {new_task.task_id: admission.outcome for (new_task, *_), admission in zip(entries, admissions)}
+      if any(new_task.after is not None and outcomes[new_task.after] == Outcome.EXISTING for new_task, *_ in entries):
+        raise ValueError("A task waits only for a task accepted with it, not one already queued or running.")
       withheld = any(admission.outcome in (Outcome.BUSY, Outcome.BLOCKED) for admission in admissions)
       if not withheld:
         self._queue[:] = queue
         for (new_task, *_), admission in zip(entries, admissions):
-          handles += [self._handles[task.task_id] for task in admission.cancelling]
-          self._cancelling.update(task.task_id for task in admission.cancelling)
+          handles.update(self._mark_cancelling(admission.cancelling))
           cancelled += [new_task] if admission.cancelled else admission.superseded
 
-    # Behind the task's first step, queued when it was created under the lock, so it is cancelled inside run_task.
-    for handle in handles:
-      handle.get_loop().call_soon_threadsafe(handle.cancel)
+    self._cancel_handles(handles)
     # Persist cancellations outside the lock: _record does a DB write, which must
     # stay off the critical section so the event loop never blocks on it.
     self._record_cancelled(cancelled)
@@ -288,12 +309,13 @@ class TaskQueue:
                name: str | None = None, params: dict | None = None, inputs: dict | None = None,
                labels: dict[str, str] | None = None, task_id: str | None = None,
                on_conflict: OnConflict = OnConflict.DEDUP, quiet: bool = False, refused_by: tuple[Named, ...] = (),
-               cancels: tuple[Named, ...] = ()) -> tuple[QueuedTask, OnConflict, tuple[Named, ...], tuple[Named, ...]]:
+               cancels: tuple[Named, ...] = (), after: str | None = None
+               ) -> tuple[QueuedTask, OnConflict, tuple[Named, ...], tuple[Named, ...]]:
     """The task `add_task`'s arguments ask for, validated, with its policy and the tasks it names."""
     key = tuple(key)
     new_task = QueuedTask(name=name or (key[0] if key else ""), key=key, scopes=frozenset(scopes), task=task,
                           executor=executor, params=params or {}, inputs=inputs or {}, labels=labels or {},
-                          task_id=task_id or new_task_id(), quiet=quiet)
+                          task_id=task_id or new_task_id(), quiet=quiet, after=after)
     self._validate(new_task)
     return (new_task, on_conflict, tuple((named, tuple(prefix)) for named, prefix in refused_by),
             tuple((named, tuple(prefix)) for named, prefix in cancels))
@@ -312,7 +334,7 @@ class TaskQueue:
     with self._lock:
       if self._state != QueueState.RUNNING:
         return Added(Outcome.REFUSED)
-      self._state, self._restore = QueueState.RESTORING, restore
+      self._state, self._restore, self._restore_id = QueueState.RESTORING, restore, restore.task_id
     logger.info("Restoring: every other request is refused, and the restore starts once the tasks queued before it "
                 "have finished.")
     self._emit()
@@ -336,6 +358,44 @@ class TaskQueue:
     if cancelled:
       self._emit()
     return [task.task_id for task in cancelled]
+
+  def cancel_task(self, task_id: str) -> Cancelled:
+    """Cancel one task by its id: a pending one is removed and recorded as cancelled; a running coroutine is cancelled
+    as `cancels` cancels it, recorded as cancelled once it has ended, its own cleanup included, and its scopes held
+    until then; a running sync task and the restore are never cancelled. It only triggers, and returns at once, saying
+    which of these it did."""
+    handles = {}
+    with self._lock:
+      removed = next((task for task in self._queue if task.task_id == task_id), None)
+      running = next((task for task in self._running if task.task_id == task_id), None)
+      if removed is not None:
+        self._queue.remove(removed)
+        answer = Cancelled.REMOVED
+      elif running is None:
+        answer = Cancelled.KEPT if self._restore is not None and self._restore.task_id == task_id else Cancelled.UNKNOWN
+      elif task_id == self._restore_id or not iscoroutinefunction(running.task):
+        answer = Cancelled.KEPT
+      else:
+        handles = self._mark_cancelling([running])
+        answer = Cancelled.CANCELLING
+    self._cancel_handles(handles)
+    if removed is not None:
+      self._record_cancelled([removed])
+      self._emit()
+    return answer
+
+  def _mark_cancelling(self, tasks) -> dict[str, asyncio.Task]:
+    """The handles of the running coroutine `tasks` that no request cancelled yet, now recorded as being cancelled;
+    call under the lock. A task already being cancelled is left to its cleanup, which a second cancel would cut off."""
+    handles = {task.task_id: self._handles[task.task_id] for task in tasks if task.task_id not in self._cancelling}
+    self._cancelling.update(handles)
+    return handles
+
+  @staticmethod
+  def _cancel_handles(handles: dict[str, asyncio.Task]):
+    # Behind the task's first step, queued when it was created under the lock, so it is cancelled inside run_task.
+    for handle in handles.values():
+      handle.get_loop().call_soon_threadsafe(handle.cancel)
 
   def is_busy(self, scopes: frozenset[str]) -> bool:
     """True if any running or pending task conflicts with the given scopes."""
@@ -416,6 +476,7 @@ class TaskQueue:
         "params": task.params,
         "executor": task.executor,
         "quiet": task.quiet,
+        "after": task.after,
         "status": status,
         "queued_at": task.queued_at,
         "started_at": task.started_at,

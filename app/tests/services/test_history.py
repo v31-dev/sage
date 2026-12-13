@@ -2,7 +2,8 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from services.db.models import Container, ContainerEvent, Notification, Task, WorkerEvent
+from services.builds.commands import begin_build, settle_build
+from services.db.models import Build, Container, ContainerEvent, Notification, Task, Worker, WorkerEvent
 from services.history import purge_history, record_container_event, record_task, record_worker_event, task_history, task_history_filters
 from services.logs import Logs
 from utils.logging import task_id
@@ -61,7 +62,12 @@ class TestWorkerEvents:
     assert WorkerEvent.select().count() == 1
 
 
-def test_purging_deletes_the_history_older_than_its_days_and_keeps_the_rest(container, worker, clock):
+def test_purging_deletes_the_history_older_than_its_days_and_keeps_the_rest(container, application, worker, clock):
+  Worker.update(builds=True).execute()
+  for build_id in ("b-failed", "b-succeeded", "b-running"):
+    begin_build(build_id, application.id, "w1", "main", "h")
+  settle_build("b-failed", "failed", "it failed")
+  settle_build("b-succeeded", "succeeded", digest="sha256:x")
   record_container_event(container, "deploy", "succeeded")
   record_worker_event("w1", "reboot", "succeeded")
   Notification.create(content="Deployed.")
@@ -71,9 +77,13 @@ def test_purging_deletes_the_history_older_than_its_days_and_keeps_the_rest(cont
   record_worker_event("w1", "repair", "succeeded")
   Notification.create(content="Stopped.")
   record_task(finished("t-new"), "completed")
+  begin_build("b-new", application.id, "w1", "main", "h")
+  settle_build("b-new", "cancelled", "it was cancelled")
   clock.advance(timedelta(seconds=1))
 
-  assert purge_history(14) == 4
+  assert purge_history(14) == 5
+
+  assert sorted(build.task_id for build in Build.select()) == ["b-new", "b-running", "b-succeeded"]
 
   assert [event.action for event in ContainerEvent.select()] == ["stop"]
   assert [event.action for event in WorkerEvent.select()] == ["repair"]

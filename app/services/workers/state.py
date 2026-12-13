@@ -161,12 +161,13 @@ def is_addressable(hostname: str) -> bool:
   return addressable(Tailscale().ssh(hostname), Tailscale().address(hostname))
 
 
-def worker_state(hostname: str, subdomain: str, tasks: frozenset[str], removing: bool = False) -> WorkerState:
-  """The worker's state now, given its subdomain, the worker tasks queued or running on it and its removal mark."""
+def worker_state(hostname: str, subdomain: str, builds: bool, tasks: frozenset[str], removing: bool = False) -> WorkerState:
+  """The worker's state now, given its subdomain, whether it runs builds, the worker tasks queued or running on it and
+  its removal mark."""
   now = utcnow()
   ssh, setup = Tailscale().ssh(hostname), Workers().setup(hostname)
   tunnel = Cloudflare().tunnel(Cloudflare().worker_tunnel_name(hostname))
-  report = report_of(WorkerReports().latest(hostname), now)
+  report = report_of(WorkerReports().latest(hostname), now, builds)
   view = decide_worker(WorkerFacts(ssh, setup, report, tasks, (now - WorkerReports().started).total_seconds(), tunnel,
                                    removing))
   address = Tailscale().address(hostname)
@@ -182,6 +183,7 @@ def worker_payload(worker: Worker, state: WorkerState, tunnel_name: str, metrics
   return {
       "hostname": worker.hostname,
       "subdomain": worker.subdomain,
+      "builds": worker.builds,
       "view": {**asdict(state.view), "ready": state.view.ready},
       "ssh": state.ssh,
       "setup": state.setup,

@@ -36,8 +36,9 @@ container counts, and each container owns its headline, runtime details and queu
 - `workers`: the app store (loading `GET /workers`): for each worker its status, address, path, certificates, newest report and newest minute of metrics. The Workers page, the sidebar, the container cards and the Add Container dialog read the store; each card on the Workers page shows the worker's minute from it, so the page asks for no metrics of its own. The graph pages (a worker's and an application's metrics, the Home page) still poll every 60 s.
 - `worker:<hostname>`: the Worker page (loading `GET /workers/{hostname}`): the worker with its containers, its stack and its status, and why the manager would refuse to remove it now (`removal_refusal`), which disables Delete and is shown on the page. The page has no timer; an action on a container reloads it at once through `loadWorkerStatus`. A worker removed while the page is open shows as not found.
 - `domains`: the Domains page (loading `GET /domains/`): every domain with its container, and every container with its state. The manager pushes it when a domain, a container (its state too) or a worker's subdomain is written, and when per-record sync results or their queued/running tasks change. The page groups the domains by namespace and service, a card each, and a named service's card links to its public or internal discovery URL in a new tab. Each domain's card (`DomainCard`) shows its sync state apart from its container's state, and links to its application and worker, with the worker's status. Domains are added on the Application page; the cards here edit and delete them.
-- `application:<project>/<name>`: the Application page (loading the application route). Each push replaces the whole application, including its counts, containers, volumes and variables; an edit dialog keeps the values it copied when it opened. An action on the page reloads it at once through `loadApplication`. An application deleted while the page is open shows as not found.
+- `application:<project>/<name>`: the Application page (loading the application route). Each push replaces the whole application, including its counts, containers, volumes, variables and `latest_build` (active or newest finished build for Git apps); an edit dialog keeps the values it copied when it opened. An action on the page reloads it at once through `loadApplication`. An application deleted while the page is open shows as not found.
 - `tasks`: the Tasks page (whose Running and Queued lists leave out quiet tasks, which show only once they fail, in the finished list), the Upgrade page (which tasks it waits for before a stop) and the restore overlay, which follows it only while restoring (loading `GET /tasks`). The overlay counts both running and queued tasks ahead of `restore_platform`; it reloads the page when the restore ends.
+- `builds:<project>/<name>`: an application's Builds page (`pages/ApplicationBuilds.vue`, loading `GET /projects/{project}/applications/{application}/builds`, opened from the Application page's Builds button, its active/failed latest-build banner, a waiting container's build link, or a Git container card's deployed build link): desktop master-detail split list (and mobile dropdown) of active then finished builds newest first up to 1000 with deployed-on badges, a summary card leading with status and Git commit (`commit_url`), worker, times, digest, build ID, end reason, waiting deploys and Cancel (for queued/running builds), and compact inline task logs (`components/TaskLogs.vue`).
 - `task-history`, a feed: the Tasks page's finished tasks (`GET /tasks/history`), a list (below).
   - Filtered by name, executor and status (dropdowns from `GET /tasks/history/filters`), a scope (its children too, `*` for any characters), a literal case-insensitive substring of any resource label value, and a From/To window the task was active in.
   - The newest 100 that match at first, newest finished first, and the list grows with the tasks pushed, up to 1000; the title counts all that match, and a note says when not all are shown. There is no paging.
@@ -46,7 +47,7 @@ container counts, and each container owns its headline, runtime details and queu
 - `backups`: the Backups page (loading `GET /backups`), newest first; each pushed list replaces the shown one. A delete on the page loads the list again at once.
 - `volume-backups:<volume id>`: a volume's restore dialog while it is open (loading `GET …/volumes/{volume}/backups/`), newest first, so a backup shows in progress, and then taken or why it was not; each pushed list replaces the shown one, and a row's open restore closes when its backup can no longer be restored.
 - `release`: the Upgrade page (loading `GET /release`). A check for updates is over when a release with a new `fetched_at` is pushed, or after 60 s with an error.
-- `task-logs:<task>`, a feed: the task log dialogs (`components/TaskLogs.vue`), a task's on the Tasks page and an operation's from a container's Event Logs; a list (below), of every line, oldest first, with no ceiling (a dialog has no filters).
+- `task-logs:<task>`, a feed: the task log views (`components/TaskLogs.vue`), a task's on the Tasks page, a build's inline on an application's Builds page and an operation's from a container's Event Logs; a list (below), of every line, oldest first, with no ceiling (a dialog has no filters).
 - `setting-tests:<section>`, a feed: a settings section's Test outcome as the Test ends, a success toast or the error under the form; stored nowhere, so it has no route and a page that was not open misses it (the task's log keeps its line).
 - `application-logs:<project>-<app>`, a feed: the application logs page (`pages/ApplicationLogs.vue`); a list (below), of the newest 1000 lines that match, oldest first, up to 1000, in one scroll container that follows new lines while it is at the bottom.
   - Filtered by the worker (a dropdown, or a click on a line's worker), the search and the From/To window (From starts five minutes back).
@@ -72,6 +73,7 @@ Routes in `ui/src/router/index.ts` currently cover:
 - `/`
 - `/applications` (every project as a card holding its applications; `/applications/:projectId` leads here)
 - `/applications/:projectId/:appId`
+- `/applications/:projectId/:appId/builds`
 - `/applications/:projectId/:appId/logs`
 - `/applications/:projectId/:appId/metrics`
 - `/requests`
@@ -148,7 +150,7 @@ dot show the state (Home, the sidebar), the label is the plain state. A place th
 own states maps them to one of these in the app store (`sectionIndicator` for a settings
 section, `workersIndicator` for the Workers menu item, `applicationIndicator` for an
 application's counts, `containerIndicator`, `workerIndicator`, `certificateIndicator`, `tunnelIndicator`,
-`pathIndicator`, `infraIndicator`, `domainIndicator`, `taskIndicator`). Used by the
+`pathIndicator`, `infraIndicator`, `domainIndicator`, `buildIndicator`, `taskIndicator`). Used by the
 settings badge and sidebar, the Workers menu item, the application, container, worker and
 task statuses, a domain's sync state and a worker's status beside its name. A title with a
 state beside it is a `SectionTitle` with the indicator in its slot. Both Domain views read the same record status:

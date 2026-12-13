@@ -53,7 +53,7 @@ const props = withDefaults(defineProps<Props>(), {})
 
 const commonTooltip =
   'KEY=VALUE pairs, one per line\nComments with # are allowed\nVALUE can be string quoted\n' +
-  '${SAGE_WORKER_HOSTNAME} resolves to the worker name\n${KEY} resolves to project env values\n'
+  '${KEY} resolves to project env values\n'
 const envTooltip = commonTooltip
 const commandTooltip =
   "Overrides the image's default command, e.g. python -m http.server 8000\n" +

@@ -1860,9 +1860,8 @@ class TestRestoreRequests:
 
 
 class TestEarlierWorkStoppedFirst:
-  LEFT_RECOVERING = ["deploy", "stop", "delete", "reset", "reboot_start", "backup_stopped", "backup_preserve"]
-  RESTORES = ["restore_stopped", "restore_live"]
-  WRITERS = [*LEFT_RECOVERING, *RESTORES]
+  WRITERS = ["stop", "delete", "reset", "reboot_start", "backup_stopped", "backup_preserve",
+             "deploy", "restore_stopped", "restore_live"]
 
   async def writer(self, manager, worker_host, container, volumes, dump, contract):
     """The container set up as the task of `contract` admits it, and that task's call."""
@@ -1908,8 +1907,9 @@ class TestEarlierWorkStoppedFirst:
 
   @staticmethod
   def acts(command) -> bool:
-    """Whether the command changes the runtime or the volumes."""
-    return (command.startswith("docker compose") and not command.endswith(" ps -q")) or command.endswith(("/backup.sh", "/restore_apply.sh"))
+    """Whether the command changes the runtime, the volumes or the images."""
+    return ((command.startswith(("docker compose", "docker pull")) and not command.endswith(" ps -q"))
+            or command.endswith(("/backup.sh", "/restore_apply.sh", "/build.sh")))
 
   @pytest.mark.parametrize("contract", WRITERS)
   async def test_it_stops_what_earlier_work_left_running_before_it_acts(
@@ -1935,22 +1935,8 @@ class TestEarlierWorkStoppedFirst:
     first_stop = next(index for index, command in enumerate(log) if command.startswith("systemctl stop"))
     assert first_stop < next((index for index, command in enumerate(log) if self.acts(command)), len(log))
 
-  @pytest.mark.parametrize("contract", LEFT_RECOVERING)
-  async def test_one_whose_earlier_work_cannot_be_stopped_runs_nothing_and_is_left_recovering(
-          self, manager, worker_host, store, container, volumes, dump, contract):
-    run = await self.writer(manager, worker_host, container, volumes, dump, contract)
-    before = worker_host.runtime(container)
-    worker_host.leave_unit(container.id)
-    worker_host.flag("units-stay")
-    log = self.commands(worker_host)
-    with pytest.raises(TaskFailed):
-      await run()
-    record = worker_record(container)
-    assert (record.operation.contract, record.operation.phase) == (contract, "recovering")
-    assert not any(self.acts(command) for command in log) and worker_host.runtime(container) == before
-
-  @pytest.mark.parametrize("contract", RESTORES)
-  async def test_a_restore_whose_earlier_work_cannot_be_stopped_runs_nothing_and_leaves_the_container_untouched(
+  @pytest.mark.parametrize("contract", WRITERS)
+  async def test_one_whose_earlier_work_cannot_be_stopped_runs_nothing_and_leaves_the_container_untouched(
           self, manager, worker_host, store, container, volumes, dump, contract):
     run = await self.writer(manager, worker_host, container, volumes, dump, contract)
     before_runtime, before_record = worker_host.runtime(container), worker_record(container)

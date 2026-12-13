@@ -7,8 +7,25 @@ import { useFeedList } from '@/lib/feedList'
 import { formatDate, levelClass } from '@/lib/utils'
 import { fetchTaskLogs, type TaskLogLine } from '@/services/api'
 
-// Every line of a task, oldest first, followed as they are written.
-const props = defineProps<{ taskId: string }>()
+// Every line of a task, oldest first, followed as they are written. `compact` omits the level and logger columns for
+// build output where lines come from one logger at one level, tinting warnings and errors instead.
+const props = withDefaults(defineProps<{ taskId: string; compact?: boolean }>(), {
+  compact: false,
+})
+
+function rowClass(level: string): string {
+  if (!props.compact) return 'align-top hover:bg-muted/30'
+  const upper = level.toUpperCase()
+  if (upper.startsWith('ERROR') || upper.startsWith('CRIT'))
+    return 'align-top bg-destructive/5 hover:bg-destructive/10'
+  if (upper.startsWith('WARN')) return 'align-top bg-warning/5 hover:bg-warning/10'
+  return 'align-top hover:bg-muted/30'
+}
+
+function showCompactLevel(level: string): boolean {
+  const upper = level.toUpperCase()
+  return upper.startsWith('ERROR') || upper.startsWith('CRIT') || upper.startsWith('WARN')
+}
 
 const viewport = ref<HTMLElement | null>(null)
 
@@ -59,27 +76,34 @@ watch(
         <TableHeader class="sticky top-0 z-10 bg-muted">
           <TableRow class="hover:bg-muted">
             <TableHead class="pl-4 text-xs w-40">Timestamp</TableHead>
-            <TableHead class="text-xs w-20">Level</TableHead>
-            <TableHead class="text-xs w-44">Logger</TableHead>
+            <TableHead v-if="!props.compact" class="text-xs w-20">Level</TableHead>
+            <TableHead v-if="!props.compact" class="text-xs w-44">Logger</TableHead>
             <TableHead class="text-xs">Message</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          <TableRow v-for="line in lines" :key="line.id" class="align-top hover:bg-muted/30">
+          <TableRow v-for="line in lines" :key="line.id" :class="rowClass(line.level)">
             <TableCell class="pl-4 text-xs font-mono text-muted-foreground whitespace-nowrap">
               {{ formatDate(line.ts) }}
             </TableCell>
-            <TableCell :class="['text-xs font-mono', levelClass(line.level)]">
+            <TableCell v-if="!props.compact" :class="['text-xs font-mono', levelClass(line.level)]">
               {{ line.level }}
             </TableCell>
             <TableCell
+              v-if="!props.compact"
               class="text-xs font-mono text-muted-foreground truncate"
               :title="line.logger"
             >
               {{ line.logger }}
             </TableCell>
             <TableCell class="text-xs">
-              <pre class="font-mono break-all whitespace-pre-wrap">{{ line.message }}</pre>
+              <pre
+                :class="[
+                  'font-mono break-all whitespace-pre-wrap',
+                  props.compact && showCompactLevel(line.level) ? levelClass(line.level) : '',
+                ]"
+                >{{ line.message }}</pre
+              >
             </TableCell>
           </TableRow>
         </TableBody>
@@ -91,8 +115,12 @@ watch(
           <CardContent class="px-3 py-2 space-y-1 text-xs">
             <div class="flex flex-wrap gap-x-3 font-mono text-muted-foreground">
               <span>{{ formatDate(line.ts) }}</span>
-              <span :class="levelClass(line.level)">{{ line.level }}</span>
-              <span class="truncate">{{ line.logger }}</span>
+              <span
+                v-if="!props.compact || showCompactLevel(line.level)"
+                :class="levelClass(line.level)"
+                >{{ line.level }}</span
+              >
+              <span v-if="!props.compact" class="truncate">{{ line.logger }}</span>
             </div>
             <pre class="font-mono break-all whitespace-pre-wrap leading-relaxed">{{
               line.message

@@ -109,11 +109,19 @@ def patch_application(application_id: int, fields: dict) -> set[str]:
   return changed
 
 
+def check_application_deletion(application_id: int) -> Application:
+  """The application, which can be deleted: a LookupError when it is gone, a Conflict while it has containers."""
+  application = get(Application, Application.id == application_id)
+  if application.containers.exists():
+    raise Conflict("An application with containers can't be deleted.")
+  return application
+
+
 def delete_application(application_id: int):
+  """Deletes the application, refused as `check_application_deletion` says, with its volumes, their backup rows and
+  its builds."""
   with write():
-    application = get(Application, Application.id == application_id)
-    if application.containers.exists():
-      raise Conflict("An application with containers can't be deleted.")
+    application = check_application_deletion(application_id)
     application.delete_instance()
     _count_applications(application.project_id)
   application_changed(application)

@@ -48,6 +48,8 @@ export interface WorkerListItem {
   hostname: string
   // Its internal names are under `<subdomain>.int.<domain>`.
   subdomain: string | null
+  // It builds applications' images and serves them to the other workers from its registry.
+  builds: boolean
   view: WorkerView
   // What the manager last found of its SSH server.
   ssh: 'unobserved' | 'reachable' | 'unreachable' | 'unknown'

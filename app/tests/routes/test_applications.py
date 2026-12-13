@@ -4,6 +4,7 @@ import config
 from services.db.models import Application, Container, Project, Worker
 from services.logs import Logs
 from utils.errors import Conflict
+from utils.queue import Cancelled
 
 URL = "/api/projects/demo/applications"
 
@@ -30,6 +31,27 @@ class TestApplication:
     manager.answers["application_page"] = {"name": "web"}
     assert client.get(f"{URL}/web").json() == {"name": "web"}
     assert manager.called("application_page") == [(("demo", "web"), {})]
+
+  def test_its_builds_are_the_managers(self, client, manager):
+    manager.answers["application_builds"] = {"active": [], "finished": []}
+    assert client.get(f"{URL}/web/builds").json() == {"active": [], "finished": []}
+    assert manager.called("application_builds") == [(("demo", "web"), {})]
+
+  @pytest.mark.parametrize("cancelled", [Cancelled.REMOVED, Cancelled.CANCELLING])
+  def test_cancelling_a_build_asks_the_manager_for_that_application_and_build(self, client, application, manager, cancelled):
+    manager.answers["cancel_build"] = cancelled
+    assert client.post(f"{URL}/web/builds/b1/cancel").json() == {"outcome": cancelled.value}
+    assert manager.called("cancel_build") == [((application.id, "b1"), {})]
+
+  def test_cancelling_a_missing_build_or_application_is_a_404_and_while_paused_a_503(self, client, application, manager):
+    assert client.post(f"{URL}/missing/builds/b1/cancel").status_code == 404
+    manager.answers["cancel_build"] = LookupError("This build is no longer queued or running.")
+    response = client.post(f"{URL}/web/builds/b1/cancel")
+    assert (response.status_code, response.json()) == (404, {"detail": "This build is no longer queued or running."})
+    manager.calls.clear()
+    manager.state = "paused"
+    assert client.post(f"{URL}/web/builds/b1/cancel").status_code == 503
+    assert manager.called("cancel_build") == []
 
   def test_an_edit_is_written_and_answered_with_its_page(self, client, application, manager):
     manager.answers["application_page"] = {"name": "web"}

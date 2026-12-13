@@ -122,6 +122,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ${SAGE_HOME}/telegraf:/etc/telegraf:ro
 
+${REGISTRY}
 networks:
   default:
     name: sage_default

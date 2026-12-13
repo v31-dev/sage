@@ -1,6 +1,7 @@
 import { request } from '@/lib/api'
 import { saveJson } from '@/lib/utils'
 import { applicationPath, type Fields } from './_common'
+import type { Build, DeployedBuild } from './builds'
 import type { Domain } from './domains'
 
 // What an application runs, and how many of its containers are active; an application has no state of its own.
@@ -51,6 +52,9 @@ export interface Application extends ApplicationSummary {
   project: { name: string; label: string }
   volumes: Volume[]
   containers: Container[]
+  // Its active build if queued or running (which a Deploy asked now cancels), else its newest finished build; null
+  // for Docker apps or before any build.
+  latest_build?: Build | null
 }
 
 export type ContainerHeadline =
@@ -136,10 +140,11 @@ export const OPERATION_LABELS: Record<ContainerOperation | HistoryAction, string
   health: 'Health',
 }
 
-// A request waiting its turn on the container.
+// A request waiting its turn on the container, and the task it waits for (a Deploy's build).
 export interface QueuedRequest {
   operation: ContainerOperation
   task_id: string
+  after: string | null
 }
 
 // A step of an operation on the container; its lines are those of the task `task_id`.
@@ -184,6 +189,8 @@ export interface Container extends ContainerReference {
   domains: Domain[]
   // The command a user runs in their own terminal for a shell in the running container.
   shell_command: string
+  // The build a Git container's last deployment ran; null for Docker apps or containers never deployed.
+  build?: DeployedBuild | null
   events: ContainerEvent[]
   created_at: string
   updated_at: string

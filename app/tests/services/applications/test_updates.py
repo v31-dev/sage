@@ -27,8 +27,8 @@ def test_a_change_of_what_the_workers_show_of_an_application_tells_each_worker_i
   Container.create(application=application, worker=Worker.create(hostname="w3", subdomain="green"))
   hosts_changed(application)
   assert sorted(signals, key=str) == sorted([
-      (UpdateSource.APPLICATION, "demo/web"), (UpdateSource.WORKER_CONTAINERS, "w1"), (UpdateSource.WORKER_CONTAINERS, "w3"),
-      (UpdateSource.DOMAINS, None)], key=str)
+      (UpdateSource.APPLICATION, "demo/web"), (UpdateSource.WORKER_CONTAINERS, "w1"),
+      (UpdateSource.WORKER_CONTAINERS, "w3"), (UpdateSource.DOMAINS, None)], key=str)
 
 
 def test_an_application_with_no_containers_tells_only_itself(signals, application):

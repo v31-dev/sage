@@ -9,7 +9,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog'
-import { Button } from '@/components/ui/button'
+import { Button, type ButtonVariants } from '@/components/ui/button'
 import { Field, FieldGroup, FieldSet, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
@@ -25,6 +25,8 @@ interface Props {
   // The confirm button stays disabled until this is typed exactly.
   confirmPhrase?: string
   destructive?: boolean
+  // The trigger's own look, in place of the one `destructive` gives it.
+  triggerVariant?: ButtonVariants['variant']
   icon?: LucideIcon
   // Shows only the icon, with `triggerText` as its name and tooltip.
   iconOnly?: boolean
@@ -87,7 +89,7 @@ async function onClickConfirm() {
     <DialogTrigger v-else asChild>
       <Button
         @click="openDialog"
-        :variant="destructive ? 'destructive' : 'outline'"
+        :variant="triggerVariant ?? (destructive ? 'destructive' : 'outline')"
         size="sm"
         :disabled="disabled"
         :class="triggerClass"

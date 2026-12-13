@@ -47,14 +47,32 @@ class TestEdit:
     assert client.put(f"{URL}/w1", json={"subdomain": "red"}).status_code == 200
     assert manager.called("worker_subdomain_changed") == []
 
+  def test_turning_builds_on_or_off_converges_the_worker_after_any_running_convergence(self, client, worker, manager, page):
+    assert client.put(f"{URL}/w1", json={"builds": True}).json() == {"hostname": "w1"}
+    assert Worker.get_by_id("w1").builds is True
+    client.put(f"{URL}/w1", json={"subdomain": "red", "builds": False})
+    assert manager.called("request_convergence") == [(("w1",), {"changed": True})] * 2
+    assert manager.called("worker_subdomain_changed") == []
+
+  def test_the_same_builds_asks_for_nothing(self, client, worker, manager, page):
+    assert client.put(f"{URL}/w1", json={"subdomain": "red", "builds": False}).status_code == 200
+    assert client.put(f"{URL}/w1", json={}).status_code == 200
+    assert manager.called("request_convergence") == [] and manager.called("worker_subdomain_changed") == []
+
+  def test_a_new_subdomain_and_builds_together_ask_for_both(self, client, worker, manager, page):
+    client.put(f"{URL}/w1", json={"subdomain": "blue", "builds": True})
+    assert manager.called("worker_subdomain_changed") == [(("w1",), {})]
+    assert manager.called("request_convergence") == [(("w1",), {"changed": True})]
+
   @pytest.mark.parametrize("hostname, body, status", [
       ("w9", {"subdomain": "blue"}, 404), ("manager", {"subdomain": "blue"}, 404), ("w1", {"subdomain": "green"}, 409),
-      ("w1", {}, 400), ("w1", {"subdomain": "Blue"}, 400)])
+      ("w1", {"subdomain": ""}, 400), ("w1", {"subdomain": "Blue"}, 400), ("w1", {"builds": "on"}, 400),
+      ("w1", {"builds": True, "hostname": "w3"}, 400), ("w1", {"builds": True, "subdomain": "green"}, 409)])
   def test_what_the_command_refuses_is_its_status_and_asks_for_nothing(self, client, worker, manager, page, hostname,
                                                                        body, status):
     Worker.create(hostname="w2", subdomain="green")
     assert client.put(f"{URL}/{hostname}", json=body).status_code == status
-    assert Worker.get_by_id("w1").subdomain == "red"
+    assert (Worker.get_by_id("w1").subdomain, Worker.get_by_id("w1").builds) == ("red", False)
     assert manager.calls == []
 
 

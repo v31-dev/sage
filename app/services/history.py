@@ -6,6 +6,7 @@ from peewee import SQL, NodeList
 from playhouse.shortcuts import model_to_dict
 
 import config
+from services.builds.commands import purge_builds
 from services.db.database import HISTORY
 from services.db.models import Container, ContainerEvent, Task, Worker, WorkerEvent
 from utils.common import utcnow
@@ -41,10 +42,10 @@ def record_worker_event(hostname: str, action: str, transition: str, operation_i
 
 
 def purge_history(days: int = config.RETENTION_DAYS) -> int:
-  """Deletes the history (container and worker events, notifications, tasks) older than `days`, and returns how many
-  rows."""
+  """Deletes the history (container and worker events, notifications, tasks, and the builds that ended without an
+  image) older than `days`, and returns how many rows."""
   before = utcnow() - timedelta(days=days)
-  removed = sum(model.delete().where(model.created_at < before).execute() for model in HISTORY)
+  removed = sum(model.delete().where(model.created_at < before).execute() for model in HISTORY) + purge_builds(before)
   logger.info(f"Removed {removed} history rows older than {days} days.")
   return removed
 

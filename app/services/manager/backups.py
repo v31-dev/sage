@@ -206,6 +206,9 @@ class BackupsMixin:
       operation = record.operation
       try:
         await self.stop_leftovers(container.worker_id, container.id)
+      except Exception as error:
+        await self.fail_lifecycle(container, record, error, write_record=False)
+      try:
         await Containers().write(container, record)
         failures = await self._archive(
             container, session, list(Backup.select().where(Backup.id.in_(backup_ids))), volumes, note=cleaned)
@@ -339,6 +342,9 @@ class BackupsMixin:
       operation, host = record.operation, container.worker_id
       try:
         await self.stop_leftovers(host, container.id)
+      except Exception as error:
+        await self.fail_lifecycle(container, record, error, write_record=False)
+      try:
         await Containers().write(container, record)
         if operation.baseline.runtime == "running":
           await self.quiesce_runtime(host, container.id)

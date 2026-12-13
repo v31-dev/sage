@@ -9,13 +9,13 @@ from services.base import Base
 from utils.common import new_id, utcnow
 
 from . import migration_log, migrations, migrator
-from .models import (Application, Backup, Container, ContainerEvent, Domain, DomainCaller, Instance, Notification, Project, Setting, Task, Volume,
-                     Worker, WorkerEvent, db)
+from .models import (Application, Backup, Build, Container, ContainerEvent, Domain, DomainCaller, Instance, Notification, Project, Setting, Task,
+                     Volume, Worker, WorkerEvent, db)
 
 logger = logging.getLogger(__name__)
 
 MODELS = [Setting, Instance, Project, Application, Volume, Domain, DomainCaller, Worker, Container, ContainerEvent, WorkerEvent, Notification,
-          Backup, Task]
+          Backup, Task, Build]
 # What happened rather than what is configured: never in a platform backup, and emptied by a restore.
 HISTORY = (ContainerEvent, WorkerEvent, Notification, Task)
 
@@ -51,13 +51,13 @@ class Database(Base):
 
   def snapshot(self, path: Path):
     """Copies the live database to `path` as a platform backup holds it: its configuration, without the history or
-    the Backup rows (they mirror the store, whose discovery rebuilds them) and without the containers' intents (a
-    restore stops every container until it is deployed again), compacted. Blocking: offload it."""
+    the Backup rows (they mirror the store, whose discovery rebuilds them) and without the containers' intents and their
+    params (a restore stops every container until it is deployed again), compacted. Blocking: offload it."""
     with closing(sqlite3.connect(path)) as copy:
       db.connection().backup(copy)
       for model in (*HISTORY, Backup):
         copy.execute(f'DELETE FROM "{model._meta.table_name}"')
-      copy.execute(f'UPDATE "{Container._meta.table_name}" SET intent = NULL')
+      copy.execute(f'UPDATE "{Container._meta.table_name}" SET intent = NULL, intent_params = NULL')
       copy.commit()
       copy.execute("VACUUM")
 
