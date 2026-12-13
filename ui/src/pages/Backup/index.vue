@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { computed } from 'vue'
 import { Spinner } from '@/components/ui/spinner'
 import { toast } from 'vue-sonner'
 import { Card, CardContent } from '@/components/ui/card'
-import { watchState } from '@/lib/updates'
+import { useWatchedState } from '@/composables/useWatchedState'
 
 import BackupsItem from './BackupsItem.vue'
 import { fetchBackups, type Backup } from '@/services/api'
@@ -11,47 +11,19 @@ import CreateBackupButton from './CreateBackupButton.vue'
 import DiscoverBackupsButton from './DiscoverBackupsButton.vue'
 import SectionTitle from '@/components/SectionTitle.vue'
 
-const backups = ref<Backup[]>([])
-const isLoading = ref(true)
-const error = ref('')
-let stop: (() => void) | undefined
-
-// Newest first.
-function showBackups(next: Backup[]) {
-  backups.value = next
-}
-
-function showLoadError(err: unknown) {
-  error.value = err instanceof Error ? err.message : 'Failed to load backups'
-  toast.error('Failed to load backups')
-}
-
-// After a backup is deleted here, without waiting for the push.
-async function loadBackups() {
-  isLoading.value = true
-  error.value = ''
-  try {
-    showBackups(await fetchBackups())
-  } catch (err) {
-    showLoadError(err)
-  } finally {
-    isLoading.value = false
-  }
-}
-
-// The backups, loaded from their route and then pushed by the manager each time a backup is written.
-onMounted(async () => {
-  const watch = watchState('backups', fetchBackups, showBackups)
-  stop = watch.stop
-  try {
-    await watch.first
-  } catch (err) {
-    showLoadError(err)
-  } finally {
-    isLoading.value = false
-  }
+// Newest first, loaded from its route and then pushed by the manager each time a backup is written.
+const {
+  data,
+  loading: isLoading,
+  refresh: loadBackups,
+} = useWatchedState<Backup[]>({
+  topic: 'backups',
+  load: fetchBackups,
+  errorMessage: 'Failed to load backups',
+  onError: () => toast.error('Failed to load backups'),
 })
-onUnmounted(() => stop?.())
+
+const backups = computed(() => data.value ?? [])
 </script>
 
 <template>

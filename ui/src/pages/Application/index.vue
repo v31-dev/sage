@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-import type { APIError } from '@/lib/api'
-import { watchState } from '@/lib/updates'
+import { useWatchedState } from '@/composables/useWatchedState'
 
 import { fetchApplication, type Application } from '@/services/api'
 import ApplicationHeader from './ApplicationHeader.vue'
@@ -18,66 +17,22 @@ import SectionTitle from '@/components/SectionTitle.vue'
 
 const route = useRoute()
 const router = useRouter()
-const projectName = route.params.projectId as string
-const appName = route.params.appId as string
+const projectName = computed(() => String(route.params.projectId))
+const appName = computed(() => String(route.params.appId))
 
-const application = ref<Application | null>(null)
-const isLoading = ref(true)
-const loadError = ref('')
-const isNotFound = ref(false)
-let stop: (() => void) | undefined
-
-function showLoadError(err: unknown) {
-  console.error('Failed to load application:', err)
-  const status = (err as APIError).status
-  if (status === 404) {
-    showNotFound()
-  } else {
-    application.value = null
-    loadError.value = err instanceof Error ? err.message : 'Failed to load application'
-  }
-}
-
-// Also when the application is deleted while the page is open.
-function showNotFound() {
-  application.value = null
-  isNotFound.value = true
-}
-
-// The application, loaded from its route and then pushed by the manager each time it changes.
-onMounted(async () => {
-  const watch = watchState(
-    `application:${projectName}/${appName}`,
-    () => fetchApplication(projectName, appName),
-    showApplication,
-    showNotFound
-  )
-  stop = watch.stop
-  try {
-    await watch.first
-  } catch (err) {
-    showLoadError(err)
-  } finally {
-    isLoading.value = false
-  }
+const {
+  data: application,
+  loading: isLoading,
+  error: loadError,
+  notFound: isNotFound,
+  refresh: loadApplication,
+} = useWatchedState<Application>({
+  topic: () => `application:${projectName.value}/${appName.value}`,
+  load: () => fetchApplication(projectName.value, appName.value),
+  trackNotFound: true,
+  errorMessage: 'Failed to load application',
+  onError: err => console.error('Failed to load application:', err),
 })
-onUnmounted(() => stop?.())
-
-// Each state replaces the one shown; a dialog being edited keeps the values it copied when it opened.
-function showApplication(next: Application) {
-  loadError.value = ''
-  isNotFound.value = false
-  application.value = next
-}
-
-// The whole application again after an action on it, shown in place: what the action queued or started is in it.
-async function loadApplication() {
-  try {
-    showApplication(await fetchApplication(projectName, appName))
-  } catch (err) {
-    showLoadError(err)
-  }
-}
 
 function goBack() {
   router.push('/applications')

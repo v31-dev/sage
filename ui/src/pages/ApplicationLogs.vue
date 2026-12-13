@@ -7,7 +7,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import FieldHelp from '@/components/FieldHelp.vue'
 import FilterBar, { type FilterDropdown, type FilterField } from '@/components/FilterBar.vue'
-import { useFeedList } from '@/lib/feedList'
+import { useFeedList } from '@/composables/useFeedList'
 import { formatDate, localTimeToUTC, toLocalTime } from '@/lib/utils'
 import {
   fetchApplicationLogs,
@@ -20,8 +20,8 @@ import { useAppStore } from '@/stores/app'
 
 // An application's logs, from all its containers or one worker's, followed as they are stored.
 const route = useRoute()
-const project = route.params.projectId as string
-const application = route.params.appId as string
+const project = computed(() => String(route.params.projectId))
+const application = computed(() => String(route.params.appId))
 const appStore = useAppStore()
 
 const CEILING = 1000
@@ -62,7 +62,7 @@ const {
   loading,
   error,
 } = useFeedList<LogEntry, LogQuery>({
-  topic: `application-logs:${project}-${application}`,
+  topic: () => `application-logs:${project.value}-${application.value}`,
   order: (a, b) => a.id - b.id,
   newestFirst: false,
   key: entry => entry.id,
@@ -70,7 +70,7 @@ const {
   matches: matchesLogQuery,
   ceiling: CEILING,
   load: async (asked, newest) => {
-    const page = await fetchApplicationLogs(project, application, {
+    const page = await fetchApplicationLogs(project.value, application.value, {
       ...asked,
       after_id: newest?.id ?? 0,
       limit: CEILING,

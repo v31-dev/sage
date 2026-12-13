@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed } from 'vue'
 import { Compass, ExternalLink } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import {
@@ -12,16 +12,24 @@ import {
 } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
 import DomainCard from '@/components/DomainCard.vue'
+import { useWatchedState } from '@/composables/useWatchedState'
 import { containerIndicator } from '@/lib/indicators'
-import { watchState } from '@/lib/updates'
 import { type DomainsResponse, fetchDomains } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 
 const appStore = useAppStore()
-const state = ref<DomainsResponse>({ domains: [], containers: [] })
-const isLoading = ref(true)
-const error = ref('')
-let stop: (() => void) | undefined
+const {
+  data,
+  loading: isLoading,
+  error,
+  refresh: load,
+} = useWatchedState<DomainsResponse>({
+  topic: 'domains',
+  load: fetchDomains,
+  errorMessage: 'Failed to load domains',
+})
+
+const state = computed<DomainsResponse>(() => data.value ?? { domains: [], containers: [] })
 
 // A group per namespace and service: Public's first, and in each namespace the domains without a service last.
 const groups = computed(() =>
@@ -61,29 +69,6 @@ const indicators = computed(() =>
     ])
   )
 )
-
-function show(next: DomainsResponse) {
-  state.value = next
-  error.value = ''
-}
-
-async function load() {
-  show(await fetchDomains())
-}
-
-// The domains, loaded from their route and then pushed by the manager each time one, or its container, changes.
-onMounted(async () => {
-  const watch = watchState('domains', fetchDomains, show)
-  stop = watch.stop
-  try {
-    await watch.first
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Failed to load domains'
-  } finally {
-    isLoading.value = false
-  }
-})
-onUnmounted(() => stop?.())
 </script>
 
 <template>

@@ -13,7 +13,7 @@ import {
 } from '@/components/ui/table'
 import FieldHelp from '@/components/FieldHelp.vue'
 import FilterBar, { type FilterDropdown, type FilterField } from '@/components/FilterBar.vue'
-import { useFeedList } from '@/lib/feedList'
+import { useFeedList } from '@/composables/useFeedList'
 import { formatDate, localTimeToUTC } from '@/lib/utils'
 import { TONES, type Tone } from '@/lib/tone'
 import {

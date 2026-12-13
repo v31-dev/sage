@@ -315,6 +315,168 @@ describe('loading', () => {
 
     expect(info.onData).not.toHaveBeenCalled()
   })
+
+  it('loads once after subscribe ack when opened while the socket is already connected', async () => {
+    const { client, sockets } = setup()
+    followingState(client, 'info')
+    sockets[0]!.serverConnects()
+    sockets[0]!.acknowledgesSubscriptions()
+    await settle()
+
+    const app = followingState(client, 'application:p/a', async () => 'app-state')
+    expect(app.load).not.toHaveBeenCalled()
+
+    sockets[0]!.acknowledgesSubscriptions()
+    await expect(app.first).resolves.toBeUndefined()
+
+    expect(app.load).toHaveBeenCalledOnce()
+    expect(app.onData).toHaveBeenCalledWith('app-state')
+  })
+
+  it('rejects first when the post-ack initial load fails', async () => {
+    const { client, sockets } = setup()
+    followingState(client, 'info')
+    sockets[0]!.serverConnects()
+    sockets[0]!.acknowledgesSubscriptions()
+
+    const app = followingState(client, 'application:p/a', async () => {
+      throw new Error('Failed to load')
+    })
+    sockets[0]!.acknowledgesSubscriptions()
+
+    await expect(app.first).rejects.toThrow('Failed to load')
+    expect(app.onData).not.toHaveBeenCalled()
+  })
+
+  it('falls back to loading immediately if the socket disconnects before initial subscribe ack', async () => {
+    const { client, sockets } = setup()
+    followingState(client, 'info')
+    sockets[0]!.serverConnects()
+    sockets[0]!.acknowledgesSubscriptions()
+
+    const app = followingState(client, 'application:p/a', async () => 'fallback-state')
+    expect(app.load).not.toHaveBeenCalled()
+
+    sockets[0]!.fire('disconnect')
+    await expect(app.first).resolves.toBeUndefined()
+
+    expect(app.load).toHaveBeenCalledOnce()
+    expect(app.onData).toHaveBeenCalledWith('fallback-state')
+  })
+
+  it('settles first without loading when stopped before initial subscribe ack', async () => {
+    const { client, sockets } = setup()
+    followingState(client, 'info')
+    sockets[0]!.serverConnects()
+    sockets[0]!.acknowledgesSubscriptions()
+
+    const app = followingState(client, 'application:p/a', async () => 'late')
+    app.stop()
+    sockets[0]!.acknowledgesSubscriptions()
+
+    await expect(app.first).resolves.toBeUndefined()
+    expect(app.load).not.toHaveBeenCalled()
+    expect(app.onData).not.toHaveBeenCalled()
+  })
+})
+
+describe('refresh', () => {
+  it('reloads through the watcher and updates state', async () => {
+    const { client } = setup()
+    const values = ['initial', 'refreshed']
+    const app = followingState(client, 'application:p/a', async () => values.shift())
+    await app.first
+
+    await app.refresh()
+
+    expect(app.onData.mock.calls).toEqual([['initial'], ['refreshed']])
+  })
+
+  it('drops a refresh answer if a newer push arrived while it was pending', async () => {
+    const { client, sockets } = setup()
+    const { load, finish } = slowLoad<string>()
+    const app = followingState(client, 'application:p/a', load)
+    finish('initial', 0)
+    await app.first
+    sockets[0]!.serverConnects()
+
+    const reloading = app.refresh()
+    sockets[0]!.state('application:p/a', 'pushed')
+    finish('stale-refresh', 1)
+    await reloading
+
+    expect(app.onData.mock.calls).toEqual([['initial'], ['pushed']])
+  })
+
+  it('drops an older overlapping refresh answer when a newer refresh finishes first', async () => {
+    const { client } = setup()
+    const { load, finish } = slowLoad<string>()
+    const app = followingState(client, 'application:p/a', load)
+    finish('initial', 0)
+    await app.first
+
+    const older = app.refresh()
+    const newer = app.refresh()
+    finish('newer', 2)
+    await newer
+    finish('older', 1)
+    await older
+
+    expect(app.onData.mock.calls).toEqual([['initial'], ['newer']])
+  })
+
+  it('logs a non-404 refresh error without throwing and calls onNotFound on 404', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { client } = setup()
+    const calls: Array<() => Promise<string>> = [
+      async () => 'initial',
+      async () => {
+        throw new Error('temporary failure')
+      },
+      async () => {
+        throw Object.assign(new Error('Not found'), { status: 404 })
+      },
+    ]
+    const app = followingResource(client, 'application:p/a', () => calls.shift()!())
+    await app.first
+
+    await app.refresh()
+    expect(error).toHaveBeenCalledWith("Failed to load 'application:p/a' again:", expect.any(Error))
+    expect(app.onNotFound).not.toHaveBeenCalled()
+
+    await app.refresh()
+    expect(app.onNotFound).toHaveBeenCalledOnce()
+  })
+
+  it('suppresses a stale refresh error when superseded by a newer push or refresh', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { client, sockets } = setup()
+    const { load, finish, pending } = slowLoad<string>()
+    const app = followingResource(client, 'application:p/a', load)
+    finish('initial', 0)
+    await app.first
+    sockets[0]!.serverConnects()
+
+    const stale = app.refresh()
+    sockets[0]!.state('application:p/a', 'healthy-push')
+    pending[1]!.reject(Object.assign(new Error('Gone'), { status: 404 }))
+    await stale
+
+    expect(app.onNotFound).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+  })
+
+  it('does nothing when called after stop', async () => {
+    const { client } = setup()
+    const app = followingState(client, 'application:p/a')
+    await app.first
+    app.load.mockClear()
+
+    app.stop()
+    await app.refresh()
+
+    expect(app.load).not.toHaveBeenCalled()
+  })
 })
 
 describe('what the manager sends', () => {

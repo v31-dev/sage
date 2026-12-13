@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-import type { APIError } from '@/lib/api'
-import { watchState } from '@/lib/updates'
+import { useWatchedState } from '@/composables/useWatchedState'
 
 import {
   fetchWorker as fetchWorkerByHostname,
@@ -19,57 +18,62 @@ import WorkerHeader from './WorkerHeader.vue'
 
 const route = useRoute()
 const router = useRouter()
-const hostname = route.params.hostname as string
+const hostname = computed(() => String(route.params.hostname))
 
-const worker = ref<Worker | null>(null)
 const workerMetrics = ref<WorkerMetricsResponse | null>(null)
-const isLoading = ref(true)
-const loadError = ref('')
-const isNotFound = ref(false)
-let stop: (() => void) | undefined
+const metricsLoading = ref(false)
+const metricsError = ref('')
+let metricsGen = 0
 
-const fetchWorker = () => fetchWorkerByHostname(hostname)
-
-// The worker, loaded from its route and then pushed by the manager each time it changes.
-onMounted(async () => {
-  const watch = watchState(`worker:${hostname}`, fetchWorker, showWorker, showNotFound)
-  stop = watch.stop
+async function loadMetrics(host: string) {
+  const current = ++metricsGen
+  metricsLoading.value = true
+  metricsError.value = ''
   try {
-    await watch.first
-    workerMetrics.value = await fetchWorkerMetrics(hostname, '1m')
+    const next = await fetchWorkerMetrics(host, '1m')
+    if (current !== metricsGen) return
+    workerMetrics.value = next
   } catch (err) {
+    if (current !== metricsGen) return
     console.error('Failed to load worker:', err)
-    const status = (err as APIError).status
-    if (status === 404) {
-      showNotFound()
-    } else {
-      loadError.value = err instanceof Error ? err.message : 'Failed to load worker'
-    }
+    metricsError.value = err instanceof Error ? err.message : 'Failed to load worker'
   } finally {
-    isLoading.value = false
+    if (current === metricsGen) metricsLoading.value = false
   }
+}
+
+const {
+  data: worker,
+  loading: workerLoading,
+  error: workerError,
+  notFound: isNotFound,
+  refresh: loadWorkerStatus,
+} = useWatchedState<Worker>({
+  topic: () => `worker:${hostname.value}`,
+  load: () => fetchWorkerByHostname(hostname.value),
+  trackNotFound: true,
+  errorMessage: 'Failed to load worker',
+  onState: (_next, firstLoad) => {
+    if (firstLoad) void loadMetrics(hostname.value)
+  },
+  onNotFound: () => {
+    metricsGen++
+    workerMetrics.value = null
+    metricsError.value = ''
+    metricsLoading.value = false
+  },
+  onError: err => console.error('Failed to load worker:', err),
 })
-onUnmounted(() => stop?.())
 
-function showWorker(next: Worker) {
-  worker.value = next
-}
-
-// Also when the worker is removed while the page is open.
-function showNotFound() {
-  worker.value = null
+watch(hostname, () => {
+  metricsGen++
   workerMetrics.value = null
-  isNotFound.value = true
-}
+  metricsError.value = ''
+  metricsLoading.value = false
+})
 
-// After an action on the worker or one of its containers, without waiting for the manager's push.
-async function loadWorkerStatus() {
-  try {
-    showWorker(await fetchWorker())
-  } catch (err) {
-    console.error('Failed to load worker status:', err)
-  }
-}
+const isLoading = computed(() => workerLoading.value || (!!worker.value && metricsLoading.value))
+const loadError = computed(() => workerError.value || metricsError.value)
 
 function goBack() {
   router.push('/workers')

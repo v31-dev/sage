@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed } from 'vue'
 import { Card, CardHeader, CardTitle } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
 
@@ -10,39 +10,23 @@ import {
   type MetricsPeriod,
 } from '@/services/api'
 import MetricChart from '@/components/MetricChart.vue'
+import { usePolling } from '@/composables/usePolling'
 import { processContainerData } from '@/lib/metrics'
 
 const props = defineProps<{ hostname: string }>()
 
 const period = ref<MetricsPeriod>('1h')
 const periods: MetricsPeriod[] = ['1h', '24h', '1w']
-const data = ref<WorkerMetricsResponse | null>(null)
-const isLoading = ref(true)
-const loadError = ref('')
-let pollInterval: ReturnType<typeof setInterval> | null = null
 
-async function load() {
-  try {
-    loadError.value = ''
-    data.value = await fetchWorkerMetrics(props.hostname, period.value)
-  } catch (err) {
-    loadError.value = err instanceof Error ? err.message : 'Failed to load metrics'
-  } finally {
-    isLoading.value = false
-  }
-}
-
-watch(period, () => {
-  isLoading.value = true
-  load()
-})
-
-onMounted(async () => {
-  await load()
-  pollInterval = setInterval(load, METRICS_POLL_MS)
-})
-onUnmounted(() => {
-  if (pollInterval) clearInterval(pollInterval)
+const {
+  data,
+  loading: isLoading,
+  error: loadError,
+} = usePolling<WorkerMetricsResponse>({
+  load: () => fetchWorkerMetrics(props.hostname, period.value),
+  intervalMs: METRICS_POLL_MS,
+  deps: [() => props.hostname, period],
+  errorMessage: 'Failed to load metrics',
 })
 
 const chartData = computed(() => {

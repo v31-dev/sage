@@ -12,7 +12,7 @@ import {
   type WorkerStatus,
 } from '@/services/api'
 import { settingIndicator } from '@/lib/indicators'
-import { watchState } from '@/lib/updates'
+import { watchState, type WatchHandle } from '@/lib/updates'
 
 // The manager's status, which the sidebar, the banner, the restore overlay and the
 // settings pages read, and the workers, which the sidebar and the pages of workers and
@@ -47,6 +47,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   let started: Promise<void> | null = null
+  let infoWatch: WatchHandle | undefined
 
   // A part the manager couldn't build comes as null; the last value stays.
   function apply(next: AppInfo) {
@@ -59,6 +60,10 @@ export const useAppStore = defineStore('app', () => {
   }
 
   async function refresh() {
+    if (infoWatch) {
+      await infoWatch.refresh()
+      return
+    }
     try {
       apply(await fetchAppInfo())
     } catch (err) {
@@ -72,7 +77,8 @@ export const useAppStore = defineStore('app', () => {
       watchState('workers', fetchWorkers, showWorkers).first.catch(err => {
         workersError.value = err instanceof Error ? err.message : 'Failed to load workers'
       })
-      started = watchState('info', fetchAppInfo, apply).first
+      infoWatch = watchState('info', fetchAppInfo, apply)
+      started = infoWatch.first
     }
     return started
   }

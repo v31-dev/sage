@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ExternalLink } from 'lucide-vue-next'
 import { Badge } from '@/components/ui/badge'
@@ -15,10 +15,9 @@ import { Spinner } from '@/components/ui/spinner'
 import CancelBuildButton from '@/components/CancelBuildButton.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
 import TaskLogs from '@/components/TaskLogs.vue'
-import type { APIError } from '@/lib/api'
+import { useWatchedState } from '@/composables/useWatchedState'
 import { buildIndicator } from '@/lib/indicators'
 import { TONES } from '@/lib/tone'
-import { watchState } from '@/lib/updates'
 import { formatDate } from '@/lib/utils'
 import {
   buildCommitLabel,
@@ -31,17 +30,12 @@ import { duration } from '@/pages/Tasks/times'
 
 const route = useRoute()
 const router = useRouter()
-const project = route.params.projectId as string
-const application = route.params.appId as string
+const project = computed(() => String(route.params.projectId))
+const application = computed(() => String(route.params.appId))
 
-const state = ref<ApplicationBuildsResponse | null>(null)
-const isLoading = ref(true)
-const error = ref('')
-const isNotFound = ref(false)
 // The running builds whose Cancel was asked, until they end.
 const cancelling = ref(new Set<string>())
 const selectedTaskId = ref('')
-let stop: (() => void) | undefined
 
 const link =
   'underline decoration-muted-foreground/50 underline-offset-4 hover:decoration-foreground'
@@ -107,20 +101,27 @@ function syncSelection(nextBuilds: Build[], preferQuery = false) {
   selectedTaskId.value = nextBuilds[0]?.task_id ?? ''
 }
 
-function show(next: ApplicationBuildsResponse) {
-  const firstLoad = state.value === null
-  state.value = next
-  error.value = ''
-  isNotFound.value = false
-  const running = new Set(next.active.map(build => build.task_id))
-  cancelling.value = new Set([...cancelling.value].filter(id => running.has(id)))
-  syncSelection([...next.active, ...next.finished], firstLoad)
-}
+const {
+  data: state,
+  loading: isLoading,
+  error,
+  notFound: isNotFound,
+} = useWatchedState<ApplicationBuildsResponse>({
+  topic: () => `builds:${project.value}/${application.value}`,
+  load: () => fetchApplicationBuilds(project.value, application.value),
+  trackNotFound: true,
+  errorMessage: 'Failed to load builds',
+  onState: (next, firstLoad) => {
+    const running = new Set(next.active.map(build => build.task_id))
+    cancelling.value = new Set([...cancelling.value].filter(id => running.has(id)))
+    syncSelection([...next.active, ...next.finished], firstLoad)
+  },
+})
 
-function showNotFound() {
-  state.value = null
-  isNotFound.value = true
-}
+watch([project, application], () => {
+  cancelling.value = new Set()
+  selectedTaskId.value = ''
+})
 
 function onSelect(value: unknown) {
   if (typeof value !== 'string') return
@@ -151,29 +152,6 @@ function onCancelled(build: Build | null, outcome: 'removed' | 'cancelling') {
     syncSelection([...active, ...state.value.finished])
   }
 }
-
-onMounted(async () => {
-  const watch = watchState(
-    `builds:${project}/${application}`,
-    () => fetchApplicationBuilds(project, application),
-    show,
-    showNotFound
-  )
-  stop = watch.stop
-  try {
-    await watch.first
-  } catch (err) {
-    const status = (err as APIError).status
-    if (status === 404) {
-      showNotFound()
-    } else {
-      error.value = err instanceof Error ? err.message : 'Failed to load builds'
-    }
-  } finally {
-    isLoading.value = false
-  }
-})
-onUnmounted(() => stop?.())
 </script>
 
 <template>

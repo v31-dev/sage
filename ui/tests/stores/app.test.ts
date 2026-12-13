@@ -79,12 +79,19 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   fetchWorkerList.mockResolvedValue([])
   watch.mockImplementation(((
-    _topic: string,
+    topic: string,
     load: () => Promise<unknown>,
     receive: (data: unknown) => void
   ) => ({
     stop: vi.fn(),
     first: load().then(receive),
+    refresh: vi.fn(async () => {
+      try {
+        receive(await load())
+      } catch (err) {
+        console.error(`Failed to load '${topic}' again:`, err)
+      }
+    }),
   })) as unknown as typeof watchState)
 })
 
@@ -303,7 +310,7 @@ describe('refresh', () => {
     fetchInfo.mockRejectedValueOnce(new Error('down'))
     await store.refresh()
 
-    expect(console.error).toHaveBeenCalledWith('Failed to refresh the app info:', expect.any(Error))
+    expect(console.error).toHaveBeenCalledWith("Failed to load 'info' again:", expect.any(Error))
     expect(store.info?.version).toBe('1.0.0')
   })
 

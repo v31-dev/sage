@@ -1,4 +1,13 @@
-import { onMounted, onUnmounted, ref, shallowRef, watch, type Ref } from 'vue'
+import {
+  onMounted,
+  onUnmounted,
+  ref,
+  shallowRef,
+  toValue,
+  watch,
+  type MaybeRefOrGetter,
+  type Ref,
+} from 'vue'
 import { watchFeed } from '@/lib/updates'
 
 // What a list's route answers a load with: its rows, whether it had more than it sent, and how many match in all.
@@ -9,7 +18,7 @@ export interface FeedPage<Row> {
 }
 
 export interface FeedListOptions<Row, Query> {
-  topic: string
+  topic: MaybeRefOrGetter<string>
   // The order the rows are shown in, and whether it starts with the newest.
   order: (a: Row, b: Row) => number
   newestFirst: boolean
@@ -40,6 +49,7 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
   // The keys of the rows pushed while a load is under way, which its total may not count.
   let pushedDuringLoad: Set<string | number> | null = null
   let stop: (() => void) | undefined
+  let mounted = false
 
   const currentQuery = () => (options.query ? options.query() : (undefined as Query))
   const newest = () => (options.newestFirst ? rows.value[0] : rows.value[rows.value.length - 1])
@@ -87,7 +97,7 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
     if (total.value !== null) total.value += fresh.length
   }
 
-  // The end of a load the list waits for: its error, unless the filters changed meanwhile.
+  // The end of a load the list waits for: its error, unless the filters or topic changed meanwhile.
   async function settle(pending: Promise<unknown>, current: number) {
     try {
       await pending
@@ -99,23 +109,51 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
     if (current === generation) loading.value = false
   }
 
-  async function restart() {
-    const current = ++generation
+  function resetList() {
     rows.value = []
     more.value = false
     total.value = null
     loading.value = true
+    error.value = ''
+  }
+
+  async function restart() {
+    const current = ++generation
+    resetList()
     await settle(load(), current)
   }
 
-  if (options.query) watch(options.query, restart)
-
-  onMounted(async () => {
-    const feed = watchFeed(options.topic, load, onPushed)
+  async function subscribe(topic: string) {
+    stop?.()
+    const current = ++generation
+    resetList()
+    const feed = watchFeed(topic, load, onPushed)
     stop = feed.stop
-    await settle(feed.first, generation)
+    await settle(feed.first, current)
+  }
+
+  if (options.query) {
+    watch(options.query, () => {
+      if (mounted) void restart()
+    })
+  }
+
+  watch(
+    () => toValue(options.topic),
+    nextTopic => {
+      if (mounted) void subscribe(nextTopic)
+    }
+  )
+
+  onMounted(() => {
+    mounted = true
+    void subscribe(toValue(options.topic))
   })
-  onUnmounted(() => stop?.())
+  onUnmounted(() => {
+    mounted = false
+    stop?.()
+    stop = undefined
+  })
 
   return { rows, more, total, loading, error }
 }

@@ -1,52 +1,38 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { Card, CardHeader, CardTitle } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
 
 import { type ContainerMetricsPoint, type MetricsPeriod } from '@/services/api'
 import MetricChart from '@/components/MetricChart.vue'
+import { usePolling } from '@/composables/usePolling'
 import { processContainerData } from '@/lib/metrics'
 import { fetchApplicationMetrics, METRICS_POLL_MS } from '@/services/api'
 
 const route = useRoute()
-const projectName = route.params.projectId as string
-const appName = route.params.appId as string
+const projectName = computed(() => String(route.params.projectId))
+const appName = computed(() => String(route.params.appId))
 
 const period = ref<MetricsPeriod>('1h')
 const periods: MetricsPeriod[] = ['1h', '24h', '1w']
+
 // Each container's series, by its worker.
-const data = ref<Array<{ label: string; points: ContainerMetricsPoint[] }>>([])
-const isLoading = ref(true)
-const loadError = ref('')
-let pollInterval: ReturnType<typeof setInterval> | null = null
-
-async function load() {
-  try {
-    loadError.value = ''
-    data.value = (await fetchApplicationMetrics(projectName, appName, period.value)).map(
+const {
+  data: rawData,
+  loading: isLoading,
+  error: loadError,
+} = usePolling<Array<{ label: string; points: ContainerMetricsPoint[] }>>({
+  load: async () =>
+    (await fetchApplicationMetrics(projectName.value, appName.value, period.value)).map(
       container => ({ label: container.hostname, points: container.metrics })
-    )
-  } catch (err) {
-    loadError.value = err instanceof Error ? err.message : 'Failed to load metrics'
-  } finally {
-    isLoading.value = false
-  }
-}
-
-watch(period, () => {
-  isLoading.value = true
-  load()
+    ),
+  intervalMs: METRICS_POLL_MS,
+  deps: [projectName, appName, period],
+  errorMessage: 'Failed to load metrics',
 })
 
-onMounted(async () => {
-  await load()
-  pollInterval = setInterval(load, METRICS_POLL_MS)
-})
-onUnmounted(() => {
-  if (pollInterval) clearInterval(pollInterval)
-})
-
+const data = computed(() => rawData.value ?? [])
 const containerChartData = computed(() => processContainerData(data.value))
 </script>
 

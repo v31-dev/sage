@@ -7,7 +7,7 @@ import FieldHelp from '@/components/FieldHelp.vue'
 import FilterBar, { type FilterDropdown, type FilterField } from '@/components/FilterBar.vue'
 import TaskCard from './TaskCard.vue'
 import TaskTable from './TaskTable.vue'
-import { useFeedList } from '@/lib/feedList'
+import { useFeedList } from '@/composables/useFeedList'
 import { watchState } from '@/lib/updates'
 import { localTimeToUTC } from '@/lib/utils'
 import {

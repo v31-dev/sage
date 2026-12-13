@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
   Boxes,
@@ -38,6 +38,7 @@ import {
   type DomainStatus,
 } from '@/services/api'
 import StateIndicator from '@/components/StateIndicator.vue'
+import { usePolling } from '@/composables/usePolling'
 import { containerIndicator, domainIndicator, workerIndicator } from '@/lib/indicators'
 import { formatDateStringAgo, parseDate } from '@/lib/utils'
 import { useAppStore } from '@/stores/app'
@@ -48,11 +49,15 @@ const WARNING_COLOR = '#f59e0b'
 const WARNING_CHIP = TONES.warning.chip
 
 const appStore = useAppStore()
-const summary = ref<HomeSummary | null>(null)
-const isLoading = ref(true)
-const loadError = ref('')
-let pollTimer: ReturnType<typeof setTimeout> | undefined
-let disposed = false
+const {
+  data: summary,
+  loading: isLoading,
+  error: loadError,
+} = usePolling<HomeSummary>({
+  load: fetchHomeSummary,
+  intervalMs: 60_000,
+  errorMessage: 'Failed to load home summary',
+})
 
 const timelineSeries = [
   { key: 'errors', tooltip_label: 'errors_label', name: 'Errors', color: ERROR_COLOR },
@@ -122,18 +127,6 @@ const timelineMax = computed(() =>
   Math.max(1, ...timelineData.value.map(point => point.errors + point.warnings))
 )
 
-async function loadSummary() {
-  try {
-    loadError.value = ''
-    summary.value = await fetchHomeSummary()
-  } catch (err) {
-    loadError.value = err instanceof Error ? err.message : 'Failed to load home summary'
-  } finally {
-    isLoading.value = false
-    if (!disposed) pollTimer = setTimeout(loadSummary, 60_000)
-  }
-}
-
 function ratio(part: number, total: number) {
   return total > 0 ? (part / total) * 100 : 0
 }
@@ -148,13 +141,6 @@ function healthBarClass(errorCount: number, transitionCount: number, warningCoun
 function eventIconClass(notificationType: Notification['type']) {
   return notificationType === 'error' ? TONES.error.soft : TONES.warning.soft
 }
-
-onMounted(loadSummary)
-
-onUnmounted(() => {
-  disposed = true
-  clearTimeout(pollTimer)
-})
 </script>
 
 <template>

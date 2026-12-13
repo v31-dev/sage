@@ -1,7 +1,8 @@
 // The one Socket.IO connection to the manager, and the topics followed over it. A page loads a topic from the REST route
-// for it, and the manager then pushes each change: the whole state of a state topic, or the new rows of a feed. Each time
-// the socket connects, the page loads again once the manager has the subscription, which makes up for what was missed
-// before it. Reconnecting, and falling back from WebSocket to long-polling, are Socket.IO's.
+// for it, and the manager then pushes each change: the whole state of a state topic, or the new rows of a feed. When
+// already connected, the first load waits for the manager's subscribe acknowledgement so the page loads once without
+// missing changes; when disconnected, it loads at once and catches up once connected (and after every reconnect).
+// Reconnecting, and falling back from WebSocket to long-polling, are Socket.IO's.
 import { reactive } from 'vue'
 import { io } from 'socket.io-client'
 
@@ -20,6 +21,12 @@ export interface SocketLike {
   }
 }
 
+export interface WatchHandle {
+  stop: () => void
+  first: Promise<void>
+  refresh: () => Promise<void>
+}
+
 /** What the connection is doing, for the indicator: `heartbeatAt` is when the manager last pinged. */
 export const connection = reactive<{
   state: 'connecting' | 'connected' | 'disconnected'
@@ -32,9 +39,15 @@ interface Watcher {
   load: () => Promise<unknown>
   onData: (data: unknown) => void
   onNotFound?: () => void
-  // A state that was loaded before one was pushed is older than it, and is dropped.
+  // A state that was loaded before a newer push or newer load is older than it, and is dropped.
   dropsOlderLoads: boolean
   pushes: number
+  loads: number
+  // Set when `watch()` started while connected, waiting for the initial subscribe acknowledgement.
+  pendingFirst?: {
+    resolve: () => void
+    reject: (error: unknown) => void
+  }
 }
 
 export class UpdatesClient {
@@ -50,14 +63,15 @@ export class UpdatesClient {
   /**
    * Follow a state topic: `load` fetches its state, `onState` receives it, and then each state the manager pushes.
    * `onNotFound` is called when the manager answers 404 instead, pushed or to a load after the first: the resource is
-   * gone. `first` settles with the first load, or rejects if it fails.
+   * gone. `first` settles with the first load, or rejects if it fails. `refresh` triggers an ordered reload that keeps
+   * the current state on transient errors.
    */
   watchState<T>(
     topic: string,
     load: () => Promise<T>,
     onState: (state: T) => void,
     onNotFound?: () => void
-  ) {
+  ): WatchHandle {
     return this.watch(topic, load, data => onState(data as T), true, onNotFound)
   }
 
@@ -65,7 +79,7 @@ export class UpdatesClient {
    * Follow a feed: `load` fetches the rows the page does not have yet, and `onRows` receives them, and then the rows
    * the manager pushes. `first` settles with the first load, or rejects if it fails.
    */
-  watchFeed<T>(topic: string, load: () => Promise<T[]>, onRows: (rows: T[]) => void) {
+  watchFeed<T>(topic: string, load: () => Promise<T[]>, onRows: (rows: T[]) => void): WatchHandle {
     return this.watch(topic, load, data => onRows(data as T[]), false)
   }
 
@@ -75,14 +89,35 @@ export class UpdatesClient {
     onData: (data: unknown) => void,
     dropsOlderLoads: boolean,
     onNotFound?: () => void
-  ) {
-    const watcher: Watcher = { topic, load, onData, onNotFound, dropsOlderLoads, pushes: 0 }
+  ): WatchHandle {
+    const watcher: Watcher = {
+      topic,
+      load,
+      onData,
+      onNotFound,
+      dropsOlderLoads,
+      pushes: 0,
+      loads: 0,
+    }
     this.watchers.add(watcher)
     const socket = this.connect()
-    if (socket.connected) this.subscribe(socket, watcher)
-    const first = this.refresh(watcher)
+
+    let first: Promise<void>
+    if (socket.connected) {
+      first = new Promise<void>((resolve, reject) => {
+        watcher.pendingFirst = { resolve, reject }
+      })
+      this.subscribe(socket, watcher)
+    } else {
+      first = this.runLoad(watcher, false)
+    }
     first.catch(() => {})
-    return { stop: () => this.unwatch(watcher), first }
+
+    return {
+      stop: () => this.unwatch(watcher),
+      first,
+      refresh: () => (this.watchers.has(watcher) ? this.runLoad(watcher, true) : Promise.resolve()),
+    }
   }
 
   private connect(): SocketLike {
@@ -90,8 +125,8 @@ export class UpdatesClient {
       const socket = this.createSocket()
       this.socket = socket
       socket.on('connect', () => this.onConnect(socket))
-      socket.on('disconnect', () => this.setState('disconnected'))
-      socket.on('connect_error', () => this.setState('disconnected'))
+      socket.on('disconnect', () => this.onDisconnect())
+      socket.on('connect_error', () => this.onDisconnect())
       socket.on('state', (message: { topic: string; data: unknown }) => this.onState(message))
       socket.on('topic_error', (message: { topic: string; status: number }) =>
         this.onTopicError(message)
@@ -115,26 +150,49 @@ export class UpdatesClient {
     for (const watcher of this.watchers) this.subscribe(socket, watcher)
   }
 
-  // The manager answers once it has the subscription; what changed before that is in what the load returns.
-  private subscribe(socket: SocketLike, watcher: Watcher) {
-    socket.emit('subscribe', watcher.topic, () =>
-      this.refresh(watcher).catch(error => {
-        if (!this.watchers.has(watcher)) return
-        if ((error as { status?: number } | null)?.status === 404 && watcher.onNotFound) {
-          watcher.onNotFound()
-        } else {
-          console.error(`Failed to load '${watcher.topic}' again:`, error)
-        }
-      })
-    )
+  // If the connection drops before an initial subscribe ack arrives, load immediately so `first` settles.
+  private onDisconnect() {
+    this.setState('disconnected')
+    for (const watcher of this.watchers) {
+      const pending = watcher.pendingFirst
+      if (!pending) continue
+      watcher.pendingFirst = undefined
+      this.runLoad(watcher, false).then(pending.resolve, pending.reject)
+    }
   }
 
-  private async refresh(watcher: Watcher) {
+  // The manager answers once it has the subscription; what changed before that is in what the load returns.
+  private subscribe(socket: SocketLike, watcher: Watcher) {
+    socket.emit('subscribe', watcher.topic, () => {
+      if (!this.watchers.has(watcher)) return
+      const pending = watcher.pendingFirst
+      if (pending) {
+        watcher.pendingFirst = undefined
+        this.runLoad(watcher, false).then(pending.resolve, pending.reject)
+      } else {
+        void this.runLoad(watcher, true)
+      }
+    })
+  }
+
+  private async runLoad(watcher: Watcher, swallowError: boolean): Promise<void> {
     const pushes = watcher.pushes
-    const data = await watcher.load()
-    if (!this.watchers.has(watcher)) return
-    if (watcher.dropsOlderLoads && watcher.pushes !== pushes) return
-    watcher.onData(data)
+    const seq = ++watcher.loads
+    try {
+      const data = await watcher.load()
+      if (!this.watchers.has(watcher)) return
+      if (watcher.dropsOlderLoads && (watcher.pushes !== pushes || watcher.loads !== seq)) return
+      watcher.onData(data)
+    } catch (error) {
+      if (!swallowError) throw error
+      if (!this.watchers.has(watcher)) return
+      if (watcher.dropsOlderLoads && (watcher.pushes !== pushes || watcher.loads !== seq)) return
+      if ((error as { status?: number } | null)?.status === 404 && watcher.onNotFound) {
+        watcher.onNotFound()
+      } else {
+        console.error(`Failed to load '${watcher.topic}' again:`, error)
+      }
+    }
   }
 
   private onState(message: { topic: string; data: unknown }) {
@@ -155,7 +213,10 @@ export class UpdatesClient {
   }
 
   private unwatch(watcher: Watcher) {
+    const pending = watcher.pendingFirst
+    watcher.pendingFirst = undefined
     this.watchers.delete(watcher)
+    pending?.resolve()
     if (this.watchers.size === 0) {
       this.open = false
       this.socket?.disconnect()

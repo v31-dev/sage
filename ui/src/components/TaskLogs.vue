@@ -3,7 +3,7 @@ import { nextTick, ref, watch } from 'vue'
 import { Card, CardContent } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { useFeedList } from '@/lib/feedList'
+import { useFeedList } from '@/composables/useFeedList'
 import { formatDate, levelClass } from '@/lib/utils'
 import { fetchTaskLogs, type TaskLogLine } from '@/services/api'
 
@@ -34,7 +34,7 @@ const {
   loading,
   error,
 } = useFeedList<TaskLogLine>({
-  topic: `task-logs:${props.taskId}`,
+  topic: () => `task-logs:${props.taskId}`,
   order: (a, b) => a.id - b.id,
   newestFirst: false,
   key: line => line.id,

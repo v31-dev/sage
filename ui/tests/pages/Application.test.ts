@@ -177,6 +177,7 @@ describe('what the manager pushes', () => {
 
     await wrapper.find('[data-header]').trigger('click')
     await flushPromises()
+    expect(topics.topic('application:demo/web').refresh).toHaveBeenCalledOnce()
     expect(wrapper.text()).not.toContain('Loading application...')
     expect(wrapper.find('[data-header]').exists()).toBe(true)
 
