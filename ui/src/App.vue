@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, onMounted, watchEffect } from 'vue'
+import { useRoute } from 'vue-router'
 import { useColorMode } from '@vueuse/core'
-import Header from './components/layout/Header.vue'
+import Header from '@/components/layout/Header.vue'
 import Footer from '@/components/layout/Footer.vue'
 import PausedBanner from '@/components/layout/PausedBanner.vue'
 import RestoreOverlay from '@/components/layout/RestoreOverlay.vue'
@@ -19,15 +20,19 @@ import {
 import { Spinner } from '@/components/ui/spinner'
 import 'vue-sonner/style.css'
 import { Toaster } from '@/components/ui/sonner'
+import { resolvePageTitle } from '@/router'
 import { useAppStore } from '@/stores/app'
 
 // Initialize theme immediately on page load
 useColorMode()
 
+const route = useRoute()
 const appStore = useAppStore()
 
 watchEffect(() => {
-  document.title = appStore.info?.name ?? 'sage'
+  const manager = appStore.info?.name ?? 'sage'
+  const page = resolvePageTitle(route)
+  document.title = page ? `${page} · ${manager}` : manager
 })
 
 const isLoading = ref(true)

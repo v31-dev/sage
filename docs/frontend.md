@@ -155,6 +155,9 @@ containers in transition; `warning` (amber) is for warnings. `Alert` supports `d
 Shared page primitives live in `components/`:
 - `PageShell.vue`: standard `<main>` wrapper and centered container (`width`: `'default'` or `'narrow'`, `fullHeight` for flex-scroll views).
 - `PageState.vue`: unified `loading`, `error`, `notFound`, and `empty` state display.
+- `ResourceNav.vue`: horizontal route-linked sub-navigation bar for multi-view resources (Application and Worker views).
+
+Routes in `ui/src/router/index.ts` declare `meta.title` and `meta.breadcrumbs` consumed by `Header.vue` (`resolveBreadcrumbs`) and `App.vue` (`resolvePageTitle`, setting `document.title`).
 
 ## State Indicators
 

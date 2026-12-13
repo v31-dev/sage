@@ -19,7 +19,7 @@ import Worker from '@/pages/Worker'
 import WorkerMetrics from '@/pages/WorkerMetrics.vue'
 import Workers from '@/pages/Workers'
 // The pages come first on purpose: a page that imported the router would leave its route empty.
-import router from '@/router'
+import router, { resolveBreadcrumbs, resolvePageTitle } from '@/router'
 
 describe('the route table', () => {
   const routes = router.getRoutes()
@@ -130,5 +130,35 @@ describe('resolving an address', () => {
     expect(router.resolve({ name: 'WorkerMetrics', params: { hostname: 'w1' } }).path).toBe(
       '/workers/w1/metrics'
     )
+  })
+})
+
+describe('breadcrumbs and page titles', () => {
+  it('resolves structured breadcrumbs for root, resource sub-pages, and settings', () => {
+    expect(resolveBreadcrumbs(router.resolve('/'))).toEqual([{ label: 'Home' }])
+    expect(resolveBreadcrumbs(router.resolve('/s3'))).toEqual([
+      { label: 'Settings' },
+      { label: 'S3' },
+    ])
+    expect(resolveBreadcrumbs(router.resolve('/applications/demo/web/builds'))).toEqual([
+      { label: 'Applications', to: '/applications' },
+      { label: 'demo', to: { path: '/applications', query: { project: 'demo' } } },
+      { label: 'web', to: '/applications/demo/web' },
+      { label: 'Builds' },
+    ])
+    expect(resolveBreadcrumbs(router.resolve('/workers/w1/metrics'))).toEqual([
+      { label: 'Workers', to: '/workers' },
+      { label: 'w1', to: '/workers/w1' },
+      { label: 'Metrics' },
+    ])
+  })
+
+  it('resolves concise page titles for browser tabs', () => {
+    expect(resolvePageTitle(router.resolve('/'))).toBe('')
+    expect(resolvePageTitle(router.resolve('/workers'))).toBe('Workers')
+    expect(resolvePageTitle(router.resolve('/applications/demo/web'))).toBe('web')
+    expect(resolvePageTitle(router.resolve('/applications/demo/web/builds'))).toBe('Builds · web')
+    expect(resolvePageTitle(router.resolve('/workers/w1/metrics'))).toBe('Metrics · w1')
+    expect(resolvePageTitle(router.resolve('/cloudflare'))).toBe('Cloudflare')
   })
 })

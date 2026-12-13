@@ -26,6 +26,8 @@ const updateAvailable = computed(() => {
     <a
       href="https://github.com/v31-dev/sage"
       target="_blank"
+      rel="noopener noreferrer"
+      aria-label="Sage on GitHub"
       class="text-muted-foreground hover:text-foreground transition-colors"
     >
       <Github class="w-5 h-5" />

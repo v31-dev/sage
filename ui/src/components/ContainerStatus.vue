@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import StateIndicator from '@/components/StateIndicator.vue'
 import { type Container, OPERATION_LABELS } from '@/services/api'
 import { containerIndicator } from '@/lib/indicators'
+import { ENTITY_LINK_CLASS } from '@/lib/tone'
 import { formatDateStringAgo } from '@/lib/utils'
 
 // A container's state as the manager decides it, as badges: its headline, labelled by its reason with the reason in full
@@ -89,7 +90,7 @@ const deployedAt = computed(() => props.container.target.record?.applied?.commit
               path: `/applications/${props.container.application.project.name}/${props.container.application.name}/builds`,
               query: { build: request.after },
             }"
-            class="underline decoration-muted-foreground/50 underline-offset-4 hover:text-foreground hover:decoration-foreground"
+            :class="ENTITY_LINK_CLASS"
             data-waiting-build
             >its build</RouterLink
           ></template

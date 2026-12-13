@@ -3,20 +3,21 @@ import type { SidebarProps } from '@/components/ui/sidebar'
 import { useRoute } from 'vue-router'
 import { computed, watch, type Component } from 'vue'
 import {
-  Activity,
+  ArrowLeftRight,
   Bell,
-  Briefcase,
+  Boxes,
   Building,
   CircleArrowUp,
   Cloud,
+  CloudBackup,
   ExternalLink,
+  Gauge,
   Globe,
   HardDrive,
   Home,
   ListTodo,
   Network,
   Server,
-  CloudBackup,
 } from 'lucide-vue-next'
 import {
   Sidebar,
@@ -65,7 +66,7 @@ const menu = computed<MenuGroup[]>(() => [
       {
         name: 'Applications',
         path: '/applications',
-        icon: Briefcase,
+        icon: Boxes,
       },
       {
         name: 'Domains',
@@ -75,7 +76,7 @@ const menu = computed<MenuGroup[]>(() => [
       {
         name: 'Requests',
         path: '/requests',
-        icon: Activity,
+        icon: ArrowLeftRight,
       },
     ],
   },
@@ -91,7 +92,7 @@ const menu = computed<MenuGroup[]>(() => [
       {
         name: 'System',
         path: '/system',
-        icon: Activity,
+        icon: Gauge,
       },
       {
         name: 'Tasks',
@@ -150,7 +151,10 @@ watch(
 <template>
   <Sidebar v-bind="props">
     <SidebarHeader>
-      <div class="flex items-center gap-2 px-2 py-1.5">
+      <RouterLink
+        to="/"
+        class="flex items-center gap-2 rounded-md px-2 py-1.5 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+      >
         <span class="relative shrink-0">
           <Building class="size-5" />
           <span class="absolute -right-1 -top-1">
@@ -162,7 +166,7 @@ watch(
             {{ appStore.info?.name }}
           </span>
         </div>
-      </div>
+      </RouterLink>
     </SidebarHeader>
     <SidebarContent>
       <SidebarGroup v-for="group in menu" :key="group.label ?? ''">

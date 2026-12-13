@@ -12,6 +12,7 @@ import { RouterLink } from 'vue-router'
 import { ExternalLink } from 'lucide-vue-next'
 
 import { workerIndicator as toWorkerIndicator } from '@/lib/indicators'
+import { ENTITY_LINK_CLASS } from '@/lib/tone'
 import { useAppStore } from '@/stores/app'
 import EventLogsButton from './EventLogsButton.vue'
 import DeleteContainerButton from './DeleteContainerButton.vue'
@@ -65,7 +66,7 @@ const buildCommit = computed(() =>
           <dd class="flex min-w-0 flex-wrap items-center gap-2">
             <RouterLink
               :to="`/workers/${props.container.worker.hostname}`"
-              class="min-w-0 truncate underline decoration-muted-foreground/50 underline-offset-4 hover:decoration-foreground"
+              :class="['min-w-0 truncate', ENTITY_LINK_CLASS]"
               data-worker
             >
               {{ props.container.worker.hostname }}
@@ -81,7 +82,7 @@ const buildCommit = computed(() =>
                   path: `/applications/${props.application.project.name}/${props.application.name}/builds`,
                   query: { build: props.container.build.task_id },
                 }"
-                class="font-mono underline decoration-muted-foreground/50 underline-offset-4 hover:decoration-foreground"
+                :class="['font-mono', ENTITY_LINK_CLASS]"
                 data-deployed-build
               >
                 {{ buildCommit || props.container.build.task_id }}

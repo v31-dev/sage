@@ -57,6 +57,10 @@ export const TONES: Record<Tone, ToneClasses> = {
 // Interactive action links (task IDs, log filters) backed by the theme's --link token.
 export const LINK_CLASS = 'text-link hover:underline underline-offset-2'
 
+// Subtle inline links to Sage resources (applications, workers, builds) inside cards and metadata.
+export const ENTITY_LINK_CLASS =
+  'underline decoration-muted-foreground/50 underline-offset-4 hover:text-foreground hover:decoration-foreground'
+
 // Semantic chart series colours backed by theme CSS variables so light and dark stay in step.
 export const CHART_COLORS = {
   cpu: 'var(--chart-1)',

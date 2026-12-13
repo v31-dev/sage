@@ -14,6 +14,7 @@ import {
   domainReason,
   workerIndicator as toWorkerIndicator,
 } from '@/lib/indicators'
+import { ENTITY_LINK_CLASS } from '@/lib/tone'
 import { type Domain, type Indicator, deleteDomain } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 
@@ -45,8 +46,7 @@ const certificateIndicator = computed(() => {
   return certificate ? toCertificateIndicator(certificate) : undefined
 })
 
-const link =
-  'underline decoration-muted-foreground/50 underline-offset-4 hover:decoration-foreground'
+const link = ENTITY_LINK_CLASS
 
 async function onConfirmDelete() {
   await deleteDomain(props.domain.id)

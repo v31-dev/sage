@@ -17,7 +17,7 @@ import StateIndicator from '@/components/StateIndicator.vue'
 import TaskLogs from '@/components/TaskLogs.vue'
 import { useWatchedState } from '@/composables/useWatchedState'
 import { buildIndicator } from '@/lib/indicators'
-import { TONES } from '@/lib/tone'
+import { ENTITY_LINK_CLASS, TONES } from '@/lib/tone'
 import { formatDate } from '@/lib/utils'
 import {
   buildCommitLabel,
@@ -37,8 +37,7 @@ const application = computed(() => String(route.params.appId))
 const cancelling = ref(new Set<string>())
 const selectedTaskId = ref('')
 
-const link =
-  'underline decoration-muted-foreground/50 underline-offset-4 hover:decoration-foreground'
+const link = ENTITY_LINK_CLASS
 
 const builds = computed(() => (state.value ? [...state.value.active, ...state.value.finished] : []))
 const selected = computed(
