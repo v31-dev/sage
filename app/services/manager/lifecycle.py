@@ -276,31 +276,34 @@ class LifecycleMixin:
     logger.info(f"Begins operation {operation.id}.")
     return container, TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation)
 
-  async def fail_lifecycle(self, container: Container, record: TargetRecord, error: Exception):
+  async def fail_lifecycle(self, container: Container, record: TargetRecord, error: Exception, *, write_record: bool = True):
     """After a failure of a begun operation: stops the container, settles the record stopped with the failure, or
     leaves it recovering when the stop is not verified, or with no stop when the failed command may still run, then
-    fails the task."""
+    fails the task. With `write_record=False` (a failure before the record was written, such as leftover stop), the
+    record and runtime are left untouched."""
     operation, reason = record.operation, str(error) or type(error).__name__
     name, page = self.container_notice(container)
     Notifications().notify(f"{NAMES[operation.contract]} of {name} failed: {reason}", "error", page,
                            (operation.contract, container.id))
-    failed = replace(record, operation=replace(operation, phase="recovering", outcome="failed", reason=reason))
-    if not still_running(error):
+    if write_record:
+      failed = replace(record, operation=replace(operation, phase="recovering", outcome="failed", reason=reason))
+      if not still_running(error):
+        try:
+          verified_at = await self.stop_runtime(container.worker_id, container.id)
+          now = utcnow()
+          failed = replace(record, settled=Settled(operation.id, "stopped", "failed", now, reason), operation=replace(
+              operation, phase="settled", outcome="failed", reason=reason, finished_at=now, verified_on_worker_at=verified_at))
+        except Exception as stop_error:
+          logger.error(f"The container could not be stopped after the failure: {stop_error}")
       try:
-        verified_at = await self.stop_runtime(container.worker_id, container.id)
-        now = utcnow()
-        failed = replace(record, settled=Settled(operation.id, "stopped", "failed", now, reason), operation=replace(
-            operation, phase="settled", outcome="failed", reason=reason, finished_at=now, verified_on_worker_at=verified_at))
-      except Exception as stop_error:
-        logger.error(f"The container could not be stopped after the failure: {stop_error}")
-    try:
-      await Containers().write(container, failed)
-    except Exception as write_error:
-      logger.error(f"The failure could not be recorded on the worker: {write_error}")
+        await Containers().write(container, failed)
+      except Exception as write_error:
+        logger.error(f"The failure could not be recorded on the worker: {write_error}")
     record_container_event(container, operation.contract, "failed", operation.id, reason={"error": reason},
                            dedupe_key=f"{operation.id}:failed")
     await mark(container, f"{NAMES[operation.contract]} failed: {reason}")
-    self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
+    if write_record:
+      self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
     raise TaskFailed(reason)
 
   async def stop_leftovers(self, hostname: str, container_id: str | None = None):

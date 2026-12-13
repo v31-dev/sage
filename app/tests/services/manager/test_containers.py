@@ -746,9 +746,7 @@ class TestDelete:
     worker_host.flag("units-stay")
     with pytest.raises(TaskFailed):
       await manager.delete_container(container.id)
-    record = worker_record(container)
-    assert (record.operation.contract, record.operation.phase, worker_host.runtime(container)) == (
-        "delete", "recovering", "running d9")
+    assert (worker_record(container), worker_host.runtime(container)) == (unsettled(container), "running d9")
     assert Container.get_or_none(Container.id == container.id) is not None
 
   @pytest.mark.parametrize("found", ["unsettled", "invalid"])
@@ -1461,7 +1459,7 @@ class TestRebootStart:
       assert (record.settled.runtime_goal, record.settled.result, record.settled.boot_id) == ("stopped", "failed", None)
       assert worker_host.runtime(container) is None
     else:
-      assert (record.operation.contract, record.operation.phase) == ("reboot_start", "recovering")
+      assert record == deployed(container) and worker_host.runtime(container) == "exited d0"
 
   async def test_a_container_that_does_not_stay_running_or_runs_another_deployment_fails(self, manager, worker_host, container):
     place(container, deployed(container))

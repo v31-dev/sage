@@ -371,6 +371,9 @@ class ContainersMixin:
                            dedupe_key=f"{operation.id}:admitted")
     try:
       await self.stop_leftovers(container.worker_id, container.id)
+    except Exception as error:
+      await self.fail_lifecycle(container, record, error, write_record=False)
+    try:
       await Containers().write(container, record)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
       now = utcnow()
@@ -415,6 +418,9 @@ class ContainersMixin:
     logger.info(f"Worker rebooted ({record.settled.boot_id} -> {boot_id}); starting deployment {record.applied.deployment_id}.")
     try:
       await self.stop_leftovers(container.worker_id, container.id)
+    except Exception as error:
+      await self.fail_lifecycle(container, executing, error, write_record=False)
+    try:
       await Containers().write(container, executing)
       await Tailscale().exec_command(
           container.worker_id, f"docker compose -p {runtime_name(container.id)} start",
@@ -732,6 +738,9 @@ class ContainersMixin:
     result = "failed" if operation.reason else "succeeded"
     try:
       await self.stop_leftovers(container.worker_id, container.id)
+    except Exception as error:
+      await self.fail_lifecycle(container, record, error, write_record=False)
+    try:
       await Containers().write(container, record)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
       now = utcnow()
@@ -769,6 +778,9 @@ class ContainersMixin:
       operation = record.operation
       try:
         await self.stop_leftovers(container.worker_id, container.id)
+      except Exception as error:
+        await self.fail_lifecycle(container, record, error, write_record=False)
+      try:
         await Containers().write(container, record)
         await self.stop_runtime(container.worker_id, container.id, "--volumes --remove-orphans")
         await Tailscale().exec_command(
