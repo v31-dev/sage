@@ -1,6 +1,8 @@
 import pytest
 
+import config
 from services.db.models import Worker
+from services.history import record_worker_event
 
 URL = "/api/workers"
 
@@ -23,6 +25,16 @@ class TestReads:
   def test_a_period_that_is_not_one_is_refused(self, client, manager):
     assert client.get(f"{URL}/w1/metrics", params={"period": "2h"}).status_code == 422
     assert manager.calls == []
+
+  def test_worker_events_are_returned_newest_first_with_limit_and_404_when_missing(self, client, worker):
+    record_worker_event("w1", "infrastructure", "succeeded")
+    record_worker_event("w1", "reboot", "succeeded")
+    response = client.get(f"{URL}/w1/events", params={"limit": 1})
+    assert response.status_code == 200
+    assert [event["action"] for event in response.json()] == ["reboot"]
+    assert client.get(f"{URL}/w1/events", params={"limit": 0}).status_code == 422
+    assert client.get(f"{URL}/w1/events", params={"limit": config.LIST_MAX_ROWS + 1}).status_code == 422
+    assert client.get(f"{URL}/missing/events").status_code == 404
 
 
 class TestAdd:
@@ -80,7 +92,8 @@ class TestTasks:
   @pytest.mark.parametrize("method, path, request_name, arguments", [
       ("DELETE", "", "request_remove_worker", (("w1",), {})),
       ("POST", "/reboot", "request_reboot", (("w1",), {})),
-      ("POST", "/resync", "request_convergence", (("w1",), {"force": True}))])
+      ("POST", "/resync", "request_convergence", (("w1",), {"force": True})),
+      ("POST", "/registry/cleanup", "request_worker_registry_cleanup", (("w1",), {}))])
   def test_each_answers_the_task_it_asked_for(self, client, worker, manager, method, path, request_name, arguments):
     manager.answers[request_name] = "t1"
     assert client.request(method, f"{URL}/w1{path}").json() == {"task_id": "t1"}

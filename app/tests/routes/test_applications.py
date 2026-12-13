@@ -171,7 +171,7 @@ class TestContainers:
     assert client.delete(f"{URL}/web/containers/{container.id}", params=query).json() == {"task_id": "task-1"}
     assert manager.called("request_delete") == [((container.id, force), {})]
 
-  @pytest.mark.parametrize("method, path", [("post", "deploy"), ("post", "stop"), ("post", "cancel/deploy"), ("delete", "")])
+  @pytest.mark.parametrize("method, path", [("post", "deploy"), ("post", "stop"), ("post", "cancel/deploy"), ("delete", ""), ("get", "events")])
   def test_a_container_of_another_application_or_none_is_a_404_and_asks_for_nothing(
           self, client, application, worker, manager, method, path):
     other = Application.create(project=application.project, name="api", label="Api")
@@ -180,3 +180,15 @@ class TestContainers:
       response = client.request(method.upper(), f"{URL}/web/containers/{container}/{path}".rstrip("/"))
       assert response.status_code == 404
     assert manager.calls == []
+
+  def test_container_events_return_newest_first_and_validate_limit(self, client, application, worker):
+    from services.history import record_container_event
+    container = Container.create(application=application, worker=worker)
+    record_container_event(container, "deploy", "admitted", operation_id="op1")
+    record_container_event(container, "deploy", "succeeded", operation_id="op1")
+    response = client.get(f"{URL}/web/containers/{container.id}/events", params={"limit": 1})
+    assert response.status_code == 200
+    assert [(event["action"], event["transition"]) for event in response.json()] == [("deploy", "succeeded")]
+    assert client.get(f"{URL}/web/containers/{container.id}/events", params={"limit": 0}).status_code == 422
+    assert client.get(f"{URL}/web/containers/{container.id}/events",
+                      params={"limit": config.LIST_MAX_ROWS + 1}).status_code == 422

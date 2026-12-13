@@ -6,7 +6,7 @@ from services.containers.placement import shell_command
 from services.containers.record import Authority, TargetRead
 from services.containers.runtime import runtime_of
 from services.containers.targets import Containers
-from services.db.models import Container, ContainerEvent, Instance
+from services.db.models import Container, Instance
 from services.tailscale import Tailscale
 from services.worker_reports import WorkerReports
 from utils.common import utcnow
@@ -62,12 +62,11 @@ def container_reference(container: Container, state: ContainerState) -> dict:
   }
 
 
-def container_payload(container: Container, state: ContainerState, domains: list[dict], events: list[ContainerEvent],
+def container_payload(container: Container, state: ContainerState, domains: list[dict],
                       build: dict | None = None) -> dict:
   """The container as its pages show it: its reference, the facts its state was decided from (its record as last read,
   its runtime, the operation running on it, whether it can be routed to and serves), the requests queued on it in
-  their turn, the
-  payloads of its domains, the command for a shell in it, the build it runs, and its events, newest first."""
+  their turn, the payloads of its domains, the command for a shell in it, and the build it runs."""
   return {
       **container_reference(container, state),
       "target": asdict(state.target),
@@ -79,9 +78,6 @@ def container_payload(container: Container, state: ContainerState, domains: list
       "domains": domains,
       "shell_command": shell_command(container.worker_id, container.id),
       "build": build,
-      "events": [{"id": event.id, "action": event.action, "transition": event.transition, "operation_id": event.operation_id,
-                  "reason": event.reason, "task_id": event.task_id, "created_at": event.created_at}
-                 for event in events],
       "created_at": container.created_at,
       "updated_at": container.updated_at,
   }

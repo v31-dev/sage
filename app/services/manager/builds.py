@@ -21,12 +21,13 @@ from services.containers.targets import Containers
 from services.db.models import Application, Build, Container, Project, Worker
 from services.notification import Notifications
 from services.tailscale import Tailscale
-from services.updates import Fact
+from services.updates import Fact, Updates, UpdateSource
 from services.worker_reports import WorkerReports
 from services.workers.decisions import workable
-from services.workers.rendering import BUILD_UNIT, LOCAL_REGISTRY, REGISTRY_CONTAINER, REGISTRY_DIR, WORKER_UNIT, build_scope, stack_scope
+from services.workers.rendering import (BUILD_UNIT, LOCAL_REGISTRY, REGISTRY_CONTAINER, REGISTRY_DIR, WORKER_UNIT, build_scope, registry_host,
+                                        stack_scope)
 from services.workers.state import Workers, is_workable
-from utils.common import new_id, utcnow
+from utils.common import get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
 from utils.queue import Cancelled, OnConflict
@@ -36,15 +37,21 @@ logger = logging.getLogger(__name__)
 
 class BuildsMixin:
   def builds_queue_facts(self) -> list[Fact]:
-    """The builds queued or running per application: both the application page and its Builds page are shown again
-    whenever its queued or running builds change."""
+    """The builds queued or running per application and registry cleanups per worker: each affected application's
+    pages and build worker's page are shown again whenever they change."""
     previous_active = {}
+    previous_cleanups = frozenset()
 
     def active_changed(current):
       nonlocal previous_active
       changed_ids = {app_id for app_id in set(current) | set(previous_active)
                      if current.get(app_id) != previous_active.get(app_id)}
       applications_changed(changed_ids)
+      affected_workers = {build["worker"] for app_id in changed_ids
+                          for build in (*current.get(app_id, ()), *previous_active.get(app_id, ()))
+                          if build["worker"]}
+      for hostname in affected_workers:
+        Updates().changed(UpdateSource.WORKER_ENTRY, hostname)
       previous_active = current
 
     def active_by_app():
@@ -53,7 +60,18 @@ class BuildsMixin:
         grouped.setdefault(build["application_id"], []).append(build)
       return grouped
 
-    return [Fact(active_by_app, on_change=active_changed)]
+    def cleanups():
+      snapshot = self.task_snapshot()
+      return frozenset(task["key"][1] for task in (*snapshot["running"], *snapshot["queued"])
+                       if task["name"] == "clean_registry" and len(task["key"]) > 1)
+
+    def cleanups_changed(current):
+      nonlocal previous_cleanups
+      for hostname in current ^ previous_cleanups:
+        Updates().changed(UpdateSource.WORKER_ENTRY, hostname)
+      previous_cleanups = current
+
+    return [Fact(active_by_app, on_change=active_changed), Fact(cleanups, on_change=cleanups_changed)]
 
   def latest_build(self, application: Application) -> dict | None:
     """The application's active build (running first, else queued), or its newest finished build; None for non-Git
@@ -89,6 +107,46 @@ class BuildsMixin:
         "application": application_reference(application),
         "active": [queued_build(build, rows.get(build["task_id"]), application.repo) for build in active],
         "finished": [finished_build(row, application.repo, deployed_on.get(row.task_id, ())) for row in finished],
+    }
+
+  def worker_registry(self, worker: Worker) -> dict | None:
+    """The build worker's registry as its Worker page shows it: its internal address, whether cleanup is queued or
+    running, active builds on this worker, and succeeded builds currently held in its registry with where each is
+    deployed. None for a worker not enabled for builds."""
+    if not worker.builds:
+      return None
+    snapshot = self.task_snapshot()
+    cleaning = any(task["name"] == "clean_registry" and tuple(task["key"]) == ("clean_registry", worker.hostname)
+                   for task in (*snapshot["running"], *snapshot["queued"]))
+    active = [build for build in active_builds(snapshot) if build["worker"] == worker.hostname]
+    active_rows = {row.task_id: row for row in Build.select().where(
+        Build.task_id.in_([build["task_id"] for build in active]))} if active else {}
+    active_apps = {app.id: app for app in Application.select(Application, Project).join(Project).where(
+        Application.id.in_({build["application_id"] for build in active}))} if active else {}
+    stored = list(Build.select(Build, Application, Project).join(Application).join(Project)
+                  .where((Build.worker == worker.hostname) & (Build.status == "succeeded"))
+                  .order_by(Build.finished_at.desc(), Build.task_id.desc()).limit(config.LIST_MAX_ROWS))
+    app_ids = {row.application_id for row in stored}
+    deployed_on = {}
+    if app_ids:
+      for container in (Container.select(Container.id, Container.worker)
+                        .where(Container.application.in_(app_ids)).order_by(Container.worker)):
+        target = Containers().target(container.id)
+        if target.record and target.record.applied and target.record.applied.build:
+          deployed_on.setdefault(target.record.applied.build, []).append(container.worker_id)
+    return {
+        "host": registry_host(worker.subdomain, get_env("DOMAIN")),
+        "cleaning": cleaning,
+        "active_builds": [
+            {**queued_build(build, active_rows.get(build["task_id"]), app.repo),
+             "application": application_reference(app)}
+            for build in active if (app := active_apps.get(build["application_id"])) is not None
+        ],
+        "images": [
+            {**finished_build(row, row.application.repo, deployed_on.get(row.task_id, ())),
+             "application": application_reference(row.application)}
+            for row in stored
+        ],
     }
 
   def cancel_build(self, application_id: int, task_id: str) -> Cancelled:
@@ -255,14 +313,28 @@ class BuildsMixin:
     logger.info(f"{len(builds)} builds looked for in its registry: {forgotten} no longer there"
                 + ("" if answers.get(probe) == "200" else f"; the registry answered {answers.get(probe, 'nothing')}, so all are kept") + ".")
 
+  def _queue_registry_cleanup(self, hostname: str):
+    return self.add_task(task=self.clean_registry, key=("clean_registry", hostname),
+                         scopes={build_scope(hostname), stack_scope(hostname)}, executor="main",
+                         params={"hostname": hostname}, labels={"Worker": hostname})
+
+  def request_worker_registry_cleanup(self, hostname: str) -> str:
+    """Queues cleanup of a single build worker's registry after checking it exists, runs builds, and is online."""
+    worker = Worker.get_or_none(Worker.hostname == hostname)
+    if worker is None:
+      raise LookupError("Worker not found.")
+    if not worker.builds:
+      raise Conflict("This worker is not enabled for builds.")
+    if not is_workable(hostname):
+      raise Conflict("This worker is not online.")
+    return self._queue_registry_cleanup(hostname).task_id
+
   def request_registry_cleanup(self):
     """Queues, for each worker that runs builds and is reachable and set up, the cleanup of its registry, holding its
     build lock and its stack, so no build pushes and no stack repair starts the registry meanwhile."""
     for worker in Worker.select(Worker.hostname).where(Worker.builds):
       if is_workable(worker.hostname):
-        self.add_task(task=self.clean_registry, key=("clean_registry", worker.hostname),
-                      scopes={build_scope(worker.hostname), stack_scope(worker.hostname)}, executor="main",
-                      params={"hostname": worker.hostname}, labels={"Worker": worker.hostname})
+        self._queue_registry_cleanup(worker.hostname)
 
   async def clean_registry(self, hostname: str):
     """Deletes from the worker's registry the images no container on any worker uses whose newest build is older than

@@ -41,6 +41,32 @@ def record_worker_event(hostname: str, action: str, transition: str, operation_i
   ).on_conflict_ignore().as_rowcount().execute())
 
 
+def _event_payload(event: ContainerEvent | WorkerEvent) -> dict:
+  return {
+      "id": event.id,
+      "action": event.action,
+      "transition": event.transition,
+      "operation_id": event.operation_id,
+      "reason": event.reason,
+      "task_id": event.task_id,
+      "created_at": event.created_at,
+  }
+
+
+def container_events(container_id: str, limit: int = config.LIST_MAX_ROWS) -> list[dict]:
+  """The newest `limit` recorded events of `container_id`, newest first."""
+  rows = (ContainerEvent.select().where(ContainerEvent.container == container_id)
+          .order_by(ContainerEvent.id.desc()).limit(limit))
+  return [_event_payload(event) for event in rows]
+
+
+def worker_events(hostname: str, limit: int = config.LIST_MAX_ROWS) -> list[dict]:
+  """The newest `limit` recorded events of `hostname` (including before/after its row existed), newest first."""
+  rows = (WorkerEvent.select().where(WorkerEvent.subject_id == hostname)
+          .order_by(WorkerEvent.id.desc()).limit(limit))
+  return [_event_payload(event) for event in rows]
+
+
 def purge_history(days: int = config.RETENTION_DAYS) -> int:
   """Deletes the history (container and worker events, notifications, tasks, and the builds that ended without an
   image) older than `days`, and returns how many rows."""

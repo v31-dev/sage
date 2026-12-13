@@ -799,7 +799,7 @@ class TestQueuedRequests:
 
 
 class TestPayloads:
-  async def test_an_applications_page_has_its_containers_by_worker_with_their_domains_events_and_states(
+  async def test_an_applications_page_has_its_containers_by_worker_with_their_domains_and_states(
           self, manager, containers, application):
     first, second = containers
     await deployed(first)
@@ -813,8 +813,7 @@ class TestPayloads:
     page = manager.application_page("demo", "web")
     assert [container["id"] for container in page["containers"]] == [first.id, second.id]
     assert [[domain["name"] for domain in container["domains"]] for container in page["containers"]] == [["www"], ["api", "shop"]]
-    assert [event["transition"] for event in page["containers"][0]["events"]] == ["succeeded", "admitted"]
-    assert page["containers"][1]["events"] == []
+    assert all("events" not in container for container in page["containers"])
     assert [container["view"]["headline"] for container in page["containers"]] == ["active", "checking"]
     assert page["active_count"] == 1
 

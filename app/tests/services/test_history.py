@@ -4,7 +4,8 @@ import pytest
 
 from services.builds.commands import begin_build, settle_build
 from services.db.models import Build, Container, ContainerEvent, Notification, Task, Worker, WorkerEvent
-from services.history import purge_history, record_container_event, record_task, record_worker_event, task_history, task_history_filters
+from services.history import (container_events, purge_history, record_container_event, record_task, record_worker_event, task_history,
+                              task_history_filters, worker_events)
 from services.logs import Logs
 from utils.logging import task_id
 from utils.queue import QueuedTask
@@ -45,6 +46,15 @@ class TestContainerEvents:
     record_container_event(container, "deploy", "failed", reason={"phase": "pull", "error": "timeout"})
     assert ContainerEvent.get().reason == {"phase": "pull", "error": "timeout"}
 
+  def test_reading_container_events_returns_newest_first_with_limit(self, container, in_task):
+    record_container_event(container, "deploy", "admitted", operation_id="op1")
+    record_container_event(container, "deploy", "succeeded", operation_id="op1")
+    record_container_event(container, "stop", "succeeded", operation_id="op2")
+
+    listed = container_events(container.id, limit=2)
+    assert [(event["action"], event["transition"], event["operation_id"], event["task_id"]) for event in listed] == [
+        ("stop", "succeeded", "op2", "t1"), ("deploy", "succeeded", "op1", "t1")]
+
 
 class TestWorkerEvents:
   def test_an_event_of_a_worker_is_linked_to_its_row(self, worker):
@@ -60,6 +70,17 @@ class TestWorkerEvents:
     record_worker_event("w1", "connectivity", "observed", dedupe_key="w1:offline:1")
     assert record_worker_event("w1", "connectivity", "observed", dedupe_key="w1:offline:1") is False
     assert WorkerEvent.select().count() == 1
+
+  def test_reading_worker_events_returns_newest_first_including_pre_row_history(self, db, in_task):
+    record_worker_event("w1", "add", "rejected", reason={"owner": "other"})
+    Worker.create(hostname="w1", subdomain="red")
+    record_worker_event("w1", "infrastructure", "succeeded", operation_id="op1")
+    record_worker_event("w1", "reboot", "succeeded", operation_id="op2")
+
+    listed = worker_events("w1", limit=2)
+    assert [(event["action"], event["transition"], event["task_id"]) for event in listed] == [
+        ("reboot", "succeeded", "t1"), ("infrastructure", "succeeded", "t1")]
+    assert [event["action"] for event in worker_events("w1")] == ["reboot", "infrastructure", "add"]
 
 
 def test_purging_deletes_the_history_older_than_its_days_and_keeps_the_rest(container, application, worker, clock):

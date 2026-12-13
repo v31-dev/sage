@@ -83,7 +83,8 @@ class WorkersMixin:
                   .switch(Container).join(Worker).where(Container.worker == hostname).order_by(Project.name, Application.name))
     return {**worker_payload(worker, self.worker_states([hostname])[hostname], Cloudflare().worker_tunnel_name(hostname),
                              Metrics().newest(hostname)),
-            "containers": self.container_payloads(containers), "removal_refusal": commands.removal_refusal(worker)}
+            "containers": self.container_payloads(containers), "removal_refusal": commands.removal_refusal(worker),
+            "registry": self.worker_registry(worker)}
 
   def worker_graphs(self, hostname: str, period: str) -> dict:
     """The graphs of a worker, or of the manager itself, over `period`: the host's series, each container's series with
