@@ -12,6 +12,7 @@ import {
 import MetricChart from '@/components/MetricChart.vue'
 import { usePolling } from '@/composables/usePolling'
 import { processContainerData } from '@/lib/metrics'
+import { CHART_COLORS } from '@/lib/tone'
 
 const props = defineProps<{ hostname: string }>()
 
@@ -142,7 +143,12 @@ const hasContainers = computed(() => containerChartData.value.colors.length > 0)
               unit="%"
               :height="'300px'"
               :series="[
-                { key: 'cpu_pct', tooltip_label: 'cpu_pct_label', name: 'CPU', color: '#3b82f6' },
+                {
+                  key: 'cpu_pct',
+                  tooltip_label: 'cpu_pct_label',
+                  name: 'CPU',
+                  color: CHART_COLORS.cpu,
+                },
               ]"
             />
 
@@ -168,13 +174,13 @@ const hasContainers = computed(() => containerChartData.value.colors.length > 0)
                   key: 'mem_cached',
                   tooltip_label: 'mem_cached_label',
                   name: 'Cached',
-                  color: '#047857',
+                  color: CHART_COLORS.memoryCached,
                 },
                 {
                   key: 'mem_used',
                   tooltip_label: 'mem_used_label',
                   name: 'Used',
-                  color: '#10b981',
+                  color: CHART_COLORS.memoryUsed,
                 },
               ]"
             />
@@ -208,9 +214,24 @@ const hasContainers = computed(() => containerChartData.value.colors.length > 0)
               unit=""
               :height="'300px'"
               :series="[
-                { key: 'load_1', tooltip_label: 'load_1_label', name: '1min', color: '#ef4444' },
-                { key: 'load_5', tooltip_label: 'load_5_label', name: '5min', color: '#f59e0b' },
-                { key: 'load_15', tooltip_label: 'load_15_label', name: '15min', color: '#10b981' },
+                {
+                  key: 'load_1',
+                  tooltip_label: 'load_1_label',
+                  name: '1min',
+                  color: CHART_COLORS.load1m,
+                },
+                {
+                  key: 'load_5',
+                  tooltip_label: 'load_5_label',
+                  name: '5min',
+                  color: CHART_COLORS.load5m,
+                },
+                {
+                  key: 'load_15',
+                  tooltip_label: 'load_15_label',
+                  name: '15min',
+                  color: CHART_COLORS.load15m,
+                },
               ]"
             />
 
@@ -234,9 +255,14 @@ const hasContainers = computed(() => containerChartData.value.colors.length > 0)
                   key: 'net_rx',
                   tooltip_label: 'net_rx_label',
                   name: 'Download',
-                  color: '#a855f7',
+                  color: CHART_COLORS.networkRx,
                 },
-                { key: 'net_tx', tooltip_label: 'net_tx_label', name: 'Upload', color: '#d946ef' },
+                {
+                  key: 'net_tx',
+                  tooltip_label: 'net_tx_label',
+                  name: 'Upload',
+                  color: CHART_COLORS.networkTx,
+                },
               ]"
             />
 
@@ -254,7 +280,12 @@ const hasContainers = computed(() => containerChartData.value.colors.length > 0)
               unit="GB"
               :height="'300px'"
               :series="[
-                { key: 'disk_gb', tooltip_label: 'disk_gb_label', name: 'Used', color: '#06b6d4' },
+                {
+                  key: 'disk_gb',
+                  tooltip_label: 'disk_gb_label',
+                  name: 'Used',
+                  color: CHART_COLORS.disk,
+                },
               ]"
             />
 

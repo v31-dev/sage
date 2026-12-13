@@ -135,19 +135,26 @@ newest-first order supplied by the backend.
   trailing icons are actions on the value: at most two (copy, reveal, clear), reveal
   outermost.
 
-## Status Colours
+## Status Colours & Primitives
 
 A state's look is chosen by its meaning, never by a palette colour. The theme tokens
-`--success`, `--warning`, `--info` and `--destructive` are in `src/style.css` (light and dark,
-next to the shadcn tokens, and available as `text-success`, `bg-warning/10`,
-`border-info/30`…). `lib/tone.ts` maps a meaning (`success`, `warning`, `error`, `info`,
-`neutral`) to the class sets the UI needs: `text`, `chip`, `soft`, `dot` and `bar`. A place that
-shows a state maps its own value to a tone: log levels
-(`levelClass`), notification types, and health bars and chips on the home page. In progress is
-`info` (blue) everywhere, including containers in transition; `warning` (amber) is for
-warnings. A solid green or red button is a button variant (`success`, `destructive`), not a
-class of its own. New states and new places use a tone; no `text-green-600`, `bg-red-500`,
-`text-gray-500` and the like.
+`--success`, `--warning`, `--info`, `--destructive`, `--link` and `--chart-1`..`--chart-5` are in
+`src/style.css` (light and dark, next to the shadcn tokens, and available as `text-success`,
+`bg-warning/10`, `border-info/30`, `text-link`, `text-chart-1`…). `lib/tone.ts` maps a meaning
+(`success`, `warning`, `error`, `info`, `neutral`) to the class sets the UI needs (`text`, `chip`,
+`soft`, `dot` and `bar`), exports `LINK_CLASS` for interactive task/filter links, and exports
+`CHART_COLORS` (`var(--...)` references) for semantic chart series so dark mode and tones stay in
+step (the 20-colour palette in `lib/utils.ts` is reserved for arbitrary N-container series). A place
+that shows a state maps its own value to a tone: log levels (`levelClass`), notification types, and
+health bars and chips on the home page. In progress is `info` (blue) everywhere, including
+containers in transition; `warning` (amber) is for warnings. `Alert` supports `default`,
+`destructive`, `warning`, and `info` variants. A solid green or red button is a button variant
+(`success`, `destructive`), not a class of its own. New states and new places use a tone; no
+`text-green-600`, `bg-red-500`, `text-violet-600`, `text-gray-500` and the like.
+
+Shared page primitives live in `components/`:
+- `PageShell.vue`: standard `<main>` wrapper and centered container (`width`: `'default'` or `'narrow'`, `fullHeight` for flex-scroll views).
+- `PageState.vue`: unified `loading`, `error`, `notFound`, and `empty` state display.
 
 ## State Indicators
 

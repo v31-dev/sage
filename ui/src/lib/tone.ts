@@ -53,3 +53,21 @@ export const TONES: Record<Tone, ToneClasses> = {
     bar: '[&>div]:bg-muted-foreground',
   },
 }
+
+// Interactive action links (task IDs, log filters) backed by the theme's --link token.
+export const LINK_CLASS = 'text-link hover:underline underline-offset-2'
+
+// Semantic chart series colours backed by theme CSS variables so light and dark stay in step.
+export const CHART_COLORS = {
+  cpu: 'var(--chart-1)',
+  memoryUsed: 'var(--chart-2)',
+  memoryCached: 'var(--chart-5)',
+  networkRx: 'var(--chart-1)',
+  networkTx: 'var(--chart-3)',
+  disk: 'var(--chart-4)',
+  load1m: 'var(--destructive)',
+  load5m: 'var(--warning)',
+  load15m: 'var(--success)',
+  error: 'var(--destructive)',
+  warning: 'var(--warning)',
+} as const

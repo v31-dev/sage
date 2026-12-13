@@ -8,6 +8,7 @@ import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/compon
 import FieldHelp from '@/components/FieldHelp.vue'
 import FilterBar, { type FilterDropdown, type FilterField } from '@/components/FilterBar.vue'
 import { useFeedList } from '@/composables/useFeedList'
+import { LINK_CLASS } from '@/lib/tone'
 import { formatDate, localTimeToUTC, toLocalTime } from '@/lib/utils'
 import {
   fetchApplicationLogs,
@@ -160,7 +161,7 @@ watch(
                 </TableCell>
                 <TableCell class="py-2 text-xs w-px font-mono whitespace-nowrap">
                   <button
-                    class="flex items-center gap-0.5 text-violet-600 dark:text-violet-400 hover:underline underline-offset-2"
+                    :class="['flex items-center gap-0.5', LINK_CLASS]"
                     :title="`Filter by worker ${entry.hostname}`"
                     @click="filterByWorker(entry.hostname)"
                   >
@@ -192,7 +193,7 @@ watch(
               <div class="flex flex-wrap items-center gap-x-3 font-mono text-muted-foreground">
                 <span>{{ formatDate(entry.ts) }}</span>
                 <button
-                  class="flex items-center gap-0.5 text-violet-600 dark:text-violet-400 hover:underline underline-offset-2"
+                  :class="['flex items-center gap-0.5', LINK_CLASS]"
                   :title="`Filter by worker ${entry.hostname}`"
                   @click="filterByWorker(entry.hostname)"
                 >

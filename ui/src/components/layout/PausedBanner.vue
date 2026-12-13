@@ -27,7 +27,7 @@ async function onResume() {
 <template>
   <Alert
     v-if="state === 'paused' || state === 'stopping'"
-    variant="destructive"
+    variant="warning"
     class="rounded-none border-x-0 border-t-0"
   >
     <PauseCircle />

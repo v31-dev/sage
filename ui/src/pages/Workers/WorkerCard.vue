@@ -11,7 +11,6 @@ import PercentageBar from '@/components/PercentageBar.vue'
 import SectionTitle from '@/components/SectionTitle.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
 import { pathIndicator, workerIndicator, workerReason } from '@/lib/indicators'
-import { TONES } from '@/lib/tone'
 
 interface Props {
   worker: WorkerListItem
@@ -130,11 +129,11 @@ function goToMetrics(hostname: string) {
           <Label>Network</Label>
           <div class="space-y-0.5 text-sm">
             <p class="font-mono text-muted-foreground">
-              <span :class="TONES.info.text">↓</span>
+              <span class="text-chart-1">↓</span>
               {{ metrics.netRx !== null ? metrics.netRx : '-' }} Mbps
             </p>
             <p class="font-mono text-muted-foreground">
-              <span class="text-orange-600 dark:text-orange-400">↑</span>
+              <span class="text-chart-3">↑</span>
               {{ metrics.netTx !== null ? metrics.netTx : '-' }} Mbps
             </p>
           </div>

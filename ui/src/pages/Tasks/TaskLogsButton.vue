@@ -14,6 +14,7 @@ import TaskLogs from '@/components/TaskLogs.vue'
 import KeyValueLines from './KeyValueLines.vue'
 import { taskTimes, type TaskSection } from './times'
 import { taskIndicator } from '@/lib/indicators'
+import { LINK_CLASS } from '@/lib/tone'
 import { type FinishedTask, type QueueTask } from '@/services/api'
 
 const props = defineProps<{ task: QueueTask | FinishedTask; section: TaskSection }>()
@@ -25,7 +26,7 @@ const isOpen = ref(false)
     <DialogTrigger asChild>
       <button
         :title="`View logs for task ${props.task.task_id}`"
-        class="inline-flex items-center gap-0.5 font-mono text-xs text-violet-600 dark:text-violet-400 hover:underline underline-offset-2 cursor-pointer"
+        :class="['inline-flex items-center gap-0.5 font-mono text-xs cursor-pointer', LINK_CLASS]"
       >
         <ScrollText class="w-3 h-3 shrink-0" />
         {{ props.task.task_id }}

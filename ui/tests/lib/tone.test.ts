@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { TONES, type Tone } from '@/lib/tone'
+import { CHART_COLORS, LINK_CLASS, TONES, type Tone } from '@/lib/tone'
 
 const tones = Object.keys(TONES) as Tone[]
 const kinds = ['text', 'chip', 'soft', 'dot', 'bar'] as const
@@ -40,4 +40,16 @@ describe('TONES', () => {
       }
     }
   )
+})
+
+describe('CHART_COLORS and LINK_CLASS', () => {
+  it('draws every semantic chart series from a CSS theme token', () => {
+    for (const [name, value] of Object.entries(CHART_COLORS)) {
+      expect(value, name).toMatch(/^var\(--[a-z0-9-]+\)$/)
+    }
+  })
+
+  it('uses the theme link token for interactive action links', () => {
+    expect(LINK_CLASS).toContain('text-link')
+  })
 })

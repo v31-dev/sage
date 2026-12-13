@@ -14,7 +14,7 @@ import {
 } from 'lucide-vue-next'
 
 import { Badge } from '@/components/ui/badge'
-import { TONES } from '@/lib/tone'
+import { CHART_COLORS, TONES } from '@/lib/tone'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -44,9 +44,6 @@ import { formatDateStringAgo, parseDate } from '@/lib/utils'
 import { useAppStore } from '@/stores/app'
 
 const HOUR_MS = 3_600_000
-const ERROR_COLOR = '#ef4444'
-const WARNING_COLOR = '#f59e0b'
-const WARNING_CHIP = TONES.warning.chip
 
 const appStore = useAppStore()
 const {
@@ -60,8 +57,13 @@ const {
 })
 
 const timelineSeries = [
-  { key: 'errors', tooltip_label: 'errors_label', name: 'Errors', color: ERROR_COLOR },
-  { key: 'warnings', tooltip_label: 'warnings_label', name: 'Warnings', color: WARNING_COLOR },
+  { key: 'errors', tooltip_label: 'errors_label', name: 'Errors', color: CHART_COLORS.error },
+  {
+    key: 'warnings',
+    tooltip_label: 'warnings_label',
+    name: 'Warnings',
+    color: CHART_COLORS.warning,
+  },
 ]
 
 const events = computed(() => summary.value?.notices.events ?? [])
@@ -389,8 +391,13 @@ function eventIconClass(notificationType: Notification['type']) {
                   >
                 </div>
                 <div class="flex flex-wrap gap-1.5">
-                  <Badge variant="destructive"> {{ summary.notices.error }} errors </Badge>
-                  <Badge variant="outline" :class="WARNING_CHIP">
+                  <Badge variant="outline" :class="summary.notices.error ? TONES.error.chip : ''">
+                    {{ summary.notices.error }} errors
+                  </Badge>
+                  <Badge
+                    variant="outline"
+                    :class="summary.notices.warning ? TONES.warning.chip : ''"
+                  >
                     {{ summary.notices.warning }} warnings
                   </Badge>
                 </div>
