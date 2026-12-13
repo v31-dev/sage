@@ -12,14 +12,16 @@ import IconButton from '@/components/IconButton.vue'
 import ImportDialog from '@/components/ImportDialog.vue'
 import { importProject } from '@/services/api'
 
-const props = defineProps<{ loadProjects: () => Promise<void> }>()
+const emit = defineEmits<{
+  changed: []
+}>()
 
 const importOpen = ref(false)
 
 async function onImport(fields: { label: string; file: unknown }) {
   await importProject(fields)
   toast.success('Project imported')
-  await props.loadProjects()
+  emit('changed')
 }
 </script>
 

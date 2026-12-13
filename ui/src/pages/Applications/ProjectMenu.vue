@@ -14,7 +14,13 @@ import IconButton from '@/components/IconButton.vue'
 import ImportDialog from '@/components/ImportDialog.vue'
 import { cloneProject, exportProject, importApplication, type ProjectPage } from '@/services/api'
 
-const props = defineProps<{ project: ProjectPage; loadProjects: () => Promise<void> }>()
+const props = defineProps<{
+  project: ProjectPage
+}>()
+
+const emit = defineEmits<{
+  changed: []
+}>()
 
 const exportOpen = ref(false)
 const importOpen = ref(false)
@@ -23,7 +29,7 @@ const cloneOpen = ref(false)
 async function onImport(fields: { label: string; file: unknown }) {
   await importApplication(props.project.name, fields)
   toast.success('Application imported')
-  await props.loadProjects()
+  emit('changed')
 }
 
 async function onClone(fields: { label: string; applications: string[] }) {
@@ -32,7 +38,7 @@ async function onClone(fields: { label: string; applications: string[] }) {
     applications: fields.applications,
   })
   toast.success('Project cloned')
-  await props.loadProjects()
+  emit('changed')
 }
 </script>
 

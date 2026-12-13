@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import Home from '@/pages/Home.vue'
+import Home from '@/pages/Home/index.vue'
 import { fetchHomeSummary, type HomeSummary } from '@/services/api'
 
 vi.mock('@/services/api', async importOriginal => ({
@@ -46,7 +46,12 @@ const summary: HomeSummary = {
 
 function mountPage() {
   return mount(Home, {
-    global: { stubs: { MetricChart: true, RouterLink: { template: '<a><slot /></a>' } } },
+    global: {
+      stubs: {
+        MetricChart: true,
+        RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+      },
+    },
   })
 }
 
@@ -128,5 +133,60 @@ it('keeps the previous summary after a failed refresh and retries on the next mi
   vi.mocked(fetchHomeSummary).mockResolvedValue({ ...summary, applications: 7 })
   await vi.advanceTimersByTimeAsync(60_000)
   expect(wrapper.text().replace(/\s+/g, ' ')).toContain('7 apps in 2 projects')
+  wrapper.unmount()
+})
+
+it('links Workers, Applications, Domains, and Backups cards and renders recent notices', async () => {
+  vi.mocked(fetchHomeSummary).mockResolvedValue({
+    ...summary,
+    notices: {
+      error: 1,
+      warning: 1,
+      events: [
+        {
+          id: 1,
+          type: 'error',
+          content: 'Deploy failed on w1',
+          key: 'deploy:1',
+          link: 'https://example.test/tasks',
+          created_at: '2026-01-01T11:30:00Z',
+          updated_at: '2026-01-01T11:30:00Z',
+        },
+        {
+          id: 2,
+          type: 'warning',
+          content: 'Worker w2 is relayed',
+          key: 'worker:w2',
+          link: null,
+          created_at: '2026-01-01T11:00:00Z',
+          updated_at: '2026-01-01T11:00:00Z',
+        },
+      ],
+    },
+  })
+  const wrapper = mountPage()
+  await flushPromises()
+
+  const hrefs = wrapper.findAll('a').map(a => a.attributes('href'))
+  expect(hrefs).toEqual(
+    expect.arrayContaining(['/workers', '/applications', '/domains', '/backups'])
+  )
+  expect(wrapper.text()).toContain('Deploy failed on w1')
+  expect(wrapper.text()).toContain('Worker w2 is relayed')
+  wrapper.unmount()
+})
+
+it('shows an error state with retry when the initial summary load fails', async () => {
+  vi.mocked(fetchHomeSummary).mockRejectedValueOnce(new Error('Manager unavailable'))
+  const wrapper = mountPage()
+  await flushPromises()
+
+  expect(wrapper.text()).toContain('Failed to load home summary')
+  expect(wrapper.text()).toContain('Manager unavailable')
+
+  vi.mocked(fetchHomeSummary).mockResolvedValueOnce(structuredClone(summary))
+  await wrapper.find('button').trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('System overview')
   wrapper.unmount()
 })

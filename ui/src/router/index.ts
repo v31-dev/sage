@@ -5,7 +5,7 @@ import {
   type RouteLocationRaw,
   type RouteRecordRaw,
 } from 'vue-router'
-import Home from '@/pages/Home.vue'
+import Home from '@/pages/Home/index.vue'
 import Applications from '@/pages/Applications'
 import Domains from '@/pages/Domains'
 import System from '@/pages/System.vue'

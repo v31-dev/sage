@@ -7,21 +7,21 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-
-import { type ProjectPage } from '@/services/api'
 import SectionTitle from '@/components/SectionTitle.vue'
+import type { ProjectPage } from '@/services/api'
 import AddApplicationButton from './AddApplicationButton.vue'
 import ApplicationCard from './ApplicationCard.vue'
 import DeleteProjectButton from './DeleteProjectButton.vue'
 import EditProjectButton from './EditProjectButton.vue'
 import ProjectMenu from './ProjectMenu.vue'
 
-interface Props {
+const props = defineProps<{
   project: ProjectPage
-  loadProjects: () => Promise<void>
-}
+}>()
 
-const props = withDefaults(defineProps<Props>(), {})
+const emit = defineEmits<{
+  changed: []
+}>()
 </script>
 
 <template>
@@ -33,10 +33,10 @@ const props = withDefaults(defineProps<Props>(), {})
       </CardDescription>
       <CardAction>
         <div class="flex items-center gap-1">
-          <AddApplicationButton :project="props.project" :loadProjects="props.loadProjects" />
-          <EditProjectButton :project="props.project" :loadProjects="props.loadProjects" />
-          <DeleteProjectButton :project="props.project" :loadProjects="props.loadProjects" />
-          <ProjectMenu :project="props.project" :loadProjects="props.loadProjects" />
+          <AddApplicationButton :project="props.project" @changed="emit('changed')" />
+          <EditProjectButton :project="props.project" @changed="emit('changed')" />
+          <DeleteProjectButton :project="props.project" @changed="emit('changed')" />
+          <ProjectMenu :project="props.project" @changed="emit('changed')" />
         </div>
       </CardAction>
     </CardHeader>
@@ -44,7 +44,7 @@ const props = withDefaults(defineProps<Props>(), {})
       <p v-if="props.project.applications.length === 0" class="text-sm text-muted-foreground">
         No applications
       </p>
-      <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
         <ApplicationCard
           v-for="app in props.project.applications"
           :key="app.name"

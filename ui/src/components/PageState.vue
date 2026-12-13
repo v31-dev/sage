@@ -31,7 +31,7 @@ const resolvedIcon = computed<Component | undefined>(() => {
 <template>
   <div
     v-if="props.kind === 'loading'"
-    class="flex flex-col items-center justify-center gap-3 py-16"
+    class="flex flex-1 flex-col items-center justify-center gap-3 py-12"
     data-page-state="loading"
   >
     <Spinner />
