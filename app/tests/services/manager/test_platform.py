@@ -449,7 +449,7 @@ class TestRestore:
     Workers().record_setup("w1", "succeeded")
     for hostname, address in (("w1", "100.64.0.8"), ("w2", "100.64.0.9")):
       Tailscale()._ssh[hostname], Tailscale()._addresses[hostname] = "reachable", address
-    container = SimpleNamespace(worker_id="w1", application=SimpleNamespace(name="web", project=SimpleNamespace(name="demo")))
+    container = SimpleNamespace(worker_id="w1", application=SimpleNamespace(name="web", project_id="demo"))
     Domains().record_outcome(SimpleNamespace(id="d1", container=container), ApplyOutcome("f", True))
     return row
 
