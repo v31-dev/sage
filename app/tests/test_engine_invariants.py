@@ -180,10 +180,10 @@ def _codebase():
             inferred[node.targets[0].id].add("S3Session")
     return inferred
 
-  def resolve_calls(fn: _Function) -> list[_Function]:
+  def resolve_calls(fn: _Function, nodes=None) -> list[_Function]:
     inferred = infer_local_classes(fn)
     callees: list[_Function] = []
-    for node in _own_nodes(fn.node):
+    for node in (_own_nodes(fn.node) if nodes is None else nodes):
       if not isinstance(node, ast.Call):
         continue
       func = node.func
@@ -532,8 +532,10 @@ def _unit_stops(body: _Function) -> tuple[list[str], set[str], bool]:
         prefix = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "prefix"), None)
         if isinstance(prefix, ast.Name) and prefix.id in UNIT_OWNERS:
           stopped.add(prefix.id)
-      elif called == "exec_command" and not any(
-              k.arg == "listing" and isinstance(k.value, ast.Constant) and k.value.value is True for k in node.keywords):
+      elif called == "exec_command" and not (
+              any(k.arg == "listing" and isinstance(k.value, ast.Constant) and k.value.value is True for k in node.keywords)
+              and not any(k.arg == "unit" and not (isinstance(k.value, ast.Constant) and k.value.value is None)
+                          for k in node.keywords)):
         commands.append(f"{fn.module.path}:{node.lineno}")
     stack.extend(resolve_calls(fn))
   return commands, stopped, attaches
@@ -639,3 +641,54 @@ def test_no_sync_external_io_in_routes_middleware_or_info():
           seen.add(callee)
           stack.append((callee, [*path, callee.name]))
   assert not violations, "Sync external I/O reachable from routes, middleware, or GET /api:\n" + "\n".join(violations)
+
+
+def _raises_running(nodes) -> bool:
+  for node in nodes:
+    if not isinstance(node, ast.Call):
+      continue
+    called = (_dotted(node.func) or [""])[-1]
+    if called == "exec_command" and any(
+            k.arg == "unit" and not (isinstance(k.value, ast.Constant) and k.value.value is None)
+            for k in node.keywords):
+      return True
+    if called == "CommandError" and any(
+            k.arg == "running" and not (isinstance(k.value, ast.Constant) and k.value.value is False)
+            for k in node.keywords):
+      return True
+  return False
+
+
+def test_still_running_guards_cover_a_unit_command():
+  """`still_running(error)` is only True for a `CommandError(..., running=True)` (raised by `exec_command` with
+  `unit=` or by a helper that marks `running=True`). An `except` block checking `still_running(...)` whose `try` body
+  reaches none is dead code and silently swallows failures of uncontained commands."""
+  _, functions, _, resolve_calls, *_ = _codebase()
+  checked, violations = 0, []
+  for fn in functions:
+    for node in _own_nodes(fn.node):
+      if not isinstance(node, ast.Try):
+        continue
+      checks_running = any(
+          isinstance(n, ast.Call) and ((_dotted(n.func) or [""])[-1] == "still_running")
+          for handler in node.handlers for n in ast.walk(handler))
+      if not checks_running:
+        continue
+      checked += 1
+      try_nodes = [n for stmt in node.body for n in ast.walk(stmt)]
+      if _raises_running(try_nodes):
+        continue
+      seen, stack, found = set(), resolve_calls(fn, try_nodes), False
+      while stack:
+        callee = stack.pop()
+        if callee in seen:
+          continue
+        seen.add(callee)
+        if _raises_running(_own_nodes(callee.node)):
+          found = True
+          break
+        stack.extend(resolve_calls(callee))
+      if not found:
+        violations.append(f"{fn.module.path}:{node.lineno} ({fn.name}): except checks still_running() but try reaches no unit command")
+  assert checked > 0, "No try/except blocks checking still_running() were found."
+  assert not violations, "Dead still_running() guards (try block reaches no unit-bearing exec_command):\n" + "\n".join(violations)
