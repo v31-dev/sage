@@ -1,11 +1,18 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, expect, it, vi } from 'vitest'
 import ApplicationHeader from '@/pages/Application/ApplicationHeader.vue'
-import { type Application, type HealthCheck } from '@/services/api'
+import { cancelBuild, type Application, type Build, type HealthCheck } from '@/services/api'
 
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+vi.mock('vue-router', async () => {
+  const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
+  return { ...actual, useRouter: () => ({ push: vi.fn() }) }
+})
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('@/services/api', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/services/api')>()),
+  cancelBuild: vi.fn(async () => ({ outcome: 'cancelling' })),
+}))
 
 // The fields the header shows; the rest of an application is left out.
 const application = (containerCount: number, healthCheck: HealthCheck | null = null) =>
@@ -146,4 +153,99 @@ it('shows Emergency Mode with its help tooltip only when it is enabled', async (
   )
   on.unmount()
   document.body.innerHTML = ''
+})
+
+it('shows the Builds button only for Git applications', () => {
+  const mountHeader = (type: 'docker' | 'git') =>
+    mount(ApplicationHeader, {
+      props: {
+        application: { ...application(0), type },
+        loadApplication: async () => {},
+      },
+      global: {
+        stubs: {
+          DeployApplicationButton: true,
+          StopApplicationButton: true,
+          EditApplicationButton: true,
+        },
+      },
+    })
+
+  expect(mountHeader('docker').find('[data-builds-button]').exists()).toBe(false)
+  expect(mountHeader('git').find('[data-builds-button]').exists()).toBe(true)
+})
+
+const sampleBuild = (overrides: Partial<Build> = {}): Build => ({
+  task_id: 'b1',
+  status: 'running',
+  worker: 'w1',
+  ref: 'main',
+  sha: 'a'.repeat(40),
+  commit_url: `https://github.com/user/web/commit/${'a'.repeat(40)}`,
+  digest: null,
+  reason: null,
+  queued_at: '2026-12-13T10:00:00Z',
+  started_at: '2026-12-13T10:00:05Z',
+  finished_at: null,
+  deploys: [],
+  deployed_on: [],
+  ...overrides,
+})
+
+it('shows the latest build banner with logs link and cancel when building, and hides it on success', async () => {
+  const loadApplication = vi.fn(async () => {})
+  const mountGit = (latest_build: Build | null) =>
+    mount(ApplicationHeader, {
+      props: {
+        application: {
+          ...application(0),
+          type: 'git',
+          latest_build,
+        },
+        loadApplication,
+      },
+      global: {
+        stubs: {
+          DeployApplicationButton: true,
+          StopApplicationButton: true,
+          EditApplicationButton: true,
+          RouterLink: RouterLinkStub,
+          ConfirmationButton: {
+            props: ['triggerText', 'onConfirm'],
+            template: '<button data-cancel-build @click="onConfirm()">{{ triggerText }}</button>',
+          },
+        },
+      },
+    })
+
+  expect(
+    mountGit(sampleBuild({ status: 'succeeded' }))
+      .find('[data-latest-build]')
+      .exists()
+  ).toBe(false)
+
+  const running = mountGit(sampleBuild({ status: 'running' }))
+  expect(running.get('[data-latest-build]').text()).toContain('Building')
+  expect(running.get('[data-latest-build]').text()).toContain(`main · ${'a'.repeat(7)}`)
+  expect(running.get('[data-builds-button]').find('[role=img]').attributes('aria-label')).toBe(
+    'Building'
+  )
+  await running.get('[data-latest-build] [data-cancel-build]').trigger('click')
+  await flushPromises()
+  expect(cancelBuild).toHaveBeenCalledWith('demo', 'web', 'b1')
+  expect(loadApplication).toHaveBeenCalledOnce()
+
+  const failed = mountGit(
+    sampleBuild({
+      status: 'failed',
+      reason: 'Dockerfile syntax error',
+      finished_at: '2026-12-13T10:01:00Z',
+    })
+  )
+  expect(failed.get('[data-latest-build]').text()).toContain('Failed')
+  expect(failed.get('[data-latest-build-reason]').text()).toBe('Dockerfile syntax error')
+  expect(failed.find('[data-latest-build] [data-cancel-build]').exists()).toBe(false)
+  expect(failed.get('[data-builds-button]').find('[role=img]').attributes('aria-label')).toBe(
+    'Failed'
+  )
 })

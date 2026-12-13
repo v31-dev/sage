@@ -1,4 +1,4 @@
-from services.builds.updates import builds_changed
+from services.applications.updates import applications_changed
 from services.db.models import Build, Worker
 from services.db.writes import get, merged, save_changes, trim, write
 from services.domains.updates import domain_changed, domains_changed
@@ -39,13 +39,15 @@ def update_worker(hostname: str, fields: dict) -> set[str]:
             and Worker.select().where((Worker.subdomain == config["subdomain"]) & (Worker.hostname != hostname)).exists()):
       raise Conflict(f"A worker with subdomain {config['subdomain']} already exists.")
     changed = save_changes(worker, config)
-    forgotten = Build.delete().where(Build.worker == hostname).execute() if "builds" in changed and not worker.builds else 0
+    affected = ({row.application_id for row in Build.select(Build.application).where(Build.worker == hostname)}
+                if "builds" in changed and not worker.builds else set())
+    forgotten = Build.delete().where(Build.worker == hostname).execute() if affected else 0
     domains = list(worker.domains) if "subdomain" in changed else None
   if changed:
     Updates().changed(UpdateSource.WORKER_LIST)
     Updates().changed(UpdateSource.WORKER_ENTRY, hostname)
   if forgotten:
-    builds_changed()
+    applications_changed(affected)
   if domains is not None:
     for domain in domains:
       domain_changed(domain)

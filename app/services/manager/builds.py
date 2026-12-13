@@ -8,24 +8,25 @@ from peewee import fn
 
 import config
 from services.applications.deploy_input import DeployConfig
-from services.applications.updates import application_changed
+from services.applications.lookup import find_application
+from services.applications.updates import applications_changed
 from services.builds import commands
 from services.builds.decisions import (build_context, build_hash, build_tag, build_worker, manifest_answer, parse_catalog, parse_digests, parse_repo,
                                        parse_tags, pushed_digest, resolved_sha, unused_digests, used_digests, vanished)
-from services.builds.payload import active_builds, finished_build, queued_build, registry_payload, registry_status
+from services.builds.payload import active_builds, application_reference, finished_build, queued_build
 from services.builds.rendering import (catalog_command, collect_command, delete_command, digests_command, ls_remote_command, manifest_command,
                                        probe_command, registry_url, render_build, render_run_files, tags_command)
 from services.containers.decisions import build_failure
-from services.db.models import Application, Build, Project, Worker
+from services.containers.targets import Containers
+from services.db.models import Application, Build, Container, Project, Worker
 from services.notification import Notifications
 from services.tailscale import Tailscale
-from services.updates import Fact, UpdateSource
+from services.updates import Fact
 from services.worker_reports import WorkerReports
-from services.workers.decisions import report_of, workable
-from services.workers.rendering import (BUILD_UNIT, LOCAL_REGISTRY, REGISTRY_CONTAINER, REGISTRY_DIR, WORKER_UNIT, build_scope, registry_host,
-                                        stack_scope)
+from services.workers.decisions import workable
+from services.workers.rendering import BUILD_UNIT, LOCAL_REGISTRY, REGISTRY_CONTAINER, REGISTRY_DIR, WORKER_UNIT, build_scope, stack_scope
 from services.workers.state import Workers, is_workable
-from utils.common import get_env, new_id, utcnow
+from utils.common import new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
 from utils.queue import Cancelled, OnConflict
@@ -35,55 +36,69 @@ logger = logging.getLogger(__name__)
 
 class BuildsMixin:
   def builds_queue_facts(self) -> list[Fact]:
-    """The applications with a build queued or running: the page of one whose build is queued or ends is shown
-    again."""
-    previous = frozenset()
+    """The builds queued or running per application: both the application page and its Builds page are shown again
+    whenever its queued or running builds change."""
+    previous_active = {}
 
-    def changed(current):
-      nonlocal previous
-      for application in (Application.select(Application, Project).join(Project)
-                          .where(Application.id.in_([int(key) for key in current ^ previous]))):
-        application_changed(application)
-      previous = current
+    def active_changed(current):
+      nonlocal previous_active
+      changed_ids = {app_id for app_id in set(current) | set(previous_active)
+                     if current.get(app_id) != previous_active.get(app_id)}
+      applications_changed(changed_ids)
+      previous_active = current
 
-    def building():
-      snapshot = self.task_snapshot()
-      return frozenset(task["key"][1] for task in (*snapshot["running"], *snapshot["queued"]) if task["name"] == "build")
+    def active_by_app():
+      grouped = {}
+      for build in active_builds(self.task_snapshot()):
+        grouped.setdefault(build["application_id"], []).append(build)
+      return grouped
 
-    return [Fact(building, on_change=changed), Fact(lambda: active_builds(self.task_snapshot()), UpdateSource.BUILDS)]
+    return [Fact(active_by_app, on_change=active_changed)]
 
-  def builds_page(self) -> dict:
-    """Each worker that runs builds with its registry: its name, whether it runs, and the images its builds pushed
-    there; the builds running and queued, in their turn, each with the Deploys waiting on it; and the builds that
-    ended, newest first, as many as a list holds."""
-    active = active_builds(self.task_snapshot())
-    rows = {row.task_id: row for row in Build.select().where(Build.task_id.in_([build["task_id"] for build in active]))}
-    applications = {application.id: application for application in Application.select(Application, Project).join(Project)
-                    .where(Application.id.in_([build["application_id"] for build in active]))}
+  def latest_build(self, application: Application) -> dict | None:
+    """The application's active build (running first, else queued), or its newest finished build; None for non-Git
+    applications or before any build has run."""
+    if application.type != "git":
+      return None
+    active = [build for build in active_builds(self.task_snapshot()) if build["application_id"] == application.id]
+    if active:
+      row = Build.get_or_none(Build.task_id == active[0]["task_id"])
+      return queued_build(active[0], row, application.repo)
     newest_first = (Build.started_at.desc(), Build.task_id.desc())
-    finished = (Build.select(Build, Application, Project).join(Application).join(Project)
-                .where(Build.status != "running").order_by(*newest_first).limit(config.LIST_MAX_ROWS))
-    succeeded = {}
-    for row in (Build.select(Build, Application, Project).join(Application).join(Project)
-                .where(Build.status == "succeeded").order_by(*newest_first)):
-      succeeded.setdefault(row.worker_id, []).append(row)
-    now, domain = utcnow(), get_env("DOMAIN")
+    row = (Build.select().where((Build.application == application.id) & (Build.status != "running"))
+           .order_by(*newest_first).first())
+    return finished_build(row, application.repo) if row else None
+
+  def application_builds(self, project: str, name: str) -> dict:
+    """The application's builds: those running and queued in their turn, each with the Deploys waiting on it, and
+    those that ended, newest first, as many as a list holds, with the workers whose containers currently run each;
+    a LookupError when there is no such application."""
+    application = find_application(project, name)
+    active = [build for build in active_builds(self.task_snapshot()) if build["application_id"] == application.id]
+    rows = {row.task_id: row for row in Build.select().where(Build.task_id.in_([build["task_id"] for build in active]))}
+    deployed_on = {}
+    for container in (Container.select(Container.id, Container.worker)
+                      .where(Container.application == application.id).order_by(Container.worker)):
+      target = Containers().target(container.id)
+      if target.record and target.record.applied and target.record.applied.build:
+        deployed_on.setdefault(target.record.applied.build, []).append(container.worker_id)
+    newest_first = (Build.started_at.desc(), Build.task_id.desc())
+    finished = (Build.select().where((Build.application == application.id) & (Build.status != "running"))
+                .order_by(*newest_first).limit(config.LIST_MAX_ROWS))
     return {
-        "registries": [registry_payload(worker.hostname, registry_host(worker.subdomain, domain),
-                                        registry_status(report_of(WorkerReports().latest(worker.hostname), now, True)),
-                                        succeeded.get(worker.hostname, ()))
-                       for worker in Worker.select().where(Worker.builds).order_by(Worker.hostname)],
-        "active": [queued_build(build, rows.get(build["task_id"]), applications.get(build["application_id"]))
-                   for build in active],
-        "finished": [finished_build(row) for row in finished],
+        "application": application_reference(application),
+        "active": [queued_build(build, rows.get(build["task_id"]), application.repo) for build in active],
+        "finished": [finished_build(row, application.repo, deployed_on.get(row.task_id, ())) for row in finished],
     }
 
-  def cancel_build(self, task_id: str) -> Cancelled:
-    """Cancels the build queued or running as the task `task_id`, never another of its application: removed while
-    queued, else its running unit stopped by its own cleanup, which records it cancelled. A LookupError when no build
-    of that id is queued or running."""
+  def cancel_build(self, application_id: int, task_id: str) -> Cancelled:
+    """Cancels the build of `application_id` queued or running as the task `task_id`, never another of it or of another
+    application: removed while queued, else its running unit stopped by its own cleanup, which records it cancelled. A
+    LookupError when no build of that application and id is queued or running."""
+    key = ("build", str(application_id))
     snapshot = self.task_snapshot()
-    if not any(task["task_id"] == task_id and task["name"] == "build" for task in (*snapshot["running"], *snapshot["queued"])):
+    if not any(task["task_id"] == task_id and task["name"] == "build" and tuple(task["key"]) == key
+               for task in (*snapshot["running"], *snapshot["queued"])):
       raise LookupError("This build is no longer queued or running.")
     cancelled = self.cancel_task(task_id)
     if cancelled == Cancelled.UNKNOWN:
@@ -96,10 +111,6 @@ class BuildsMixin:
     for task in (*snapshot["running"], *snapshot["queued"]):
       if task["name"] == "build" and tuple(task["key"]) == ("build", str(application_id)):
         self.cancel_task(task["task_id"])
-
-  def is_building(self, application_id: int) -> bool:
-    """Whether a build of the application is queued or running."""
-    return self.has_task(("build", str(application_id)))
 
   def online_build_workers(self) -> tuple[list[str], set[str]]:
     """The workers enabled for builds, by hostname, and those of them online now: reachable and set up."""
@@ -190,7 +201,7 @@ class BuildsMixin:
       reason = build_failure(str(error) or type(error).__name__, hostname, memory // 2**20 if memory is not None else None,
                              config.WORKER_MEMORY_RESERVE_MB)
       commands.settle_build(build_id, "failed", reason)
-      self._build_failed(application_id, hostname, reason)
+      self._build_failed(application_id, hostname, reason, build_id)
     finally:
       if left:
         await self._remove_run(hostname, run)
@@ -203,14 +214,17 @@ class BuildsMixin:
     except Exception as error:
       logger.warning(f"The build's folder {run} could not be removed; the daily temp cleanup removes it: {error}")
 
-  def _build_failed(self, application_id: int, hostname: str, reason: str):
+  def _build_failed(self, application_id: int, hostname: str, reason: str, build_id: str | None = None):
     """Notices the build's failure, for the Deploys waiting on it, which are refused, and fails its task."""
     application = Application.select(Application, Project).join(Project).where(Application.id == application_id).first()
     if application is not None:
+      page = f"/applications/{application.project_id}/{application.name}/builds"
+      if build_id:
+        page = f"{page}?build={build_id}"
       Notifications().notify(
           f"The image of {application.project.label} / {application.label} could not be built on worker {hostname}, so "
           f"its Deploy was refused and its containers were left as they were: {reason}", "error",
-          f"/projects/{application.project_id}/{application.name}", ("build", str(application_id)))
+          page, ("build", str(application_id)))
     raise TaskFailed(reason)
 
   def request_build_discovery(self, hostname: str):

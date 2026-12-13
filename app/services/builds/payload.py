@@ -1,10 +1,9 @@
-"""The Builds page's parts: the builds queued and running as the queue holds them, each build as the page lists it,
-and each build worker's registry with the images its builds pushed there."""
-from collections.abc import Iterable, Sequence
+"""An application's builds as its Builds page and containers show them: the builds queued and running from the queue,
+each finished build from its row, and the build a container currently runs."""
+from collections.abc import Sequence
 
-from services.builds.decisions import build_tag
+from services.builds.decisions import commit_url
 from services.db.models import Application, Build
-from services.workers.decisions import WorkerReport
 
 
 def worker_of(scopes: Sequence[str]) -> str | None:
@@ -23,41 +22,34 @@ def active_builds(snapshot: dict) -> list[dict]:
           for task in tasks if task["name"] == "build"]
 
 
-def application_reference(application: Application | None) -> dict | None:
-  """The application as the page names and links it; None once it is gone."""
-  if application is None:
-    return None
+def application_reference(application: Application) -> dict:
+  """The application as its Builds page names and links it."""
   return {"id": application.id, "name": application.name, "label": application.label,
           "project": {"name": application.project.name, "label": application.project.label}}
 
 
-def queued_build(active: dict, row: Build | None, application: Application | None) -> dict:
+def queued_build(active: dict, row: Build | None, repo: str | None) -> dict:
   """A build running or queued (`active_builds`), with what its row says once it started: its ref and commit."""
-  return {"task_id": active["task_id"], "status": active["status"], "application": application_reference(application),
-          "worker": active["worker"], "ref": row.ref if row else None, "sha": row.sha if row else None, "reason": None,
-          "queued_at": active["queued_at"], "started_at": active["started_at"], "finished_at": None,
-          "deploys": active["deploys"]}
+  sha = row.sha if row else None
+  return {"task_id": active["task_id"], "status": active["status"], "worker": active["worker"],
+          "ref": row.ref if row else None, "sha": sha, "commit_url": commit_url(repo, sha), "digest": None,
+          "reason": None, "queued_at": active["queued_at"], "started_at": active["started_at"], "finished_at": None,
+          "deploys": active["deploys"], "deployed_on": []}
 
 
-def finished_build(row: Build) -> dict:
-  """A build that ended, from its row: how it ended and why, when it started and when it ended."""
-  return {"task_id": row.task_id, "status": row.status, "application": application_reference(row.application),
-          "worker": row.worker_id, "ref": row.ref, "sha": row.sha, "reason": row.reason, "queued_at": None,
-          "started_at": row.started_at, "finished_at": row.finished_at, "deploys": []}
+def finished_build(row: Build, repo: str | None, deployed_on: Sequence[str] = ()) -> dict:
+  """A build that ended, from its row: how it ended and why, when it started and when it ended, and which workers'
+  containers currently run it."""
+  return {"task_id": row.task_id, "status": row.status, "worker": row.worker_id, "ref": row.ref, "sha": row.sha,
+          "commit_url": commit_url(repo, row.sha), "digest": row.digest, "reason": row.reason, "queued_at": None,
+          "started_at": row.started_at, "finished_at": row.finished_at, "deploys": [], "deployed_on": list(deployed_on)}
 
 
-def registry_status(report: WorkerReport) -> str | None:
-  """The status of the registry's container in the worker's current report; None while no current report says."""
-  return dict(report.stack).get("registry", "missing") if report.knowledge == "known" else None
-
-
-def registry_payload(hostname: str, host: str, status: str | None, succeeded: Iterable[Build]) -> dict:
-  """A build worker's registry: its name, its status, and each image its `succeeded` rows (newest first) name, once,
-  with the newest build of it."""
-  images = {}
-  for row in succeeded:
-    repository, tag = build_tag(row.application_id, row.sha, row.build_hash).split(":")
-    images.setdefault((repository, tag, row.digest), {
-        "repository": repository, "tag": tag, "digest": row.digest, "application": application_reference(row.application),
-        "build": row.task_id, "built_at": row.finished_at})
-  return {"worker": hostname, "host": host, "status": status, "images": list(images.values())}
+def deployed_build(build_id: str | None, row: Build | None, repo: str | None) -> dict | None:
+  """The build a Git container's last deployment ran, with its ref and commit while its row is still kept."""
+  if build_id is None:
+    return None
+  if row is None:
+    return {"task_id": build_id, "ref": None, "sha": None, "commit_url": None, "finished_at": None, "exists": False}
+  return {"task_id": row.task_id, "ref": row.ref, "sha": row.sha, "commit_url": commit_url(repo, row.sha),
+          "finished_at": row.finished_at, "exists": True}

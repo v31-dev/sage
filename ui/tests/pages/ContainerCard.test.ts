@@ -266,3 +266,73 @@ describe('the domains of the container', () => {
     expect(mountCard('w1', [domain()]).find('[data-certificate]').exists()).toBe(false)
   })
 })
+
+describe('the deployed build of a Git container', () => {
+  const gitApplication = {
+    ...application,
+    type: 'git',
+    image: null,
+    repo: 'https://github.com/user/web.git',
+  } as Application
+
+  const mountGitCard = (build: NonNullable<ReturnType<typeof container>['build']>) =>
+    mount(ContainerCard, {
+      props: {
+        application: gitApplication,
+        container: container({
+          worker: { hostname: 'w1', subdomain: 'red' },
+          build,
+        }),
+        loadApplication: async () => {},
+      },
+      global: {
+        stubs: {
+          ContainerStatus: true,
+          DeleteContainerButton: true,
+          ContainerMenu: true,
+          DeployApplicationButton: true,
+          StopApplicationButton: true,
+          EventLogsButton: true,
+          DomainDialog: true,
+          CopyButton: true,
+          RouterLink: RouterLinkStub,
+        },
+      },
+    })
+
+  it('leads with the commit linked to the application builds page and an external commit link', () => {
+    const sha = 'a'.repeat(40)
+    const wrapper = mountGitCard({
+      task_id: 'b9',
+      ref: 'main',
+      sha,
+      commit_url: `https://github.com/user/web/commit/${sha}`,
+      finished_at: '2026-12-13T10:01:00Z',
+      exists: true,
+    })
+
+    const buildLink = wrapper.getComponent<typeof RouterLinkStub>('[data-deployed-build]')
+    expect(buildLink.props('to')).toEqual({
+      path: '/applications/demo/web/builds',
+      query: { build: 'b9' },
+    })
+    expect(buildLink.text()).toBe(`main · ${sha.slice(0, 7)}`)
+    const commit = wrapper.get('[data-deployed-commit]')
+    expect(commit.attributes('href')).toBe(`https://github.com/user/web/commit/${sha}`)
+  })
+
+  it('shows plain text without a broken link when the build row has been pruned', () => {
+    const wrapper = mountGitCard({
+      task_id: 'b-old',
+      ref: null,
+      sha: null,
+      commit_url: null,
+      finished_at: null,
+      exists: false,
+    })
+
+    expect(wrapper.find('[data-deployed-build]').exists()).toBe(false)
+    expect(wrapper.get('[data-deployed-build-removed]').text()).toBe('History pruned')
+    expect(wrapper.find('[data-deployed-commit]').exists()).toBe(false)
+  })
+})

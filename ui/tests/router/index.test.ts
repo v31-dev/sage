@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import Application from '@/pages/Application'
+import ApplicationBuilds from '@/pages/ApplicationBuilds.vue'
 import ApplicationLogs from '@/pages/ApplicationLogs.vue'
 import ApplicationMetrics from '@/pages/ApplicationMetrics.vue'
 import Applications from '@/pages/Applications'
 import Backup from '@/pages/Backup'
-import Builds from '@/pages/Builds'
 import Domains from '@/pages/Domains'
 import CloudflareSettings from '@/pages/Settings/CloudflareSettings.vue'
 import Home from '@/pages/Home.vue'
@@ -50,12 +50,12 @@ describe('resolving an address', () => {
     ['/applications/demo/web', 'Application', { projectId: 'demo', appId: 'web' }],
     ['/applications/demo/web/logs', 'ApplicationLogs', { projectId: 'demo', appId: 'web' }],
     ['/applications/demo/web/metrics', 'ApplicationMetrics', { projectId: 'demo', appId: 'web' }],
+    ['/applications/demo/web/builds', 'ApplicationBuilds', { projectId: 'demo', appId: 'web' }],
     ['/workers', 'Workers', {}],
     ['/workers/w1', 'Worker', { hostname: 'w1' }],
     ['/workers/w1/metrics', 'WorkerMetrics', { hostname: 'w1' }],
     ['/backups', 'Backups', {}],
     ['/tasks', 'Tasks', {}],
-    ['/builds', 'Builds', {}],
     ['/system', 'System', {}],
     ['/domains', 'Domains', {}],
     ['/requests', 'Requests', {}],
@@ -77,11 +77,11 @@ describe('resolving an address', () => {
     ['Application', Application],
     ['ApplicationLogs', ApplicationLogs],
     ['ApplicationMetrics', ApplicationMetrics],
+    ['ApplicationBuilds', ApplicationBuilds],
     ['Domains', Domains],
     ['Requests', Requests],
     ['System', System],
     ['Tasks', Tasks],
-    ['Builds', Builds],
     ['Workers', Workers],
     ['Worker', Worker],
     ['WorkerMetrics', WorkerMetrics],

@@ -399,7 +399,7 @@ ordinary CRUD writer beyond the action routes already listed.
 | DELETE `/backups/{id}`, `<app>/volumes/{volume}/backups/{id}` | Backup `deleted_at` (`mark_deleted`) for a backup that was not completed; refused while one is queued or running | For a completed backup, queues `delete_archive` with its key and store; the task marks its rows deleted after archive deletion |
 
 `<app collection>` is `/projects/{project}/applications`. The action routes (deploy, stop, delete, backup,
-restore, reboot and resync) enqueue without writing their target rows in the route, and POST `/builds/{task_id}/cancel`
+restore, reboot and resync) enqueue without writing their target rows in the route, and POST `<app>/builds/{task_id}/cancel`
 cancels that build only (`cancel_build`), writing nothing: a queued one is removed, a running one's cleanup settles
 its Build row `cancelled`; worker removal marks its row
 (`mark_removal`) first.

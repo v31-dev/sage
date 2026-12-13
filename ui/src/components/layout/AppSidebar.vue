@@ -11,7 +11,6 @@ import {
   Cloud,
   ExternalLink,
   Globe,
-  Hammer,
   HardDrive,
   Home,
   ListTodo,
@@ -99,11 +98,6 @@ const menu = computed<MenuGroup[]>(() => [
         name: 'Tasks',
         path: '/tasks',
         icon: ListTodo,
-      },
-      {
-        name: 'Builds',
-        path: '/builds',
-        icon: Hammer,
       },
       {
         name: 'Backups',

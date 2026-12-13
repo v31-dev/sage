@@ -6,6 +6,7 @@ import {
   fetchWorkers,
   type AppInfo,
   type ApplicationSummary,
+  type BuildStatus,
   type ContainerHeadline,
   type DomainStatus,
   type DomainView,
@@ -113,6 +114,16 @@ const DOMAIN_INDICATORS: Record<DomainStatus, Indicator> = {
   syncing: { state: 'busy', label: 'syncing' },
   synced: { state: 'ok', label: 'synced' },
   error: { state: 'error', label: 'sync failed' },
+}
+
+const BUILD_INDICATORS: Record<BuildStatus | 'cancelling', Indicator> = {
+  queued: { state: 'idle', label: 'Queued' },
+  running: { state: 'busy', label: 'Building' },
+  cancelling: { state: 'busy', label: 'Cancelling' },
+  succeeded: { state: 'ok', label: 'Built' },
+  failed: { state: 'error', label: 'Failed' },
+  cancelled: { state: 'idle', label: 'Cancelled' },
+  interrupted: { state: 'warning', label: 'Interrupted' },
 }
 
 // The manager's status, which the sidebar, the banner, the restore overlay and the
@@ -224,6 +235,10 @@ export const useAppStore = defineStore('app', () => {
     return meaning.detail && error ? `${meaning.text}: ${error}` : `${meaning.text}.`
   }
 
+  function buildIndicator(status: BuildStatus | 'cancelling'): Indicator {
+    return BUILD_INDICATORS[status]
+  }
+
   function taskIndicator(status: string): Indicator {
     const state: IndicatorState =
       status === 'completed'
@@ -304,6 +319,7 @@ export const useAppStore = defineStore('app', () => {
     infraIndicator,
     domainIndicator,
     domainReason,
+    buildIndicator,
     taskIndicator,
     // Actions
     init,

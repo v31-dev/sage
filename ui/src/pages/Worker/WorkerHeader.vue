@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import { Activity, RefreshCw, RotateCw, Trash } from 'lucide-vue-next'
+import { Activity, Hammer, RefreshCw, RotateCw, Trash } from 'lucide-vue-next'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -60,6 +60,7 @@ const STACK_DESCRIPTIONS: Record<string, string> = {
   telegraf: "Sends the worker's metrics and its containers' state to the manager.",
   cloudflared: "This worker's own tunnel, which carries its public names.",
   'cloudflared-discovery': "The platform's tunnel, run on every worker, for discovery.",
+  registry: 'Stores images built on this worker for applications to pull.',
 }
 
 interface StackDetail {
@@ -141,6 +142,14 @@ async function onConfirmResync() {
             v-bind="appStore.pathIndicator(props.worker.path)"
             show-label
           />
+          <Badge
+            v-if="props.worker.builds"
+            variant="secondary"
+            class="ml-2 gap-1"
+            data-builds-badge
+          >
+            <Hammer class="size-3" />Builds
+          </Badge>
         </SectionTitle>
       </CardTitle>
       <CardAction>

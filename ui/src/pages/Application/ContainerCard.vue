@@ -9,6 +9,7 @@ import {
   CardFooter,
 } from '@/components/ui/card'
 import { RouterLink } from 'vue-router'
+import { ExternalLink } from 'lucide-vue-next'
 
 import { useAppStore } from '@/stores/app'
 import EventLogsButton from './EventLogsButton.vue'
@@ -16,7 +17,7 @@ import DeleteContainerButton from './DeleteContainerButton.vue'
 import ContainerMenu from './ContainerMenu.vue'
 import DeployApplicationButton from './DeployApplicationButton.vue'
 import StopApplicationButton from './StopApplicationButton.vue'
-import { type Application, type Container, type Domain } from '@/services/api'
+import { type Application, buildCommitLabel, type Container, type Domain } from '@/services/api'
 import ContainerStatus from '@/components/ContainerStatus.vue'
 import DomainCard from '@/components/DomainCard.vue'
 import DomainDialog from '@/components/DomainDialog.vue'
@@ -45,6 +46,10 @@ const workerIndicator = computed(() => {
   const status = appStore.workerStatus(props.container.worker.hostname)
   return status ? appStore.workerIndicator(status) : undefined
 })
+
+const buildCommit = computed(() =>
+  props.container.build ? buildCommitLabel(props.container.build) : ''
+)
 </script>
 
 <template>
@@ -54,7 +59,7 @@ const workerIndicator = computed(() => {
         <CardTitle class="min-w-0">
           <ContainerStatus :container="props.container" />
         </CardTitle>
-        <dl class="grid grid-cols-[max-content_minmax(0,1fr)] items-center gap-x-4 text-sm">
+        <dl class="grid grid-cols-[max-content_minmax(0,1fr)] items-center gap-x-4 gap-y-1 text-sm">
           <dt class="text-muted-foreground">Worker</dt>
           <dd class="flex min-w-0 flex-wrap items-center gap-2">
             <RouterLink
@@ -66,6 +71,42 @@ const workerIndicator = computed(() => {
             </RouterLink>
             <StateIndicator v-if="workerIndicator" v-bind="workerIndicator" show-label />
           </dd>
+          <template v-if="props.application.type === 'git' && props.container.build">
+            <dt class="text-muted-foreground">Build</dt>
+            <dd class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
+              <RouterLink
+                v-if="props.container.build.exists"
+                :to="{
+                  path: `/applications/${props.application.project.name}/${props.application.name}/builds`,
+                  query: { build: props.container.build.task_id },
+                }"
+                class="font-mono underline decoration-muted-foreground/50 underline-offset-4 hover:decoration-foreground"
+                data-deployed-build
+              >
+                {{ buildCommit || props.container.build.task_id }}
+              </RouterLink>
+              <span
+                v-else
+                class="text-muted-foreground"
+                :title="props.container.build.task_id"
+                data-deployed-build-removed
+              >
+                History pruned
+              </span>
+              <a
+                v-if="props.container.build.commit_url"
+                :href="props.container.build.commit_url"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="View commit"
+                aria-label="View commit"
+                class="inline-flex items-center text-muted-foreground hover:text-foreground transition-colors"
+                data-deployed-commit
+              >
+                <ExternalLink class="w-3 h-3 shrink-0" />
+              </a>
+            </dd>
+          </template>
         </dl>
       </div>
       <CardAction>

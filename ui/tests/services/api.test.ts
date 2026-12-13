@@ -403,8 +403,22 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
     undefined,
   ],
   ['fetchTasks', () => api.fetchTasks(), 'GET', '/api/tasks/', {}, undefined],
-  ['fetchBuilds', () => api.fetchBuilds(), 'GET', '/api/builds/', {}, undefined],
-  ['cancelBuild', () => api.cancelBuild('b1'), 'POST', '/api/builds/b1/cancel', {}, undefined],
+  [
+    'fetchApplicationBuilds',
+    () => api.fetchApplicationBuilds('demo', 'web'),
+    'GET',
+    '/api/projects/demo/applications/web/builds',
+    {},
+    undefined,
+  ],
+  [
+    'cancelBuild',
+    () => api.cancelBuild('demo', 'web', 'b1'),
+    'POST',
+    '/api/projects/demo/applications/web/builds/b1/cancel',
+    {},
+    undefined,
+  ],
   ['fetchTaskHistory', () => api.fetchTaskHistory(), 'GET', '/api/tasks/history', {}, undefined],
   [
     'fetchTaskHistory, filtered, the newest 100',
@@ -579,6 +593,9 @@ describe('every call', () => {
             'backsUpLive',
             'restoreRule',
             'settledState',
+            'shortSha',
+            'isBuildActive',
+            'buildCommitLabel',
           ].includes(name)
       )
       .filter(name => !name.startsWith('matches'))

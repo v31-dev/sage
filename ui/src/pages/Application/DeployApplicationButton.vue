@@ -11,6 +11,7 @@ import {
   type Container,
   deployApplication,
   deployContainer,
+  isBuildActive,
   refuses,
 } from '@/services/api'
 import { useAppStore } from '@/stores/app'
@@ -74,7 +75,7 @@ async function onClickDeploy() {
 
 <template>
   <ConfirmationButton
-    v-if="props.application.building"
+    v-if="isBuildActive(props.application.latest_build)"
     :triggerText="label"
     title="Deploy again"
     body="Its image is being built for an earlier Deploy. Deploying again cancels the current build."

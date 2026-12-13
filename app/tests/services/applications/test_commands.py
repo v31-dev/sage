@@ -50,9 +50,9 @@ class TestProject:
     assert (stored(project).label, stored(project).env) == ("Demo", None)
     assert signals == []
 
-  def test_a_patch_tells_the_page_of_each_of_its_applications_and_the_builds_page(self, application, signals):
+  def test_a_patch_tells_the_page_of_each_of_its_applications(self, application, signals):
     patch_project("demo", {"label": "Renamed"})
-    assert signals == [(UpdateSource.APPLICATION, "demo/web"), (UpdateSource.BUILDS, None)]
+    assert signals == [(UpdateSource.APPLICATION, "demo/web")]
 
   def test_a_patch_that_changes_nothing_says_nothing(self, application, signals):
     patch_project("demo", {"label": " Demo "})
@@ -109,7 +109,7 @@ class TestApplication:
 
     assert stored(project).application_count == 0
     assert not Volume.select().exists() and not Build.select().exists()
-    assert signals == [(UpdateSource.APPLICATION, "demo/web"), (UpdateSource.BUILDS, None)]
+    assert signals == [(UpdateSource.APPLICATION, "demo/web")]
 
   def test_one_with_containers_cannot_be_deleted(self, application, worker):
     assert check_application_deletion(application.id).id == application.id
@@ -170,8 +170,8 @@ class TestApplication:
 
     patch_application(application.id, {"label": "Renamed"})
 
-    assert signals == [(UpdateSource.APPLICATION, "demo/web"), (UpdateSource.BUILDS, None),
-                       (UpdateSource.WORKER_CONTAINERS, "w1"), (UpdateSource.DOMAINS, None)]
+    assert signals == [(UpdateSource.APPLICATION, "demo/web"), (UpdateSource.WORKER_CONTAINERS, "w1"),
+                       (UpdateSource.DOMAINS, None)]
 
 
 class TestVolume:

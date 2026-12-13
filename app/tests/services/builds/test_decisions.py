@@ -4,8 +4,8 @@ from datetime import datetime, timedelta
 import pytest
 
 from services.applications.deploy_input import DeployConfig
-from services.builds.decisions import (build_context, build_hash, build_tag, build_worker, manifest_answer, parse_catalog, parse_digests, parse_repo,
-                                       parse_tags, pushed_digest, resolved_sha, unused_digests, used_digests, vanished)
+from services.builds.decisions import (build_context, build_hash, build_tag, build_worker, commit_url, manifest_answer, parse_catalog, parse_digests,
+                                       parse_repo, parse_tags, pushed_digest, resolved_sha, unused_digests, used_digests, vanished)
 
 SHA = "a" * 40
 DIGEST = "sha256:" + "ab" * 32
@@ -23,6 +23,19 @@ GIT = DeployConfig(
 ])
 def test_a_repository_is_its_url_its_ref_and_its_folder(repo, expected):
   assert parse_repo(repo) == expected
+
+
+@pytest.mark.parametrize("repo, sha, expected", [
+    ("https://github.com/user/api.git#main:sub", SHA, f"https://github.com/user/api/commit/{SHA}"),
+    ("https://gitlab.com/user/api.git#main", SHA, f"https://gitlab.com/user/api/-/commit/{SHA}"),
+    ("https://bitbucket.org/user/api.git", SHA, f"https://bitbucket.org/user/api/commits/{SHA}"),
+    ("https://codeberg.org/user/api.git", SHA, f"https://codeberg.org/user/api/commit/{SHA}"),
+    ("https://git.example.test/user/api.git", SHA, None),
+    ("https://github.com/user/api.git", None, None),
+    (None, SHA, None),
+])
+def test_a_commit_links_to_known_git_hosts_only(repo, sha, expected):
+  assert commit_url(repo, sha) == expected
 
 
 def test_the_build_hash_follows_what_the_build_takes_and_nothing_else():

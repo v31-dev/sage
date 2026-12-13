@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it } from 'vitest'
 import ContainerStatus from '@/components/ContainerStatus.vue'
@@ -6,7 +6,10 @@ import { type Container, type RuntimeReading } from '@/services/api'
 import { container } from '../helpers/containers'
 
 function mountStatus(overrides: Partial<Container> = {}) {
-  return mount(ContainerStatus, { props: { container: container(overrides) } })
+  return mount(ContainerStatus, {
+    props: { container: container(overrides) },
+    global: { stubs: { RouterLink: RouterLinkStub } },
+  })
 }
 
 const reading = (overrides: Partial<RuntimeReading> = {}): RuntimeReading => ({
@@ -156,9 +159,17 @@ describe('the requests waiting their turn', () => {
     })
     const rows = wrapper.findAll('[data-queued]')
 
-    expect(rows.map(row => [row.text(), row.find('button').exists()])).toEqual([
-      ['Deploy waiting for its build', false],
-      ['Automatic backup waiting', false],
-    ])
+    expect(rows.map(row => [row.text().replace(/\s+/g, ' '), row.find('button').exists()])).toEqual(
+      [
+        ['Deploy waiting for its build', false],
+        ['Automatic backup waiting', false],
+      ]
+    )
+    expect(wrapper.getComponent<typeof RouterLinkStub>('[data-waiting-build]').props('to')).toEqual(
+      {
+        path: '/applications/demo/web/builds',
+        query: { build: 'b1' },
+      }
+    )
   })
 })

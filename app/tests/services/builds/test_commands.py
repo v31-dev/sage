@@ -71,7 +71,7 @@ def test_builds_go_with_their_application_and_their_worker(application, worker):
 
 def test_each_write_of_a_row_tells_the_builds_page_and_a_write_that_changes_none_says_nothing(application, worker, signals):
   Worker.update(builds=True).execute()
-  builds = (UpdateSource.BUILDS, None)
+  builds = (UpdateSource.APPLICATION, "demo/web")
   assert begin_build("t1", application.id + 1, "w1", "", "h") == "application" and signals == []
   begin_build("t1", application.id, "w1", "", "h")
   resolve_build("t1", "a" * 40)

@@ -16,6 +16,7 @@ from services.applications.updates import container_changed
 from services.backups.commands import cancel_unfinished_backups
 from services.builds.commands import INTERRUPTED
 from services.builds.decisions import build_hash, build_tag
+from services.builds.payload import deployed_build
 from services.containers.commands import settle_intent
 from services.containers.decisions import PROGRESS, Runtime, correction, cpu_limit_refusal, health_change, outranked, reconciliation
 from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placement_unit,
@@ -79,7 +80,15 @@ class ContainersMixin:
     events = {}
     for event in ContainerEvent.select().where(ContainerEvent.container.in_(ids)).order_by(ContainerEvent.id.desc()):
       events.setdefault(event.container_id, []).append(event)
-    return [container_payload(container, states[container.id], linked.get(container.id, []), events.get(container.id, []))
+    build_ids = {state.target.record.applied.build for state in states.values()
+                 if state.target.record and state.target.record.applied and state.target.record.applied.build}
+    builds = {row.task_id: row for row in Build.select().where(Build.task_id.in_(build_ids))} if build_ids else {}
+    return [container_payload(
+        container, states[container.id], linked.get(container.id, []), events.get(container.id, []),
+        deployed_build(
+            build_id := (states[container.id].target.record.applied.build
+                         if states[container.id].target.record and states[container.id].target.record.applied else None),
+            builds.get(build_id), container.application.repo))
             for container in containers]
 
   def application_page(self, project: str, name: str) -> dict:
@@ -88,7 +97,7 @@ class ContainersMixin:
     containers = (Container.select(Container, Application, Project, Worker).join(Application).join(Project)
                   .switch(Container).join(Worker).where(Container.application == application.id).order_by(Container.worker))
     return {**application_payload(application, list(application.volumes.order_by(Volume.name)), self.container_payloads(containers)),
-            "building": self.is_building(application.id)}
+            "latest_build": self.latest_build(application)}
 
   def project_pages(self, project: str | None = None) -> list[dict]:
     """Each project's payload with its applications' summaries, both by name; only `project`'s when given."""

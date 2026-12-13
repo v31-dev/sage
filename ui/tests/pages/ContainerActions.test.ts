@@ -125,7 +125,24 @@ describe('Deploy', () => {
   it('asks first while a build of the application is queued or running, then deploys', async () => {
     const one = stopped('c1')
     const { wrapper } = mountButton(DeployApplicationButton, {
-      application: { ...application([one]), building: true },
+      application: {
+        ...application([one]),
+        latest_build: {
+          task_id: 'b1',
+          status: 'running',
+          worker: 'w1',
+          ref: 'main',
+          sha: null,
+          commit_url: null,
+          digest: null,
+          reason: null,
+          queued_at: null,
+          started_at: '2026-12-13T10:00:00Z',
+          finished_at: null,
+          deploys: [],
+          deployed_on: [],
+        },
+      },
       container: one,
     })
     const trigger = wrapper.get('button')

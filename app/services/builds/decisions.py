@@ -5,6 +5,7 @@ import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
+from urllib.parse import urlparse
 
 from services.applications.deploy_input import DeployConfig
 from services.containers.rendering import DIGEST, with_project_env
@@ -26,6 +27,24 @@ def parse_repo(repo: str) -> tuple[str, str, str]:
   url, _, fragment = repo.partition("#")
   ref, _, folder = fragment.partition(":")
   return url, ref, folder
+
+
+COMMIT_PATHS = {
+    "github.com": "commit",
+    "codeberg.org": "commit",
+    "gitlab.com": "-/commit",
+    "bitbucket.org": "commits",
+}
+
+
+def commit_url(repo: str | None, sha: str | None) -> str | None:
+  """The web URL of commit `sha` in `repo` for known Git hosts; None when unknown or without a commit."""
+  if not repo or not sha:
+    return None
+  url, _, _ = parse_repo(repo)
+  base = url.removesuffix(".git")
+  path = COMMIT_PATHS.get((urlparse(base).hostname or "").lower())
+  return f"{base}/{path}/{sha}" if path else None
 
 
 def build_hash(deploy: DeployConfig) -> str:

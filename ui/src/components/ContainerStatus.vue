@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { RouterLink } from 'vue-router'
 import { Badge } from '@/components/ui/badge'
 
 import StateIndicator from '@/components/StateIndicator.vue'
@@ -83,7 +84,18 @@ const deployedAt = computed(() => props.container.target.record?.applied?.commit
       data-queued
     >
       <span class="text-muted-foreground">
-        {{ OPERATION_LABELS[request.operation] }} waiting{{ request.after ? ' for its build' : '' }}
+        {{ OPERATION_LABELS[request.operation] }} waiting<template v-if="request.after">
+          for
+          <RouterLink
+            :to="{
+              path: `/applications/${props.container.application.project.name}/${props.container.application.name}/builds`,
+              query: { build: request.after },
+            }"
+            class="underline decoration-muted-foreground/50 underline-offset-4 hover:text-foreground hover:decoration-foreground"
+            data-waiting-build
+            >its build</RouterLink
+          ></template
+        >
       </span>
     </div>
   </div>

@@ -4,6 +4,7 @@ import Applications from '@/pages/Applications'
 import Domains from '@/pages/Domains'
 import System from '@/pages/System.vue'
 import Application from '@/pages/Application'
+import ApplicationBuilds from '@/pages/ApplicationBuilds.vue'
 import ApplicationLogs from '@/pages/ApplicationLogs.vue'
 import ApplicationMetrics from '@/pages/ApplicationMetrics.vue'
 import CloudflareSettings from '@/pages/Settings/CloudflareSettings.vue'
@@ -17,7 +18,6 @@ import WorkerMetrics from '@/pages/WorkerMetrics.vue'
 import Requests from '@/pages/Requests.vue'
 import Backup from '@/pages/Backup'
 import Tasks from '@/pages/Tasks'
-import Builds from '@/pages/Builds'
 
 const routes = [
   { path: '/', name: 'Home', component: Home },
@@ -34,11 +34,15 @@ const routes = [
     name: 'ApplicationMetrics',
     component: ApplicationMetrics,
   },
+  {
+    path: '/applications/:projectId/:appId/builds',
+    name: 'ApplicationBuilds',
+    component: ApplicationBuilds,
+  },
   { path: '/domains', name: 'Domains', component: Domains },
   { path: '/requests', name: 'Requests', component: Requests },
   { path: '/system', name: 'System', component: System },
   { path: '/tasks', name: 'Tasks', component: Tasks },
-  { path: '/builds', name: 'Builds', component: Builds },
   { path: '/workers', name: 'Workers', component: Workers },
   { path: '/workers/:hostname', name: 'Worker', component: Worker },
   { path: '/workers/:hostname/metrics', name: 'WorkerMetrics', component: WorkerMetrics },

@@ -101,12 +101,12 @@ class TestBuilds:
     add_worker("w1", "eu1")
     update_worker("w1", {"builds": True})
     update_worker("w1", {"builds": False})
-    assert (UpdateSource.BUILDS, None) not in signals
+    assert (UpdateSource.APPLICATION, "demo/web") not in signals
     update_worker("w1", {"builds": True})
     begin_build("b1", application.id, "w1", "", "h")
     signals.clear()
     update_worker("w1", {"builds": False})
-    assert not Build.select().exists() and (UpdateSource.BUILDS, None) in signals
+    assert not Build.select().exists() and (UpdateSource.APPLICATION, "demo/web") in signals
 
   def test_the_same_value_changes_nothing_and_says_nothing(self, db, signals):
     add_worker("w1", "eu1")

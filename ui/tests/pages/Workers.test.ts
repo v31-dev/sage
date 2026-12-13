@@ -210,4 +210,30 @@ describe('a worker card', () => {
     expect(text).not.toContain('cores')
     expect(text).not.toContain('MB')
   })
+
+  it('shows the Builds badge only on workers enabled for builds', () => {
+    expect(
+      mountCard(worker('w1', { builds: false }))
+        .find('[data-builds-badge]')
+        .exists()
+    ).toBe(false)
+    expect(
+      mountCard(worker('w1', { builds: true }))
+        .get('[data-builds-badge]')
+        .text()
+    ).toBe('Builds')
+  })
+
+  it('shows the Builds badge only on workers enabled for builds', () => {
+    expect(
+      mountCard(worker('w1', { builds: false }))
+        .find('[data-builds-badge]')
+        .exists()
+    ).toBe(false)
+    expect(
+      mountCard(worker('w1', { builds: true }))
+        .get('[data-builds-badge]')
+        .text()
+    ).toBe('Builds')
+  })
 })

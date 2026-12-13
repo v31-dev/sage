@@ -197,9 +197,9 @@ class TestTopics:
   def test_the_other_topics_follow_the_one_source_they_show(self, topic, source):
     assert TOPICS[topic].sources == {source}
 
-  def test_the_builds_follow_their_rows_and_queue_and_the_workers_whose_registries_they_show(self):
-    assert TOPICS["builds"].sources == {UpdateSource.BUILDS, UpdateSource.WORKER_LIST}
-    assert not TOPICS["builds"].parameterised
+  def test_the_builds_are_parameterised_and_follow_the_application_source(self):
+    assert TOPICS["builds"].sources == {UpdateSource.APPLICATION}
+    assert TOPICS["builds"].parameterised
 
   def test_a_worker_and_an_application_are_parameterised_and_follow_the_sources_of_their_own_resource(self):
     assert TOPICS["worker"].parameterised and TOPICS["application"].parameterised
@@ -209,7 +209,8 @@ class TestTopics:
 
   @pytest.mark.parametrize("topic, argument, reader, arguments", [
       ("info", None, "info", ()), ("tasks", None, "task_snapshot", ()), ("backup-status", None, "backup_status", ()),
-      ("workers", None, "worker_list", ()), ("domains", None, "domains_page", ()), ("builds", None, "builds_page", ()),
+      ("workers", None, "worker_list", ()), ("domains", None, "domains_page", ()),
+      ("builds", "demo/web", "application_builds", ("demo", "web")),
       ("backups", None, "platform_backup_list", ()), ("volume-backups", "v1", "volume_backup_list", ("v1",)),
       ("worker", "w1", "worker_page", ("w1",)), ("application", "demo/web", "application_page", ("demo", "web")),
       ("application", "demo", "application_page", ("demo", ""))])
