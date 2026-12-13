@@ -130,8 +130,17 @@ describe('the metrics', () => {
 
 describe('a worker card', () => {
   function mountCard(listed: WorkerListItem) {
-    return mount(WorkerCard, { props: { worker: listed } })
+    return mount(WorkerCard, {
+      props: { worker: listed },
+      global: {
+        stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } },
+      },
+    })
   }
+
+  it('links to the worker detail page', () => {
+    expect(mountCard(worker('w1')).get('a').attributes('href')).toBe('/workers/w1')
+  })
 
   it('shows the subdomain of the worker beside its IP', () => {
     expect(
@@ -209,19 +218,6 @@ describe('a worker card', () => {
     const text = mountCard(worker('w1', { metrics: null })).text()
     expect(text).not.toContain('cores')
     expect(text).not.toContain('MB')
-  })
-
-  it('shows the Builds badge only on workers enabled for builds', () => {
-    expect(
-      mountCard(worker('w1', { builds: false }))
-        .find('[data-builds-badge]')
-        .exists()
-    ).toBe(false)
-    expect(
-      mountCard(worker('w1', { builds: true }))
-        .get('[data-builds-badge]')
-        .text()
-    ).toBe('Builds')
   })
 
   it('shows the Builds badge only on workers enabled for builds', () => {

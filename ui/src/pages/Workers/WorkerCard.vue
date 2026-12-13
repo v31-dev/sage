@@ -1,24 +1,16 @@
 <script setup lang="ts">
-import { useRouter } from 'vue-router'
 import { computed } from 'vue'
 import { Hammer } from 'lucide-vue-next'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
-
-import { type WorkerListItem, type WorkerMetricSummary } from '@/services/api'
 import PercentageBar from '@/components/PercentageBar.vue'
 import SectionTitle from '@/components/SectionTitle.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
 import { pathIndicator, workerIndicator, workerReason } from '@/lib/indicators'
+import { type WorkerListItem, type WorkerMetricSummary } from '@/services/api'
 
-interface Props {
-  worker: WorkerListItem
-}
-
-const props = withDefaults(defineProps<Props>(), {})
-
-const router = useRouter()
+const props = defineProps<{ worker: WorkerListItem }>()
 
 const mbps = (kbps: number | null | undefined) =>
   kbps == null ? null : Math.round((kbps / 1000) * 10) / 10
@@ -37,115 +29,110 @@ const metrics = computed<WorkerMetricSummary>(() => {
     netTx: mbps(minute?.net_tx_kbps),
   }
 })
-
-function goToMetrics(hostname: string) {
-  router.push(`/workers/${hostname}`)
-}
 </script>
 
 <template>
-  <Card
-    class="flex h-full cursor-pointer flex-col transition-shadow hover:shadow-lg"
-    @click="goToMetrics(props.worker.hostname)"
-  >
-    <CardHeader class="border-b">
-      <CardTitle>
-        <SectionTitle :title="props.worker.hostname">
-          <StateIndicator
-            v-bind="workerIndicator(props.worker.view.status, props.worker.view.reason)"
-            :tooltip="workerReason(props.worker.view)"
-            show-label
-          />
-          <StateIndicator
-            v-if="props.worker.path"
-            class="ml-2"
-            v-bind="pathIndicator(props.worker.path)"
-            show-label
-          />
-          <Badge
-            v-if="props.worker.builds"
-            variant="secondary"
-            class="ml-2 gap-1"
-            data-builds-badge
-          >
-            <Hammer class="size-3" />Builds
-          </Badge>
-        </SectionTitle>
-      </CardTitle>
-    </CardHeader>
+  <RouterLink :to="`/workers/${props.worker.hostname}`" class="block h-full">
+    <Card class="flex h-full flex-col transition-shadow hover:shadow-lg">
+      <CardHeader class="border-b">
+        <CardTitle>
+          <SectionTitle :title="props.worker.hostname">
+            <StateIndicator
+              v-bind="workerIndicator(props.worker.view.status, props.worker.view.reason)"
+              :tooltip="workerReason(props.worker.view)"
+              show-label
+            />
+            <StateIndicator
+              v-if="props.worker.path"
+              class="ml-2"
+              v-bind="pathIndicator(props.worker.path)"
+              show-label
+            />
+            <Badge
+              v-if="props.worker.builds"
+              variant="secondary"
+              class="ml-2 gap-1"
+              data-builds-badge
+            >
+              <Hammer class="size-3" />Builds
+            </Badge>
+          </SectionTitle>
+        </CardTitle>
+      </CardHeader>
 
-    <CardContent class="space-y-4">
-      <div class="grid grid-cols-2 gap-4">
+      <CardContent class="space-y-4">
+        <div class="grid grid-cols-2 gap-4">
+          <div>
+            <Label>IP</Label>
+            <p class="text-sm text-muted-foreground font-mono break-all">
+              {{ props.worker.address ?? '-' }}
+            </p>
+          </div>
+          <div>
+            <Label>Subdomain</Label>
+            <p class="text-sm text-muted-foreground font-mono break-all" data-subdomain>
+              {{ props.worker.subdomain ?? '-' }}
+            </p>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div class="space-y-2">
+            <Label>CPU</Label>
+            <div v-if="metrics.cpu !== null" class="space-y-1">
+              <PercentageBar :value="metrics.cpu" />
+              <p class="text-xs text-muted-foreground">{{ metrics.cores }} cores</p>
+            </div>
+            <p v-else class="text-sm text-muted-foreground">-</p>
+          </div>
+
+          <div class="space-y-2">
+            <Label>Memory</Label>
+            <div v-if="metrics.mem !== null && metrics.memTotal !== null && metrics.memTotal > 0">
+              <PercentageBar :value="(metrics.mem / metrics.memTotal) * 100" />
+              <p class="text-xs text-muted-foreground">
+                {{ Math.round(metrics.mem * 10) / 10 }} / {{ metrics.memTotal }} MB
+              </p>
+            </div>
+            <p v-else class="text-sm text-muted-foreground">-</p>
+          </div>
+
+          <div class="space-y-2">
+            <Label>Disk</Label>
+            <div
+              v-if="metrics.disk !== null && metrics.diskTotal !== null && metrics.diskTotal > 0"
+              class="space-y-1"
+            >
+              <PercentageBar :value="(metrics.disk / metrics.diskTotal) * 100" />
+              <p class="text-xs text-muted-foreground">
+                {{ Math.round(metrics.disk * 10) / 10 }} / {{ metrics.diskTotal }} GB
+              </p>
+            </div>
+            <p v-else class="text-sm text-muted-foreground">-</p>
+          </div>
+
+          <div class="space-y-2">
+            <Label>Network</Label>
+            <div class="space-y-0.5 text-sm">
+              <p class="font-mono text-muted-foreground">
+                <span class="text-chart-1">↓</span>
+                {{ metrics.netRx !== null ? metrics.netRx : '-' }} Mbps
+              </p>
+              <p class="font-mono text-muted-foreground">
+                <span class="text-chart-3">↑</span>
+                {{ metrics.netTx !== null ? metrics.netTx : '-' }} Mbps
+              </p>
+            </div>
+          </div>
+        </div>
+
         <div>
-          <Label>IP</Label>
-          <p class="text-sm text-muted-foreground font-mono break-all">
-            {{ props.worker.address ?? '-' }}
+          <Label>Containers</Label>
+          <p class="text-sm text-muted-foreground">
+            {{ props.worker.report.knowledge === 'known' ? props.worker.report.containers : '-' }}
           </p>
         </div>
-        <div>
-          <Label>Subdomain</Label>
-          <p class="text-sm text-muted-foreground font-mono break-all" data-subdomain>
-            {{ props.worker.subdomain ?? '-' }}
-          </p>
-        </div>
-      </div>
-
-      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div class="space-y-2">
-          <Label>CPU</Label>
-          <div v-if="metrics.cpu !== null" class="space-y-1">
-            <PercentageBar :value="metrics.cpu" />
-            <p class="text-xs text-muted-foreground">{{ metrics.cores }} cores</p>
-          </div>
-          <p v-else class="text-sm text-muted-foreground">-</p>
-        </div>
-
-        <div class="space-y-2">
-          <Label>Memory</Label>
-          <div v-if="metrics.mem !== null && metrics.memTotal !== null && metrics.memTotal > 0">
-            <PercentageBar :value="(metrics.mem / metrics.memTotal) * 100" />
-            <p class="text-xs text-muted-foreground">
-              {{ Math.round(metrics.mem * 10) / 10 }} / {{ metrics.memTotal }} MB
-            </p>
-          </div>
-          <p v-else class="text-sm text-muted-foreground">-</p>
-        </div>
-
-        <div class="space-y-2">
-          <Label>Disk</Label>
-          <div
-            v-if="metrics.disk !== null && metrics.diskTotal !== null && metrics.diskTotal > 0"
-            class="space-y-1"
-          >
-            <PercentageBar :value="(metrics.disk / metrics.diskTotal) * 100" />
-            <p class="text-xs text-muted-foreground">
-              {{ Math.round(metrics.disk * 10) / 10 }} / {{ metrics.diskTotal }} GB
-            </p>
-          </div>
-          <p v-else class="text-sm text-muted-foreground">-</p>
-        </div>
-
-        <div class="space-y-2">
-          <Label>Network</Label>
-          <div class="space-y-0.5 text-sm">
-            <p class="font-mono text-muted-foreground">
-              <span class="text-chart-1">↓</span>
-              {{ metrics.netRx !== null ? metrics.netRx : '-' }} Mbps
-            </p>
-            <p class="font-mono text-muted-foreground">
-              <span class="text-chart-3">↑</span>
-              {{ metrics.netTx !== null ? metrics.netTx : '-' }} Mbps
-            </p>
-          </div>
-        </div>
-      </div>
-
-      <div>
-        <Label>Containers</Label>
-        <p class="text-sm text-muted-foreground">
-          {{ props.worker.report.knowledge === 'known' ? props.worker.report.containers : '-' }}
-        </p>
-      </div>
-    </CardContent>
-  </Card>
+      </CardContent>
+    </Card>
+  </RouterLink>
 </template>

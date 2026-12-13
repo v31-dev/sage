@@ -188,6 +188,25 @@ export function infraIndicator(container: InfraContainer): Indicator {
   return { state, label: `${name}: ${status}` }
 }
 
+const SEVERITY: Record<IndicatorState, number> = {
+  ok: 0,
+  busy: 1,
+  idle: 1,
+  warning: 2,
+  error: 3,
+}
+
+export function stackServiceIndicator(
+  container: InfraContainer,
+  tunnel?: TunnelStatus | null
+): Indicator {
+  const base = infraIndicator(container)
+  if (!tunnel) return { state: base.state, label: container.status }
+  const tunnelState = tunnelIndicator(tunnel).state
+  const state = SEVERITY[tunnelState] > SEVERITY[base.state] ? tunnelState : base.state
+  return { state, label: `${container.status} · ${tunnel}` }
+}
+
 export function domainIndicator(status: DomainStatus): Indicator {
   return DOMAIN_INDICATORS[status]
 }

@@ -9,6 +9,7 @@ import {
   infraIndicator,
   pathIndicator,
   settingIndicator,
+  stackServiceIndicator,
   taskIndicator,
   tunnelIndicator,
   workerIndicator,
@@ -193,5 +194,17 @@ describe('indicators', () => {
     ['anything else', 'idle'],
   ])('taskIndicator: %s is %s', (status, state) => {
     expect(taskIndicator(status)).toEqual({ state, label: status })
+  })
+
+  it.each([
+    ['running', null, { state: 'ok', label: 'running' }],
+    ['running', 'healthy', { state: 'ok', label: 'running · healthy' }],
+    ['running', 'degraded', { state: 'warning', label: 'running · degraded' }],
+    ['running', 'down', { state: 'error', label: 'running · down' }],
+    ['running', 'inactive', { state: 'idle', label: 'running · inactive' }],
+    ['restarting', 'healthy', { state: 'warning', label: 'restarting · healthy' }],
+    ['exited', 'degraded', { state: 'error', label: 'exited · degraded' }],
+  ] as const)('stackServiceIndicator: %s + %s', (status, tunnel, expected) => {
+    expect(stackServiceIndicator({ name: 'cloudflared', status }, tunnel)).toEqual(expected)
   })
 })
