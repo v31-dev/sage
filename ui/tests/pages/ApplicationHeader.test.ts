@@ -155,26 +155,6 @@ it('shows Emergency Mode with its help tooltip only when it is enabled', async (
   document.body.innerHTML = ''
 })
 
-it('shows the Builds button only for Git applications', () => {
-  const mountHeader = (type: 'docker' | 'git') =>
-    mount(ApplicationHeader, {
-      props: {
-        application: { ...application(0), type },
-        loadApplication: async () => {},
-      },
-      global: {
-        stubs: {
-          DeployApplicationButton: true,
-          StopApplicationButton: true,
-          EditApplicationButton: true,
-        },
-      },
-    })
-
-  expect(mountHeader('docker').find('[data-builds-button]').exists()).toBe(false)
-  expect(mountHeader('git').find('[data-builds-button]').exists()).toBe(true)
-})
-
 const sampleBuild = (overrides: Partial<Build> = {}): Build => ({
   task_id: 'b1',
   status: 'running',

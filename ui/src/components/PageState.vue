@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, type Component } from 'vue'
-import { RouterLink } from 'vue-router'
 import { AlertCircle, SearchX } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'

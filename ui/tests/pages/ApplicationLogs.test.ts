@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import ApplicationLogs from '@/pages/ApplicationLogs.vue'
+import ApplicationLogs from '@/pages/Application/Logs.vue'
 import { fetchApplicationLogs, type LogEntry, type WorkerListItem } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 import { followTopics, type Followed } from '../helpers/topics'
@@ -31,6 +31,7 @@ const select = {
 }
 const option = { props: ['value'], template: '<div data-option>{{ value }}</div>' }
 const stubs = {
+  RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
   Select: select,
   SelectTrigger: inline,
   SelectValue: inline,

@@ -193,4 +193,16 @@ describe('the response headers', () => {
     expect(wrapper.text()).toContain("Invalid header name: 'X-App Version'.")
     expect(loadApplication).not.toHaveBeenCalled()
   })
+
+  it('starts collapsed with a default summary when no headers are customized and expands on click', async () => {
+    const wrapper = setup()
+    expect(wrapper.find('[data-headers-summary]').text()).toContain(
+      'All 3 response headers are using Sage defaults.'
+    )
+    expect(wrapper.find('[data-row="X-Frame-Options"]').exists()).toBe(false)
+
+    await wrapper.get('[data-toggle-headers]').trigger('click')
+    expect(wrapper.find('[data-headers-summary]').exists()).toBe(false)
+    expect(wrapper.get('[data-row="X-Frame-Options"]').text()).toContain('DENY')
+  })
 })

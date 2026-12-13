@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import ApplicationBuilds from '@/pages/ApplicationBuilds.vue'
+import ApplicationBuilds from '@/pages/Application/Builds.vue'
 import type { ApplicationBuildsResponse, Build } from '@/services/api'
 
 const route = { params: { projectId: 'demo', appId: 'web' }, query: {} as Record<string, string> }

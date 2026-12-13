@@ -43,6 +43,7 @@ const application = (overrides: Record<string, unknown> = {}) =>
   }) as unknown as ApplicationState
 
 const stubs = {
+  RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
   ApplicationHeader: header,
   AddContainerButton: true,
   AddVolumeButton: true,
