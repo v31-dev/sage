@@ -301,7 +301,7 @@ class WorkersMixin:
       if not worker.builds:
         # Its registry is gone with its builds, which its rows went with; what it held is housekeeping.
         try:
-          await Tailscale().exec_command(hostname, f"rm -rf {home}/{REGISTRY_DIR}", timeout=120)
+          await Tailscale().exec_command(hostname, f"rm -rf {home}/{REGISTRY_DIR}", timeout=120, unit=WORKER_UNIT)
         except Exception as error:
           if still_running(error):
             raise

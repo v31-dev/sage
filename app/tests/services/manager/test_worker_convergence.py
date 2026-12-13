@@ -85,7 +85,7 @@ class Hosts:
     if self.fails and self.fails in command:
       raise Exception(f"Error executing command on {hostname}: exit code 1")
     if self.hangs and self.hangs in command:
-      raise CommandError(f"Error executing command on {hostname}: its connection was lost", running=True)
+      raise CommandError(f"Error executing command on {hostname}: its connection was lost", running=unit is not None)
     if command == "cat /proc/sys/kernel/random/boot_id":
       boot = self.boots.pop(0) if len(self.boots) > 1 else self.boots[0]
       if self.on_boot:
@@ -1549,6 +1549,12 @@ class TestBuilds:
     hosts.fails = f"rm -rf {HOME}/registry"
     await manager.converge_worker("w1")
     assert Workers().setup("w1") == "succeeded"
+
+  async def test_a_registry_storage_removal_that_may_still_run_fails_the_setup(self, manager, hosts, worker):
+    hosts.hangs = f"rm -rf {HOME}/registry"
+    with pytest.raises(TaskFailed):
+      await manager.converge_worker("w1")
+    assert Workers().setup("w1") == "failed"
 
   async def test_a_new_subdomain_moves_the_registrys_route(self, manager, hosts, builder):
     await manager.converge_worker("w1")
