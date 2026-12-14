@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
 import CodeBlock from '@/components/CodeBlock.vue'
-import { watchState } from '@/lib/updates'
+import { useWatchedState } from '@/composables/useWatchedState'
 import { clearBackups, fetchBackupStatus, type BackupStatus } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 import S3ActionsMenu from './S3ActionsMenu.vue'
@@ -21,7 +21,12 @@ function backupsLocation(saved: Record<string, string>) {
 
 // A deletion of all backups shows while it runs, wherever it was started (the backup status says so).
 const clearing = ref(false)
-let stop: (() => void) | undefined
+useWatchedState<BackupStatus>({
+  topic: 'backup-status',
+  load: fetchBackupStatus,
+  onState: next => (clearing.value = next.clear_in_progress),
+  onError: err => console.error('Error checking backup status:', err),
+})
 
 async function clear() {
   clearing.value = true
@@ -33,16 +38,6 @@ async function clear() {
   }
   toast.success('Deleting all backups')
 }
-
-onMounted(() => {
-  const status = watchState('backup-status', fetchBackupStatus, (next: BackupStatus) => {
-    clearing.value = next.clear_in_progress
-  })
-  stop = status.stop
-  status.first.catch(error => console.error('Error checking backup status:', error))
-})
-
-onUnmounted(() => stop?.())
 
 const fields = [
   { key: 'access_key', label: 'Access Key' },

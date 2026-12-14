@@ -87,7 +87,7 @@ describe('event helpers', () => {
     ).toBe('Readiness: online')
     expect(
       formatWorkerEventSummary(workerEvent({ action: 'repair', transition: 'succeeded' }))
-    ).toBe('Stack repair succeeded')
+    ).toBe('Services repair succeeded')
   })
 
   it('formats structured reasons into readable label/value pairs and skips empty/omitted entries', () => {

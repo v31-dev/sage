@@ -182,7 +182,7 @@ describe('a worker card', () => {
     )
 
     expect(wrapper.get('[data-identity]').text()).toContain('100.64.0.9')
-    expect(wrapper.findAllComponents(StateIndicator)[0]!.text()).toBe('stack down')
+    expect(wrapper.findAllComponents(StateIndicator)[0]!.text()).toBe('services down')
     expect(wrapper.get('[data-reason]').text()).toBe(
       'Part of what runs your applications there is down: vector'
     )

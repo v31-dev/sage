@@ -17,7 +17,6 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Spinner } from '@/components/ui/spinner'
-import 'vue-sonner/style.css'
 import { Toaster } from '@/components/ui/sonner'
 import { resolvePageTitle } from '@/router'
 import { useAppStore } from '@/stores/app'

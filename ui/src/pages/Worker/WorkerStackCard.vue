@@ -68,7 +68,7 @@ const stack = computed(() => {
 
     <CardContent class="space-y-6">
       <div class="space-y-3">
-        <Label>Stack</Label>
+        <Label>Services</Label>
         <div v-if="stack.length" class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <div
             v-for="{ container, tunnel } in stack"

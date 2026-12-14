@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, watch } from 'vue'
 import {
   AlertDialog,
   AlertDialogContent,
@@ -8,8 +8,8 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Spinner } from '@/components/ui/spinner'
-import { formatDate } from '@/lib/utils'
-import { watchState } from '@/lib/updates'
+import { formatDate, plural } from '@/lib/utils'
+import { useWatchedState } from '@/composables/useWatchedState'
 import { fetchTasks, type QueueResponse } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 
@@ -17,35 +17,27 @@ const appStore = useAppStore()
 const restoring = computed(() => appStore.info?.state === 'restoring')
 const restoringFrom = computed(() => appStore.info?.restoring_from)
 
-// The restore waits for both running and queued work ahead of it.
-const waitingFor = ref(0)
-
-function showWaitingFor(tasks: QueueResponse) {
-  waitingFor.value = [...tasks.running, ...tasks.queued].filter(
-    task => task.name !== 'restore_platform'
-  ).length
-}
-
 // The state is held by the manager, so a refreshed page shows the same overlay. The
 // tasks are followed only while restoring.
-let stopTasks: (() => void) | undefined
-watch(
-  restoring,
-  (now, before) => {
-    stopTasks?.()
-    stopTasks = undefined
-    if (now) {
-      const tasks = watchState('tasks', fetchTasks, showWaitingFor)
-      stopTasks = tasks.stop
-      tasks.first.catch(err => console.error('Failed to load the running tasks:', err))
-    }
-    // When the restore ends the data under every page has changed: reload them all.
-    if (before && !now) location.reload()
-  },
-  { immediate: true }
+const { data: tasks } = useWatchedState<QueueResponse>({
+  topic: () => (restoring.value ? 'tasks' : null),
+  load: fetchTasks,
+  onError: err => console.error('Failed to load the running tasks:', err),
+})
+
+// The restore waits for both running and queued work ahead of it.
+const waitingFor = computed(() =>
+  tasks.value
+    ? [...tasks.value.running, ...tasks.value.queued].filter(
+        task => task.name !== 'restore_platform'
+      ).length
+    : 0
 )
 
-onUnmounted(() => stopTasks?.())
+// When the restore ends the data under every page has changed: reload them all.
+watch(restoring, (now, before) => {
+  if (before && !now) location.reload()
+})
 </script>
 
 <template>
@@ -63,7 +55,7 @@ onUnmounted(() => stopTasks?.())
           <template v-else>Restoring a backup.</template>
           Sage is blocked until it finishes, and this page reloads when it is done.
           <template v-if="waitingFor > 0">
-            Waiting for {{ waitingFor }} {{ waitingFor === 1 ? 'task' : 'tasks' }} to finish first.
+            Waiting for {{ plural(waitingFor, 'running action') }} to finish first.
           </template>
         </AlertDialogDescription>
       </AlertDialogHeader>

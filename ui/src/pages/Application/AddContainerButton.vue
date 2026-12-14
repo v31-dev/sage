@@ -93,7 +93,6 @@ async function onClickAddContainerConfirm() {
       </DialogHeader>
       <FieldSet>
         <FieldGroup>
-          <Field />
           <Field>
             <FieldLabel for="worker-select"> Select Worker </FieldLabel>
             <Select v-model="selectedWorker" :disabled="availableWorkers.length === 0">

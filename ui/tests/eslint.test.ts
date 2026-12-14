@@ -1,0 +1,168 @@
+// @vitest-environment node
+import { fileURLToPath } from 'node:url'
+import { ESLint } from 'eslint'
+import { describe, expect, it } from 'vitest'
+
+// The boundaries `eslint.config.js` draws, linted as snippets at the paths they would live at: a block that sets a rule
+// replaces, not adds to, an earlier block's options for the same files, so each boundary is checked where it overlaps.
+const eslint = new ESLint({ cwd: fileURLToPath(new URL('..', import.meta.url)) })
+
+async function restricted(filePath: string, code: string) {
+  const [result] = await eslint.lintText(`${code}\n`, { filePath })
+  return result!.messages
+    .map(message => message.ruleId)
+    .filter((rule): rule is string => !!rule && /(^|\/)no-restricted-/.test(rule))
+}
+
+describe('the lint boundaries', () => {
+  it.each([
+    [
+      'a page',
+      'src/pages/X/a.ts',
+      "import { a } from '@/services/api/workers'\nexport const b = a",
+    ],
+    ['src/lib/', 'src/lib/a.ts', "import { a } from '@/services/api/workers'\nexport const b = a"],
+    ['a test', 'tests/a.test.ts', "import { a } from '@/services/api/workers'\nexport const b = a"],
+    [
+      'a page, relative',
+      'src/pages/X/a.ts',
+      "import { a } from '../../services/api/workers'\nexport const b = a",
+    ],
+    [
+      'a page, request',
+      'src/pages/X/a.ts',
+      "import { request } from '@/lib/api'\nexport const b = request",
+    ],
+    [
+      'src/lib/, request',
+      'src/lib/a.ts',
+      "import { request } from '@/lib/api'\nexport const b = request",
+    ],
+  ])('refuse an API sub-module or the raw request in %s', async (_name, file, code) => {
+    expect(await restricted(file, code)).toEqual(['no-restricted-imports'])
+  })
+
+  it.each([
+    ["Vue's lifecycle", "import { onMounted } from 'vue'\nexport const b = onMounted"],
+    ["Vue's injection", "import { inject } from 'vue'\nexport const b = inject"],
+    ['routing', "import { useRoute } from 'vue-router'\nexport const b = useRoute"],
+    ['a store', "import { useAppStore } from '@/stores/app'\nexport const b = useAppStore"],
+    [
+      'a store, relative',
+      "import { useAppStore } from '../stores/app'\nexport const b = useAppStore",
+    ],
+    [
+      'a composable',
+      "import { usePolling } from '@/composables/usePolling'\nexport const b = usePolling",
+    ],
+    ['a component', "import C from '@/components/PageShell.vue'\nexport const b = C"],
+  ])('keep src/lib/ free of %s', async (_name, code) => {
+    expect(await restricted('src/lib/a.ts', code)).toEqual(['no-restricted-imports'])
+  })
+
+  it.each([
+    ['watchState', "import { watchState } from '@/lib/updates'\nexport const b = watchState"],
+    ['an API sub-module', "import { a } from '@/services/api/workers'\nexport const b = a"],
+    ['a relative path', "import { a } from '../../lib/utils'\nexport const b = a"],
+    ['the raw request', "import { request } from '@/lib/api'\nexport const b = request"],
+  ])('refuse %s in a component', async (_name, code) => {
+    const sfc = `<script setup lang="ts">\n${code}\n</script>\n\n<template><div>{{ b }}</div></template>`
+    expect(await restricted('src/pages/X/A.vue', sfc)).toEqual(['no-restricted-imports'])
+  })
+
+  it.each([
+    ['fetch', 'no-restricted-globals'],
+    ['window.fetch', 'no-restricted-properties'],
+    ['globalThis.fetch', 'no-restricted-properties'],
+    ['self.fetch', 'no-restricted-properties'],
+  ])('refuse %s outside the API client', async (call, rule) => {
+    expect(await restricted('src/pages/X/a.ts', `export const b = () => ${call}('/api')`)).toEqual([
+      rule,
+    ])
+  })
+
+  it.each([
+    'it.skip',
+    'it.only',
+    'test.todo',
+    'describe.skip',
+    'describe.only',
+    'it.skipIf(true)',
+    'test.runIf(false)',
+  ])('refuse %s in a test', async call => {
+    expect(await restricted('tests/a.test.ts', `${call}('x', () => {})`)).toEqual([
+      'no-restricted-properties',
+    ])
+  })
+
+  it('refuse Date in the API layer, whose JSON timestamps are strings', async () => {
+    expect(
+      await restricted('src/services/api/a.ts', 'export interface A {\n  at: Date\n}')
+    ).toEqual(['@typescript-eslint/no-restricted-types'])
+  })
+
+  it.each([
+    ["toast.success('Backup queued')"],
+    ["toast.error(err instanceof Error ? err.message : 'Failed to initiate backup')"],
+    ['toast.success(`Initiated ${name}`)'],
+  ])('refuse internal wording in a toast: %s', async call => {
+    const code = `import { toast } from 'vue-sonner'\nconst name = 'x'\nconst err: unknown = null\nexport const b = () => ${call}`
+    expect(await restricted('src/pages/X/a.ts', code)).toEqual(['no-restricted-syntax'])
+  })
+
+  it.each([
+    [
+      'src/lib/ using reactive state',
+      'src/lib/a.ts',
+      "import { reactive, ref, computed } from 'vue'\nexport const b = [reactive, ref, computed]",
+    ],
+    [
+      'src/lib/ importing a sibling',
+      'src/lib/a.ts',
+      "import { parseDate } from './utils'\nexport const b = parseDate",
+    ],
+    [
+      'a page importing the API types of the client',
+      'src/pages/X/a.ts',
+      "import type { APIError } from '@/lib/api'\nexport type B = APIError",
+    ],
+    [
+      'the API layer calling request',
+      'src/services/api/a.ts',
+      "import { request } from '@/lib/api'\nexport const b = request",
+    ],
+    [
+      'a test importing a helper and request',
+      'tests/lib/a.test.ts',
+      "import { request } from '@/lib/api'\nimport { followTopics } from '../helpers/topics'\nexport const b = [request, followTopics]",
+    ],
+    [
+      'a composable following a topic',
+      'src/composables/a.ts',
+      "import { watchState } from '@/lib/updates'\nexport const b = watchState",
+    ],
+    [
+      'a component following a feed',
+      'src/pages/X/A.vue',
+      '<script setup lang="ts">\nimport { watchFeed } from \'@/lib/updates\'\nconst b = watchFeed\n</script>\n\n<template><div>{{ b }}</div></template>',
+    ],
+    [
+      'a plain test',
+      'tests/a.test.ts',
+      "it('x', () => {})\ndescribe('y', () => {})\ntest.each([1])('z %s', () => {})",
+    ],
+    ['a Date outside the API layer', 'src/lib/a.ts', 'export const at = (value: Date) => value'],
+    [
+      'a toast saying what happens',
+      'src/pages/X/a.ts',
+      "import { toast } from 'vue-sonner'\nexport const b = () => toast.success('Backing up volume data')",
+    ],
+    [
+      'the API client calling fetch',
+      'src/lib/api.ts',
+      "export const b = () => window.fetch('/api')",
+    ],
+  ])('allow %s', async (_name, file, code) => {
+    expect(await restricted(file, code)).toEqual([])
+  })
+})

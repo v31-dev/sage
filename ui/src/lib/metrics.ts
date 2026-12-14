@@ -1,4 +1,4 @@
-import { colors } from './utils'
+import { colors, parseDate } from './utils'
 import {
   type ContainerMetricsPoint,
   type MetricsPoint,
@@ -55,7 +55,7 @@ export function hostChartData(points: MetricsPoint[]): ChartRow[] {
     const load5 = point.load_avg_5m === null ? null : hundredths(point.load_avg_5m)
     const load15 = point.load_avg_15m === null ? null : hundredths(point.load_avg_15m)
     return {
-      date: new Date(point.ts),
+      date: parseDate(point.ts),
       cpu_pct: point.cpu_pct,
       cpu_pct_label: point.cpu_pct === null ? 'N/A' : `${point.cpu_pct}%`,
       mem_used: mem,
@@ -90,7 +90,7 @@ export function processContainerData(
   for (const { label: name, points } of series) {
     if (points.length > 0) names.add(name)
     for (const point of points) {
-      const date = new Date(point.ts)
+      const date = parseDate(point.ts)
       const cpu = point.cpu_pct
       const mem = point.mem_used_mb
       const net_rx_mbps =

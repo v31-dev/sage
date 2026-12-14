@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { CircleCheck, TriangleAlert } from 'lucide-vue-next'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
+import { useWatchedState } from '@/composables/useWatchedState'
 import { taskSummary } from '@/lib/tasks'
 import { TONES } from '@/lib/tone'
-import { watchState } from '@/lib/updates'
 import { plural } from '@/lib/utils'
 import { fetchTasks, type QueueResponse } from '@/services/api'
 import { useAppStore } from '@/stores/app'
@@ -18,12 +18,14 @@ const props = defineProps<{ migrationRun?: string }>()
 
 const appStore = useAppStore()
 
-const queue = ref<QueueResponse | null>(null)
 const toggling = ref(false)
 const pauseError = ref('')
-// The first load of the tasks failed, until a push brings them.
-const tasksError = ref('')
-let stop: (() => void) | undefined
+// `tasksError`: the first load of the tasks failed, until a push brings them.
+const { data: queue, error: tasksError } = useWatchedState<QueueResponse>({
+  topic: 'tasks',
+  load: fetchTasks,
+  errorMessage: 'Failed to load tasks',
+})
 
 const state = computed(() => appStore.info?.state ?? 'running')
 const running = computed(() => queue.value?.running ?? [])
@@ -43,19 +45,6 @@ async function onToggle() {
     toggling.value = false
   }
 }
-
-onMounted(() => {
-  const tasksWatch = watchState('tasks', fetchTasks, next => {
-    queue.value = next
-    tasksError.value = ''
-  })
-  stop = tasksWatch.stop
-  tasksWatch.first.catch(err => {
-    tasksError.value = err instanceof Error ? err.message : 'Failed to load tasks'
-  })
-})
-
-onUnmounted(() => stop?.())
 </script>
 
 <template>

@@ -92,7 +92,7 @@ export const WORKER_EVENT_LABELS: Record<string, string> = {
   remove: 'Remove worker',
   configure: 'Configure',
   infrastructure: 'Setup',
-  repair: 'Stack repair',
+  repair: 'Services repair',
   reboot: 'Restart',
   connectivity: 'Connectivity',
   readiness: 'Readiness',

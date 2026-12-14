@@ -47,7 +47,7 @@ async function onSubmit() {
     note.value = ''
     toast.success('Creating a backup')
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : 'Failed to initiate backup')
+    toast.error(err instanceof Error ? err.message : 'Failed to create the backup')
     isBackupInProgress.value = false
   } finally {
     isSubmitting.value = false

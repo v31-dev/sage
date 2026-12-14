@@ -89,7 +89,7 @@ const WORKER_REASON_LABELS: Record<string, string> = {
   owned_elsewhere: 'another Sage',
   setup_failed: 'setup failed',
   not_reporting: 'no reports',
-  stack_down: 'stack down',
+  stack_down: 'services down',
   traefik_down: 'Traefik down',
   traefik_unchecked: 'Traefik unchecked',
   manager_offline: 'manager offline',

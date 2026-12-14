@@ -48,7 +48,7 @@ const dropdowns = computed<FilterDropdown[]>(() => [
 ])
 
 const fields: FilterField[] = [
-  { key: 'search', label: 'Search', type: 'text', placeholder: 'Text anywhere in a line' },
+  { key: 'search', label: 'Search', type: 'text', placeholder: 'e.g. timeout' },
   { key: 'from', label: 'From', type: 'datetime-local' },
   { key: 'to', label: 'To', type: 'datetime-local' },
 ]
