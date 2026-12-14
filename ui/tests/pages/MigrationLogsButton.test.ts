@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import LogDialog from '@/components/LogDialog.vue'
 import MigrationLogsButton from '@/pages/Upgrade/MigrationLogsButton.vue'
 import { fetchMigrations, type MigrationRun } from '@/services/api'
+import { desktop } from '../helpers/desktop'
 
+vi.mock('@/composables/useDesktop', () => import('../helpers/desktop'))
 vi.mock('@/services/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
   fetchMigrations: vi.fn(),
@@ -58,6 +60,12 @@ const runs = [
   migration('a', { trigger: 'restore', at: '2026-01-01T00:00:00' }),
 ]
 
+// The list's two renderings: tables, and cards (each card a shadcn Card).
+const views = (wrapper: { findAll: (selector: string) => unknown[] }) => [
+  wrapper.findAll('table').length,
+  wrapper.findAll('[data-slot="card"]').length,
+]
+
 async function opened() {
   const wrapper = mount(MigrationLogsButton, { global: { stubs } })
   await wrapper
@@ -69,10 +77,22 @@ async function opened() {
 }
 
 beforeEach(() => {
+  desktop.value = true
   vi.mocked(fetchMigrations).mockReset()
 })
 
 describe('the migration logs', () => {
+  it("render a run's lines as one table on a wide window and only as cards on a narrow one", async () => {
+    vi.mocked(fetchMigrations).mockResolvedValue(runs)
+    const wrapper = await opened()
+    expect(views(wrapper)).toEqual([1, 0])
+
+    desktop.value = false
+    await flushPromises()
+
+    expect(views(wrapper)).toEqual([0, 2])
+  })
+
   it('load when opened and show the newest run as a log, its actions last and highlighted', async () => {
     vi.mocked(fetchMigrations).mockResolvedValue(runs)
     const wrapper = await opened()

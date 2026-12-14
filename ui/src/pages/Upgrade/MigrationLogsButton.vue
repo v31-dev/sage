@@ -14,6 +14,7 @@ import {
 import { Spinner } from '@/components/ui/spinner'
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import LogDialog from '@/components/LogDialog.vue'
+import { useDesktop } from '@/composables/useDesktop'
 import { migrationIndicator } from '@/lib/indicators'
 import { formatDate, levelClass } from '@/lib/utils'
 import { fetchMigrations, type MigrationRun } from '@/services/api'
@@ -26,6 +27,7 @@ const TRIGGERS: Record<MigrationRun['trigger'], string> = {
   restore: 'Platform restore',
 }
 
+const desktop = useDesktop()
 const isOpen = ref(false)
 const loading = ref(false)
 const error = ref('')
@@ -116,8 +118,7 @@ watch(
       v-else-if="selectedRun"
       class="min-h-0 flex-1 overflow-y-auto md:border md:rounded-lg md:bg-card"
     >
-      <!-- Desktop table (md+) -->
-      <table class="hidden md:table w-full caption-bottom text-sm table-fixed">
+      <table v-if="desktop" class="w-full caption-bottom text-sm table-fixed">
         <TableHeader class="sticky top-0 z-10 bg-muted">
           <TableRow class="hover:bg-muted">
             <TableHead class="pl-4 text-xs w-40">Timestamp</TableHead>
@@ -145,8 +146,7 @@ watch(
         </TableBody>
       </table>
 
-      <!-- Mobile cards (< md) -->
-      <div class="md:hidden space-y-2">
+      <div v-else class="space-y-2">
         <Card v-for="(line, index) in selectedRun.lines" :key="index" class="py-0">
           <CardContent class="px-3 py-2 space-y-1 text-xs">
             <div class="flex flex-wrap gap-x-3 font-mono text-muted-foreground">

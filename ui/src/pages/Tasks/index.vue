@@ -8,6 +8,7 @@ import PageShell from '@/components/PageShell.vue'
 import PageState from '@/components/PageState.vue'
 import TaskCard from './TaskCard.vue'
 import TaskTable from './TaskTable.vue'
+import { useDesktop } from '@/composables/useDesktop'
 import { useFeedList } from '@/composables/useFeedList'
 import { useWatchedState } from '@/composables/useWatchedState'
 import { localTimeToUTC } from '@/lib/utils'
@@ -35,6 +36,7 @@ const {
   load: fetchTasks,
   errorMessage: 'Failed to load tasks',
 })
+const desktop = useDesktop()
 const queue = computed(() => queueData.value ?? { running: [], queued: [] })
 const choices = ref<TaskHistoryFilters>({ names: [], executors: [], statuses: [] })
 // From and To are local times, as their fields hold them.
@@ -130,13 +132,8 @@ onMounted(() => {
           <CardTitle>{{ section.title }} ({{ section.rows.length }})</CardTitle>
         </CardHeader>
         <CardContent>
-          <!-- Desktop table (md+) -->
-          <div class="hidden md:block">
-            <TaskTable :rows="section.rows" :section="section.section" />
-          </div>
-
-          <!-- Mobile cards (< md) -->
-          <div class="md:hidden space-y-2">
+          <TaskTable v-if="desktop" :rows="section.rows" :section="section.section" />
+          <div v-else class="space-y-2">
             <p v-if="!section.rows.length" class="py-4 text-center text-sm text-muted-foreground">
               No {{ section.section }} tasks
             </p>
@@ -173,13 +170,8 @@ onMounted(() => {
           </p>
 
           <template v-if="!finishedError">
-            <!-- Desktop table (md+) -->
-            <div class="hidden md:block">
-              <TaskTable :rows="finished" section="finished" />
-            </div>
-
-            <!-- Mobile cards (< md) -->
-            <div class="md:hidden space-y-2">
+            <TaskTable v-if="desktop" :rows="finished" section="finished" />
+            <div v-else class="space-y-2">
               <p v-if="!finished.length" class="py-4 text-center text-sm text-muted-foreground">
                 No finished tasks
               </p>

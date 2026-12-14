@@ -13,6 +13,7 @@ import FieldHelp from '@/components/FieldHelp.vue'
 import FilterBar, { type FilterDropdown, type FilterField } from '@/components/FilterBar.vue'
 import PageShell from '@/components/PageShell.vue'
 import PageState from '@/components/PageState.vue'
+import { useDesktop } from '@/composables/useDesktop'
 import { useFeedList } from '@/composables/useFeedList'
 import { formatDate, localTimeToUTC } from '@/lib/utils'
 import { TONES, type Tone } from '@/lib/tone'
@@ -36,6 +37,7 @@ const STATUS_TONES: Record<string, Tone> = {
 }
 
 const appStore = useAppStore()
+const desktop = useDesktop()
 // From and To are local times, as their fields hold them.
 const filters = ref({
   worker: '',
@@ -131,8 +133,7 @@ const {
       <PageState v-if="loading" kind="loading" title="Loading requests..." />
       <PageState v-else-if="!requests.length" kind="empty" title="No requests found" />
       <template v-else>
-        <!-- Desktop table (md+) -->
-        <div class="hidden md:block border rounded-lg bg-card">
+        <div v-if="desktop" class="border rounded-lg bg-card">
           <Table>
             <TableHeader class="bg-muted/50">
               <TableRow>
@@ -169,8 +170,7 @@ const {
           </Table>
         </div>
 
-        <!-- Mobile cards (< md) -->
-        <div class="md:hidden space-y-2">
+        <div v-else class="space-y-2">
           <Card v-for="row in requests" :key="row.id" class="py-0">
             <CardContent class="px-3 py-2 space-y-1 text-xs font-mono">
               <div class="flex flex-wrap gap-x-3 text-muted-foreground">

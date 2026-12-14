@@ -1,5 +1,5 @@
 import { defineConfig, mergeConfig } from 'vitest/config'
-import viteConfig from './vite.config'
+import viteConfig from './vite.config.ts'
 
 // Dates and number formats must not depend on the machine running the tests.
 process.env.TZ = 'UTC'

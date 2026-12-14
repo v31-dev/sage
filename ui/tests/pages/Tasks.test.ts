@@ -14,8 +14,10 @@ import {
   type QueueTask,
   type TaskHistoryPage,
 } from '@/services/api'
+import { desktop } from '../helpers/desktop'
 import { followTopics } from '../helpers/topics'
 
+vi.mock('@/composables/useDesktop', () => import('../helpers/desktop'))
 vi.mock('@/lib/updates', () => ({ watchState: vi.fn(), watchFeed: vi.fn() }))
 vi.mock('vue-sonner', () => ({ toast: { error: vi.fn() } }))
 vi.mock('@/services/api', async importOriginal => ({
@@ -116,6 +118,7 @@ async function commit(wrapper: Page, id: string, value: string) {
 }
 
 beforeEach(() => {
+  desktop.value = true
   vi.mocked(toast.error).mockReset()
   vi.mocked(fetchTaskHistory).mockReset()
   vi.mocked(fetchTaskHistory).mockResolvedValue(page([]))
@@ -219,6 +222,19 @@ describe('loading', () => {
 })
 
 describe('the queue', () => {
+  it('and the finished tasks render as tables on a wide window and only as cards on a narrow one', async () => {
+    const { wrapper, topics } = await mountPage(page([finished('f1')]))
+    topics.topic('tasks').push({ running: [running('a')], queued: [running('b'), running('c')] })
+    await flushPromises()
+    const cards = () => wrapper.findAll('[data-card]').map(found => found.text())
+    expect([tables(wrapper), cards()]).toEqual([['a', 'b,c', 'f1'], []])
+
+    desktop.value = false
+    await flushPromises()
+
+    expect([tables(wrapper), cards()]).toEqual([[], ['a', 'b', 'c', 'f1']])
+  })
+
   it('shows the running and the queued tasks as they are', async () => {
     const { wrapper, topics } = await mountPage()
 

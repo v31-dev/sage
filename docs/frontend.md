@@ -74,6 +74,7 @@ The four lists follow one contract, `useFeedList` (`composables/useFeedList.ts`)
 - Each time the socket connects, what the route returns given the newest row held is merged in: the rows after it (`after_id`), or for the finished tasks the newest again.
 - A change of filter starts the list again with a fresh load, and a load asked for filters since changed is dropped.
 - A list with a ceiling keeps its newest rows; a note says when the route had more or the oldest were dropped, and its tooltip that only the latest are shown and how to see older ones.
+- A list renders as a table from Tailwind's `md` breakpoint up and as cards below it, only one of them at a time (`useDesktop` in `composables/useDesktop.ts`), so a 1,000-row list mounts 1,000 rows, not 2,000.
 
 The Requests page, the Tasks page and the application logs share one filter bar (`components/FilterBar.vue`): a dropdown with a choice for any applies when chosen, a field once it is committed (Enter, or leaving it) and only when its value changed; the page holds the filters, `''` for none. The From/To fields hold local times, which `localTimeToUTC` (`lib/utils`) turns into the UTC the routes take, and `toLocalTime` back.
 

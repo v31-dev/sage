@@ -8,6 +8,7 @@ import FieldHelp from '@/components/FieldHelp.vue'
 import FilterBar, { type FilterDropdown, type FilterField } from '@/components/FilterBar.vue'
 import PageShell from '@/components/PageShell.vue'
 import PageState from '@/components/PageState.vue'
+import { useDesktop } from '@/composables/useDesktop'
 import { useFeedList } from '@/composables/useFeedList'
 import { LINK_CLASS } from '@/lib/tone'
 import { formatDate, localTimeToUTC, toLocalTime } from '@/lib/utils'
@@ -25,6 +26,7 @@ const route = useRoute()
 const project = computed(() => String(route.params.projectId))
 const application = computed(() => String(route.params.appId))
 const appStore = useAppStore()
+const desktop = useDesktop()
 
 const CEILING = 1000
 const FIVE_MINUTES = 5 * 60 * 1000
@@ -139,8 +141,8 @@ watch(
         ref="viewport"
         class="min-h-0 overflow-y-auto space-y-2 md:space-y-0 md:border md:rounded-lg md:bg-card"
       >
-        <!-- Desktop table (md+): the time and the worker as wide as they are, the message the rest -->
-        <table class="hidden md:table w-full caption-bottom text-sm">
+        <!-- The time and the worker as wide as they are, the message the rest -->
+        <table v-if="desktop" class="w-full caption-bottom text-sm">
           <TableHeader class="sticky top-0 z-10 bg-muted">
             <TableRow class="hover:bg-muted">
               <TableHead class="pl-4 py-2 text-xs w-px whitespace-nowrap">Timestamp</TableHead>
@@ -182,30 +184,26 @@ watch(
           </TableBody>
         </table>
 
-        <!-- Mobile cards (< md) -->
-        <Card
-          v-for="entry in logs"
-          :key="entry.id"
-          class="py-0 md:hidden"
-          :class="cardClass(entry)"
-        >
-          <CardContent class="px-3 py-2 space-y-2 text-xs">
-            <div class="flex flex-wrap items-center gap-x-3 font-mono text-muted-foreground">
-              <span>{{ formatDate(entry.ts) }}</span>
-              <button
-                :class="['flex items-center gap-0.5', LINK_CLASS]"
-                :title="`Filter by worker ${entry.hostname}`"
-                @click="filterByWorker(entry.hostname)"
-              >
-                <Filter class="w-3 h-3 shrink-0" />{{ entry.hostname }}
-              </button>
-            </div>
-            <pre
-              class="font-mono break-all whitespace-pre-wrap leading-relaxed"
-              :class="{ 'font-medium text-primary': entry.stream === MARKER_STREAM }"
-              >{{ entry.message }}</pre>
-          </CardContent>
-        </Card>
+        <template v-else>
+          <Card v-for="entry in logs" :key="entry.id" class="py-0" :class="cardClass(entry)">
+            <CardContent class="px-3 py-2 space-y-2 text-xs">
+              <div class="flex flex-wrap items-center gap-x-3 font-mono text-muted-foreground">
+                <span>{{ formatDate(entry.ts) }}</span>
+                <button
+                  :class="['flex items-center gap-0.5', LINK_CLASS]"
+                  :title="`Filter by worker ${entry.hostname}`"
+                  @click="filterByWorker(entry.hostname)"
+                >
+                  <Filter class="w-3 h-3 shrink-0" />{{ entry.hostname }}
+                </button>
+              </div>
+              <pre
+                class="font-mono break-all whitespace-pre-wrap leading-relaxed"
+                :class="{ 'font-medium text-primary': entry.stream === MARKER_STREAM }"
+                >{{ entry.message }}</pre>
+            </CardContent>
+          </Card>
+        </template>
       </div>
     </div>
   </PageShell>
