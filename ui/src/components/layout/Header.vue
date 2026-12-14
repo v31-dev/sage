@@ -22,6 +22,8 @@ const route = useRoute()
 const mode = useColorMode()
 
 const breadcrumbs = computed(() => resolveBreadcrumbs(route))
+// The page's one level-one heading, for screen readers: the breadcrumbs show it to everyone else.
+const pageHeading = computed(() => breadcrumbs.value[breadcrumbs.value.length - 1]?.label ?? '')
 const themeToggleLabel = computed(() =>
   mode.value === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'
 )
@@ -36,6 +38,7 @@ function toggleTheme() {
     class="flex h-10 sticky top-0 z-40 shrink-0 items-center border-b border-border bg-background/95 px-4"
   >
     <div class="flex min-w-0 flex-1 items-center gap-2">
+      <h1 class="sr-only">{{ pageHeading }}</h1>
       <SidebarTrigger class="-ml-1" />
       <Separator orientation="vertical" class="mr-2 data-[orientation=vertical]:h-4" />
       <Breadcrumb class="min-w-0">

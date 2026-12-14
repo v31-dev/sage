@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
-import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Play } from '@lucide/vue'
 
+import ActionButton from '@/components/ActionButton.vue'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import {
   type Application,
@@ -12,7 +12,7 @@ import {
   deployApplication,
   deployContainer,
   isBuildActive,
-  refuses,
+  refusal,
 } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 
@@ -47,14 +47,21 @@ const missingSource = computed(() => {
   const { type, image, repo, path } = props.application
   return type === 'docker' ? !image?.trim() : !(repo?.trim() && path?.trim())
 })
-const disabled = computed(
-  () =>
-    isRequesting.value ||
-    containers.value.length === 0 ||
-    missingSource.value ||
-    containers.value.some(container => refuses(container, 'deploy')) ||
-    noBuilder.value
-)
+// Why it can't be asked now, as the manager would refuse it; empty when it can.
+const reason = computed(() => {
+  if (containers.value.length === 0) return 'No containers to deploy.'
+  if (missingSource.value)
+    return props.application.type === 'docker'
+      ? 'The application has no image.'
+      : 'The application has no repository or Dockerfile path.'
+  if (noBuilder.value) return 'No worker that builds is online.'
+  for (const container of containers.value) {
+    const refused = refusal(container, 'deploy')
+    if (refused) return `${props.container ? 'This' : 'A'} container is ${refused}.`
+  }
+  return ''
+})
+const disabled = computed(() => isRequesting.value || !!reason.value)
 const label = computed(() => (props.container ? 'Deploy' : 'Deploy all'))
 
 async function deploy() {
@@ -89,17 +96,18 @@ async function onClickDeploy() {
     triggerClass="flex-1 md:flex-initial"
     :icon="Play"
     :disabled="disabled"
+    :disabledReason="reason"
     :onConfirm="deploy"
   />
-  <Button
+  <ActionButton
     v-else
-    size="sm"
     variant="success"
     class="flex-1 md:flex-initial"
     :disabled="disabled"
+    :reason="reason"
     @click="onClickDeploy"
   >
     <Spinner v-if="isRequesting" class="animate-spin" />
     <Play v-else />{{ label }}
-  </Button>
+  </ActionButton>
 </template>

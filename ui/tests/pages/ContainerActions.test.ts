@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'vue-sonner'
 import type { Component } from 'vue'
+import ActionButton from '@/components/ActionButton.vue'
 import DeleteContainerButton from '@/pages/Application/DeleteContainerButton.vue'
 import DeployApplicationButton from '@/pages/Application/DeployApplicationButton.vue'
 import StopApplicationButton from '@/pages/Application/StopApplicationButton.vue'
@@ -256,6 +257,77 @@ describe('Deploy', () => {
     expect(toast.error).toHaveBeenCalledWith('This container is being deleted.')
     expect(loadApplication).not.toHaveBeenCalled()
     expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+  })
+})
+
+describe('why Deploy is disabled', () => {
+  const reason = (wrapper: ReturnType<typeof mountButton>['wrapper']) =>
+    wrapper.getComponent(ActionButton).props('reason')
+
+  it.each([
+    ['no containers', application([]), undefined, 'No containers to deploy.'],
+    [
+      'no image',
+      { ...application([stopped('c1')]), image: null } as Application,
+      undefined,
+      'The application has no image.',
+    ],
+    [
+      'a container being deleted, for Deploy all',
+      application([stopped('c1'), stopped('c2', { live: 'delete' })]),
+      undefined,
+      'A container is being deleted.',
+    ],
+    [
+      'its container busy, for its own Deploy',
+      application([stopped('c1', { live: 'backup' })]),
+      0,
+      'This container is busy with another action.',
+    ],
+    ['nothing in the way', application([stopped('c1')]), undefined, ''],
+  ] as const)('says so with %s', (_name, app, own, said) => {
+    const { wrapper } = mountButton(DeployApplicationButton, {
+      application: app,
+      ...(own === undefined ? {} : { container: app.containers[own] }),
+    })
+
+    expect(reason(wrapper)).toBe(said)
+    expect(wrapper.get('button').attributes('disabled') !== undefined).toBe(said !== '')
+  })
+
+  it('says so for a Git application with no worker that builds online', () => {
+    useAppStore().workers = [worker('w1')]
+    const { wrapper } = mountButton(DeployApplicationButton, {
+      application: gitApplication([stopped('c1')]),
+    })
+
+    expect(reason(wrapper)).toBe('No worker that builds is online.')
+  })
+})
+
+describe('why Stop is disabled', () => {
+  it.each([
+    ['no containers', [], false, 'No containers to stop.'],
+    [
+      'a container being deleted',
+      [container({ live: 'delete' })],
+      false,
+      'A container is being deleted.',
+    ],
+    ['its container stopped with nothing on it', [stopped('c1')], true, 'It is already stopped.'],
+    [
+      'its Stop already asked',
+      [container({ queued: [{ operation: 'stop', task_id: 't1', after: null }] })],
+      true,
+      'Its Stop is already asked.',
+    ],
+  ])('says so with %s', (_name, containers, own, said) => {
+    const { wrapper } = mountButton(StopApplicationButton, {
+      application: application(containers),
+      ...(own ? { container: containers[0] } : {}),
+    })
+
+    expect(wrapper.get('button').attributes('data-reason')).toBe(said)
   })
 })
 

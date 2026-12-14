@@ -44,9 +44,6 @@ watch(open, shown => {
 
 async function onClickConfirm() {
   isClickedConfirm.value = true
-
-  await new Promise(resolve => setTimeout(resolve, 1000))
-
   try {
     await props.onConfirm()
     open.value = false
@@ -81,12 +78,15 @@ async function onClickConfirm() {
             >
             <Input id="confirm-phrase" v-model="typedPhrase" autocomplete="off" />
           </Field>
-          <Field>
-            <FieldError v-if="dialogErrorMessage">{{ dialogErrorMessage }} </FieldError>
+          <Field v-if="dialogErrorMessage">
+            <FieldError>{{ dialogErrorMessage }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
       <DialogFooter>
+        <Button size="sm" variant="outline" :disabled="isClickedConfirm" @click="open = false">
+          Cancel
+        </Button>
         <Button
           size="sm"
           :variant="props.destructive ? 'destructive' : 'default'"

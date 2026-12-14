@@ -100,7 +100,10 @@ type Page = Awaited<ReturnType<typeof mountPage>>['wrapper']
 
 // The three tables, in the order of the page: running, queued, finished.
 const tables = (wrapper: Page) => wrapper.findAll('[data-table]').map(found => found.text())
-const shown = (wrapper: Page) => tables(wrapper)[2]
+// The finished tasks' table, the last on the page.
+const shown = (wrapper: Page) => tables(wrapper)[tables(wrapper).length - 1]
+const emptyQueues = (wrapper: Page) =>
+  wrapper.findAll('[data-queue-empty]').map(found => found.text())
 
 const lastQuery = () => vi.mocked(fetchTaskHistory).mock.lastCall![0]
 
@@ -189,7 +192,7 @@ describe('loading', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-queue-error]').exists()).toBe(false)
-    expect(tables(wrapper)).toHaveLength(3)
+    expect(emptyQueues(wrapper)).toEqual(['No running tasks', 'No queued tasks'])
   })
 
   it('says why the finished tasks could not be loaded, in place of their list, keeping the filters', async () => {
@@ -202,7 +205,8 @@ describe('loading', () => {
     expect(wrapper.text()).not.toContain('Loading tasks...')
     expect(wrapper.get('[data-finished-error]').text()).toBe('History unavailable')
     expect(wrapper.text()).not.toContain('No finished tasks')
-    expect(tables(wrapper)).toHaveLength(2)
+    expect(tables(wrapper)).toHaveLength(0)
+    expect(emptyQueues(wrapper)).toEqual(['No running tasks', 'No queued tasks'])
     expect(wrapper.find('#task-scope').exists()).toBe(true)
   })
 
@@ -253,7 +257,8 @@ describe('the queue', () => {
     topics.topic('tasks').push({ running: [], queued: [running('b')] })
     await flushPromises()
 
-    expect(tables(wrapper).slice(0, 2)).toEqual(['', 'b'])
+    expect(emptyQueues(wrapper)).toEqual(['No running tasks'])
+    expect(tables(wrapper).slice(0, 1)).toEqual(['b'])
   })
 
   it('leaves out the quiet tasks, running or queued, from the lists and their counts', async () => {

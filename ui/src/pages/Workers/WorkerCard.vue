@@ -73,6 +73,7 @@ const containers = computed(() => {
             <span
               v-if="props.worker.builds"
               class="ml-2 inline-flex text-muted-foreground"
+              role="img"
               title="Builds application images"
               aria-label="Builds application images"
               data-builds-badge

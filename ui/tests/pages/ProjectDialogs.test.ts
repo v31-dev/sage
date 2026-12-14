@@ -61,7 +61,7 @@ describe('AddProjectButton', () => {
     const wrapper = mount(AddProjectButton, { global: { stubs: dialogStubs } })
 
     await wrapper.find('button').trigger('click')
-    const submit = wrapper.findAll('button').find(b => b.text().includes('Create Project'))!
+    const submit = wrapper.findAll('button').find(b => b.text().trim() === 'Create')!
     await submit.trigger('click')
     expect(wrapper.text()).toContain('Project label is required')
     expect(createProject).not.toHaveBeenCalled()
@@ -83,7 +83,7 @@ describe('AddProjectButton', () => {
     await wrapper.get('#create-project-label').setValue('Shop')
     await wrapper
       .findAll('button')
-      .find(b => b.text().includes('Create Project'))!
+      .find(b => b.text().trim() === 'Create')!
       .trigger('click')
     await flushPromises()
 
@@ -93,28 +93,83 @@ describe('AddProjectButton', () => {
 })
 
 describe('AddApplicationButton', () => {
-  it('validates label, creates an application, and emits changed', async () => {
+  const typeSelect = {
+    name: 'TypeSelect',
+    props: ['modelValue'],
+    emits: ['update:modelValue'],
+    template: '<div data-type-select><slot /></div>',
+  }
+  const inline = { template: '<div><slot /></div>' }
+  const stubs = {
+    ...dialogStubs,
+    Select: typeSelect,
+    SelectTrigger: inline,
+    SelectValue: inline,
+    SelectContent: inline,
+    SelectItem: inline,
+  }
+
+  async function openDialog() {
     vi.mocked(createApplication).mockResolvedValue({} as never)
     const wrapper = mount(AddApplicationButton, {
       props: { project: sampleProject },
-      global: { stubs: dialogStubs },
+      global: { stubs },
     })
-
     await wrapper.find('button[aria-label="New Application"]').trigger('click')
-    const submit = wrapper.findAll('button').find(b => b.text().trim() === 'Create')!
-    await submit.trigger('click')
+    const submit = async () => {
+      await wrapper
+        .findAll('button')
+        .find(b => b.text().trim() === 'Create')!
+        .trigger('click')
+      await flushPromises()
+    }
+    return { wrapper, submit }
+  }
+
+  it('asks for a label and, for Docker, an image, then creates it with them', async () => {
+    const { wrapper, submit } = await openDialog()
+    await submit()
     expect(wrapper.text()).toContain('Application label is required')
 
     await wrapper.get('#add-app-label-shop').setValue('Web API')
     await wrapper.get('#add-app-description-shop').setValue('Main API')
-    await submit.trigger('click')
-    await flushPromises()
+    await submit()
+    expect(wrapper.text()).toContain('Image is required')
+    expect(createApplication).not.toHaveBeenCalled()
+
+    await wrapper.get('#add-app-image-shop').setValue('  nginx:alpine ')
+    await submit()
 
     expect(createApplication).toHaveBeenCalledWith('shop', {
       label: 'Web API',
       description: 'Main API',
+      type: 'docker',
+      image: 'nginx:alpine',
     })
     expect(wrapper.emitted('changed')).toHaveLength(1)
+  })
+
+  it('for Git, asks for the repository and its Dockerfile path, prefilled', async () => {
+    const { wrapper, submit } = await openDialog()
+    await wrapper.get('#add-app-label-shop').setValue('Api')
+    wrapper.getComponent({ name: 'TypeSelect' }).vm.$emit('update:modelValue', 'git')
+    await flushPromises()
+    expect(wrapper.find('#add-app-image-shop').exists()).toBe(false)
+    expect((wrapper.get('#add-app-path-shop').element as HTMLInputElement).value).toBe('Dockerfile')
+
+    await submit()
+    expect(wrapper.text()).toContain('Repository and path are required')
+
+    await wrapper.get('#add-app-repo-shop').setValue('https://github.com/o/api.git')
+    await submit()
+
+    expect(createApplication).toHaveBeenCalledWith('shop', {
+      label: 'Api',
+      description: null,
+      type: 'git',
+      repo: 'https://github.com/o/api.git',
+      path: 'Dockerfile',
+    })
   })
 })
 

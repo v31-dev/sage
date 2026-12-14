@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'vue-sonner'
 import { watchState } from '@/lib/updates'
 import S3Settings from '@/pages/Settings/S3Settings.vue'
@@ -73,7 +73,6 @@ async function confirmWithPhrase(wrapper: Wrapper) {
   phrase.dispatchEvent(new Event('input'))
   await flushPromises()
   confirm().click()
-  await vi.advanceTimersByTimeAsync(1000)
   await flushPromises()
 }
 
@@ -82,10 +81,6 @@ beforeEach(() => {
   vi.mocked(clearBackups).mockReset()
   vi.mocked(fetchBackupStatus).mockReset()
   vi.mocked(toast.success).mockReset()
-})
-
-afterEach(() => {
-  vi.useRealTimers()
 })
 
 describe('deleting all backups', () => {
@@ -138,7 +133,6 @@ describe('deleting all backups', () => {
   })
 
   it('clears once the phrase is typed, showing the work at once', async () => {
-    vi.useFakeTimers()
     const { wrapper } = await setup()
     vi.mocked(clearBackups).mockResolvedValue({ task_id: 't1' })
 
@@ -151,7 +145,6 @@ describe('deleting all backups', () => {
   })
 
   it('gives the action back and says why when the clear is refused', async () => {
-    vi.useFakeTimers()
     const { wrapper } = await setup()
     vi.mocked(clearBackups).mockRejectedValue(new Error('S3 is not configured.'))
 

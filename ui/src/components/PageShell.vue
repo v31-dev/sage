@@ -16,7 +16,7 @@ const widthClass = computed(() => (props.width === 'narrow' ? 'max-w-3xl' : 'max
 </script>
 
 <template>
-  <main
+  <div
     :class="
       props.fullHeight
         ? 'relative flex flex-1 flex-col overflow-hidden'
@@ -32,5 +32,5 @@ const widthClass = computed(() => (props.width === 'narrow' ? 'max-w-3xl' : 'max
     >
       <slot />
     </div>
-  </main>
+  </div>
 </template>

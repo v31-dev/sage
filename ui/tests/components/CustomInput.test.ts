@@ -38,9 +38,17 @@ describe.each(['input', 'textarea'] as const)('a custom %s', type => {
   it('masks a secret until shown, and masks it again on request', async () => {
     const wrapper = field(type, { secret: true, modelValue: 's3cr3t' })
     expect(masked(wrapper)).toBe(true)
+    expect(wrapper.get('button').attributes()).toMatchObject({
+      'aria-label': 'Show',
+      'aria-pressed': 'false',
+    })
 
     await wrapper.get('button').trigger('click')
     expect(masked(wrapper)).toBe(false)
+    expect(wrapper.get('button').attributes()).toMatchObject({
+      'aria-label': 'Hide',
+      'aria-pressed': 'true',
+    })
 
     await wrapper.get('button').trigger('click')
     expect(masked(wrapper)).toBe(true)

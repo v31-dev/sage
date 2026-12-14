@@ -81,7 +81,7 @@ async function onClickAddContainerConfirm() {
     <DialogTrigger asChild>
       <Button size="sm" class="gap-2" @click="openAddContainerDialog">
         <Plus :size="20" />
-        New Container
+        Add Container
       </Button>
     </DialogTrigger>
     <DialogContent class="sm:max-w-[400px]">

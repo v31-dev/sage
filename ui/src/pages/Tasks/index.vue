@@ -132,11 +132,11 @@ onMounted(() => {
           <CardTitle>{{ section.title }} ({{ section.rows.length }})</CardTitle>
         </CardHeader>
         <CardContent>
-          <TaskTable v-if="desktop" :rows="section.rows" :section="section.section" />
+          <p v-if="!section.rows.length" class="text-sm text-muted-foreground" data-queue-empty>
+            No {{ section.section }} tasks
+          </p>
+          <TaskTable v-else-if="desktop" :rows="section.rows" :section="section.section" />
           <div v-else class="space-y-2">
-            <p v-if="!section.rows.length" class="py-4 text-center text-sm text-muted-foreground">
-              No {{ section.section }} tasks
-            </p>
             <TaskCard
               v-for="t in section.rows"
               :key="t.task_id"

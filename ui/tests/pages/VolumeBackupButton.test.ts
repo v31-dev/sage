@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import ActionButton from '@/components/ActionButton.vue'
 import VolumeBackupButton from '@/pages/Application/VolumeBackupButton.vue'
 import { createVolumeBackup, type Application, type Container, type Volume } from '@/services/api'
 import { useAppStore } from '@/stores/app'
@@ -126,6 +127,23 @@ describe('the Backup button of a volume', () => {
     else useAppStore().info = null
 
     expect(disabled(mountButton(data, [stopped]))).toBe(true)
+  })
+
+  it.each([
+    ['S3 is not set up', data, [stopped], 'S3 is not set up.', false],
+    ['no containers', data, [], 'No containers to back up.', true],
+    ['a container never deployed', data, [neverDeployed], 'A container was never deployed.', true],
+    ['a container running', data, [stopped, running], 'Every container must be stopped.', true],
+    ['a container stopped', dump, [running, stopped], 'Every container must be running.', true],
+    ['every container stopped', data, [stopped], '', true],
+  ] as const)('says why it is disabled: %s', (_name, volume, containers, said, s3) => {
+    if (!s3) setS3State('not_configured')
+
+    const reason = mountButton(volume, [...containers])
+      .getComponent(ActionButton)
+      .props('reason')
+
+    expect(reason).toBe(said)
   })
 
   it("of a volume with a backup command asks for the volume's backup, with an optional note", async () => {

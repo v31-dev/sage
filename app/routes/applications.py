@@ -20,7 +20,8 @@ router = APIRouter()
 
 @router.post("/")
 def create_application(project: str, data: dict = Body(...)):
-  application = commands.create_application(project, data.get("label"), data.get("description"))
+  source = {field: data[field] for field in commands.SOURCE_FIELDS if field in data}
+  application = commands.create_application(project, data.get("label"), data.get("description"), source)
   return Manager().application_page(project, application.name)
 
 

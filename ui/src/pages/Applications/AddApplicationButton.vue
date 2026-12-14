@@ -13,8 +13,16 @@ import {
 } from '@/components/ui/dialog'
 import { Field, FieldError, FieldGroup, FieldLabel, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
+import FieldLabelHelp from '@/components/FieldLabelHelp.vue'
 import IconButton from '@/components/IconButton.vue'
 import { createApplication, type Project } from '@/services/api'
 
@@ -26,16 +34,23 @@ const emit = defineEmits<{
   changed: []
 }>()
 
-const isOpen = ref(false)
-const formData = ref({
+// What it runs comes with it, so it can be deployed as soon as it has a container.
+const blank = () => ({
   label: '',
   description: '',
+  type: 'docker' as 'docker' | 'git',
+  image: '',
+  repo: '',
+  path: 'Dockerfile',
 })
+
+const isOpen = ref(false)
+const formData = ref(blank())
 const errorMessage = ref('')
 const isSubmitting = ref(false)
 
 function openDialog() {
-  formData.value = { label: '', description: '' }
+  formData.value = blank()
   errorMessage.value = ''
   isOpen.value = true
 }
@@ -43,16 +58,27 @@ function openDialog() {
 async function handleCreate() {
   errorMessage.value = ''
 
-  if (!formData.value.label.trim()) {
+  const { label, description, type, image, repo, path } = formData.value
+  if (!label.trim()) {
     errorMessage.value = 'Application label is required'
+    return
+  }
+  if (type === 'docker' && !image.trim()) {
+    errorMessage.value = 'Image is required'
+    return
+  }
+  if (type === 'git' && !(repo.trim() && path.trim())) {
+    errorMessage.value = 'Repository and path are required'
     return
   }
 
   try {
     isSubmitting.value = true
     await createApplication(props.project.name, {
-      label: formData.value.label.trim(),
-      description: formData.value.description.trim() || null,
+      label: label.trim(),
+      description: description.trim() || null,
+      type,
+      ...(type === 'docker' ? { image: image.trim() } : { repo: repo.trim(), path: path.trim() }),
     })
     isOpen.value = false
     toast.success(`Application ${formData.value.label.trim()} created`)
@@ -95,6 +121,47 @@ async function handleCreate() {
               class="resize-none"
             />
           </Field>
+          <Field>
+            <FieldLabel :for="`add-app-type-${props.project.name}`">Type</FieldLabel>
+            <Select v-model="formData.type">
+              <SelectTrigger :id="`add-app-type-${props.project.name}`">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="docker">Docker</SelectItem>
+                <SelectItem value="git">Git</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+          <Field v-if="formData.type === 'docker'">
+            <FieldLabel :for="`add-app-image-${props.project.name}`">Image</FieldLabel>
+            <Input
+              :id="`add-app-image-${props.project.name}`"
+              v-model="formData.image"
+              placeholder="e.g. nginx:alpine"
+            />
+          </Field>
+          <template v-else>
+            <Field>
+              <FieldLabelHelp
+                :for="`add-app-repo-${props.project.name}`"
+                help="https://github.com/user/repo.git<?#branch><?:sub-directory>"
+              >
+                Repository
+              </FieldLabelHelp>
+              <Input
+                :id="`add-app-repo-${props.project.name}`"
+                v-model="formData.repo"
+                placeholder="e.g. https://github.com/user/repo.git"
+              />
+            </Field>
+            <Field>
+              <FieldLabelHelp :for="`add-app-path-${props.project.name}`" help="Dockerfile">
+                Path
+              </FieldLabelHelp>
+              <Input :id="`add-app-path-${props.project.name}`" v-model="formData.path" />
+            </Field>
+          </template>
           <Field v-if="errorMessage">
             <FieldError>{{ errorMessage }}</FieldError>
           </Field>

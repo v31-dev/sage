@@ -89,6 +89,26 @@ class TestApplication:
     assert stored(project).application_count == 2
     assert signals == [(UpdateSource.APPLICATION, "demo/webapp"), (UpdateSource.APPLICATION, "demo/api")]
 
+  def test_it_runs_the_source_it_is_given_checked_as_an_edit_checks_it(self, project):
+    docker = create_application("demo", "Web", source={"image": " nginx:1 ", "repo": "https://github.com/o/r.git"})
+    git = create_application("demo", "Api", source={"type": "git", "image": "nginx", "repo": "https://github.com/o/api.git"})
+    bare = create_application("demo", "Bare")
+
+    assert [(app.type, app.image, app.repo, app.path) for app in map(stored, (docker, git, bare))] == [
+        ("docker", "nginx:1", None, "Dockerfile"),
+        ("git", None, "https://github.com/o/api.git", "Dockerfile"),
+        ("docker", None, None, "Dockerfile"),
+    ]
+
+  @pytest.mark.parametrize("source, error", [
+      ({"image": "bad image"}, "Invalid image reference"),
+      ({"type": "git", "repo": "not-a-repo"}, "Invalid Git repository URL"),
+  ])
+  def test_a_bad_source_is_refused_and_nothing_is_created(self, project, source, error):
+    with pytest.raises(ValueError, match=error):
+      create_application("demo", "Web", source=source)
+    assert not Application.select().exists()
+
   def test_a_second_application_with_the_same_name_in_the_project_is_refused(self, application):
     with pytest.raises(Conflict, match="An application named 'web' already exists in this project."):
       create_application("demo", "Web")

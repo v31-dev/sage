@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Button, type ButtonVariants } from '@/components/ui/button'
+import { type ButtonVariants } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
+import ActionButton from '@/components/ActionButton.vue'
 import ConfirmationDialog from '@/components/ConfirmationDialog.vue'
 import IconButton from '@/components/IconButton.vue'
 import { type LucideIcon } from '@lucide/vue'
@@ -21,7 +22,7 @@ interface Props {
   // Shows only the icon, with `triggerText` as its name and tooltip.
   iconOnly?: boolean
   disabled?: boolean
-  // Why it is disabled, in an icon-only trigger's tooltip.
+  // Why it is disabled, in the trigger's tooltip.
   disabledReason?: string
   loading?: boolean
   triggerClass?: string
@@ -59,16 +60,16 @@ const confirmLabel = computed(() => props.confirmText ?? props.triggerText)
         :tooltip="disabled ? disabledReason : undefined"
         :class="triggerClass"
       />
-      <Button
+      <ActionButton
         v-else
         :variant="triggerVariant ?? (destructive ? 'destructive' : 'outline')"
-        size="sm"
         :disabled="disabled"
+        :reason="disabled ? disabledReason : undefined"
         :class="triggerClass"
       >
         <Spinner v-if="loading" class="animate-spin" />
         <component :is="icon" v-if="icon" />{{ triggerText }}
-      </Button>
+      </ActionButton>
     </template>
   </ConfirmationDialog>
 </template>

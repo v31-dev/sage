@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { BACKUP_NOTE_MAX_LENGTH, createBackup, type BackupStatus } from '@/services/api'
 import { Button } from '@/components/ui/button'
+import ActionButton from '@/components/ActionButton.vue'
 import {
   Dialog,
   DialogContent,
@@ -58,11 +59,16 @@ async function onSubmit() {
 <template>
   <Dialog v-model:open="isOpen">
     <DialogTrigger asChild>
-      <Button :disabled="isBackupInProgress || !appStore.s3Configured" @click="openDialog">
+      <ActionButton
+        size="default"
+        :disabled="isBackupInProgress || !appStore.s3Configured"
+        :reason="appStore.s3Configured ? undefined : 'S3 is not set up.'"
+        @click="openDialog"
+      >
         <CloudBackup />
         <Spinner v-if="isBackupInProgress" class="animate-spin" />
         Create Backup
-      </Button>
+      </ActionButton>
     </DialogTrigger>
     <DialogContent class="sm:max-w-md">
       <DialogHeader>

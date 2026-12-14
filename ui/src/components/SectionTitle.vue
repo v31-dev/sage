@@ -1,8 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip'
-import { InputGroupButton } from '@/components/ui/input-group'
-import { InfoIcon } from '@lucide/vue'
+import { computed } from 'vue'
+import FieldHelp from '@/components/FieldHelp.vue'
 
 // A heading with an optional info tip. The default slot is for the state shown beside it.
 interface Props {
@@ -16,8 +14,6 @@ const props = withDefaults(defineProps<Props>(), {
   tooltip: '',
   size: 6,
 })
-
-const isTooltipOpen = ref(false)
 
 const headingSize = computed(() => {
   const sizes: Record<number, string> = {
@@ -44,19 +40,8 @@ const headingSize = computed(() => {
     >
       <slot />
     </div>
-    <TooltipProvider v-if="props.tooltip">
-      <Tooltip :open="isTooltipOpen" @update:open="isTooltipOpen = $event">
-        <TooltipTrigger as-child>
-          <InputGroupButton
-            class="rounded-full"
-            size="icon-xs"
-            @click="isTooltipOpen = !isTooltipOpen"
-          >
-            <InfoIcon class="size-3" />
-          </InputGroupButton>
-        </TooltipTrigger>
-        <TooltipContent>{{ props.tooltip }}</TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
+    <span v-if="props.tooltip" class="ml-1.5 inline-flex">
+      <FieldHelp :text="props.tooltip" />
+    </span>
   </div>
 </template>

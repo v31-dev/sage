@@ -53,7 +53,7 @@ function setup(workers: WorkerListItem[] | null, onWorkers: string[] = []) {
 async function open(wrapper: ReturnType<typeof setup>['wrapper']) {
   await wrapper
     .findAll('button')
-    .find(button => button.text().includes('New Container'))!
+    .find(button => button.text().includes('Add Container'))!
     .trigger('click')
   await flushPromises()
 }

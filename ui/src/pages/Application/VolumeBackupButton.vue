@@ -4,6 +4,7 @@ import { toast } from 'vue-sonner'
 import { CloudBackup } from '@lucide/vue'
 
 import { Button } from '@/components/ui/button'
+import ActionButton from '@/components/ActionButton.vue'
 import {
   Dialog,
   DialogContent,
@@ -22,7 +23,7 @@ import {
   backsUpLive,
   settledState,
   createVolumeBackup,
-  refuses,
+  refusal,
   type Volume,
 } from '@/services/api'
 import { useAppStore } from '@/stores/app'
@@ -40,20 +41,21 @@ const isOpen = ref(false)
 const note = ref('')
 const isRequesting = ref(false)
 
-const disabled = computed(() => {
+// Why it can't be asked now, as the manager would refuse it; empty when it can.
+const reason = computed(() => {
+  if (!appStore.s3Configured) return 'S3 is not set up.'
+  const containers = props.application.containers
+  if (containers.length === 0) return 'No containers to back up.'
   const needed = backsUpLive(props.volume) ? 'running' : 'stopped'
-  return (
-    isRequesting.value ||
-    !appStore.s3Configured ||
-    props.application.containers.length === 0 ||
-    props.application.containers.some(
-      container =>
-        container.target.record?.settled == null ||
-        settledState(container.view) !== needed ||
-        refuses(container, 'backup')
-    )
-  )
+  for (const container of containers) {
+    if (container.target.record?.settled == null) return 'A container was never deployed.'
+    const refused = refusal(container, 'backup')
+    if (refused) return `A container is ${refused}.`
+    if (settledState(container.view) !== needed) return `Every container must be ${needed}.`
+  }
+  return ''
 })
+const disabled = computed(() => isRequesting.value || !!reason.value)
 
 function openDialog() {
   note.value = ''
@@ -84,10 +86,16 @@ async function onSubmit() {
 <template>
   <Dialog v-model:open="isOpen">
     <DialogTrigger asChild>
-      <Button size="sm" class="flex-1" variant="outline" :disabled="disabled" @click="openDialog">
+      <ActionButton
+        class="flex-1"
+        variant="outline"
+        :disabled="disabled"
+        :reason="reason"
+        @click="openDialog"
+      >
         <Spinner v-if="isRequesting" class="animate-spin" />
         <CloudBackup v-else />Backup
-      </Button>
+      </ActionButton>
     </DialogTrigger>
     <DialogContent class="sm:max-w-md">
       <DialogHeader>

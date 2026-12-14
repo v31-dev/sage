@@ -72,7 +72,13 @@ watch(
         <p class="text-muted-foreground">No logs found</p>
       </CardContent>
     </Card>
-    <div v-else ref="viewport" class="min-h-0 overflow-y-auto md:border md:rounded-lg md:bg-card">
+    <div
+      v-else
+      ref="viewport"
+      tabindex="0"
+      aria-label="Task logs"
+      class="min-h-0 overflow-y-auto md:border md:rounded-lg md:bg-card"
+    >
       <table v-if="desktop" class="w-full caption-bottom text-sm table-fixed">
         <TableHeader class="sticky top-0 z-10 bg-muted">
           <TableRow class="hover:bg-muted">

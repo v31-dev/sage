@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'vue-sonner'
+import ActionButton from '@/components/ActionButton.vue'
 import CreateBackupButton from '@/pages/Backup/CreateBackupButton.vue'
 import DiscoverBackupsButton from '@/pages/Backup/DiscoverBackupsButton.vue'
 import { createBackup, discoverBackups, type BackupStatus } from '@/services/api'
@@ -98,10 +99,12 @@ describe.each([
     setS3State('not_configured')
     await flushPromises()
     expect(disabled(wrapper)).toBe(true)
+    expect(wrapper.getComponent(ActionButton).props('reason')).toBe('S3 is not set up.')
 
     setS3State('ok')
     await flushPromises()
     expect(disabled(wrapper)).toBe(false)
+    expect(wrapper.getComponent(ActionButton).props('reason')).toBeUndefined()
   })
 })
 

@@ -217,23 +217,30 @@ function pending(container: Container, operation: 'stop' | 'delete'): boolean {
   )
 }
 
-// Whether the container refuses its `request` now, as the manager does: a Stop while it is being deleted; a Deploy,
-// backup or restore while it is being stopped or deleted, while one of its own operations other than an automatic
-// backup or start after reboot runs, or while Sage recovers it.
-export function refuses(
+// Why the container refuses its `request` now, as the manager does, or null when it takes it: a Stop while it is being
+// deleted; a Deploy, backup or restore while it is being stopped or deleted, while one of its own operations other than
+// an automatic backup or start after reboot runs, or while Sage recovers it. Worded to follow "This container is" or
+// "A container is".
+export function refusal(
   container: Container,
   request: 'deploy' | 'stop' | 'backup' | 'restore'
-): boolean {
-  if (pending(container, 'delete')) return true
-  if (request === 'stop') return false
-  return (
-    pending(container, 'stop') ||
-    (container.live !== null &&
-      container.live !== 'backup_automatic' &&
-      container.live !== 'reboot_start') ||
-    container.view.headline === 'recovering'
+): string | null {
+  if (pending(container, 'delete')) return 'being deleted'
+  if (request === 'stop') return null
+  if (pending(container, 'stop')) return 'being stopped'
+  if (container.view.headline === 'recovering') return 'being recovered'
+  if (
+    container.live !== null &&
+    container.live !== 'backup_automatic' &&
+    container.live !== 'reboot_start'
   )
+    return 'busy with another action'
+  return null
 }
+
+// Whether the container refuses its `request` now (`refusal` says why).
+export const refuses = (container: Container, request: Parameters<typeof refusal>[1]) =>
+  refusal(container, request) !== null
 
 // Whether the volume is backed up while its containers run, by its backup command, as the manager decides it.
 export const backsUpLive = (volume: Volume): boolean => !!volume.backup_command

@@ -155,7 +155,7 @@ const {
                 </TableCell>
                 <TableCell class="whitespace-nowrap">{{ row.worker }}</TableCell>
                 <TableCell>{{ row.method }}</TableCell>
-                <TableCell class="break-all whitespace-normal">{{ row.host }}</TableCell>
+                <TableCell class="whitespace-nowrap">{{ row.host }}</TableCell>
                 <TableCell class="break-all whitespace-normal">{{ row.path }}</TableCell>
                 <TableCell :class="statusClass(row.status)">{{ row.status }}</TableCell>
                 <TableCell class="text-right whitespace-nowrap">

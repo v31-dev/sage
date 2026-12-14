@@ -162,7 +162,7 @@ function onCancelled(build: Build | null, outcome: 'removed' | 'cancelling') {
       <!-- Mobile / tablet build selector (< lg) -->
       <div class="flex lg:hidden">
         <Select :model-value="selected.task_id" @update:model-value="onSelect">
-          <SelectTrigger id="build-select" class="w-full" data-build-select>
+          <SelectTrigger id="build-select" class="w-full" aria-label="Build" data-build-select>
             <SelectValue placeholder="Select build" />
           </SelectTrigger>
           <SelectContent>
@@ -180,7 +180,7 @@ function onCancelled(build: Build | null, outcome: 'removed' | 'cancelling') {
 
       <div class="flex min-h-0 flex-1 gap-4">
         <!-- Desktop build list (lg+) -->
-        <Card class="hidden w-72 shrink-0 flex-col gap-0 overflow-hidden py-0 lg:flex">
+        <Card class="hidden w-80 shrink-0 flex-col gap-0 overflow-hidden py-0 lg:flex">
           <div class="border-b px-3 py-2 text-xs font-medium text-muted-foreground">
             Builds ({{ builds.length }})
           </div>
@@ -198,7 +198,7 @@ function onCancelled(build: Build | null, outcome: 'removed' | 'cancelling') {
             >
               <div class="flex min-w-0 items-center gap-2">
                 <StateIndicator v-bind="indicator(build)" />
-                <span class="truncate font-mono text-xs font-medium">
+                <span class="min-w-0 break-words font-mono text-xs font-medium">
                   {{ buildHeading(build) }}
                 </span>
                 <Badge

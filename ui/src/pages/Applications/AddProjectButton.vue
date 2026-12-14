@@ -107,7 +107,7 @@ async function handleCreate() {
         </Button>
         <Button size="sm" :disabled="isSubmitting" @click="handleCreate">
           <Spinner v-if="isSubmitting" class="animate-spin" />
-          Create Project
+          Create
         </Button>
       </DialogFooter>
     </DialogContent>

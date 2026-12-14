@@ -140,13 +140,18 @@ newest-first order supplied by the backend.
 ## Button Placement
 
 - A form's own buttons (submit, test, reset, cancel) sit at its bottom right with the primary one last,
-  in dialogs (`DialogFooter`) and settings forms alike.
+  in dialogs (`DialogFooter`), confirmations (Cancel, then the confirm button) and settings forms alike.
 - Links to places elsewhere (a dashboard, another page) sit at the bottom left.
-- Actions on the thing a card shows sit at its header's top right: common ones as icon buttons, rare or
-  destructive ones in a ⋯ "More actions" menu (`DropdownMenu` with an `IconButton` trigger). A menu item
-  that needs confirming opens `ConfirmationDialog` through its `open` model; elsewhere
-  `ConfirmationButton` wraps the same dialog around its own trigger.
+- Actions on the thing a card shows sit at its header's top right: common ones (Edit) as icon buttons,
+  Delete as a red trash icon after them, always confirmed, and rarer ones in a ⋯ "More actions" menu
+  (`DropdownMenu` with an `IconButton` trigger). A row with several actions of its own (a backup) keeps
+  Delete in its ⋯ menu with them. A menu item that needs confirming opens `ConfirmationDialog` through
+  its `open` model; elsewhere `ConfirmationButton` wraps the same dialog around its own trigger.
 - An entity's everyday actions (Deploy, Stop, Resync, Restart) sit along its card's bottom left.
+- A disabled action says why in a tooltip, reachable by hover and keyboard: `ActionButton`'s `reason`,
+  `ConfirmationButton`'s `disabledReason`, `IconButton`'s `tooltip`. The reason comes from the same check that
+  disables it; for a container, `refusal(container, request)` in `services/api/applications.ts` (`refuses` is
+  whether it has one).
 
 ## Status Colours & Primitives
 

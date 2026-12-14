@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { discoverBackups, type BackupStatus } from '@/services/api'
-import { Button } from '@/components/ui/button'
+import ActionButton from '@/components/ActionButton.vue'
 import { Spinner } from '@/components/ui/spinner'
 import { toast } from 'vue-sonner'
 import { ScanSearch } from '@lucide/vue'
@@ -32,13 +32,15 @@ async function onClickDiscover() {
 </script>
 
 <template>
-  <Button
+  <ActionButton
     variant="outline"
+    size="default"
     :disabled="isDiscovering || !appStore.s3Configured"
+    :reason="appStore.s3Configured ? undefined : 'S3 is not set up.'"
     @click="onClickDiscover"
   >
     <Spinner v-if="isDiscovering" class="animate-spin" />
     <ScanSearch v-else />
     Discover Backups
-  </Button>
+  </ActionButton>
 </template>

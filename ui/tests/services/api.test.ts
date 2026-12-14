@@ -73,6 +73,35 @@ describe('the requests a container refuses', () => {
       expect(api.refuses(value, request)).toBe(others)
     }
   })
+
+  it.each([
+    ['nothing runs or waits', container(null), null, null],
+    ['an automatic backup runs', container('backup_automatic'), null, null],
+    [
+      'one of its own operations runs',
+      container('deploy', [], 'deploying'),
+      null,
+      'busy with another action',
+    ],
+    ['Sage recovers it', container(null, [], 'recovering'), null, 'being recovered'],
+    [
+      'a Stop waits behind a Deploy',
+      container('deploy', ['stop'], 'deploying'),
+      null,
+      'being stopped',
+    ],
+    [
+      'a Delete waits behind a Deploy',
+      container('deploy', ['delete'], 'deploying'),
+      'being deleted',
+      'being deleted',
+    ],
+  ])('says why when %s: a Stop %j, the others %j', (_name, value, stop, others) => {
+    expect(api.refusal(value, 'stop')).toBe(stop)
+    for (const request of ['deploy', 'backup', 'restore'] as const) {
+      expect(api.refusal(value, request)).toBe(others)
+    }
+  })
 })
 
 describe('a restore into a volume', () => {
@@ -604,7 +633,7 @@ describe('every call', () => {
     const calls = Object.entries(api)
       .filter(([, value]) => typeof value === 'function')
       .map(([name]) => name)
-      // The downloads and exports are tested below; `refuses`, `backsUpLive` and `restoreRule` above and a
+      // The downloads and exports are tested below; `refuses`, `refusal`, `backsUpLive` and `restoreRule` above and a
       // `matches` function (tests/services/api/) call nothing.
       .filter(
         name =>
@@ -614,6 +643,7 @@ describe('every call', () => {
             'exportProject',
             'exportApplication',
             'refuses',
+            'refusal',
             'backsUpLive',
             'restoreRule',
             'settledState',

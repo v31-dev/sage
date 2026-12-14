@@ -119,7 +119,13 @@ onUnmounted(() => stop?.())
 <template>
   <Popover>
     <PopoverTrigger as-child>
-      <Button variant="ghost" size="icon" class="relative" @click="markSeen">
+      <Button
+        variant="ghost"
+        size="icon"
+        class="relative"
+        :aria-label="unreadNotifications ? 'Notifications, new ones waiting' : 'Notifications'"
+        @click="markSeen"
+      >
         <Bell class="h-[1rem] w-[1rem]" />
         <span
           v-if="unreadNotifications"

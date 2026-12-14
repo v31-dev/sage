@@ -168,10 +168,12 @@ describe('the marker for new notifications', () => {
 
   it('is shown for notifications that were never seen', async () => {
     const wrapper = await mountList()
+    expect(wrapper.get('button').attributes('aria-label')).toBe('Notifications')
     push(rows(2, 1))
     await flushPromises()
 
     expect(dot(wrapper).exists()).toBe(true)
+    expect(wrapper.get('button').attributes('aria-label')).toBe('Notifications, new ones waiting')
   })
 
   it('goes away when the bell is opened, and comes back for a newer one', async () => {

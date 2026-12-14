@@ -48,6 +48,7 @@ describe('the header', () => {
       ['web', '/applications/demo/web'],
     ])
     expect(wrapper.get('[aria-current="page"]').text()).toBe('Builds')
+    expect(wrapper.get('h1').text()).toBe('Builds')
   })
 
   it('shows a breadcrumb with nowhere to go as plain text', () => {

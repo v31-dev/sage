@@ -139,6 +139,8 @@ watch(
       <div
         v-else
         ref="viewport"
+        tabindex="0"
+        aria-label="Application logs"
         class="min-h-0 overflow-y-auto space-y-2 md:space-y-0 md:border md:rounded-lg md:bg-card"
       >
         <!-- The time and the worker as wide as they are, the message the rest -->

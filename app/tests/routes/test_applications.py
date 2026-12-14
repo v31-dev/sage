@@ -21,7 +21,16 @@ class TestApplication:
     response = client.post(f"{URL}/", json={"label": "My App", "description": "Notes", "image": "nginx"})
     assert response.json() == {"page": "demo/myapp"}
     application = Application.get(Application.name == "myapp")
-    assert (application.label, application.description, application.image) == ("My App", "Notes", None)
+    assert (application.label, application.description, application.type, application.image) == (
+        "My App", "Notes", "docker", "nginx")
+
+  def test_a_new_git_application_takes_its_repository_and_dockerfile(self, client, project, manager):
+    manager.answers["application_page"] = lambda project, name: {"page": f"{project}/{name}"}
+    client.post(f"{URL}/", json={"label": "Api", "type": "git", "repo": "https://github.com/o/api.git",
+                                 "path": "docker/Dockerfile", "env": "ignored=1"})
+    application = Application.get(Application.name == "api")
+    assert (application.type, application.repo, application.path, application.env) == (
+        "git", "https://github.com/o/api.git", "docker/Dockerfile", None)
 
   def test_a_new_one_in_an_unknown_project_is_a_404_and_one_of_a_name_taken_a_409(self, client, application):
     assert client.post("/api/projects/missing/applications/", json={"label": "Web"}).status_code == 404
