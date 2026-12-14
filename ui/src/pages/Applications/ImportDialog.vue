@@ -56,8 +56,7 @@ async function onPick(event: Event) {
     return
   }
   const content = (file.value as Record<string, unknown> | null)?.[props.kind] as
-    | { label?: unknown }
-    | undefined
+    { label?: unknown } | undefined
   if (typeof content?.label === 'string') label.value = content.label
 }
 

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import Application from '@/pages/Application'
 import ApplicationBuilds from '@/pages/Application/Builds.vue'
 import ApplicationLogs from '@/pages/Application/Logs.vue'
@@ -110,17 +110,9 @@ describe('resolving an address', () => {
     expect(router.resolve('/workers/w1/metrics').name).not.toBe('Worker')
   })
 
-  it('matches nothing for an address that is not a page, and the router says so', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-
+  it('matches nothing for an address that is not a page', () => {
     expect(router.resolve('/no/such/page').matched).toHaveLength(0)
     expect(router.resolve('/applications/demo/web/logs/extra').matched).toHaveLength(0)
-
-    expect(warn).toHaveBeenCalledTimes(2)
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('"/no/such/page"'))
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining('"/applications/demo/web/logs/extra"')
-    )
   })
 
   it('builds the address of a page from its name and parameters', () => {

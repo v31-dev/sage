@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SocketStatus from '@/components/layout/SocketStatus.vue'
 import { connection } from '@/lib/updates'
@@ -48,7 +48,7 @@ describe('the live updates indicator', () => {
     async function tooltipText() {
       const wrapper = mount(SocketStatus, { attachTo: document.body })
       await wrapper.get('span.relative').trigger('focus')
-      await wrapper.vm.$nextTick()
+      await flushPromises()
       const text = document.body.textContent ?? ''
       wrapper.unmount()
       return text

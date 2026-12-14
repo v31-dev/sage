@@ -1,4 +1,4 @@
-import { mount, RouterLinkStub } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it } from 'vitest'
 import ContainerStatus from '@/components/ContainerStatus.vue'
@@ -80,7 +80,7 @@ describe('the state', () => {
 
       expect(trigger.text()).toBe(label)
       await trigger.trigger('focus')
-      await wrapper.vm.$nextTick()
+      await flushPromises()
       expect(document.body.querySelector('[role="tooltip"]')?.textContent?.trim()).toBe(tooltip)
       wrapper.unmount()
       document.body.innerHTML = ''

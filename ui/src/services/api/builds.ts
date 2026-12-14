@@ -10,12 +10,7 @@ export interface BuildApplication {
 }
 
 export type BuildStatus =
-  | 'queued'
-  | 'running'
-  | 'succeeded'
-  | 'failed'
-  | 'cancelled'
-  | 'interrupted'
+  'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted'
 
 // A build queued, running or finished. `ref`, `sha` and `commit_url` once it started (`ref` empty for the default
 // branch), `digest` once it succeeded, `reason` once it failed, was cancelled or interrupted.

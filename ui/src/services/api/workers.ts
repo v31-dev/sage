@@ -20,13 +20,7 @@ export interface WorkerCertificate {
 }
 
 export type WorkerStatus =
-  | 'online'
-  | 'not ready'
-  | 'offline'
-  | 'checking'
-  | 'adding'
-  | 'rebooting'
-  | 'removing'
+  'online' | 'not ready' | 'offline' | 'checking' | 'adding' | 'rebooting' | 'removing'
 
 // A worker's state as the manager decides it, with why it is not online; `ready` while its containers can be reached.
 export interface WorkerView {

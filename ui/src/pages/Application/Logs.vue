@@ -175,8 +175,7 @@ watch(
                   <pre
                     class="font-mono break-all whitespace-pre-wrap"
                     :class="{ 'font-medium text-primary': entry.stream === MARKER_STREAM }"
-                    >{{ entry.message }}</pre
-                  >
+                    >{{ entry.message }}</pre>
                 </div>
               </TableCell>
             </TableRow>
@@ -204,8 +203,7 @@ watch(
             <pre
               class="font-mono break-all whitespace-pre-wrap leading-relaxed"
               :class="{ 'font-medium text-primary': entry.stream === MARKER_STREAM }"
-              >{{ entry.message }}</pre
-            >
+              >{{ entry.message }}</pre>
           </CardContent>
         </Card>
       </div>

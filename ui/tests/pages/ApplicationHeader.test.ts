@@ -147,7 +147,7 @@ it('shows Emergency Mode with its help tooltip only when it is enabled', async (
   expect(section.text()).toContain('Enabled')
 
   await section.get('button[aria-label="Help"]').trigger('click')
-  await on.vm.$nextTick()
+  await flushPromises()
   expect(document.body.querySelector('[role="tooltip"]')?.textContent?.trim()).toContain(
     'Containers deploy idle, without starting the application'
   )

@@ -102,8 +102,7 @@ watch(
                   'font-mono break-all whitespace-pre-wrap',
                   props.compact && showCompactLevel(line.level) ? levelClass(line.level) : '',
                 ]"
-                >{{ line.message }}</pre
-              >
+                >{{ line.message }}</pre>
             </TableCell>
           </TableRow>
         </TableBody>
