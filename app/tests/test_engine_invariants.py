@@ -401,6 +401,37 @@ def test_fact_callbacks_respect_lock_order_and_queue_facts_publish_only():
   assert not violations, "Fact callback invariant violation:\n" + "\n".join(violations)
 
 
+def test_fact_computations_and_callbacks_reach_no_external_io():
+  _, functions, direct_io_calls, resolve_calls, *_ = _codebase()
+  io_by_fn = {fn: hits for fn in functions if (hits := direct_io_calls(fn))}
+  violations = []
+  for fn in functions:
+    for node in _own_nodes(fn.node):
+      if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Fact"):
+        continue
+      # `Fact(compute, source=None, on_change=None)`: the source is a name, not code.
+      entries = [*node.args[:1], *node.args[2:3], *(k.value for k in node.keywords if k.arg in ("compute", "on_change"))]
+      for entry in entries:
+        # A reference is resolved as if it were called; a lambda's body is walked in place.
+        nodes = list(ast.walk(entry.body)) if isinstance(entry, ast.Lambda) else [ast.Call(func=entry, args=[], keywords=[])]
+        label = f"{fn.where} ({fn.name}: Fact {ast.unparse(entry)})"
+        if hits := direct_io_calls(fn, nodes):
+          violations.append(f"{label}: {', '.join(sorted(set(hits)))}")
+        stack = [(callee, [callee.name]) for callee in resolve_calls(fn, nodes)]
+        seen = {callee for callee, _ in stack}
+        while stack:
+          cur, path = stack.pop()
+          if cur in io_by_fn:
+            violations.append(f"{label} -> {' -> '.join(path)}: {', '.join(sorted(set(io_by_fn[cur])))}")
+            continue
+          for callee in resolve_calls(cur):
+            if callee not in seen:
+              seen.add(callee)
+              stack.append((callee, [*path, callee.name]))
+  assert not violations, "Fact computations and callbacks run under the Fact's lock, mostly on the event loop, and " \
+      "must not reach external I/O:\n" + "\n".join(violations)
+
+
 def _constant_names(expr: ast.AST | None) -> set[str]:
   """The task names an expression can take: a string, or either branch of a conditional."""
   if isinstance(expr, ast.Constant) and isinstance(expr.value, str):

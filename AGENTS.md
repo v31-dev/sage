@@ -66,6 +66,7 @@ Pass all CI checks before hand-over (fixers rewrite without failing, so run the 
 
 - Release notes: [.agents/skills/release-notes/SKILL.md](.agents/skills/release-notes/SKILL.md).
 - Engine soundness audits: [.agents/skills/sage-engine-review/SKILL.md](.agents/skills/sage-engine-review/SKILL.md).
+- Code audit against the rules, with a checks catalog (user-invoked): [.agents/skills/audit-codebase/SKILL.md](.agents/skills/audit-codebase/SKILL.md).
 
 ## Agent Memory
 

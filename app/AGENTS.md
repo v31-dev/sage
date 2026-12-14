@@ -42,6 +42,7 @@ Scope tables and workflows live in [Resources and scopes](../docs/operations.md#
 - **Strict one-way lock order:** `state Fact → queue facts → queue lock` (nothing runs under the queue lock).
   - Service locks and DB transactions guard memory/DB only — never hold across I/O, enqueues, `Fact.check()`, or publishes.
   - `Fact` callbacks run under the `Fact`'s lock: they may publish or enqueue, never check another `Fact`. Queue facts publish only.
+  - A `Fact`'s computation and callback run under its lock, mostly on the event loop (queue hook, report route, observations): they read owners' memory and local SQLite, never external I/O or subprocesses.
   - A raising `Fact` callback is retried next check — advance internal baselines (`previous`) only after effects succeed and keep repeated work idempotent.
 - Refresh DB- or settings-derived memory wherever its source is replaced (settings save, platform restore).
 - Routes, `request_*` admission, and `GET /api` (`info` topic) decide from owners' observed memory — never synchronous external I/O or subprocess calls (the one exception, the presigned backup download link, is `SYNC_IO_ALLOWLIST` in `tests/test_engine_invariants.py`).
@@ -94,6 +95,6 @@ Mechanics live in [docs/development.md](../docs/development.md#migrations).
 ## Testing
 
 - **Fixtures:** `app/tests/conftest.py` provides `data_dir`, `db`, and `register`.
-- **Static invariants:** `tests/test_engine_invariants.py` automatically enforces the engine's structural rules (lock/tx purity, `Fact` lock order and publish-only queue facts, `TASK_NAMES` ↔ Task Catalog sync, `common` lane scoping, coroutine bodies for the tasks `PRECEDENCE` cancels, `asyncio.to_thread` ban, queue-reader `params` ban, and route/middleware/`GET /api` sync I/O ban).
+- **Static invariants:** `tests/test_engine_invariants.py` automatically enforces the engine's structural rules (lock/tx purity, `Fact` lock order, publish-only queue facts and I/O-free `Fact` computations and callbacks, `TASK_NAMES` ↔ Task Catalog sync, `common` lane scoping, coroutine bodies for the tasks `PRECEDENCE` cancels, `asyncio.to_thread` ban, queue-reader `params` ban, and route/middleware/`GET /api` sync I/O ban).
 - **Engine & contracts:** exercise real engine classes (`TaskQueue`, reconcilers, decisions) with mocked task bodies, including `tests/utils/test_queue_scenarios.py`. Test cross-layer contracts (UI/API admission parity, restore + cleanup) across both layers.
 - **Runtime verification:** test ingress/proxy changes against real TLS uvicorn + dev Traefik with browser-like headers, Vector config against the workers' Vector image ([Vector Config](../docs/development.md#vector-config)), and migrations from populated 0.1.3 DB + every frozen `schema_<n>.sql` (plus refusal cases).
