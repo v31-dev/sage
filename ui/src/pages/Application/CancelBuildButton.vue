@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { toast } from 'vue-sonner'
-import { CircleStop } from 'lucide-vue-next'
+import { CircleStop } from '@lucide/vue'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import { cancelBuild } from '@/services/api'
 

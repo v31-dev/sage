@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue'
-import { CircleArrowUp, CircleCheck, RefreshCw, TriangleAlert } from 'lucide-vue-next'
+import { CircleArrowUp, CircleCheck, RefreshCw, TriangleAlert } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
-import { ArchiveRestore } from 'lucide-vue-next'
+import { ArchiveRestore } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,

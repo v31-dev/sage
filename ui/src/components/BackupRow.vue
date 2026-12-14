@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useClipboard } from '@vueuse/core'
 import { toast } from 'vue-sonner'
-import { Copy, Ellipsis, Pencil, Trash } from 'lucide-vue-next'
+import { Copy, Ellipsis, Pencil, Trash } from '@lucide/vue'
 import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
 import {
   DropdownMenu,

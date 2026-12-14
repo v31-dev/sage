@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import { Activity, Github, Hammer, Logs, Trash } from 'lucide-vue-next'
+import { Activity, GitBranch, Hammer, Logs, Trash } from '@lucide/vue'
 import {
   Card,
   CardAction,
@@ -176,7 +176,7 @@ const repoURL = computed(() => {
               aria-label="Open repository"
               class="text-muted-foreground transition-colors hover:text-foreground"
             >
-              <Github class="h-4 w-4" />
+              <GitBranch class="h-4 w-4" />
             </a>
           </div>
           <p class="font-mono text-sm text-muted-foreground break-all">

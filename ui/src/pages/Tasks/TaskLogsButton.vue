@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ScrollText } from 'lucide-vue-next'
+import { ScrollText } from '@lucide/vue'
 import LogDialog from '@/components/LogDialog.vue'
 import TaskLogs from '@/components/TaskLogs.vue'
 import { taskIndicator } from '@/lib/indicators'

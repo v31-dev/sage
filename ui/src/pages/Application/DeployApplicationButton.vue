@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-import { Play } from 'lucide-vue-next'
+import { Play } from '@lucide/vue'
 
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import {

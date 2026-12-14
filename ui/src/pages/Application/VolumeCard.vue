@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
-import { Clock, Edit, Trash } from 'lucide-vue-next'
+import { Clock, Edit, Trash } from '@lucide/vue'
 import {
   Card,
   CardHeader,

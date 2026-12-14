@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import { Activity, Hammer, RefreshCw, RotateCw, Trash } from 'lucide-vue-next'
+import { Activity, Hammer, RefreshCw, RotateCw, Trash } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {

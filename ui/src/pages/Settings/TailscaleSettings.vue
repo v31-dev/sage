@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ExternalLink } from 'lucide-vue-next'
+import { ExternalLink } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { useAppStore } from '@/stores/app'
 import SettingsSection from './SettingsSection.vue'

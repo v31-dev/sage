@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { StopCircle } from 'lucide-vue-next'
+import { StopCircle } from '@lucide/vue'
 
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import {

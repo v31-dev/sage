@@ -16,6 +16,7 @@
     "typecheck:tests": "vue-tsc -p tests/tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@lucide/vue": "^1.91.0",
     "@tailwindcss/vite": "^4.3.5",
     "@unovis/ts": "^1.8.1",
     "@unovis/vue": "^1.8.1",
@@ -23,7 +24,6 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "dompurify": "^3.5.1",
-    "lucide-vue-next": "^0.577.0",
     "markdown-it": "^14.3.0",
     "pinia": "^3.0.4",
     "reka-ui": "^2.12.0",

@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { toast } from 'vue-sonner'
 import { RouterLink } from 'vue-router'
-import { Trash } from 'lucide-vue-next'
+import { Trash } from '@lucide/vue'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import DomainAddress from '@/components/DomainAddress.vue'

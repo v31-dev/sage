@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ArchiveRestore, Download } from 'lucide-vue-next'
+import { ArchiveRestore, Download } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { ItemFooter } from '@/components/ui/item'

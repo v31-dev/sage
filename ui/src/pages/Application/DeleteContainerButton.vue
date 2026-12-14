@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Trash } from 'lucide-vue-next'
+import { Trash } from '@lucide/vue'
 
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import {

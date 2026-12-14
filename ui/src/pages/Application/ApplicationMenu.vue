@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Copy, Download, Ellipsis } from 'lucide-vue-next'
+import { Copy, Download, Ellipsis } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import {
   DropdownMenu,

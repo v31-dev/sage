@@ -1,6 +1,6 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
-import { Edit } from 'lucide-vue-next'
+import { Edit } from '@lucide/vue'
 import IconButton from '@/components/IconButton.vue'
 
 function mountButton(props: { destructive?: boolean; disabled?: boolean; loading?: boolean } = {}) {

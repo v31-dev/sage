@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
-import { ChevronDown, Edit, Plus } from 'lucide-vue-next'
+import { ChevronDown, Edit, Plus } from '@lucide/vue'
 import {
   Dialog,
   DialogContent,

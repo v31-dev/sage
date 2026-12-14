@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Compass, ExternalLink, Search, X } from 'lucide-vue-next'
+import { Compass, ExternalLink, Search, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import {
   Card,

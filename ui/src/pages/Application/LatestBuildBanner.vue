@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
-import { ArrowRight, ExternalLink } from 'lucide-vue-next'
+import { ArrowRight, ExternalLink } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import CancelBuildButton from './CancelBuildButton.vue'
 import StateIndicator from '@/components/StateIndicator.vue'

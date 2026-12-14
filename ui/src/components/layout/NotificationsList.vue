@@ -10,7 +10,7 @@ import {
   ItemTitle,
 } from '@/components/ui/item'
 import { Spinner } from '@/components/ui/spinner'
-import { Bell, ChevronRight, CircleCheck, CircleX, Info, TriangleAlert } from 'lucide-vue-next'
+import { Bell, ChevronRight, CircleCheck, CircleX, Info, TriangleAlert } from '@lucide/vue'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
 import { fetchNotifications, type Notification } from '@/services/api'

@@ -42,7 +42,7 @@ import FieldLabelHelp from '@/components/FieldLabelHelp.vue'
 import IconButton from '@/components/IconButton.vue'
 
 import { type Application, updateApplication } from '@/services/api'
-import { Edit } from 'lucide-vue-next'
+import { Edit } from '@lucide/vue'
 import {
   applicationToForm,
   emptyApplicationForm,

@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { toast } from 'vue-sonner'
-import { Lock, OctagonX, Undo2 } from 'lucide-vue-next'
+import { Lock, OctagonX, Undo2 } from '@lucide/vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   AlertDialog,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CircleX, ShieldAlert, TriangleAlert } from 'lucide-vue-next'
+import { CircleX, ShieldAlert, TriangleAlert } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'

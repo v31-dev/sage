@@ -4,7 +4,7 @@ import { Button, type ButtonVariants } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import ConfirmationDialog from '@/components/ConfirmationDialog.vue'
 import IconButton from '@/components/IconButton.vue'
-import { type LucideIcon } from 'lucide-vue-next'
+import { type LucideIcon } from '@lucide/vue'
 
 interface Props {
   triggerText: string

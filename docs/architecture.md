@@ -50,7 +50,7 @@ The manager also sends Sage's strict security headers on everything its main ser
 fonts and connections from its own origin only (inline styles allowed, which its charts and Vue insert, and images and
 workers from the `blob:` URLs its own script makes), no framing
 (`frame-ancestors 'none'`, `X-Frame-Options: DENY`), `nosniff`, HSTS, `Referrer-Policy: no-referrer` and every powerful
-browser feature off. The UI's icons are bundled (`lucide-vue-next`), so it fetches nothing from another origin.
+browser feature off. The UI's icons are bundled (`@lucide/vue`), so it fetches nothing from another origin.
 
 In userspace mode the container has no route into the tailnet, so outbound traffic goes
 through `tailscaled`: SSH to workers uses asyncssh's `proxy_command` with

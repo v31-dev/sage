@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
-import { Boxes, Globe, HardDriveDownload, Layers3, Rocket, Server } from 'lucide-vue-next'
+import { Boxes, Globe, HardDriveDownload, Layers3, Rocket, Server } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'

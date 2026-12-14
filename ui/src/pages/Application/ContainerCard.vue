@@ -9,7 +9,7 @@ import {
   CardFooter,
 } from '@/components/ui/card'
 import { RouterLink } from 'vue-router'
-import { ExternalLink } from 'lucide-vue-next'
+import { ExternalLink } from '@lucide/vue'
 
 import { containerEventDetails, formatContainerEventOption } from '@/lib/events'
 import { workerIndicator as toWorkerIndicator } from '@/lib/indicators'

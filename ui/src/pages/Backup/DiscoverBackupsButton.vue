@@ -4,7 +4,7 @@ import { discoverBackups, type BackupStatus } from '@/services/api'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { toast } from 'vue-sonner'
-import { ScanSearch } from 'lucide-vue-next'
+import { ScanSearch } from '@lucide/vue'
 import { useAppStore } from '@/stores/app'
 
 // `status` is the page's backup status; a search shows as running from the click until the next status says otherwise.

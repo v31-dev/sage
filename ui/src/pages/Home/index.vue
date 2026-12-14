@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Server } from 'lucide-vue-next'
+import { Server } from '@lucide/vue'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import MetricChart from '@/components/MetricChart.vue'
 import PageShell from '@/components/PageShell.vue'

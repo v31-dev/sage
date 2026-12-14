@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Filter, Flag } from 'lucide-vue-next'
+import { Filter, Flag } from '@lucide/vue'
 import { Card, CardContent } from '@/components/ui/card'
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import FieldHelp from '@/components/FieldHelp.vue'

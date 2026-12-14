@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { Trash } from 'lucide-vue-next'
+import { Trash } from '@lucide/vue'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import IconButton from '@/components/IconButton.vue'
 

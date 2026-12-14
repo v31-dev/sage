@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Hammer } from 'lucide-vue-next'
+import { Hammer } from '@lucide/vue'
 import {
   Card,
   CardContent,

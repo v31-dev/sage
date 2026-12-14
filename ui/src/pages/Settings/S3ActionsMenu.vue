@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Ellipsis, Trash } from 'lucide-vue-next'
+import { Ellipsis, Trash } from '@lucide/vue'
 import {
   DropdownMenu,
   DropdownMenuContent,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Trash } from 'lucide-vue-next'
+import { Trash } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import { deleteProject, type Project } from '@/services/api'

@@ -12,14 +12,14 @@ import {
   CloudBackup,
   ExternalLink,
   Gauge,
-  Github,
+  GitBranch,
   Globe,
   HardDrive,
   Home,
   ListTodo,
   Network,
   Server,
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import {
   Sidebar,
@@ -251,7 +251,7 @@ watch(
           title="Sage on GitHub"
           class="text-muted-foreground transition-colors hover:text-foreground"
         >
-          <Github class="size-4" />
+          <GitBranch class="size-4" />
         </a>
       </div>
     </SidebarFooter>

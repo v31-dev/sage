@@ -15,7 +15,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Spinner } from '@/components/ui/spinner'
 import { toast } from 'vue-sonner'
-import { CloudBackup } from 'lucide-vue-next'
+import { CloudBackup } from '@lucide/vue'
 import { useAppStore } from '@/stores/app'
 
 // `status` is the page's backup status; a backup shows as running from the click until the next status says otherwise.

@@ -1,6 +1,6 @@
 <script setup lang="ts" generic="T extends ResourceEvent">
 import { computed, ref, shallowRef, useAttrs } from 'vue'
-import { Logs } from 'lucide-vue-next'
+import { Logs } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import {
   Select,

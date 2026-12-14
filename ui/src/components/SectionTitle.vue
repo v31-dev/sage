@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip'
 import { InputGroupButton } from '@/components/ui/input-group'
-import { InfoIcon } from 'lucide-vue-next'
+import { InfoIcon } from '@lucide/vue'
 
 // A heading with an optional info tip. The default slot is for the state shown beside it.
 interface Props {
