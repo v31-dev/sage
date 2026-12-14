@@ -22,13 +22,13 @@ import ResourceEventsButton from '@/components/ResourceEventsButton.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
 import { formatWorkerEventOption, workerEventDetails } from '@/lib/events'
 import { pathIndicator, workerIndicator, workerReason } from '@/lib/indicators'
+import { mbToGb, workerMetricSummary } from '@/lib/metrics'
 import {
   deleteWorker,
   fetchWorkerEvents,
   rebootWorker,
   resyncWorker,
   type Worker,
-  type WorkerMetricSummary,
 } from '@/services/api'
 import EditWorkerButton from './EditWorkerButton.vue'
 
@@ -49,22 +49,7 @@ const deleteBody = computed(() =>
     : 'Are you sure you want to delete this worker? Sage stops its services and removes its files from the VM; the VM itself is not deleted.'
 )
 
-const mbps = (kbps: number | null | undefined) =>
-  kbps == null ? null : Math.round((kbps / 1000) * 10) / 10
-
-const metrics = computed<WorkerMetricSummary>(() => {
-  const minute = props.worker.metrics
-  return {
-    cpu: minute?.cpu_pct ?? null,
-    cores: minute?.cpu_cores ?? null,
-    mem: minute?.mem_used_mb ?? null,
-    memTotal: minute?.mem_total_mb ?? null,
-    disk: minute?.disk_used_gb ?? null,
-    diskTotal: minute?.disk_total_gb ?? null,
-    netRx: mbps(minute?.net_rx_kbps),
-    netTx: mbps(minute?.net_tx_kbps),
-  }
-})
+const metrics = computed(() => workerMetricSummary(props.worker.metrics))
 
 function goToMetrics() {
   router.push(`/workers/${props.worker.hostname}/metrics`)
@@ -166,10 +151,10 @@ async function onConfirmResync() {
           <Label>Application Memory</Label>
           <template v-if="props.worker.memory">
             <p class="mt-0.5 text-sm text-muted-foreground">
-              {{ props.worker.memory.applications_mb }} MB
+              {{ mbToGb(props.worker.memory.applications_mb) }} GB
             </p>
             <p class="text-xs text-muted-foreground">
-              {{ props.worker.memory.reserved_mb }} MB kept for the host and Sage
+              {{ mbToGb(props.worker.memory.reserved_mb) }} GB kept for the host and Sage
             </p>
           </template>
           <p v-else class="mt-0.5 text-sm text-muted-foreground">-</p>
@@ -206,7 +191,7 @@ async function onConfirmResync() {
           >
             <PercentageBar :value="(metrics.mem / metrics.memTotal) * 100" />
             <p class="text-xs text-muted-foreground">
-              {{ Math.round(metrics.mem * 10) / 10 }} / {{ metrics.memTotal }} MB
+              {{ metrics.mem }} / {{ metrics.memTotal }} GB
             </p>
           </div>
           <p v-else class="text-sm text-muted-foreground">-</p>
@@ -220,7 +205,7 @@ async function onConfirmResync() {
           >
             <PercentageBar :value="(metrics.disk / metrics.diskTotal) * 100" />
             <p class="text-xs text-muted-foreground">
-              {{ Math.round(metrics.disk * 10) / 10 }} / {{ metrics.diskTotal }} GB
+              {{ metrics.disk }} / {{ metrics.diskTotal }} GB
             </p>
           </div>
           <p v-else class="text-sm text-muted-foreground">-</p>

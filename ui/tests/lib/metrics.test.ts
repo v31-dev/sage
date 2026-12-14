@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { processContainerData } from '@/lib/metrics'
+import { processContainerData, workerMetricSummary } from '@/lib/metrics'
 import { colors } from '@/lib/utils'
-import type { ContainerMetricsPoint } from '@/services/api'
+import type { ContainerMetricsPoint, WorkerMinute } from '@/services/api'
 
 function point(overrides: Partial<ContainerMetricsPoint> = {}): ContainerMetricsPoint {
   return {
@@ -190,5 +190,36 @@ describe('processContainerData', () => {
 
     expect(assigned.map(each => each.name)).toEqual(['Demo / Web'])
     expect(data[0]).toMatchObject({ 'Demo / Web_cpu_pct': 12.5 })
+  })
+})
+
+describe('workerMetricSummary', () => {
+  it('shows memory and disk in GB to a tenth and the network in Mbps', () => {
+    const minute = {
+      ts: '2026-10-29T12:00:00+00:00',
+      cpu_pct: 37.5,
+      cpu_cores: 4,
+      mem_used_mb: 1536,
+      mem_total_mb: 3934,
+      disk_used_gb: 12.34,
+      disk_total_gb: 40,
+      net_rx_kbps: 1234,
+      net_tx_kbps: 56,
+    } as WorkerMinute
+
+    expect(workerMetricSummary(minute)).toEqual({
+      cpu: 37.5,
+      cores: 4,
+      mem: 1.5,
+      memTotal: 3.8,
+      disk: 12.3,
+      diskTotal: 40,
+      netRx: 1.2,
+      netTx: 0.1,
+    })
+  })
+
+  it('has nothing to show without a recent minute', () => {
+    expect(Object.values(workerMetricSummary(null))).toEqual(Array(8).fill(null))
   })
 })

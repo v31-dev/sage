@@ -1,5 +1,29 @@
 import { colors } from './utils'
-import { type ContainerMetricsPoint } from '@/services/api'
+import {
+  type ContainerMetricsPoint,
+  type WorkerMetricSummary,
+  type WorkerMinute,
+} from '@/services/api'
+
+const tenths = (value: number) => Math.round(value * 10) / 10
+
+// Metrics count memory in MiB; pages show it in GB, to one decimal, like disk.
+export const mbToGb = (mb: number) => tenths(mb / 1024)
+
+// A worker's newest minute of metrics as its pages show it: memory and disk in GB, network in Mbps; nothing while it has
+// no recent minute.
+export function workerMetricSummary(minute: WorkerMinute | null): WorkerMetricSummary {
+  return {
+    cpu: minute?.cpu_pct ?? null,
+    cores: minute?.cpu_cores ?? null,
+    mem: minute?.mem_used_mb == null ? null : mbToGb(minute.mem_used_mb),
+    memTotal: minute?.mem_total_mb == null ? null : mbToGb(minute.mem_total_mb),
+    disk: minute?.disk_used_gb == null ? null : tenths(minute.disk_used_gb),
+    diskTotal: minute?.disk_total_gb ?? null,
+    netRx: minute?.net_rx_kbps == null ? null : tenths(minute.net_rx_kbps / 1000),
+    netTx: minute?.net_tx_kbps == null ? null : tenths(minute.net_tx_kbps / 1000),
+  }
+}
 
 // Each series under its label, one record per minute with every series' values, and a colour for each label.
 export function processContainerData(

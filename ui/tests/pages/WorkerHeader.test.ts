@@ -84,8 +84,8 @@ describe('application memory', () => {
     const text = memory(
       worker('eu1', { memory: { total_mb: 956, reserved_mb: 512, applications_mb: 444 } })
     )
-    expect(text).toContain('444 MB')
-    expect(text).toContain('512 MB kept for the host and Sage')
+    expect(text).toContain('0.4 GB')
+    expect(text).toContain('0.5 GB kept for the host and Sage')
   })
 
   it('shows a dash before the worker has reported its memory', () => {
@@ -126,7 +126,7 @@ describe('live metrics', () => {
       .text()
 
     expect(text).toContain('4 cores')
-    expect(text).toContain('2048 / 8192 MB')
+    expect(text).toContain('2 / 8 GB')
     expect(text).toContain('30 / 100 GB')
     expect(text).toContain('1.5 Mbps')
     expect(text).toContain('0.3 Mbps')

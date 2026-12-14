@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import PercentageBar from '@/components/PercentageBar.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -154,37 +155,54 @@ describe('a worker card', () => {
     expect(mountCard(worker('w1')).get('[data-subdomain]').text()).toBe('-')
   })
 
+  const containers = (listed: WorkerListItem) => mountCard(listed).get('[data-containers]').text()
+
   it('shows the container count of the worker', () => {
-    expect(mountCard(worker('w1', report(4))).text()).toMatch(/Containers\s*4/)
+    expect(containers(worker('w1', report(4)))).toBe('4 containers')
+    expect(containers(worker('w1', report(1)))).toBe('1 container')
   })
 
   it.each(['stale', 'unobserved'] as const)(
     'shows a dash for a worker whose report is %s',
     knowledge => {
-      const text = mountCard(worker('w1', report(4, knowledge))).text()
-      expect(text).toMatch(/Containers\s*-/)
+      expect(containers(worker('w1', report(4, knowledge)))).toBe('- containers')
     }
   )
 
   it('shows a worker without containers as none and not as unknown', () => {
-    const text = mountCard(worker('w1', report(0))).text()
-    expect(text).toMatch(/Containers\s*0/)
+    expect(containers(worker('w1', report(0)))).toBe('0 containers')
   })
 
-  it('shows its address in the tailnet, and labels its state by why it is not online', () => {
+  it('shows its address in the tailnet, and labels its state by why it is not online and says why beneath', () => {
     const wrapper = mountCard(
       worker('w1', {
         address: '100.64.0.9',
         view: { status: 'not ready', reason: 'stack_down', detail: 'vector', ready: false },
       })
     )
-    const badge = wrapper
-      .findAllComponents(StateIndicator)
-      .find(indicator => indicator.props('tooltip'))!
 
-    expect(wrapper.text()).toContain('100.64.0.9')
-    expect(badge.text()).toBe('stack down')
-    expect(badge.props('tooltip')).toBe('Part of what runs your applications there is down: vector')
+    expect(wrapper.get('[data-identity]').text()).toContain('100.64.0.9')
+    expect(wrapper.findAllComponents(StateIndicator)[0]!.text()).toBe('stack down')
+    expect(wrapper.get('[data-reason]').text()).toBe(
+      'Part of what runs your applications there is down: vector'
+    )
+  })
+
+  it('says nothing beneath the title of a worker that is online', () => {
+    expect(mountCard(worker('w1')).find('[data-reason]').exists()).toBe(false)
+  })
+
+  it('shows how the manager reaches the worker only when it goes through a relay', () => {
+    expect(
+      mountCard(worker('w1', { path: 'direct' }))
+        .find('[data-path]')
+        .exists()
+    ).toBe(false)
+    expect(
+      mountCard(worker('w1', { path: 'relay "fra"' }))
+        .get('[data-path]')
+        .text()
+    ).toBe('relay "fra"')
   })
 
   // The newest minute of a worker with 4 cores, 8000 MB of memory and 100 GB of disk.
@@ -205,19 +223,27 @@ describe('a worker card', () => {
     ...overrides,
   })
 
-  it('shows the newest minute of metrics the list holds, the network in Mbps', () => {
-    const text = mountCard(worker('w1', { metrics: minute() })).text()
-    expect(text).toContain('4 cores')
-    expect(text).toContain('2000 / 8000 MB')
-    expect(text).toContain('25 / 100 GB')
-    expect(text).toContain('1.2 Mbps')
-    expect(text).toContain('0.1 Mbps')
+  const readings = (wrapper: ReturnType<typeof mountCard>) =>
+    wrapper.findAll('[data-reading]').map(reading => reading.text())
+  const network = (wrapper: ReturnType<typeof mountCard>) =>
+    wrapper.get('[data-network]').text().replace(/\s+/g, ' ')
+
+  it('shows the newest minute of metrics the list holds, memory in GB and the network in Mbps', () => {
+    const wrapper = mountCard(worker('w1', { metrics: minute() }))
+    expect(readings(wrapper)).toEqual(['38% · 4 cores', '2 / 7.8 GB', '25 / 100 GB'])
+    expect(wrapper.findAllComponents(PercentageBar).map(bar => bar.props('value'))).toEqual([
+      37.5,
+      (2 / 7.8) * 100,
+      25,
+    ])
+    expect(network(wrapper)).toBe('↓ 1.2 ↑ 0.1 Mbps')
   })
 
-  it('shows no metrics for a worker whose list entry has none', () => {
-    const text = mountCard(worker('w1', { metrics: null })).text()
-    expect(text).not.toContain('cores')
-    expect(text).not.toContain('MB')
+  it('shows dashes and empty bars for a worker whose list entry has no metrics', () => {
+    const wrapper = mountCard(worker('w1', { metrics: null }))
+    expect(readings(wrapper)).toEqual(['-', '-', '-'])
+    expect(wrapper.findAllComponents(PercentageBar)).toEqual([])
+    expect(network(wrapper)).toBe('↓ - ↑ - Mbps')
   })
 
   it('shows the Builds badge only on workers enabled for builds', () => {
@@ -229,7 +255,7 @@ describe('a worker card', () => {
     expect(
       mountCard(worker('w1', { builds: true }))
         .get('[data-builds-badge]')
-        .text()
-    ).toBe('Builds')
+        .attributes('aria-label')
+    ).toBe('Builds application images')
   })
 })
