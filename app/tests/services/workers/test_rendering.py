@@ -95,12 +95,13 @@ class TestRegistry:
     assert registry["ports"] == [f"{LOCAL_REGISTRY}:5000"] and LOCAL_REGISTRY.startswith("127.")
     assert "networks" not in registry and "network_mode" not in registry
 
-  def test_its_route_serves_its_name_under_the_subdomain_to_the_tailnet_only_with_the_workers_certificate(self):
+  def test_its_route_serves_its_name_under_the_subdomain_to_the_tailnet_only_with_the_workers_certificate_unlogged(self):
     files = render(builds=True)
     assert list(files)[4] == "traefik/dynamic/registry.yml" and files["traefik/dynamic/registry.yml"].mode == 0o644
     http = yaml.safe_load(files["traefik/dynamic/registry.yml"].content)["http"]
     assert http["routers"] == {"registry": {"rule": "Host(`registry.red.int.example.test`)", "entrypoints": ["websecure"],
-                                            "middlewares": ["tailscale-only"], "service": "registry", "tls": {}}}
+                                            "middlewares": ["tailscale-only"], "service": "registry", "tls": {},
+                                            "observability": {"accessLogs": False}}}
     assert http["services"] == {"registry": {"loadBalancer": {"servers": [{"url": "http://registry:5000"}]}}}
 
   def test_its_route_follows_the_subdomain(self):
