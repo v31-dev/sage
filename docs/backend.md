@@ -66,7 +66,7 @@ The ingestion API is separate in `app/api_ingest.py` and serves what the workers
     - `backups` (`GET /backups`, platform backups) → `backups`.
     - `release` (`GET /info/release`) → `release`.
   - *Parameterised topics* (`Topic(parameterised=True)`, followed as `name:argument`; loader receives the argument; invalid or missing argument is 404; forgotten when last follower leaves; keyed sources via `Updates().changed(source, key)` reach only that key and never cross unkeyed/keyed boundaries):
-    - `worker:<hostname>` (`GET /workers/{hostname}`: worker payload, its containers' payloads, and `removal_refusal`) → `worker_entry`, `worker_containers`.
+    - `worker:<hostname>` (`GET /workers/{hostname}`: worker payload, its containers' payloads, `removal_refusal`, and `registry` for a build worker: its host, whether a registry cleanup is queued or running, its active builds, and the succeeded builds its registry holds with `deployed_on`, else null) → `worker_entry` (also fired by its builds and registry cleanups), `worker_containers`.
     - `application:<project>/<name>` (application route's payload, with `latest_build` for Git apps and each Git container's deployed `build`) → `application`.
     - `builds:<project>/<name>` (`GET /projects/{project}/applications/{application}/builds`: the application's running and queued builds with waiting Deploys, and its finished Build rows newest first up to `LIST_MAX_ROWS`, with `commit_url` and `deployed_on`) → `application` (keyed by `<project>/<name>`).
     - `volume-backups:<volume id>` (`GET …/volumes/{volume}/backups/`, keyed by id so renames preserve it) → `volume_backups`.
