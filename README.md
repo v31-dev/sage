@@ -289,14 +289,14 @@ domain, account or name stay in Cloudflare until you delete them; they are liste
 [Cloudflare Resources](docs/architecture.md#cloudflare-resources).
 See [DNS and API limits](docs/architecture.md#dns-and-api-limits) for Cloudflare's quotas and how Sage reports failures.
 
-Sage doesn't upgrade itself. The version in the footer opens Settings → Upgrade, with the
+Sage doesn't upgrade itself. The version at the foot of the sidebar opens the Upgrade page, with the
 release notes and the steps: take a backup, pause Sage and wait until it is safe to stop,
 then run the newer image against the same volume. Sage always starts unpaused. The backup
 comes first because a paused Sage refuses changes and starts no tasks.
 
 The newer version migrates the data when it starts, from 0.1.3 or any later release; an older
 install runs 0.1.3 once first. If the migration fails, Sage stops and leaves the data as it was,
-so the previous version still runs on it, and Settings → Upgrade → Migration Logs shows why. Once migrated, the data no longer opens in an earlier
+so the previous version still runs on it, and the Upgrade page's Migration Logs show why. Once migrated, the data no longer opens in an earlier
 version: going back means restoring the backup, or putting back the copy of the database Sage
 took before migrating, `data.db.migration-<version>` in the data folder, kept 90 days.
 

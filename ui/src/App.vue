@@ -3,7 +3,6 @@ import { ref, onMounted, watchEffect } from 'vue'
 import { useRoute } from 'vue-router'
 import { useColorMode } from '@vueuse/core'
 import Header from '@/components/layout/Header.vue'
-import Footer from '@/components/layout/Footer.vue'
 import PausedBanner from '@/components/layout/PausedBanner.vue'
 import RestoreOverlay from '@/components/layout/RestoreOverlay.vue'
 import MigrationNotice from '@/components/layout/MigrationNotice.vue'
@@ -92,7 +91,6 @@ onMounted(async () => {
           <Header />
           <PausedBanner />
           <router-view class="flex-1 overflow-auto" />
-          <Footer />
         </SidebarInset>
       </SidebarProvider>
     </div>

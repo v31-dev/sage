@@ -12,6 +12,7 @@ import {
   CloudBackup,
   ExternalLink,
   Gauge,
+  Github,
   Globe,
   HardDrive,
   Home,
@@ -19,9 +20,11 @@ import {
   Network,
   Server,
 } from 'lucide-vue-next'
+import { Badge } from '@/components/ui/badge'
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuButton,
@@ -128,10 +131,14 @@ const menu = computed<MenuGroup[]>(() => [
         icon: Bell,
         indicator: appStore.sectionIndicator('notifications'),
       },
-      { name: 'Upgrade', path: '/upgrade', icon: CircleArrowUp },
     ],
   },
 ])
+
+const updateAvailable = computed(() => {
+  const info = appStore.info
+  return !!(info?.latest_version && info.latest_version !== info.version)
+})
 
 function tooltip(item: MenuInterface) {
   return item.indicator ? `${item.name}: ${item.indicator.label}` : item.name
@@ -211,5 +218,47 @@ watch(
         </SidebarMenu>
       </SidebarGroup>
     </SidebarContent>
+    <SidebarFooter>
+      <!-- The version opens the Upgrade page; collapsed to icons, it shows as the upgrade icon. -->
+      <div
+        class="flex items-center justify-between gap-2 px-2 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:px-0"
+        data-sidebar-about
+      >
+        <RouterLink
+          to="/upgrade"
+          :title="
+            updateAvailable
+              ? `Update available: v${appStore.info?.latest_version}`
+              : `Sage v${appStore.info?.version}`
+          "
+          class="inline-flex items-center"
+          data-version
+        >
+          <Badge v-if="updateAvailable">
+            <CircleArrowUp />
+            <span class="group-data-[collapsible=icon]:hidden">
+              v{{ appStore.info?.latest_version }}
+            </span>
+          </Badge>
+          <span
+            v-else
+            class="inline-flex items-center text-xs text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <CircleArrowUp class="hidden size-4 group-data-[collapsible=icon]:block" />
+            <span class="group-data-[collapsible=icon]:hidden">v{{ appStore.info?.version }}</span>
+          </span>
+        </RouterLink>
+        <a
+          href="https://github.com/v31-dev/sage"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Sage on GitHub"
+          title="Sage on GitHub"
+          class="text-muted-foreground transition-colors hover:text-foreground"
+        >
+          <Github class="size-4" />
+        </a>
+      </div>
+    </SidebarFooter>
   </Sidebar>
 </template>

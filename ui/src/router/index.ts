@@ -203,7 +203,7 @@ const routes: RouteRecordRaw[] = [
     path: '/upgrade',
     name: 'Upgrade',
     component: Upgrade,
-    meta: { title: 'Upgrade', breadcrumbs: settingsCrumbs('Upgrade') },
+    meta: { title: 'Upgrade', breadcrumbs: () => [{ label: 'Upgrade' }] },
   },
 ]
 

@@ -197,11 +197,11 @@ To make a deliberate user action coalesce with a recurring one, give both the sa
 ## Pause And Stop
 
 Sage never restarts or upgrades itself; the runtime stops and starts its container
-(Settings → Upgrade lists the manual steps). Three states quiesce it. All are a state on
+(the Upgrade page lists the manual steps). Three states quiesce it. All are a state on
 the `TaskQueue` (`QueueState`: `running`, `paused`, `restoring`, `stopping`), exposed as
 `Manager().pause_tasks()` / `resume_tasks()` / `stop_tasks()` / `task_state()`:
 
-- **Pause** (`POST /settings/pause`, `/resume`; Settings → Upgrade, banner while paused).
+- **Pause** (`POST /settings/pause`, `/resume`; the Upgrade page, banner while paused).
   `dispatch_tick` starts nothing: running tasks finish, queued tasks wait. Cron triggers
   keep firing and their tasks queue as usual, so a pause behaves like one long task holding
   every scope; DEDUP/REPLACE keep each recurring task to one pending copy, and they run on

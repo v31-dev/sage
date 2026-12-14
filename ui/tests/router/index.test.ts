@@ -140,6 +140,7 @@ describe('breadcrumbs and page titles', () => {
       { label: 'Settings' },
       { label: 'S3' },
     ])
+    expect(resolveBreadcrumbs(router.resolve('/upgrade'))).toEqual([{ label: 'Upgrade' }])
     expect(resolveBreadcrumbs(router.resolve('/applications/demo/web/builds'))).toEqual([
       { label: 'Applications', to: '/applications' },
       { label: 'demo', to: { path: '/applications', query: { project: 'demo' } } },
