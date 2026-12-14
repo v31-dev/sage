@@ -135,11 +135,6 @@ const menu = computed<MenuGroup[]>(() => [
   },
 ])
 
-const updateAvailable = computed(() => {
-  const info = appStore.info
-  return !!(info?.latest_version && info.latest_version !== info.version)
-})
-
 function tooltip(item: MenuInterface) {
   return item.indicator ? `${item.name}: ${item.indicator.label}` : item.name
 }
@@ -227,14 +222,14 @@ watch(
         <RouterLink
           to="/upgrade"
           :title="
-            updateAvailable
+            appStore.updateAvailable
               ? `Update available: v${appStore.info?.latest_version}`
               : `Sage v${appStore.info?.version}`
           "
           class="inline-flex items-center"
           data-version
         >
-          <Badge v-if="updateAvailable">
+          <Badge v-if="appStore.updateAvailable">
             <CircleArrowUp />
             <span class="group-data-[collapsible=icon]:hidden">
               v{{ appStore.info?.latest_version }}

@@ -205,7 +205,9 @@ docker run --rm -e IP=127.0.0.1 -e INGEST_PORT=9001 -e HOSTNAME=w1 -v "$PWD":/et
 
 The UI's tests are in `ui/tests/`, in the layout of `ui/src/`; run `npm test` from `ui/`. They use
 Vitest with happy-dom as the DOM and Vue Test Utils for mounting, and the config is in
-`ui/vitest.config.ts`, apart from `vite.config.ts` so the production build never reads it.
+`ui/vitest.config.ts`, apart from `vite.config.ts` so the production build never reads it. A test
+that needs a DOM happy-dom gets wrong (DOMPurify's sanitizing) opts into jsdom with a
+`// @vitest-environment jsdom` first line.
 `npm test` measures coverage by default (V8) and prints a summary; `npm run test:watch` runs
 without it and reruns on a change. Every file in `src/` counts, also the ones no test imports; the
 per-file report is in `ui/coverage/lcov-report/index.html`. CI reports it in the job summary and

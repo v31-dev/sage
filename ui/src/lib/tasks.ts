@@ -20,3 +20,15 @@ export function taskTimeline({ queued_at, started_at, finished_at }: TaskRunTime
   if (finished_at) parts.push(`finished ${formatDate(finished_at)}`)
   return parts.join(' · ')
 }
+
+// A task for people: its name in words, then what it acts on (its labels' values), e.g. "Deploy container · shop / web".
+export function taskSummary({
+  name,
+  labels,
+}: {
+  name: string
+  labels: Record<string, string>
+}): string {
+  const words = name.replace(/_/g, ' ')
+  return [`${words[0]?.toUpperCase() ?? ''}${words.slice(1)}`, ...Object.values(labels)].join(' · ')
+}

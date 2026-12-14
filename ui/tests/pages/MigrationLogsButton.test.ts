@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import MigrationLogsButton from '@/pages/Settings/MigrationLogsButton.vue'
+import MigrationLogsButton from '@/pages/Upgrade/MigrationLogsButton.vue'
 import { fetchMigrations, type MigrationRun } from '@/services/api'
 
 vi.mock('@/services/api', async importOriginal => ({

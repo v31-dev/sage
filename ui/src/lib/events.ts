@@ -1,4 +1,4 @@
-import { formatDate } from '@/lib/utils'
+import { formatDate, plural } from '@/lib/utils'
 import {
   OPERATION_LABELS,
   WORKER_EVENT_LABELS,
@@ -91,10 +91,6 @@ function humanizeKey(key: string): string {
     .split('_')
     .map(part => (part ? part[0]!.toUpperCase() + part.slice(1) : ''))
     .join(' ')
-}
-
-function plural(count: number, singular: string, pluralWord = `${singular}s`): string {
-  return `${count} ${count === 1 ? singular : pluralWord}`
 }
 
 export function formatEventDetails(

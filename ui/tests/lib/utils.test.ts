@@ -8,6 +8,7 @@ import {
   levelClass,
   localTimeToUTC,
   parseDate,
+  plural,
   saveJson,
   startDownload,
   toLocalTime,
@@ -252,5 +253,14 @@ describe('parseDate on a machine that is not on UTC', () => {
   it('reads a string with a timezone as given', () => {
     expect(parseDate('2027-01-13T09:10:59Z').toISOString()).toBe('2027-01-13T09:10:59.000Z')
     expect(parseDate('2027-01-13T09:10:59+05:30').toISOString()).toBe('2027-01-13T03:40:59.000Z')
+  })
+})
+
+describe('plural', () => {
+  it('names one in the singular and any other count in the plural', () => {
+    expect(plural(1, 'image')).toBe('1 image')
+    expect(plural(0, 'image')).toBe('0 images')
+    expect(plural(3, 'running action')).toBe('3 running actions')
+    expect(plural(2, 'entry', 'entries')).toBe('2 entries')
   })
 })

@@ -66,6 +66,11 @@ export function formatDate(dateObj: string | Date): string {
   }
 }
 
+// A count with its noun, singular for one: `plural(2, 'image')` is "2 images".
+export function plural(count: number, singular: string, pluralWord = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : pluralWord}`
+}
+
 export function levelClass(level: string): string {
   const l = level.toUpperCase()
   if (l.startsWith('ERROR') || l.startsWith('CRIT')) return `${TONES.error.text} font-semibold`

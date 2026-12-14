@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   fetchAppInfo,
   fetchWorkers,
+  pauseSage,
+  resumeSage,
   type AppInfo,
   type SettingSection,
   type SettingsStatus,
@@ -19,6 +21,8 @@ vi.mock('@/services/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
   fetchAppInfo: vi.fn(),
   fetchWorkers: vi.fn(),
+  pauseSage: vi.fn(),
+  resumeSage: vi.fn(),
 }))
 vi.mock('@/lib/updates', () => ({ watchState: vi.fn() }))
 
@@ -323,6 +327,45 @@ describe('refresh', () => {
     await store.refresh()
 
     expect(store.info?.settings).toEqual(settings())
+  })
+})
+
+describe('whether an update is available', () => {
+  it.each([
+    ['1.0.0', '1.2.3', true],
+    ['1.2.3', '1.2.3', false],
+    ['1.0.0', null, false],
+  ] as const)('on %s with %s as the latest is %s', async (version, latest, expected) => {
+    fetchInfo.mockResolvedValue(appInfo({ version, latest_version: latest }))
+    const store = useAppStore()
+    await store.init()
+
+    expect(store.updateAvailable).toBe(expected)
+  })
+})
+
+describe('pausing and resuming', () => {
+  it('shows the new state as soon as the manager answers', async () => {
+    fetchInfo.mockResolvedValue(appInfo())
+    vi.mocked(pauseSage).mockResolvedValue({ state: 'paused' })
+    vi.mocked(resumeSage).mockResolvedValue({ state: 'running' })
+    const store = useAppStore()
+    await store.init()
+
+    await store.pause()
+    expect(store.info?.state).toBe('paused')
+    await store.resume()
+    expect(store.info?.state).toBe('running')
+  })
+
+  it('keeps the state and passes the refusal on when the manager refuses', async () => {
+    fetchInfo.mockResolvedValue(appInfo())
+    vi.mocked(pauseSage).mockRejectedValue(new Error('A restore is in progress'))
+    const store = useAppStore()
+    await store.init()
+
+    await expect(store.pause()).rejects.toThrow('A restore is in progress')
+    expect(store.info?.state).toBe('running')
   })
 })
 

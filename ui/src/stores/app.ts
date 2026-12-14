@@ -4,6 +4,8 @@ import { defineStore } from 'pinia'
 import {
   fetchAppInfo,
   fetchWorkers,
+  pauseSage,
+  resumeSage,
   type AppInfo,
   type Indicator,
   type SettingSection,
@@ -29,6 +31,11 @@ export const useAppStore = defineStore('app', () => {
     const online = workers.value.filter(worker => worker.view.status === 'online').length
     if (total === 0) return { state: 'idle', label: 'No workers' }
     return { state: online === total ? 'ok' : 'error', label: `${online} of ${total} online` }
+  })
+
+  const updateAvailable = computed(() => {
+    const latest = info.value?.latest_version
+    return !!(latest && latest !== info.value?.version)
   })
 
   // The status of the worker in the list, undefined before the list has loaded or for a name that is not in it.
@@ -88,6 +95,17 @@ export const useAppStore = defineStore('app', () => {
     if (info.value) info.value.state = state
   }
 
+  // Pause and resume update the state at once, as `setState`; a refusal throws for the caller to show.
+  async function pause() {
+    await pauseSage()
+    setState('paused')
+  }
+
+  async function resume() {
+    await resumeSage()
+    setState('running')
+  }
+
   function setSettingApplying(section: SettingSection) {
     const entry = info.value?.settings?.[section]
     if (entry) entry.state = 'applying'
@@ -105,6 +123,7 @@ export const useAppStore = defineStore('app', () => {
     workersError,
     // Getters
     workersIndicator,
+    updateAvailable,
     workerStatus,
     workerCertificate,
     sectionIndicator,
@@ -112,6 +131,8 @@ export const useAppStore = defineStore('app', () => {
     init,
     refresh,
     setState,
+    pause,
+    resume,
     setSettingApplying,
     setSettingTesting,
   }

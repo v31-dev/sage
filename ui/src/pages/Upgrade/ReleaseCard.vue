@@ -1,0 +1,143 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { CircleArrowUp, CircleCheck, RefreshCw, TriangleAlert } from 'lucide-vue-next'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
+import { Skeleton } from '@/components/ui/skeleton'
+import { formatDate } from '@/lib/utils'
+import { watchState } from '@/lib/updates'
+import { fetchRelease, refreshRelease, type Release } from '@/services/api'
+import { useAppStore } from '@/stores/app'
+import ReleaseNotes from './ReleaseNotes.vue'
+
+const appStore = useAppStore()
+
+const release = ref<Release | null>(null)
+const notesLoading = ref(true)
+const notesError = ref('')
+const refreshing = ref(false)
+const refreshError = ref('')
+
+const publishedDate = computed(() =>
+  release.value?.published_at ? formatDate(release.value.published_at) : ''
+)
+
+const REFRESH_TIMEOUT_MS = 60_000
+let fetchedBefore: string | null = null
+let refreshTimer: ReturnType<typeof setTimeout> | undefined
+let stop: (() => void) | undefined
+
+// A refresh is over when a release fetched after the click is pushed.
+function showRelease(next: Release) {
+  release.value = next
+  if (refreshing.value && next.fetched_at && next.fetched_at !== fetchedBefore) {
+    clearTimeout(refreshTimer)
+    refreshing.value = false
+  }
+}
+
+async function onRefresh() {
+  refreshing.value = true
+  refreshError.value = ''
+  fetchedBefore = release.value?.fetched_at ?? null
+  refreshTimer = setTimeout(() => {
+    if (!refreshing.value) return
+    refreshing.value = false
+    refreshError.value = 'Refresh timed out. Please try again.'
+  }, REFRESH_TIMEOUT_MS)
+  try {
+    await refreshRelease()
+  } catch (err) {
+    clearTimeout(refreshTimer)
+    refreshing.value = false
+    refreshError.value = err instanceof Error ? err.message : 'Failed to refresh release'
+  }
+}
+
+onMounted(async () => {
+  const releaseWatch = watchState('release', fetchRelease, showRelease)
+  stop = releaseWatch.stop
+  try {
+    await releaseWatch.first
+  } catch (err) {
+    notesError.value = err instanceof Error ? err.message : 'Failed to load release notes'
+  } finally {
+    notesLoading.value = false
+  }
+})
+
+onUnmounted(() => {
+  clearTimeout(refreshTimer)
+  stop?.()
+})
+</script>
+
+<template>
+  <Card>
+    <CardHeader>
+      <CardTitle class="flex items-center gap-2">
+        <component :is="appStore.updateAvailable ? CircleArrowUp : CircleCheck" class="h-4 w-4" />
+        {{ appStore.updateAvailable ? 'Update available' : 'Sage is up to date' }}
+      </CardTitle>
+      <CardDescription>
+        <template v-if="appStore.updateAvailable">
+          v{{ appStore.info?.version }} → v{{ appStore.info?.latest_version }}
+        </template>
+        <template v-else>You're on the latest version (v{{ appStore.info?.version }}).</template>
+      </CardDescription>
+      <CardAction>
+        <Button variant="outline" size="sm" :disabled="refreshing" @click="onRefresh">
+          <RefreshCw :class="['h-3.5 w-3.5', refreshing && 'animate-spin']" />
+          Check for updates
+        </Button>
+      </CardAction>
+    </CardHeader>
+    <CardContent class="space-y-4">
+      <Alert v-if="refreshError" variant="destructive">
+        <TriangleAlert />
+        <AlertDescription>{{ refreshError }}</AlertDescription>
+      </Alert>
+
+      <div v-if="notesLoading" class="space-y-2">
+        <Skeleton class="h-4 w-1/3" />
+        <Skeleton class="h-4 w-full" />
+        <Skeleton class="h-4 w-5/6" />
+      </div>
+      <Alert v-else-if="notesError" variant="destructive">
+        <TriangleAlert />
+        <AlertTitle>Couldn't load release notes</AlertTitle>
+        <AlertDescription>{{ notesError }}</AlertDescription>
+      </Alert>
+      <div v-else-if="release" class="space-y-1">
+        <div class="flex items-baseline gap-2">
+          <Button
+            v-if="release.html_url"
+            as="a"
+            :href="release.html_url"
+            target="_blank"
+            rel="noreferrer"
+            variant="link"
+            class="h-auto p-0 text-base font-semibold"
+          >
+            {{ release.name || `v${release.version}` }}
+          </Button>
+          <span v-else class="text-base font-semibold">
+            {{ release.name || `v${release.version}` }}
+          </span>
+          <span v-if="publishedDate" class="text-sm text-muted-foreground">
+            {{ publishedDate }}
+          </span>
+        </div>
+        <ReleaseNotes :body="release.body ?? ''" />
+      </div>
+    </CardContent>
+  </Card>
+</template>
