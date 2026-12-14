@@ -1,9 +1,16 @@
 import { colors } from './utils'
 import {
   type ContainerMetricsPoint,
+  type MetricsPoint,
   type WorkerMetricSummary,
   type WorkerMinute,
 } from '@/services/api'
+
+// One minute of a chart: each series' value under its key and its tooltip text under `<key>_label`.
+export interface ChartRow {
+  date: Date
+  [key: string]: number | Date | string | null
+}
 
 const tenths = (value: number) => Math.round(value * 10) / 10
 
@@ -25,14 +32,52 @@ export function workerMetricSummary(minute: WorkerMinute | null): WorkerMetricSu
   }
 }
 
+const hundredths = (value: number) => Math.round(value * 100) / 100
+
+// The tooltip text of a value, `N/A` for a minute without it.
+const shown = (value: number | null, unit = '') =>
+  value === null ? 'N/A' : unit ? `${value} ${unit}` : `${value}`
+
+// A host's minutes as chart rows: memory in GB, network in Mbps, load averages to two decimals.
+export function hostChartData(points: MetricsPoint[]): ChartRow[] {
+  return points.map(point => {
+    const mem = point.mem_used_mb === null ? null : mbToGb(point.mem_used_mb)
+    const cached = point.mem_cached_mb === null ? null : mbToGb(point.mem_cached_mb)
+    const disk = point.disk_used_gb === null ? null : tenths(point.disk_used_gb)
+    const netRx = point.net_rx_kbps === null ? null : tenths(point.net_rx_kbps / 1000)
+    const netTx = point.net_tx_kbps === null ? null : tenths(point.net_tx_kbps / 1000)
+    const load1 = point.load_avg_1m === null ? null : hundredths(point.load_avg_1m)
+    const load5 = point.load_avg_5m === null ? null : hundredths(point.load_avg_5m)
+    const load15 = point.load_avg_15m === null ? null : hundredths(point.load_avg_15m)
+    return {
+      date: new Date(point.ts),
+      cpu_pct: point.cpu_pct,
+      cpu_pct_label: point.cpu_pct === null ? 'N/A' : `${point.cpu_pct}%`,
+      mem_used: mem,
+      mem_used_label: shown(mem, 'GB'),
+      mem_cached: cached,
+      mem_cached_label: shown(cached, 'GB'),
+      disk_gb: disk,
+      disk_gb_label: shown(disk, 'GB'),
+      net_rx: netRx,
+      net_rx_label: shown(netRx, 'Mbps'),
+      net_tx: netTx,
+      net_tx_label: shown(netTx, 'Mbps'),
+      load_1: load1,
+      load_1_label: shown(load1),
+      load_5: load5,
+      load_5_label: shown(load5),
+      load_15: load15,
+      load_15_label: shown(load15),
+    }
+  })
+}
+
 // Each series under its label, one record per minute with every series' values, and a colour for each label.
 export function processContainerData(
   series: Array<{ label: string; points: ContainerMetricsPoint[] }>
 ) {
-  const recordsByTimestamp = new Map<
-    number,
-    { date: Date; [key: string]: number | Date | string | null }
-  >()
+  const recordsByTimestamp = new Map<number, ChartRow>()
   const names = new Set<string>()
   let memMax = 0
   let netMax = 0

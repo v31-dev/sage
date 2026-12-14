@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { processContainerData, workerMetricSummary } from '@/lib/metrics'
+import { hostChartData, processContainerData, workerMetricSummary } from '@/lib/metrics'
 import { colors } from '@/lib/utils'
-import type { ContainerMetricsPoint, WorkerMinute } from '@/services/api'
+import type { ContainerMetricsPoint, MetricsPoint, WorkerMinute } from '@/services/api'
 
 function point(overrides: Partial<ContainerMetricsPoint> = {}): ContainerMetricsPoint {
   return {
@@ -221,5 +221,61 @@ describe('workerMetricSummary', () => {
 
   it('has nothing to show without a recent minute', () => {
     expect(Object.values(workerMetricSummary(null))).toEqual(Array(8).fill(null))
+  })
+})
+
+describe('hostChartData', () => {
+  const minute = (overrides: Partial<MetricsPoint> = {}): MetricsPoint =>
+    ({
+      ts: '2026-12-14T09:00:00Z',
+      cpu_pct: 23.5,
+      mem_used_mb: 1536,
+      mem_cached_mb: 512,
+      disk_used_gb: 12.34,
+      net_rx_kbps: 1234,
+      net_tx_kbps: 56,
+      load_avg_1m: 0.456,
+      load_avg_5m: 0.4,
+      load_avg_15m: 0.3,
+      ...overrides,
+    }) as MetricsPoint
+
+  it('gives each minute its values, memory in GB and the network in Mbps, with tooltip text', () => {
+    const [row] = hostChartData([minute()])
+
+    expect(row).toMatchObject({
+      date: new Date('2026-12-14T09:00:00Z'),
+      cpu_pct: 23.5,
+      cpu_pct_label: '23.5%',
+      mem_used: 1.5,
+      mem_used_label: '1.5 GB',
+      mem_cached: 0.5,
+      mem_cached_label: '0.5 GB',
+      disk_gb: 12.3,
+      disk_gb_label: '12.3 GB',
+      net_rx: 1.2,
+      net_rx_label: '1.2 Mbps',
+      net_tx: 0.1,
+      net_tx_label: '0.1 Mbps',
+      load_1: 0.46,
+      load_1_label: '0.46',
+    })
+  })
+
+  it('keeps a missing value empty, with N/A as its tooltip text', () => {
+    const [row] = hostChartData([
+      minute({ cpu_pct: null, mem_used_mb: null, net_rx_kbps: null, load_avg_1m: null }),
+    ])
+
+    expect(row).toMatchObject({
+      cpu_pct: null,
+      cpu_pct_label: 'N/A',
+      mem_used: null,
+      mem_used_label: 'N/A',
+      net_rx: null,
+      net_rx_label: 'N/A',
+      load_1: null,
+      load_1_label: 'N/A',
+    })
   })
 })
