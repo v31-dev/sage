@@ -21,6 +21,8 @@ interface Props {
   // Shows only the icon, with `triggerText` as its name and tooltip.
   iconOnly?: boolean
   disabled?: boolean
+  // Why it is disabled, in an icon-only trigger's tooltip.
+  disabledReason?: string
   loading?: boolean
   triggerClass?: string
   onConfirm: () => Promise<void>
@@ -54,6 +56,7 @@ const confirmLabel = computed(() => props.confirmText ?? props.triggerText)
         :destructive="destructive"
         :disabled="disabled"
         :loading="loading"
+        :tooltip="disabled ? disabledReason : undefined"
         :class="triggerClass"
       />
       <Button

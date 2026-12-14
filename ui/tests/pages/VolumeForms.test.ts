@@ -114,10 +114,31 @@ describe('a volume card', () => {
     })
 
   it.each([
-    ['with a backup command', 'pg_dump', 'Backed up while the container runs, by its command'],
-    ['without one', null, 'Backed up with the container stopped; a scheduled backup pauses it'],
-  ])('%s says how it is backed up', (_name, backup_command, text) => {
-    expect(mountCard(volume({ backup_command })).find('[data-backup-kind]').text()).toBe(text)
+    [
+      'with a backup command',
+      'pg_dump',
+      'Live',
+      'Backed up while the container runs, by its command',
+    ],
+    [
+      'without one',
+      null,
+      'Stops container',
+      'Backed up with the container stopped; a scheduled backup pauses it',
+    ],
+  ])(
+    '%s says how it is backed up, explained in its tooltip',
+    (_name, backup_command, label, explained) => {
+      const kind = mountCard(volume({ backup_command })).get('[data-backup-kind]')
+      expect(kind.text()).toBe(label)
+      expect(kind.attributes('data-explained')).toBe(explained)
+    }
+  )
+
+  it('shows its path under its name and its schedule on one line', () => {
+    const wrapper = mountCard(volume())
+    expect(wrapper.get('[data-volume-path]').text()).toBe('/dump')
+    expect(wrapper.get('[data-schedule]').text()).toBe('Not scheduled')
   })
 
   it('edits its commands, prefilled, and sends a cleared one as none', async () => {

@@ -3,20 +3,27 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'vue-sonner'
 import BackupsItem from '@/pages/Backup/BackupsItem.vue'
-import { deleteBackup, updateBackupNote, type Backup } from '@/services/api'
+import {
+  deleteBackup,
+  downloadBackup,
+  fetchAppInfo,
+  restoreBackup,
+  updateBackupNote,
+  type AppInfo,
+  type Backup,
+} from '@/services/api'
+import { useAppStore } from '@/stores/app'
+import { menuStubs } from '../helpers/menus'
 
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/services/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
   deleteBackup: vi.fn(),
+  downloadBackup: vi.fn(),
+  fetchAppInfo: vi.fn(),
+  restoreBackup: vi.fn(),
   updateBackupNote: vi.fn(),
 }))
-
-// Confirmed as soon as it is clicked.
-const confirmation = {
-  props: ['triggerText', 'onConfirm', 'disabled'],
-  template: '<button :disabled="disabled" @click="onConfirm()">{{ triggerText }}</button>',
-}
 
 const backup = (fields: Partial<Backup> = {}) =>
   ({
@@ -40,69 +47,45 @@ function mountItem(fields: Partial<Backup> = {}) {
   const loadBackups = vi.fn(async () => {})
   const wrapper = mount(BackupsItem, {
     props: { backup: backup(fields), loadBackups },
-    global: { stubs: { ConfirmationButton: confirmation } },
+    global: { stubs: menuStubs },
   })
   return { wrapper, loadBackups }
 }
 
-const buttons = (wrapper: ReturnType<typeof mountItem>['wrapper']) =>
-  wrapper.findAll('button').map(button => button.text())
+type Wrapper = ReturnType<typeof mountItem>['wrapper']
+const menuItem = (wrapper: Wrapper, text: string) =>
+  wrapper.findAll('[data-menu-item]').find(item => item.text() === text)
+const visible = (wrapper: Wrapper, text: string) =>
+  wrapper
+    .findAll('button:not([data-menu-item]):not([data-confirm])')
+    .find(button => button.text() === text)
+
+// Picks the menu item, then confirms its dialog.
+async function confirmFromMenu(wrapper: Wrapper, text: string) {
+  await menuItem(wrapper, text)!.trigger('click')
+  await wrapper.get('[data-confirm]').trigger('click')
+  await flushPromises()
+}
 
 beforeEach(() => {
   setActivePinia(createPinia())
-  vi.mocked(deleteBackup).mockReset()
-  vi.mocked(updateBackupNote).mockReset()
-  vi.mocked(toast.success).mockReset()
-  vi.mocked(toast.error).mockReset()
+  vi.clearAllMocks()
 })
 
 describe('a platform backup', () => {
-  it('that was taken can have its note edited, be downloaded, restored and deleted', () => {
-    expect(buttons(mountItem().wrapper)).toEqual(['Note', 'Download', 'Restore', 'Delete'])
+  it('says whether the schedule or a request took it, and the release that took it', () => {
+    expect(mountItem().wrapper.get('[data-details]').text()).toBe('Scheduled · Sage 0.2.0')
+    expect(
+      mountItem({ automatic: false, release: null }).wrapper.get('[data-details]').text()
+    ).toBe('On request')
   })
 
-  it('shows its note and lets the user edit or clear it inline', async () => {
-    vi.mocked(updateBackupNote).mockResolvedValue({ task_id: 't2' })
-    const { wrapper, loadBackups } = mountItem({ note: 'Before v0.3' })
-    expect(wrapper.find('[data-note]').text()).toBe('Before v0.3')
+  it('keeps Download at hand, and Restore in its menu among the destructive actions', () => {
+    const { wrapper } = mountItem()
 
-    await wrapper
-      .findAll('button')
-      .find(b => b.text() === 'Note')!
-      .trigger('click')
-    const input = wrapper.get('[data-note-editor] input')
-    expect((input.element as HTMLInputElement).value).toBe('Before v0.3')
-
-    await input.setValue('  Updated note  ')
-    await wrapper.get('[data-note-editor] form').trigger('submit')
-    await flushPromises()
-
-    expect(updateBackupNote).toHaveBeenCalledWith('b1', 'Updated note')
-    expect(toast.success).toHaveBeenCalledWith('Saving backup note')
-    expect(loadBackups).toHaveBeenCalledOnce()
-    expect(wrapper.find('[data-note-editor]').exists()).toBe(false)
-
-    await wrapper
-      .findAll('button')
-      .find(b => b.text() === 'Note')!
-      .trigger('click')
-    await wrapper.get('[data-note-editor] input').setValue('   ')
-    await wrapper.get('[data-note-editor] form').trigger('submit')
-    await flushPromises()
-
-    expect(updateBackupNote).toHaveBeenLastCalledWith('b1', null)
-    expect(toast.success).toHaveBeenLastCalledWith('Clearing backup note')
-  })
-
-  it('shows Saving note and disables the Note button while its note is saving', () => {
-    const { wrapper } = mountItem({ saving_note: true })
-    expect(wrapper.text()).toContain('Saving note')
-    const noteBtn = wrapper.findAll('button').find(b => b.text() === 'Note')
-    expect(noteBtn?.attributes('disabled')).toBeDefined()
-  })
-
-  it('names the release that took it', () => {
-    expect(mountItem().wrapper.text()).toContain('Sage 0.2.0')
+    expect(visible(wrapper, 'Download')).toBeDefined()
+    expect(visible(wrapper, 'Restore')).toBeUndefined()
+    expect(menuItem(wrapper, 'Restore')!.attributes('data-variant')).toBe('destructive')
   })
 
   it('that the manager would refuse to restore says why and cannot be restored', () => {
@@ -111,45 +94,95 @@ describe('a platform backup', () => {
       schema_version: 9,
       restore_refusal: "A backup from a later version of Sage can't be restored.",
     })
-    const restore = wrapper.findAll('button').find(button => button.text() === 'Restore')
-    expect(restore?.attributes('disabled')).toBeDefined()
-    expect(wrapper.find('[data-restore-refusal]').text()).toBe(
+
+    expect(menuItem(wrapper, 'Restore')!.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-restore-refusal]').text()).toBe(
       "A backup from a later version of Sage can't be restored."
     )
     expect(mountItem().wrapper.find('[data-restore-refusal]').exists()).toBe(false)
   })
+})
 
-  it('that was not taken says why and can only be deleted, at once', async () => {
-    vi.mocked(deleteBackup).mockResolvedValue({ task_id: null })
-    const { wrapper, loadBackups } = mountItem({
-      status: 'interrupted',
-      reason: 'the manager stopped',
-    })
+describe('the actions on a platform backup', () => {
+  it('downloads it, and says why a download failed', async () => {
+    vi.mocked(downloadBackup).mockResolvedValueOnce(undefined)
+    const { wrapper } = mountItem()
 
-    expect(wrapper.text()).toContain('Interrupted')
-    expect(wrapper.find('[data-reason]').text()).toBe('the manager stopped')
-    expect(buttons(wrapper)).toEqual(['Delete'])
-
-    await wrapper.find('button').trigger('click')
+    await visible(wrapper, 'Download')!.trigger('click')
     await flushPromises()
-    expect(toast.success).toHaveBeenCalledWith('Backup deleted')
+    expect(downloadBackup).toHaveBeenCalledWith('b1')
+    expect(toast.error).not.toHaveBeenCalled()
+
+    vi.mocked(downloadBackup).mockRejectedValueOnce(new Error('S3 is unreachable'))
+    await visible(wrapper, 'Download')!.trigger('click')
+    await flushPromises()
+    expect(toast.error).toHaveBeenCalledWith('S3 is unreachable')
+  })
+
+  it('saves its note, then lists the backups again', async () => {
+    vi.mocked(updateBackupNote).mockResolvedValue({ task_id: 't2' })
+    const { wrapper, loadBackups } = mountItem({ note: 'Before v0.3' })
+
+    await menuItem(wrapper, 'Edit note')!.trigger('click')
+    await wrapper.get('[data-note-editor] input').setValue('  Updated note  ')
+    await wrapper.get('[data-note-editor] form').trigger('submit')
+    await flushPromises()
+
+    expect(updateBackupNote).toHaveBeenCalledWith('b1', 'Updated note')
+    expect(toast.success).toHaveBeenCalledWith('Saving backup note')
     expect(loadBackups).toHaveBeenCalledOnce()
+    expect(wrapper.find('[data-note-editor]').exists()).toBe(false)
   })
 
-  it('that is being taken shows so, with no action', () => {
-    const { wrapper } = mountItem({ status: 'running' })
-    expect(wrapper.text()).toContain('In progress')
-    expect(buttons(wrapper)).toEqual([])
+  it('deletes it at once or in the background, then lists the backups again', async () => {
+    vi.mocked(deleteBackup).mockResolvedValueOnce({ task_id: null })
+    const failed = mountItem({ status: 'interrupted', reason: 'the manager stopped' })
+    await confirmFromMenu(failed.wrapper, 'Delete')
+    expect(toast.success).toHaveBeenCalledWith('Backup deleted')
+    expect(failed.loadBackups).toHaveBeenCalledOnce()
+
+    vi.mocked(deleteBackup).mockResolvedValueOnce({ task_id: 't1' })
+    const taken = mountItem()
+    await confirmFromMenu(taken.wrapper, 'Delete')
+    expect(deleteBackup).toHaveBeenLastCalledWith('b1')
+    expect(toast.success).toHaveBeenLastCalledWith('Deleting the backup')
   })
 
-  it('that is being deleted shows so, with no action', () => {
-    const { wrapper } = mountItem({ deleting: true })
-    expect(wrapper.text()).toContain('Deleting')
-    expect(buttons(wrapper)).toEqual([])
+  it('says why it could not be deleted, and lists nothing again', async () => {
+    vi.mocked(deleteBackup).mockRejectedValue(new Error('A restore is in progress'))
+    const { wrapper, loadBackups } = mountItem()
+
+    await confirmFromMenu(wrapper, 'Delete')
+
+    expect(toast.error).toHaveBeenCalledWith('A restore is in progress')
+    expect(loadBackups).not.toHaveBeenCalled()
   })
 
-  it('says whether the schedule or a request took it', () => {
-    expect(mountItem({ automatic: false }).wrapper.text()).toContain('On request')
-    expect(mountItem().wrapper.text()).toContain('Scheduled')
+  it('restores it once confirmed, showing Sage as restoring at once and reading its state back', async () => {
+    vi.mocked(restoreBackup).mockResolvedValue({ task_id: 't1' })
+    vi.mocked(fetchAppInfo).mockResolvedValue({ state: 'restoring' } as AppInfo)
+    const store = useAppStore()
+    store.info = { state: 'running' } as AppInfo
+    const refresh = vi.spyOn(store, 'refresh')
+    const { wrapper } = mountItem()
+
+    await confirmFromMenu(wrapper, 'Restore')
+
+    expect(restoreBackup).toHaveBeenCalledWith('b1')
+    expect(toast.success).toHaveBeenCalledWith('Restoring the backup')
+    expect(store.info?.state).toBe('restoring')
+    expect(refresh).toHaveBeenCalledOnce()
+  })
+
+  it('says why it could not be restored, leaving Sage as it was', async () => {
+    vi.mocked(restoreBackup).mockRejectedValue(new Error('Another change is in progress'))
+    const store = useAppStore()
+    store.info = { state: 'running' } as AppInfo
+    const { wrapper } = mountItem()
+
+    await confirmFromMenu(wrapper, 'Restore')
+
+    expect(toast.error).toHaveBeenCalledWith('Another change is in progress')
+    expect(store.info?.state).toBe('running')
   })
 })

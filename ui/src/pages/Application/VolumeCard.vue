@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
-import { Edit, Trash } from 'lucide-vue-next'
+import { Clock, Edit, Trash } from 'lucide-vue-next'
 import {
   Card,
   CardHeader,
   CardTitle,
   CardAction,
   CardContent,
+  CardDescription,
   CardFooter,
 } from '@/components/ui/card'
+import { Badge } from '@/components/ui/badge'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   Dialog,
   DialogContent,
@@ -22,7 +25,6 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Field, FieldGroup, FieldLabel, FieldSet, FieldError } from '@/components/ui/field'
 import { Spinner } from '@/components/ui/spinner'
-import { Label } from '@/components/ui/label'
 
 import {
   type Volume,
@@ -50,6 +52,18 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {})
+
+const localSchedule = computed(() => localBackupSchedule(props.volume.backup_schedule))
+
+// How a backup of the volume is taken: live by its command, or with the container stopped.
+const backupKind = computed(() =>
+  backsUpLive(props.volume)
+    ? { label: 'Live', explained: 'Backed up while the container runs, by its command' }
+    : {
+        label: 'Stops container',
+        explained: 'Backed up with the container stopped; a scheduled backup pauses it',
+      }
+)
 
 const deleteDisabled = computed(() =>
   props.application.containers.some(
@@ -117,10 +131,13 @@ async function onClickConfirmDelete() {
 
 <template>
   <Card>
-    <CardHeader class="flex items-center justify-between border-b">
+    <CardHeader class="border-b">
       <CardTitle>
         <SectionTitle :title="props.volume.name" />
       </CardTitle>
+      <CardDescription class="break-all font-mono text-xs" data-volume-path>
+        {{ props.volume.path }}
+      </CardDescription>
       <CardAction>
         <div class="flex items-center gap-1">
           <IconButton :icon="Edit" label="Edit" @click="openEditVolumeDialog" />
@@ -133,43 +150,35 @@ async function onClickConfirmDelete() {
             icon-only
             destructive
             :disabled="deleteDisabled"
+            disabled-reason="Deleting a volume needs every container stopped."
             :onConfirm="onClickConfirmDelete"
           />
         </div>
       </CardAction>
     </CardHeader>
-    <CardContent class="space-y-4">
-      <div>
-        <Label>Path</Label>
-        <p class="text-sm text-muted-foreground break-all">
-          {{ props.volume.path }}
-        </p>
-      </div>
-      <div>
-        <Label>Backup Schedule</Label>
-        <p class="text-sm text-muted-foreground">
-          {{ describeBackupSchedule(props.volume.backup_schedule) }}
-        </p>
-        <p
-          v-if="localBackupSchedule(props.volume.backup_schedule)"
-          class="text-xs text-muted-foreground"
-        >
-          {{ localBackupSchedule(props.volume.backup_schedule) }}
-        </p>
-      </div>
-      <div>
-        <Label>Backup</Label>
-        <p class="text-sm text-muted-foreground" data-backup-kind>
-          {{
-            backsUpLive(props.volume)
-              ? 'Backed up while the container runs, by its command'
-              : 'Backed up with the container stopped; a scheduled backup pauses it'
-          }}
-        </p>
-      </div>
-      <p v-if="deleteDisabled" class="text-sm text-muted-foreground">
-        Deleting a volume needs every container stopped.
-      </p>
+    <CardContent>
+      <TooltipProvider>
+        <div class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          <Tooltip :disabled="!localSchedule">
+            <TooltipTrigger as-child>
+              <span class="inline-flex items-center gap-1.5" tabindex="0" data-schedule>
+                <Clock class="size-4" />{{ describeBackupSchedule(props.volume.backup_schedule) }}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent v-if="localSchedule">{{ localSchedule }}</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <span tabindex="0" class="inline-flex">
+                <Badge variant="outline" data-backup-kind :data-explained="backupKind.explained">
+                  {{ backupKind.label }}
+                </Badge>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>{{ backupKind.explained }}</TooltipContent>
+          </Tooltip>
+        </div>
+      </TooltipProvider>
     </CardContent>
     <CardFooter class="border-t flex gap-2">
       <VolumeBackupButton

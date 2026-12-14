@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { toast } from 'vue-sonner'
-import { Card, CardContent } from '@/components/ui/card'
 import { useWatchedState } from '@/composables/useWatchedState'
 
 import BackupsItem from './BackupsItem.vue'
@@ -10,7 +9,6 @@ import CreateBackupButton from './CreateBackupButton.vue'
 import DiscoverBackupsButton from './DiscoverBackupsButton.vue'
 import PageShell from '@/components/PageShell.vue'
 import PageState from '@/components/PageState.vue'
-import SectionTitle from '@/components/SectionTitle.vue'
 
 // Newest first, loaded from its route and then pushed by the manager each time a backup is written.
 const {
@@ -32,16 +30,10 @@ const backups = computed(() => data.value ?? [])
     <PageState v-if="isLoading" kind="loading" title="Loading backups..." />
 
     <div v-else class="space-y-6">
-      <!-- Header Card -->
-      <Card>
-        <CardContent class="flex flex-wrap justify-between items-center gap-2">
-          <SectionTitle title="Available Backups" :size="4" />
-          <div class="flex flex-wrap gap-2">
-            <DiscoverBackupsButton />
-            <CreateBackupButton />
-          </div>
-        </CardContent>
-      </Card>
+      <div class="flex flex-wrap justify-end gap-2" data-page-actions>
+        <DiscoverBackupsButton />
+        <CreateBackupButton />
+      </div>
 
       <PageState
         v-if="backups.length === 0"

@@ -37,10 +37,11 @@ vi.mock('@/services/api', async importOriginal => ({
 }))
 
 // The confirmation dialog, confirmed at a click on its trigger.
+// Confirmed as soon as it is clicked; its disabled reason is what its tooltip would say.
 const confirmation = {
-  props: ['triggerText', 'body', 'disabled', 'onConfirm'],
+  props: ['triggerText', 'body', 'disabled', 'disabledReason', 'onConfirm'],
   template:
-    '<button :disabled="disabled" :data-body="body" @click="onConfirm()">{{ triggerText }}</button>',
+    '<button :disabled="disabled" :data-body="body" :data-reason="disabled ? disabledReason : undefined" @click="onConfirm()">{{ triggerText }}</button>',
 }
 
 const stopped = (id: string, overrides: Partial<Container> = {}) =>
@@ -517,9 +518,9 @@ describe('a volume delete', () => {
     ['no containers', []],
     ['every container stopped', [stopped('c1'), stopped('c2')]],
   ])('with %s asks for the delete, then loads the page again', async (_name, containers) => {
-    const { wrapper, button, loadApplication } = mountCard(containers)
+    const { button, loadApplication } = mountCard(containers)
 
-    expect(wrapper.text()).not.toContain('Deleting a volume needs every container stopped.')
+    expect(button.attributes('data-reason')).toBeUndefined()
     await button.trigger('click')
     await flushPromises()
 
@@ -542,10 +543,12 @@ describe('a volume delete', () => {
       'a stopped container with a Deploy waiting',
       [stopped('c1', { queued: [{ operation: 'deploy', task_id: 't1', after: null }] })],
     ],
-  ])('is disabled with %s, and says why', (_name, containers) => {
-    const { wrapper, button } = mountCard(containers)
+  ])('is disabled with %s, and says why in its tooltip', (_name, containers) => {
+    const { button } = mountCard(containers)
 
     expect(button.attributes('disabled')).toBeDefined()
-    expect(wrapper.text()).toContain('Deleting a volume needs every container stopped.')
+    expect(button.attributes('data-reason')).toBe(
+      'Deleting a volume needs every container stopped.'
+    )
   })
 })

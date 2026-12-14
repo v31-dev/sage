@@ -1,0 +1,145 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { toast } from 'vue-sonner'
+import BackupRow from '@/components/BackupRow.vue'
+import type { Backup } from '@/services/api'
+import { menuStubs } from '../helpers/menus'
+
+vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+
+const copy = vi.fn(async () => {})
+vi.mock('@vueuse/core', async importOriginal => ({
+  ...(await importOriginal<typeof import('@vueuse/core')>()),
+  useClipboard: () => ({ copy, isSupported: { value: true } }),
+}))
+
+const backup = (fields: Partial<Backup> = {}) =>
+  ({
+    id: 'b1',
+    s3_path: 'base/backups/platform/b1.db.enc',
+    status: 'succeeded',
+    deleting: false,
+    saving_note: false,
+    note: null,
+    reason: null,
+    created_at: '2026-01-01T12:00:00',
+    ...fields,
+  }) as Backup
+
+function shown(fields: Partial<Backup> = {}) {
+  const onDelete = vi.fn(async () => {})
+  const onSaveNote = vi.fn(async () => {})
+  const wrapper = mount(BackupRow, {
+    props: {
+      backup: backup(fields),
+      details: 'On request · Sage 0.3.0',
+      deleteDescription: 'Platform backup',
+      onDelete,
+      onSaveNote,
+      'onUpdate:editingNote': (open: boolean) => wrapper.setProps({ editingNote: open }),
+    },
+    slots: {
+      action: '<button data-action>Download</button>',
+      menu: '<button data-menu-item>Extra</button>',
+      danger: '<button data-menu-item>Restore</button>',
+    },
+    global: { stubs: menuStubs },
+  })
+  return { wrapper, onDelete, onSaveNote }
+}
+
+type Wrapper = ReturnType<typeof shown>['wrapper']
+const menu = (wrapper: Wrapper) => wrapper.findAll('[data-menu-item]').map(item => item.text())
+const menuItem = (wrapper: Wrapper, text: string) =>
+  wrapper.findAll('[data-menu-item]').find(item => item.text() === text)!
+
+beforeEach(() => {
+  copy.mockClear()
+  vi.mocked(toast.success).mockReset()
+})
+
+describe('a backup row', () => {
+  it('gives the time with a labelled status, its details and its note as a quote', () => {
+    const { wrapper } = shown({ note: 'Before upgrading' })
+
+    expect(wrapper.text()).toContain('Completed')
+    expect(wrapper.get('[data-details]').text()).toBe('On request · Sage 0.3.0')
+    expect(wrapper.get('[data-note]').text()).toBe('“Before upgrading”')
+  })
+
+  it('says why a backup was not taken in place of its details', () => {
+    const { wrapper } = shown({ status: 'failed', reason: 'S3 upload timed out' })
+
+    expect(wrapper.text()).toContain('Failed')
+    expect(wrapper.get('[data-reason]').text()).toBe('S3 upload timed out')
+    expect(wrapper.find('[data-details]').exists()).toBe(false)
+  })
+
+  it('keeps the list action at hand and the rest in the menu, Delete last and in red', () => {
+    const { wrapper } = shown()
+
+    expect(wrapper.find('[data-action]').exists()).toBe(true)
+    expect(menu(wrapper)).toEqual(['Add note', 'Extra', 'Copy S3 path', 'Restore', 'Delete'])
+    expect(menuItem(wrapper, 'Delete').attributes('data-variant')).toBe('destructive')
+    expect(shown({ note: 'n' }).wrapper.find('[data-edit-note]').text()).toBe('Edit note')
+  })
+
+  it('offers only Delete on a backup that was not taken', () => {
+    const { wrapper } = shown({ status: 'interrupted', reason: 'the manager stopped' })
+
+    expect(wrapper.find('[data-action]').exists()).toBe(false)
+    expect(menu(wrapper)).toEqual(['Delete'])
+  })
+
+  it.each([
+    ['being taken', { status: 'running' as const }, 'In progress'],
+    ['being deleted', { deleting: true }, 'Deleting'],
+  ])('offers nothing on a backup %s, and says so', (_name, fields, label) => {
+    const { wrapper } = shown(fields)
+
+    expect(wrapper.text()).toContain(label)
+    expect(wrapper.findAll('button')).toEqual([])
+  })
+
+  it('copies its S3 path', async () => {
+    const { wrapper } = shown()
+
+    await menuItem(wrapper, 'Copy S3 path').trigger('click')
+    await flushPromises()
+
+    expect(copy).toHaveBeenCalledWith('base/backups/platform/b1.db.enc')
+    expect(toast.success).toHaveBeenCalledWith('S3 path copied')
+  })
+
+  it('deletes it once confirmed, saying it is deleted from S3', async () => {
+    const { wrapper, onDelete } = shown()
+    expect(wrapper.find('[data-confirm]').exists()).toBe(false)
+
+    await menuItem(wrapper, 'Delete').trigger('click')
+    const confirm = wrapper.get('[data-confirm]')
+    expect(confirm.attributes('data-body')).toBe(
+      "This backup is deleted from S3. This can't be undone."
+    )
+    expect(confirm.attributes('data-description')).toBe('Platform backup')
+    await confirm.trigger('click')
+
+    expect(onDelete).toHaveBeenCalledOnce()
+  })
+
+  it('edits its note below the row, and closes the editor once the backup is being deleted', async () => {
+    const { wrapper } = shown()
+
+    await menuItem(wrapper, 'Add note').trigger('click')
+    expect(wrapper.find('[data-note-editor]').exists()).toBe(true)
+
+    await wrapper.setProps({ backup: backup({ deleting: true }) })
+    expect(wrapper.find('[data-note-editor]').exists()).toBe(false)
+  })
+
+  it('shows Saving note, with the note not editable meanwhile', () => {
+    const { wrapper } = shown({ saving_note: true })
+
+    expect(wrapper.text()).toContain('Saving note')
+    expect(wrapper.get('[data-edit-note]').attributes('disabled')).toBeDefined()
+  })
+})

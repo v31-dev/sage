@@ -1,5 +1,7 @@
 import type {
   ApplicationSummary,
+  Backup,
+  BackupState,
   BuildStatus,
   CertificateInfo,
   ContainerHeadline,
@@ -120,6 +122,21 @@ const BUILD_INDICATORS: Record<BuildStatus | 'cancelling', Indicator> = {
 
 export function settingIndicator(state: SettingState): Indicator {
   return SETTING_INDICATORS[state]
+}
+
+const BACKUP_INDICATORS: Record<BackupState, Indicator> = {
+  running: { state: 'busy', label: 'In progress' },
+  succeeded: { state: 'ok', label: 'Completed' },
+  failed: { state: 'error', label: 'Failed' },
+  cancelled: { state: 'idle', label: 'Cancelled' },
+  interrupted: { state: 'warning', label: 'Interrupted' },
+}
+
+// A backup's state, or what is being done to it: deleting it, or saving its note.
+export function backupIndicator(backup: Backup): Indicator {
+  if (backup.deleting) return { state: 'busy', label: 'Deleting' }
+  if (backup.saving_note) return { state: 'busy', label: 'Saving note' }
+  return BACKUP_INDICATORS[backup.status]
 }
 
 // A certificate Sage issues for its names: retiring once no name needs it, else whether it is ready.

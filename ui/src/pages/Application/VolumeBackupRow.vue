@@ -1,16 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ArchiveRestore, Download, Pencil, Trash } from 'lucide-vue-next'
+import { ArchiveRestore, Download } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
-import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
-import {
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemDescription,
-  ItemFooter,
-  ItemTitle,
-} from '@/components/ui/item'
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import { ItemFooter } from '@/components/ui/item'
 import { Label } from '@/components/ui/label'
 import {
   Select,
@@ -20,10 +13,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
-import BackupNoteEditor from '@/components/BackupNoteEditor.vue'
-import BackupState from '@/components/BackupState.vue'
-import ConfirmationButton from '@/components/ConfirmationButton.vue'
-import { formatDate } from '@/lib/utils'
+import BackupRow from '@/components/BackupRow.vue'
 import {
   refuses,
   restoreRule,
@@ -66,7 +56,11 @@ watch(
   { immediate: true }
 )
 
-const actionable = computed(() => props.backup.status !== 'running' && !props.backup.deleting)
+// The menu opens the note editor; closing it (Cancel, saved, or no longer editable) is the dialog's to record.
+function onEditingNote(open: boolean) {
+  if (open && !props.editingNote) emit('toggleNote')
+  if (!open && props.editingNote) emit('closeNote')
+}
 
 const details = computed(() =>
   [
@@ -106,116 +100,92 @@ const restoreDisabled = computed(() => !containerReady.value || props.isRestorin
 </script>
 
 <template>
-  <Collapsible :open="props.restoring || props.editingNote" asChild>
-    <Item variant="outline" class="flex-wrap" :data-backup="props.backup.id">
-      <ItemContent class="min-w-60">
-        <ItemTitle>{{ formatDate(props.backup.created_at) }}</ItemTitle>
-        <ItemDescription>{{ details }}</ItemDescription>
-        <p v-if="props.backup.note" class="break-words text-sm" data-note>
-          {{ props.backup.note }}
-        </p>
-        <BackupState :backup="props.backup" />
-      </ItemContent>
-      <ItemActions v-if="actionable" class="gap-2">
-        <template v-if="props.backup.status === 'succeeded'">
-          <Button
-            size="sm"
-            variant="outline"
-            :disabled="props.backup.saving_note"
-            :aria-expanded="props.editingNote"
-            @click="emit('toggleNote')"
-          >
-            <Pencil />Note
-          </Button>
-          <Button size="sm" variant="outline" @click="emit('download')">
-            <Download />Download
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            :aria-expanded="props.restoring"
-            @click="emit('toggleRestore')"
-          >
-            <ArchiveRestore />Restore
-          </Button>
-        </template>
-        <ConfirmationButton
-          triggerText="Delete"
-          :title="'Delete backup ' + formatDate(props.backup.created_at)"
-          body="This backup is deleted from the store. This can't be undone."
-          :description="`Backup of ${props.backup.source_volume_name}`"
-          :icon="Trash"
-          destructive
-          :onConfirm="props.onDelete"
-        />
-      </ItemActions>
-      <CollapsibleContent asChild>
-        <ItemFooter
-          v-if="props.restoring"
-          class="basis-full flex-col items-stretch gap-3"
-          data-restore
+  <BackupRow
+    :backup="props.backup"
+    :details="details"
+    :delete-description="`Backup of ${props.backup.source_volume_name}`"
+    :expanded="props.restoring"
+    :editing-note="props.editingNote"
+    :on-delete="props.onDelete"
+    :on-save-note="props.onSaveNote"
+    @update:editing-note="onEditingNote"
+  >
+    <template #action>
+      <Button
+        size="sm"
+        variant="outline"
+        :aria-expanded="props.restoring"
+        data-restore-toggle
+        @click="emit('toggleRestore')"
+      >
+        <ArchiveRestore />Restore
+      </Button>
+    </template>
+    <template #menu>
+      <DropdownMenuItem data-download @select="emit('download')">
+        <Download />Download
+      </DropdownMenuItem>
+    </template>
+    <template #expanded>
+      <ItemFooter
+        v-if="props.restoring"
+        class="basis-full flex-col items-stretch gap-3"
+        data-restore
+      >
+        <div class="grid gap-3 sm:grid-cols-2">
+          <div class="space-y-2">
+            <Label>Into the container on</Label>
+            <Select v-model="selectedContainerId">
+              <SelectTrigger class="w-full">
+                <SelectValue placeholder="Select a container" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem
+                  v-for="container in props.application.containers"
+                  :key="container.id"
+                  :value="container.id"
+                >
+                  {{ container.worker.hostname }} ({{ container.view.headline }})
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div class="space-y-2">
+            <Label>Into the volume</Label>
+            <Select v-model="selectedVolume">
+              <SelectTrigger class="w-full">
+                <SelectValue placeholder="Select a volume" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem
+                  v-for="targetVol in props.application.volumes"
+                  :key="targetVol.id"
+                  :value="targetVol.name"
+                >
+                  {{ targetVol.name }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+        <p
+          v-if="selectedContainer && rule && !containerReady"
+          class="text-sm text-muted-foreground"
         >
-          <div class="grid gap-3 sm:grid-cols-2">
-            <div class="space-y-2">
-              <Label>Into the container on</Label>
-              <Select v-model="selectedContainerId">
-                <SelectTrigger class="w-full">
-                  <SelectValue placeholder="Select a container" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem
-                    v-for="container in props.application.containers"
-                    :key="container.id"
-                    :value="container.id"
-                  >
-                    {{ container.worker.hostname }} ({{ container.view.headline }})
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div class="space-y-2">
-              <Label>Into the volume</Label>
-              <Select v-model="selectedVolume">
-                <SelectTrigger class="w-full">
-                  <SelectValue placeholder="Select a volume" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem
-                    v-for="targetVol in props.application.volumes"
-                    :key="targetVol.id"
-                    :value="targetVol.name"
-                  >
-                    {{ targetVol.name }}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <p
-            v-if="selectedContainer && rule && !containerReady"
-            class="text-sm text-muted-foreground"
+          A restore into this volume needs the container {{ needed }}.
+        </p>
+        <div class="flex justify-end gap-2">
+          <Button size="sm" variant="outline" @click="emit('closeRestore')">Cancel</Button>
+          <Button
+            size="sm"
+            :disabled="restoreDisabled"
+            @click="emit('restore', selectedContainerId, selectedVolume)"
           >
-            A restore into this volume needs the container {{ needed }}.
-          </p>
-          <div class="flex justify-end gap-2">
-            <Button size="sm" variant="outline" @click="emit('closeRestore')">Cancel</Button>
-            <Button
-              size="sm"
-              :disabled="restoreDisabled"
-              @click="emit('restore', selectedContainerId, selectedVolume)"
-            >
-              <Spinner v-if="props.isRestoring" class="animate-spin" />
-              <ArchiveRestore v-else />Restore here
-            </Button>
-          </div>
-        </ItemFooter>
-        <BackupNoteEditor
-          v-else-if="props.editingNote"
-          :note="props.backup.note"
-          :save="props.onSaveNote"
-          @close="emit('closeNote')"
-        />
-      </CollapsibleContent>
-    </Item>
-  </Collapsible>
+            <Spinner v-if="props.isRestoring" class="animate-spin" />
+            <ArchiveRestore v-else />Restore here
+          </Button>
+        </div>
+      </ItemFooter>
+    </template>
+  </BackupRow>
 </template>
