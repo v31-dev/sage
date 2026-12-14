@@ -5,6 +5,7 @@ import {
   colors,
   formatDate,
   formatDateStringAgo,
+  formatTime,
   levelClass,
   localTimeToUTC,
   parseDate,
@@ -86,6 +87,18 @@ describe('parseDate', () => {
 
   it('gives an invalid Date for text that is not a date', () => {
     expect(Number.isNaN(parseDate('garbage').getTime())).toBe(true)
+  })
+})
+
+describe('formatTime', () => {
+  it.each([
+    ['2026-10-24T10:05:07Z', '10:05 AM'],
+    ['2026-10-24T15:04:05Z', '03:04 PM'],
+    ['2026-01-02T00:00:00Z', '12:00 AM'],
+    ['2026-01-02T12:30:00Z', '12:30 PM'],
+  ])('shows the time of %s as %s, from a Date or its milliseconds', (value, shown) => {
+    expect(formatTime(new Date(value))).toBe(shown)
+    expect(formatTime(Date.parse(value))).toBe(shown)
   })
 })
 

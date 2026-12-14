@@ -217,7 +217,8 @@ The tests run in UTC and `en-US` whatever the machine is set to, and `request` d
 before a call (`VITE_LOAD_DELAY=0`). `fetch` is replaced in each test, and a store test mocks
 `fetchAppInfo`. `npm run typecheck:tests` type-checks the tests, which `npm run build` does not.
 The tests cover the pure logic (`src/lib/`, `src/services/api/`, the Pinia store, the route table) and
-the pages and components.
+the pages and components. `tests/setup.ts` unmounts every component a test mounted after it, so its watchers and
+topics can't answer the next test.
 
 Without the pinned Node on the machine, `dev/test-ui.sh` runs the same tests in a Docker container
 and passes its arguments to vitest (`dev/test-ui.sh tests/lib --coverage.enabled=false`). It keeps

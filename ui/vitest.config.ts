@@ -11,6 +11,7 @@ export default mergeConfig(
     test: {
       environment: 'happy-dom',
       include: ['tests/**/*.test.ts'],
+      setupFiles: ['tests/setup.ts'],
       // The API client waits this long before every call.
       env: { VITE_LOAD_DELAY: '0' },
       restoreMocks: true,

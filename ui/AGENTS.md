@@ -20,7 +20,7 @@ Durable UI-wide rules. Read root [../AGENTS.md](../AGENTS.md) first; feature spe
   - Forms: example-only `"e.g. …"` placeholders, prefilled defaults, `"(optional)"` labels.
   - Buttons: a form's own at its bottom right, primary last (dialogs and settings alike); links elsewhere bottom left; actions on a card's subject top right, rare or destructive ones in a ⋯ menu.
   - State colours & cues: use tones (`lib/tone.ts`) and `StateIndicator` — never raw palette classes (`tests/palette.test.ts` scans for them).
-  - Dates: display via `formatDate` / `formatDateStringAgo` (`ui/src/lib/utils.ts`), never raw.
+  - Dates: display via `formatDate` / `formatDateStringAgo` / `formatTime` (a time axis; `ui/src/lib/utils.ts`), never raw.
 - **State & pushed updates:** the app store follows `info` and `workers`; pages follow their own topics with no polling of their own: state topics via `useWatchedState` (components never call `watchState` directly; lint enforces it), feeds via `useFeedList` or `watchFeed` (`ui/src/lib/updates.ts`). When an action's request returns, update the store at once and let the next push confirm.
 - **In-progress feedback:** any queued action must immediately show in-progress state wherever the server tracks one (a dialog's `submitting` spinner covers its own control; update app-store state optimistically — and revert on error — only when other parts of the page display it).
 - **Admission parity:** a single action's availability must mirror the manager's admission (an enabled action the manager refuses is a bug). Bulk actions (Deploy all, Stop all, volume Backup all) disable whenever any container would refuse its own request.

@@ -39,6 +39,16 @@ export function formatAxisValue(value: number): string {
   return Math.abs(value) >= 10 ? value.toFixed(0) : String(hundredths(value))
 }
 
+// A value axis label, with the chart's unit when it has one.
+export const axisLabel = (value: number, unit: string) =>
+  unit ? `${formatAxisValue(value)} ${unit}` : formatAxisValue(value)
+
+// A count axis up to `max`, in whole numbers, since counts read badly on fractional ticks: 0, the middle and the top.
+export function countTicks(max: number): number[] {
+  const top = Math.ceil(max)
+  return [...new Set([0, Math.ceil(top / 2), top])]
+}
+
 // The tooltip text of a value, `N/A` for a minute without it.
 const shown = (value: number | null, unit = '') =>
   value === null ? 'N/A' : unit ? `${value} ${unit}` : `${value}`

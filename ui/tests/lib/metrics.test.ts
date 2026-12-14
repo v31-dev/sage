@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  axisLabel,
+  countTicks,
   formatAxisValue,
   hostChartData,
   processContainerData,
@@ -297,5 +299,27 @@ describe('formatAxisValue', () => {
     [3934, '3934'],
   ])('shows %s as %s', (value, shown) => {
     expect(formatAxisValue(value)).toBe(shown)
+  })
+})
+
+describe('axisLabel', () => {
+  it.each([
+    [12.4, 'GB', '12 GB'],
+    [0.05, 'Mbps', '0.05 Mbps'],
+    [3, '', '3'],
+  ])('labels %s with unit %j as %s', (value, unit, shown) => {
+    expect(axisLabel(value, unit)).toBe(shown)
+  })
+})
+
+describe('countTicks', () => {
+  it.each([
+    [10, [0, 5, 10]],
+    [3, [0, 2, 3]],
+    [2.4, [0, 2, 3]],
+    [1, [0, 1]],
+    [0.4, [0, 1]],
+  ])('ticks a count axis up to %s at %j, in whole numbers each once', (max, ticks) => {
+    expect(countTicks(max)).toEqual(ticks)
   })
 })
