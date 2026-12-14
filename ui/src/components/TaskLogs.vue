@@ -111,7 +111,7 @@ watch(
 
       <!-- Mobile cards (< md) -->
       <div class="md:hidden space-y-2">
-        <Card v-for="line in lines" :key="line.id">
+        <Card v-for="line in lines" :key="line.id" class="py-0">
           <CardContent class="px-3 py-2 space-y-1 text-xs">
             <div class="flex flex-wrap gap-x-3 font-mono text-muted-foreground">
               <span>{{ formatDate(line.ts) }}</span>

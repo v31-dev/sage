@@ -137,7 +137,7 @@ watch(
       <div
         v-else
         ref="viewport"
-        class="min-h-0 flex-1 overflow-y-auto space-y-2 md:space-y-0 md:border md:rounded-lg md:bg-card"
+        class="min-h-0 overflow-y-auto space-y-2 md:space-y-0 md:border md:rounded-lg md:bg-card"
       >
         <!-- Desktop table (md+): the time and the worker as wide as they are, the message the rest -->
         <table class="hidden md:table w-full caption-bottom text-sm">
@@ -184,7 +184,12 @@ watch(
         </table>
 
         <!-- Mobile cards (< md) -->
-        <Card v-for="entry in logs" :key="entry.id" class="md:hidden" :class="cardClass(entry)">
+        <Card
+          v-for="entry in logs"
+          :key="entry.id"
+          class="py-0 md:hidden"
+          :class="cardClass(entry)"
+        >
           <CardContent class="px-3 py-2 space-y-2 text-xs">
             <div class="flex flex-wrap items-center gap-x-3 font-mono text-muted-foreground">
               <span>{{ formatDate(entry.ts) }}</span>

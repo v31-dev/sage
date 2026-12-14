@@ -171,7 +171,7 @@ const {
 
         <!-- Mobile cards (< md) -->
         <div class="md:hidden space-y-2">
-          <Card v-for="row in requests" :key="row.id">
+          <Card v-for="row in requests" :key="row.id" class="py-0">
             <CardContent class="px-3 py-2 space-y-1 text-xs font-mono">
               <div class="flex flex-wrap gap-x-3 text-muted-foreground">
                 <span>{{ formatDate(row.ts) }}</span>
