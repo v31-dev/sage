@@ -11,6 +11,7 @@ import {
   componentToString,
 } from '@/components/ui/chart'
 import { computed } from 'vue'
+import { formatAxisValue } from '@/lib/metrics'
 
 interface Series {
   key: string
@@ -89,7 +90,7 @@ function formatDateForXAxis(d: number) {
 }
 
 function formatYAxis(d: number) {
-  return props.unit ? `${d.toFixed(0)} ${props.unit}` : d.toFixed(0)
+  return props.unit ? `${formatAxisValue(d)} ${props.unit}` : formatAxisValue(d)
 }
 
 function tooltipColor(_: unknown, i: number) {

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { hostChartData, processContainerData, workerMetricSummary } from '@/lib/metrics'
+import {
+  formatAxisValue,
+  hostChartData,
+  processContainerData,
+  workerMetricSummary,
+} from '@/lib/metrics'
 import { colors } from '@/lib/utils'
 import type { ContainerMetricsPoint, MetricsPoint, WorkerMinute } from '@/services/api'
 
@@ -277,5 +282,20 @@ describe('hostChartData', () => {
       load_1: null,
       load_1_label: 'N/A',
     })
+  })
+})
+
+describe('formatAxisValue', () => {
+  it.each([
+    [0, '0'],
+    [0.05, '0.05'],
+    [0.5, '0.5'],
+    [1, '1'],
+    [1.25, '1.25'],
+    [9.999, '10'],
+    [12.4, '12'],
+    [3934, '3934'],
+  ])('shows %s as %s', (value, shown) => {
+    expect(formatAxisValue(value)).toBe(shown)
   })
 })

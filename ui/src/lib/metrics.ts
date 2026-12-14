@@ -34,6 +34,11 @@ export function workerMetricSummary(minute: WorkerMinute | null): WorkerMetricSu
 
 const hundredths = (value: number) => Math.round(value * 100) / 100
 
+// An axis tick: whole from 10 up, else to two decimals at most, so small ranges (0.05 Mbps, 1.5 load) stay readable.
+export function formatAxisValue(value: number): string {
+  return Math.abs(value) >= 10 ? value.toFixed(0) : String(hundredths(value))
+}
+
 // The tooltip text of a value, `N/A` for a minute without it.
 const shown = (value: number | null, unit = '') =>
   value === null ? 'N/A' : unit ? `${value} ${unit}` : `${value}`
