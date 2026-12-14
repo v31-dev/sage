@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import NotificationsList from '@/components/NotificationsList.vue'
+import NotificationsList from '@/components/layout/NotificationsList.vue'
 import { watchFeed } from '@/lib/updates'
 import { formatDateStringAgo } from '@/lib/utils'
 import { fetchNotifications, type Notification } from '@/services/api'

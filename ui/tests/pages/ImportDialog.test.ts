@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
-import ImportDialog from '@/components/ImportDialog.vue'
+import ImportDialog from '@/pages/Applications/ImportDialog.vue'
 
 const inline = { template: '<div><slot /></div>' }
 

@@ -11,7 +11,7 @@ Durable UI-wide rules. Read root [../AGENTS.md](../AGENTS.md) first; feature spe
   - `composables/`: reusable Vue reactive/lifecycle hooks (`use*`).
   - `stores/`: Pinia stores for global reactive state and store-backed selectors only — pure stateless mappers belong in `lib/`.
 - **Component patterns & linting:**
-  - Props down, emits up (`defineEmits`): avoid prop-drilling parent reload callbacks (reserve promise-returning callback props for confirmation/dialog controls that track pending state on settlement).
+  - Props down, emits up (`defineEmits`) for change notices. A promise-returning callback prop is for a control that stays pending until it settles: a confirmation or dialog control, or an action that awaits its page's `refresh` so it stays busy until the fresh state lands (cards between may forward it).
   - Parameterized pages derive `computed` route params and react to changes instead of reading `route.params` once at setup.
   - Keep components focused on one concern; split complex forms, dialogs, or page sections into sub-components so pure logic can be unit-tested directly without Pinia or full page mounts.
   - `npm run lint` (`eslint.config.js`) enforces Vue/TypeScript rules (`<script>` → `<template>` → `<style>`, type-based macros, no `any`, no `console.log`, no direct `fetch`, no `@/services/api/*` sub-imports, `lib/` purity) with `--max-warnings 0`.

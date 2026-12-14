@@ -11,7 +11,7 @@ import {
 import CloneDialog from '@/components/CloneDialog.vue'
 import ExportDialog from '@/components/ExportDialog.vue'
 import IconButton from '@/components/IconButton.vue'
-import ImportDialog from '@/components/ImportDialog.vue'
+import ImportDialog from './ImportDialog.vue'
 import { cloneProject, exportProject, importApplication, type ProjectPage } from '@/services/api'
 
 const props = defineProps<{

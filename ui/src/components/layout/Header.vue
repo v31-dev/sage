@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 import { SidebarTrigger } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import NotificationsList from '@/components/NotificationsList.vue'
+import NotificationsList from './NotificationsList.vue'
 import { resolveBreadcrumbs } from '@/router'
 
 const route = useRoute()

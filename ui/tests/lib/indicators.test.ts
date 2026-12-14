@@ -4,6 +4,7 @@ import {
   buildIndicator,
   certificateIndicator,
   containerIndicator,
+  containerReason,
   domainIndicator,
   domainReason,
   eventIndicator,
@@ -18,7 +19,7 @@ import {
   workerIndicator,
   workerReason,
 } from '@/lib/indicators'
-import type { ApplicationSummary, DomainView, WorkerView } from '@/services/api'
+import type { ApplicationSummary, ContainerView, DomainView, WorkerView } from '@/services/api'
 
 describe('indicators', () => {
   it.each([
@@ -85,6 +86,18 @@ describe('indicators', () => {
   ])('workerReason: %o reads %s', (fields, text) => {
     const view = { status: 'not ready', ready: false, ...fields } as WorkerView
     expect(workerReason(view)).toBe(text)
+  })
+
+  it.each([
+    [{ reason: null, detail: null }, ''],
+    [{ reason: 'unhealthy', detail: null }, 'Its health check is failing.'],
+    [{ reason: 'failed', detail: 'pull timed out' }, 'The last operation failed: pull timed out'],
+    [{ reason: 'failed', detail: null }, 'The last operation failed.'],
+    [{ reason: 'unreachable', detail: 'ignored' }, "Its worker can't be reached."],
+    [{ reason: 'something_new', detail: null }, 'something_new'],
+  ])('containerReason: %o reads %s', (fields, text) => {
+    const view = { headline: 'error', config: 'current', ...fields } as ContainerView
+    expect(containerReason(view)).toBe(text)
   })
 
   it.each([

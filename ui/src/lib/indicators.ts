@@ -5,6 +5,7 @@ import type {
   BuildStatus,
   CertificateInfo,
   ContainerHeadline,
+  ContainerView,
   DomainStatus,
   DomainView,
   Indicator,
@@ -61,6 +62,23 @@ const CONTAINER_REASON_LABELS: Record<string, string> = {
   authority: 'another Sage',
   backup_interrupted: 'resuming',
   unhealthy: 'unhealthy',
+}
+
+// What each container reason means; `detail` when the manager's detail reads as part of it.
+const CONTAINER_REASONS: Record<string, { text: string; detail?: boolean }> = {
+  restored: { text: 'Its deployment is from before the platform was restored' },
+  authority: { text: 'Another Sage manages it' },
+  invalid_record: { text: "Its state on its worker can't be read, so it is being stopped" },
+  backup_interrupted: {
+    text: 'An automatic backup was cut off; it is being started again as it was',
+  },
+  interrupted: { text: 'Its last action was cut off, so it is being stopped' },
+  failed: { text: 'The last operation failed', detail: true },
+  unreachable: { text: "Its worker can't be reached" },
+  unexpected_running: { text: 'It is running though it was stopped' },
+  unexpected_exit: { text: 'It stopped unexpectedly' },
+  unexpected_deployment: { text: 'It is running a deployment it was not deployed with' },
+  unhealthy: { text: 'Its health check is failing' },
 }
 
 // A worker's badge says what is wrong in a word or two, from the reason the manager gave.
@@ -182,6 +200,14 @@ export function applicationIndicator({
 export function containerIndicator(headline: ContainerHeadline, reason?: string | null): Indicator {
   const label = reason ? CONTAINER_REASON_LABELS[reason] : undefined
   return label ? { ...CONTAINER_INDICATORS[headline], label } : CONTAINER_INDICATORS[headline]
+}
+
+// Why the container is in its state, for people; empty when the manager gave no reason.
+export function containerReason({ reason, detail }: ContainerView): string {
+  if (!reason) return ''
+  const meaning = CONTAINER_REASONS[reason]
+  if (!meaning) return reason
+  return meaning.detail && detail ? `${meaning.text}: ${detail}` : `${meaning.text}.`
 }
 
 export function workerIndicator(status: WorkerStatus, reason?: string | null): Indicator {

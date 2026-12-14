@@ -16,7 +16,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { fetchNotifications, type Notification } from '@/services/api'
 import { watchFeed } from '@/lib/updates'
 import { formatDateStringAgo } from '@/lib/utils'
-import SectionTitle from './SectionTitle.vue'
+import SectionTitle from '@/components/SectionTitle.vue'
 import { TONES } from '@/lib/tone'
 
 const notifications = ref<Notification[]>([])

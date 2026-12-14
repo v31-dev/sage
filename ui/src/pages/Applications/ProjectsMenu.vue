@@ -9,7 +9,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import IconButton from '@/components/IconButton.vue'
-import ImportDialog from '@/components/ImportDialog.vue'
+import ImportDialog from './ImportDialog.vue'
 import { importProject } from '@/services/api'
 
 const emit = defineEmits<{
