@@ -1,16 +1,17 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { toast } from 'vue-sonner'
 import { watchState } from '@/lib/updates'
 import Backups from '@/pages/Backup/index.vue'
-import { fetchBackups, type Backup } from '@/services/api'
+import CreateBackupButton from '@/pages/Backup/CreateBackupButton.vue'
+import DiscoverBackupsButton from '@/pages/Backup/DiscoverBackupsButton.vue'
+import { fetchBackups, fetchBackupStatus, type Backup, type BackupStatus } from '@/services/api'
 import { followTopics } from '../helpers/topics'
 
 vi.mock('@/lib/updates', () => ({ watchState: vi.fn(), watchFeed: vi.fn() }))
-vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/services/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
   fetchBackups: vi.fn(),
+  fetchBackupStatus: vi.fn(),
 }))
 
 const item = {
@@ -42,7 +43,6 @@ const listed = (wrapper: Awaited<ReturnType<typeof mountPage>>['wrapper']) =>
 
 beforeEach(() => {
   vi.mocked(fetchBackups).mockReset()
-  vi.mocked(toast.error).mockReset()
 })
 
 describe('what the page follows', () => {
@@ -56,6 +56,43 @@ describe('what the page follows', () => {
     wrapper.unmount()
 
     expect(backups.stop).toHaveBeenCalledOnce()
+  })
+
+  it('follows the backup status once, for both buttons, and stops it when it goes away', async () => {
+    const { wrapper, topics, backups } = await mountPage()
+    backups.push([backup(1)])
+    backups.loaded()
+    await flushPromises()
+    const status = topics.topic('backup-status')
+    expect(status.load).toBe(fetchBackupStatus)
+
+    const running: BackupStatus = {
+      platform_backup_in_progress: true,
+      discovery_in_progress: false,
+      clear_in_progress: false,
+    }
+    status.push(running)
+    await flushPromises()
+    expect([
+      wrapper.findComponent(CreateBackupButton).props('status'),
+      wrapper.findComponent(DiscoverBackupsButton).props('status'),
+    ]).toEqual([running, running])
+
+    wrapper.unmount()
+    expect(status.stop).toHaveBeenCalledOnce()
+  })
+
+  it('logs a backup status that could not be loaded, and keeps the page', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { wrapper, topics, backups } = await mountPage()
+    backups.push([backup(1)])
+    backups.loaded()
+
+    topics.topic('backup-status').failed(new Error('down'))
+    await flushPromises()
+
+    expect(error).toHaveBeenCalledWith('Error checking backup status:', expect.any(Error))
+    expect(listed(wrapper)).toEqual(['b1'])
   })
 })
 
@@ -72,14 +109,28 @@ describe('loading', () => {
     expect(listed(wrapper)).toEqual(['b2', 'b1'])
   })
 
-  it('says so when they could not be loaded', async () => {
+  it('says why when they could not be loaded, and does not say there are none', async () => {
     const { wrapper, backups } = await mountPage()
 
+    backups.failed(new Error('S3 could not be reached.'))
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Failed to load backups')
+    expect(wrapper.text()).toContain('S3 could not be reached.')
+    expect(wrapper.text()).not.toContain('No backups listed')
+    expect(wrapper.text()).not.toContain('Loading backups...')
+  })
+
+  it('shows the list pushed after a first load that failed', async () => {
+    const { wrapper, backups } = await mountPage()
     backups.failed(new Error('down'))
     await flushPromises()
 
-    expect(toast.error).toHaveBeenCalledWith('Failed to load backups')
-    expect(wrapper.text()).not.toContain('Loading backups...')
+    backups.push([backup(1)])
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('Failed to load backups')
+    expect(listed(wrapper)).toEqual(['b1'])
   })
 })
 

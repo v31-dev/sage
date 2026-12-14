@@ -171,15 +171,36 @@ describe('loading', () => {
     expect(wrapper.text()).not.toContain('Loading tasks...')
   })
 
-  it('says so when they cannot be loaded, and stops the spinner', async () => {
+  it('says why the queue could not be loaded, in place of its lists, until a queue is pushed', async () => {
     const topics = followTopics({ pending: true })
     const wrapper = mount(Tasks, { global: { stubs } })
-
-    topics.topic('tasks').failed(new Error('down'))
+    topics.topic('tasks').failed(new Error('Manager unavailable'))
+    topics.topic('task-history').loaded()
     await flushPromises()
 
-    expect(toast.error).toHaveBeenCalledWith('Failed to load tasks')
     expect(wrapper.text()).not.toContain('Loading tasks...')
+    expect(wrapper.get('[data-queue-error]').text()).toBe('Manager unavailable')
+    expect(tables(wrapper)).toHaveLength(1)
+
+    topics.topic('tasks').push({ running: [], queued: [] })
+    await flushPromises()
+
+    expect(wrapper.find('[data-queue-error]').exists()).toBe(false)
+    expect(tables(wrapper)).toHaveLength(3)
+  })
+
+  it('says why the finished tasks could not be loaded, in place of their list, keeping the filters', async () => {
+    const topics = followTopics({ pending: true })
+    const wrapper = mount(Tasks, { global: { stubs } })
+    topics.topic('tasks').loaded()
+    topics.topic('task-history').failed(new Error('History unavailable'))
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('Loading tasks...')
+    expect(wrapper.get('[data-finished-error]').text()).toBe('History unavailable')
+    expect(wrapper.text()).not.toContain('No finished tasks')
+    expect(tables(wrapper)).toHaveLength(2)
+    expect(wrapper.find('#task-scope').exists()).toBe(true)
   })
 
   it('offers the statuses, names and executors stored, after a choice of any', async () => {

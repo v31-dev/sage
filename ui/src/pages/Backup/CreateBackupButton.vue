@@ -1,12 +1,6 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
-import { watchState } from '@/lib/updates'
-import {
-  BACKUP_NOTE_MAX_LENGTH,
-  createBackup,
-  fetchBackupStatus,
-  type BackupStatus,
-} from '@/services/api'
+import { ref, watch } from 'vue'
+import { BACKUP_NOTE_MAX_LENGTH, createBackup, type BackupStatus } from '@/services/api'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -24,16 +18,20 @@ import { toast } from 'vue-sonner'
 import { CloudBackup } from 'lucide-vue-next'
 import { useAppStore } from '@/stores/app'
 
+// `status` is the page's backup status; a backup shows as running from the click until the next status says otherwise.
+const props = defineProps<{ status: BackupStatus | null }>()
+
 const appStore = useAppStore()
 const isOpen = ref(false)
 const note = ref('')
 const isSubmitting = ref(false)
 const isBackupInProgress = ref(false)
-let stop: (() => void) | undefined
 
-function showStatus(status: BackupStatus) {
-  isBackupInProgress.value = status.platform_backup_in_progress
-}
+watch(
+  () => props.status,
+  status => (isBackupInProgress.value = status?.platform_backup_in_progress ?? false),
+  { immediate: true }
+)
 
 function openDialog() {
   note.value = ''
@@ -55,14 +53,6 @@ async function onSubmit() {
     isSubmitting.value = false
   }
 }
-
-onMounted(() => {
-  const status = watchState('backup-status', fetchBackupStatus, showStatus)
-  stop = status.stop
-  status.first.catch(error => console.error('Error checking backup status:', error))
-})
-
-onUnmounted(() => stop?.())
 </script>
 
 <template>

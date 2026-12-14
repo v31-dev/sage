@@ -1,20 +1,23 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
-import { watchState } from '@/lib/updates'
-import { discoverBackups, fetchBackupStatus, type BackupStatus } from '@/services/api'
+import { ref, watch } from 'vue'
+import { discoverBackups, type BackupStatus } from '@/services/api'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { toast } from 'vue-sonner'
 import { ScanSearch } from 'lucide-vue-next'
 import { useAppStore } from '@/stores/app'
 
+// `status` is the page's backup status; a search shows as running from the click until the next status says otherwise.
+const props = defineProps<{ status: BackupStatus | null }>()
+
 const appStore = useAppStore()
 const isDiscovering = ref(false)
-let stop: (() => void) | undefined
 
-function showStatus(status: BackupStatus) {
-  isDiscovering.value = status.discovery_in_progress
-}
+watch(
+  () => props.status,
+  status => (isDiscovering.value = status?.discovery_in_progress ?? false),
+  { immediate: true }
+)
 
 async function onClickDiscover() {
   isDiscovering.value = true
@@ -26,14 +29,6 @@ async function onClickDiscover() {
     isDiscovering.value = false
   }
 }
-
-onMounted(() => {
-  const status = watchState('backup-status', fetchBackupStatus, showStatus)
-  stop = status.stop
-  status.first.catch(error => console.error('Error checking discovery status:', error))
-})
-
-onUnmounted(() => stop?.())
 </script>
 
 <template>

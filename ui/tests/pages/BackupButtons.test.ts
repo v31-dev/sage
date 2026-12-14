@@ -2,21 +2,17 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'vue-sonner'
-import { watchState } from '@/lib/updates'
 import CreateBackupButton from '@/pages/Backup/CreateBackupButton.vue'
 import DiscoverBackupsButton from '@/pages/Backup/DiscoverBackupsButton.vue'
-import { createBackup, discoverBackups, fetchBackupStatus, type BackupStatus } from '@/services/api'
+import { createBackup, discoverBackups, type BackupStatus } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 import { setS3State } from '../helpers/app'
-import { followTopics } from '../helpers/topics'
 
-vi.mock('@/lib/updates', () => ({ watchState: vi.fn(), watchFeed: vi.fn() }))
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/services/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
   createBackup: vi.fn(),
   discoverBackups: vi.fn(),
-  fetchBackupStatus: vi.fn(),
 }))
 
 const status = (backup: boolean, discovery: boolean): BackupStatus => ({
@@ -36,10 +32,14 @@ const dialogStubs = {
   DialogFooter: inline,
 }
 
-function setup(component: typeof CreateBackupButton | typeof DiscoverBackupsButton) {
-  const topics = followTopics()
-  const wrapper = mount(component, { global: { stubs: dialogStubs } })
-  return { wrapper, topics, backups: topics.topic('backup-status') }
+// Mounted with the page's backup status, which `push` replaces as the page's would be on each state pushed.
+function setup(
+  component: typeof CreateBackupButton | typeof DiscoverBackupsButton,
+  initial: BackupStatus | null = status(false, false)
+) {
+  const wrapper = mount(component, { props: { status: initial }, global: { stubs: dialogStubs } })
+  const push = (next: BackupStatus) => wrapper.setProps({ status: next })
+  return { wrapper, push }
 }
 
 const busy = (wrapper: ReturnType<typeof setup>['wrapper']) =>
@@ -52,7 +52,6 @@ beforeEach(() => {
   setS3State('ok')
   vi.mocked(createBackup).mockReset()
   vi.mocked(discoverBackups).mockReset()
-  vi.mocked(fetchBackupStatus).mockReset()
   vi.mocked(toast.success).mockReset()
   vi.mocked(toast.error).mockReset()
 })
@@ -60,45 +59,32 @@ beforeEach(() => {
 describe.each([
   ['Create Backup', CreateBackupButton, 'backup'],
   ['Discover Backups', DiscoverBackupsButton, 'discovery'],
-] as const)('the %s button, as to the backup status it follows', (_name, component, which) => {
+] as const)('the %s button, as to the backup status of the page', (_name, component, which) => {
   const inProgress = (on: boolean) => (which === 'backup' ? status(on, false) : status(false, on))
   const other = (on: boolean) => (which === 'backup' ? status(false, on) : status(on, false))
 
-  it('follows the backup status, loaded from the status route of the backups', async () => {
-    const { backups } = setup(component)
-
-    expect(watchState).toHaveBeenCalledWith('backup-status', fetchBackupStatus, expect.anything())
-    vi.mocked(fetchBackupStatus).mockResolvedValue(status(false, false))
-    await backups.load()
-
-    expect(fetchBackupStatus).toHaveBeenCalledOnce()
-  })
-
-  it('stops following when it goes away', () => {
-    const { wrapper, backups } = setup(component)
-
-    wrapper.unmount()
-
-    expect(backups.stop).toHaveBeenCalledOnce()
+  it('shows its own work as running from the first status, and nothing before the status has loaded', () => {
+    expect(busy(setup(component, inProgress(true)).wrapper)).toBe(true)
+    expect(busy(setup(component, null).wrapper)).toBe(false)
   })
 
   it('shows its own work while it is in progress, wherever it was started', async () => {
-    const { wrapper, backups } = setup(component)
+    const { wrapper, push } = setup(component)
     expect([busy(wrapper), disabled(wrapper)]).toEqual([false, false])
 
-    backups.push(inProgress(true))
+    await push(inProgress(true))
     await flushPromises()
     expect([busy(wrapper), disabled(wrapper)]).toEqual([true, true])
 
-    backups.push(inProgress(false))
+    await push(inProgress(false))
     await flushPromises()
     expect([busy(wrapper), disabled(wrapper)]).toEqual([false, false])
   })
 
   it('does not show the other work as its own', async () => {
-    const { wrapper, backups } = setup(component)
+    const { wrapper, push } = setup(component)
 
-    backups.push(other(true))
+    await push(other(true))
     await flushPromises()
 
     expect([busy(wrapper), disabled(wrapper)]).toEqual([false, false])
@@ -153,17 +139,6 @@ describe('the Create Backup button', () => {
     expect(toast.error).toHaveBeenCalledWith('S3 could not be reached.')
     expect(disabled(wrapper)).toBe(false)
   })
-
-  it('logs a status that could not be loaded', async () => {
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const topics = followTopics({ pending: true })
-    mount(CreateBackupButton)
-
-    topics.topic('backup-status').failed(new Error('down'))
-    await flushPromises()
-
-    expect(error).toHaveBeenCalledWith('Error checking backup status:', expect.any(Error))
-  })
 })
 
 describe('the Discover Backups button', () => {
@@ -191,16 +166,16 @@ describe('the Discover Backups button', () => {
   })
 
   it('goes on when a status without the search arrives before the search is queued', async () => {
-    const { wrapper, backups } = setup(DiscoverBackupsButton)
+    const { wrapper, push } = setup(DiscoverBackupsButton)
     vi.mocked(discoverBackups).mockResolvedValue({ task_id: 't1' })
     await wrapper.get('button').trigger('click')
     await flushPromises()
 
-    backups.push(status(false, true))
+    await push(status(false, true))
     await flushPromises()
     expect(busy(wrapper)).toBe(true)
 
-    backups.push(status(false, false))
+    await push(status(false, false))
     await flushPromises()
     expect(busy(wrapper)).toBe(false)
   })

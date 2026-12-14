@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { toast } from 'vue-sonner'
 import { useWatchedState } from '@/composables/useWatchedState'
 
 import BackupsItem from './BackupsItem.vue'
-import { fetchBackups, type Backup } from '@/services/api'
+import { fetchBackups, fetchBackupStatus, type Backup, type BackupStatus } from '@/services/api'
 import CreateBackupButton from './CreateBackupButton.vue'
 import DiscoverBackupsButton from './DiscoverBackupsButton.vue'
 import PageShell from '@/components/PageShell.vue'
@@ -14,25 +13,39 @@ import PageState from '@/components/PageState.vue'
 const {
   data,
   loading: isLoading,
+  error: loadError,
   refresh: loadBackups,
 } = useWatchedState<Backup[]>({
   topic: 'backups',
   load: fetchBackups,
   errorMessage: 'Failed to load backups',
-  onError: () => toast.error('Failed to load backups'),
 })
 
 const backups = computed(() => data.value ?? [])
+
+// What runs now, wherever it was started, for both buttons; until it loads, nothing shows as running.
+const { data: status } = useWatchedState<BackupStatus>({
+  topic: 'backup-status',
+  load: fetchBackupStatus,
+  onError: err => console.error('Error checking backup status:', err),
+})
 </script>
 
 <template>
   <PageShell>
     <PageState v-if="isLoading" kind="loading" title="Loading backups..." />
 
+    <PageState
+      v-else-if="loadError"
+      kind="error"
+      title="Failed to load backups"
+      :description="loadError"
+    />
+
     <div v-else class="space-y-6">
       <div class="flex flex-wrap justify-end gap-2" data-page-actions>
-        <DiscoverBackupsButton />
-        <CreateBackupButton />
+        <DiscoverBackupsButton :status="status" />
+        <CreateBackupButton :status="status" />
       </div>
 
       <PageState

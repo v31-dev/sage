@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import { toast } from 'vue-sonner'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import FieldHelp from '@/components/FieldHelp.vue'
@@ -9,7 +9,7 @@ import PageState from '@/components/PageState.vue'
 import TaskCard from './TaskCard.vue'
 import TaskTable from './TaskTable.vue'
 import { useFeedList } from '@/composables/useFeedList'
-import { watchState } from '@/lib/updates'
+import { useWatchedState } from '@/composables/useWatchedState'
 import { localTimeToUTC } from '@/lib/utils'
 import {
   fetchTaskHistory,
@@ -26,13 +26,19 @@ import {
 const FIRST = 100
 const CEILING = 1000
 
-const queue = ref<QueueResponse>({ running: [], queued: [] })
+const {
+  data: queueData,
+  loading: queueLoading,
+  error: queueError,
+} = useWatchedState<QueueResponse>({
+  topic: 'tasks',
+  load: fetchTasks,
+  errorMessage: 'Failed to load tasks',
+})
+const queue = computed(() => queueData.value ?? { running: [], queued: [] })
 const choices = ref<TaskHistoryFilters>({ names: [], executors: [], statuses: [] })
 // From and To are local times, as their fields hold them.
 const filters = ref({ name: '', executor: '', status: '', scope: '', label: '', from: '', to: '' })
-const queueLoaded = ref(false)
-const failed = ref(false)
-let stopQueue: (() => void) | undefined
 
 // A quiet task shows only once it fails, in the finished list.
 const queueSections = computed(() => [
@@ -99,34 +105,17 @@ const {
   },
 })
 
-// Until the queue and the finished tasks have loaded the first time, or one could not be.
+// Until the queue and the finished tasks have each loaded, or failed to, the first time; a load for new filters keeps
+// the page.
 const finishedLoaded = ref(false)
 watch(finishedLoading, loading => (finishedLoaded.value ||= !loading))
-const isLoading = computed(() => !failed.value && (!queueLoaded.value || !finishedLoaded.value))
+const isLoading = computed(() => queueLoading.value || !finishedLoaded.value)
 
-watch(finishedError, error => {
-  if (!error) return
-  failed.value = true
-  toast.error('Failed to load tasks')
-})
-
-onMounted(async () => {
-  const watched = watchState('tasks', fetchTasks, next => (queue.value = next))
-  stopQueue = watched.stop
+onMounted(() => {
   fetchTaskHistoryFilters()
     .then(next => (choices.value = next))
     .catch(() => toast.error('Failed to load tasks'))
-  try {
-    await watched.first
-  } catch {
-    failed.value = true
-    toast.error('Failed to load tasks')
-  } finally {
-    queueLoaded.value = true
-  }
 })
-
-onUnmounted(() => stopQueue?.())
 </script>
 
 <template>
@@ -135,7 +124,8 @@ onUnmounted(() => stopQueue?.())
 
     <div v-else class="space-y-6">
       <!-- Running and queued tasks (in-memory) -->
-      <Card v-for="section in queueSections" :key="section.title">
+      <p v-if="queueError" class="text-sm text-destructive" data-queue-error>{{ queueError }}</p>
+      <Card v-for="section in queueSections" v-else :key="section.title">
         <CardHeader>
           <CardTitle>{{ section.title }} ({{ section.rows.length }})</CardTitle>
         </CardHeader>
@@ -168,6 +158,10 @@ onUnmounted(() => stopQueue?.())
         <CardContent class="space-y-4">
           <FilterBar id="task" v-model="filters" :dropdowns="dropdowns" :fields="fields" />
 
+          <p v-if="finishedError" class="text-sm text-destructive" data-finished-error>
+            {{ finishedError }}
+          </p>
+
           <p
             v-if="total !== null && total > finished.length"
             class="flex items-center gap-1 text-xs text-muted-foreground"
@@ -178,18 +172,20 @@ onUnmounted(() => stopQueue?.())
             />
           </p>
 
-          <!-- Desktop table (md+) -->
-          <div class="hidden md:block">
-            <TaskTable :rows="finished" section="finished" />
-          </div>
+          <template v-if="!finishedError">
+            <!-- Desktop table (md+) -->
+            <div class="hidden md:block">
+              <TaskTable :rows="finished" section="finished" />
+            </div>
 
-          <!-- Mobile cards (< md) -->
-          <div class="md:hidden space-y-2">
-            <p v-if="!finished.length" class="py-4 text-center text-sm text-muted-foreground">
-              No finished tasks
-            </p>
-            <TaskCard v-for="t in finished" :key="t.task_id" :task="t" section="finished" />
-          </div>
+            <!-- Mobile cards (< md) -->
+            <div class="md:hidden space-y-2">
+              <p v-if="!finished.length" class="py-4 text-center text-sm text-muted-foreground">
+                No finished tasks
+              </p>
+              <TaskCard v-for="t in finished" :key="t.task_id" :task="t" section="finished" />
+            </div>
+          </template>
         </CardContent>
       </Card>
     </div>
