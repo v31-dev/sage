@@ -44,7 +44,6 @@ const handleReload = () => {
 onMounted(async () => {
   try {
     await appStore.init()
-    await new Promise(resolve => setTimeout(resolve, 500))
     isLoading.value = false
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Failed to load application'

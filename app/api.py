@@ -79,16 +79,24 @@ async def conflict_handler(request: Request, exc: Conflict):
 
 
 class SpaStaticFiles(StaticFiles):
+  """The UI's files, and `index.html` for any other path, which the UI's router takes. A built file under `assets/` has
+  its content's hash in its name, so it is cached for good, and a missing one is a 404: a page still open from an
+  earlier release asks for a chunk this one doesn't have. `index.html` is checked on every load, so a new release shows
+  at once."""
+
   async def get_response(self, path: str, scope):
     if path == "api" or path.startswith("api/"):
       raise HTTPException(status_code=404)
 
+    built = path.startswith("assets/")
     try:
-      return await super().get_response(path, scope)
+      response = await super().get_response(path, scope)
     except HTTPException as exc:
-      if exc.status_code != 404:
+      if exc.status_code != 404 or built:
         raise
-      return await super().get_response("index.html", scope)
+      response = await super().get_response("index.html", scope)
+    response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if built else "no-cache"
+    return response
 
 
 # Mount routes

@@ -173,6 +173,8 @@ Shared page primitives live in `components/`:
 
 Routes in `ui/src/router/index.ts` declare `meta.title` and `meta.breadcrumbs` consumed by `Header.vue` (`resolveBreadcrumbs`) and `App.vue` (`resolvePageTitle`, setting `document.title`).
 
+Each route loads its page lazily, in a chunk of its own (`vite.config.ts` keeps Vue, the UI primitives and the charts in chunks of their own; Rolldown splits the rest by importer, so markdown-it loads with Upgrade). A page that fails to load, most often a chunk an open tab asks for after an upgrade, makes `router.onError` load the page it was going to afresh, once (`sage:reloaded-at` in `sessionStorage`); failing again within 10 s shows a "reload for the latest version" toast instead of looping. The manager serves built files under `assets/` with `Cache-Control: public, max-age=31536000, immutable` and a missing one as a 404 (never the page), and `index.html` with `no-cache` (`SpaStaticFiles` in `app/api.py`).
+
 ## State Indicators
 
 `components/StateIndicator.vue` draws a state with its own icon shape as well as a colour,
