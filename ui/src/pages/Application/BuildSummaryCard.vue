@@ -10,7 +10,7 @@ import { buildIndicator } from '@/lib/indicators'
 import { ENTITY_LINK_CLASS, TONES } from '@/lib/tone'
 import { formatDate } from '@/lib/utils'
 import { buildCommitLabel, isBuildActive, type Build } from '@/services/api'
-import { duration } from '@/pages/Tasks/times'
+import { duration } from '@/lib/tasks'
 
 const props = defineProps<{
   project: string

@@ -236,3 +236,23 @@ export function taskIndicator(status: string): Indicator {
             : 'idle'
   return { state, label: status }
 }
+
+const EVENT_INDICATORS: Record<string, Indicator> = {
+  admitted: { state: 'busy', label: 'admitted' },
+  succeeded: { state: 'ok', label: 'succeeded' },
+  verified: { state: 'ok', label: 'verified' },
+  recovered: { state: 'ok', label: 'recovered' },
+  interrupted: { state: 'warning', label: 'interrupted' },
+  rejected: { state: 'error', label: 'rejected' },
+  failed: { state: 'error', label: 'failed' },
+  recovery_failed: { state: 'error', label: 'recovery failed' },
+}
+
+// Observations carry their state in the event summary, so they have no outcome badge.
+export function eventIndicator(transition: string): Indicator | undefined {
+  return EVENT_INDICATORS[transition]
+}
+
+export function migrationIndicator(refused: boolean): Indicator {
+  return refused ? { state: 'error', label: 'refused' } : { state: 'ok', label: 'applied' }
+}

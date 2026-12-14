@@ -18,17 +18,19 @@ import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import CopyButton from '@/components/CopyButton.vue'
 import PercentageBar from '@/components/PercentageBar.vue'
 import SectionTitle from '@/components/SectionTitle.vue'
+import ResourceEventsButton from '@/components/ResourceEventsButton.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
+import { formatWorkerEventOption, workerEventDetails } from '@/lib/events'
 import { pathIndicator, workerIndicator, workerReason } from '@/lib/indicators'
 import {
   deleteWorker,
+  fetchWorkerEvents,
   rebootWorker,
   resyncWorker,
   type Worker,
   type WorkerMetricSummary,
 } from '@/services/api'
 import EditWorkerButton from './EditWorkerButton.vue'
-import WorkerEventsButton from './WorkerEventsButton.vue'
 
 const props = defineProps<{
   worker: Worker
@@ -36,6 +38,8 @@ const props = defineProps<{
 }>()
 
 const router = useRouter()
+
+const loadEvents = () => fetchWorkerEvents(props.worker.hostname)
 
 const status = computed(() => props.worker.view.status)
 const restartable = computed(() => status.value === 'online' || status.value === 'not ready')
@@ -264,7 +268,14 @@ async function onConfirmResync() {
         />
       </div>
       <div class="flex w-full gap-1 md:w-auto">
-        <WorkerEventsButton :hostname="props.worker.hostname" class="flex-1 md:flex-initial" />
+        <ResourceEventsButton
+          :key="props.worker.hostname"
+          :title="`Event Logs · ${props.worker.hostname}`"
+          :load="loadEvents"
+          :format-option="formatWorkerEventOption"
+          :details="workerEventDetails"
+          class="flex-1 md:flex-initial"
+        />
         <Button size="sm" class="flex-1 md:flex-initial" variant="outline" @click="goToMetrics">
           <Activity />Metrics
         </Button>

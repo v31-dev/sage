@@ -14,6 +14,7 @@ import {
 import { Spinner } from '@/components/ui/spinner'
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import LogDialog from '@/components/LogDialog.vue'
+import { migrationIndicator } from '@/lib/indicators'
 import { formatDate, levelClass } from '@/lib/utils'
 import { fetchMigrations, type MigrationRun } from '@/services/api'
 
@@ -73,34 +74,12 @@ watch(
   <LogDialog
     v-model:open="isOpen"
     title="Migration Logs"
-    :copy-id="selectedRun?.run ?? null"
-    copy-id-label="Run"
+    :run-id="selectedRun?.run ?? null"
+    run-label="Run"
+    :indicator="selectedRun ? migrationIndicator(selectedRun.refused) : undefined"
   >
     <template #trigger>
-      <Button variant="outline" size="sm" @click="load"><History />Migration logs</Button>
-    </template>
-
-    <template v-if="selectedRun" #info>
-      <dl
-        class="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 sm:grid-cols-2 sm:gap-x-8"
-      >
-        <div
-          class="contents sm:grid sm:grid-cols-[max-content_minmax(0,1fr)] sm:content-start sm:gap-x-4 sm:gap-y-1"
-        >
-          <dt class="text-muted-foreground">Release</dt>
-          <dd>Sage {{ selectedRun.release }}</dd>
-          <dt class="text-muted-foreground">Trigger</dt>
-          <dd>{{ TRIGGERS[selectedRun.trigger] }}</dd>
-        </div>
-        <div
-          class="contents sm:grid sm:grid-cols-[max-content_minmax(0,1fr)] sm:content-start sm:gap-x-4 sm:gap-y-1"
-        >
-          <dt class="text-muted-foreground">Recorded</dt>
-          <dd>{{ formatDate(selectedRun.at) }}</dd>
-          <dt class="text-muted-foreground">Outcome</dt>
-          <dd>{{ selectedRun.refused ? 'Refused' : 'Applied' }}</dd>
-        </div>
-      </dl>
+      <Button variant="outline" size="sm" @click="load"><History />Migration Logs</Button>
     </template>
 
     <template v-if="!loading && !error && runs.length > 0" #controls>

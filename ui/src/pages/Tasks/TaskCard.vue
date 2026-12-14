@@ -19,7 +19,7 @@ const props = defineProps<{
       <div class="space-y-1">
         <Label class="text-muted-foreground text-xs">Task ID</Label>
         <div class="flex items-center justify-between gap-2">
-          <TaskLogsButton :task="props.task" :section="props.section" />
+          <TaskLogsButton :task="props.task" />
           <StateIndicator
             v-if="props.section === 'finished'"
             v-bind="taskIndicator(props.task.status)"

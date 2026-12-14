@@ -12,6 +12,13 @@ interface TaskFields {
   started_at: string | null
 }
 
+// When a task was queued, started and finished, as far as it has got.
+export interface TaskRunTimes {
+  queued_at: string
+  started_at: string | null
+  finished_at: string | null
+}
+
 // A task running or waiting.
 export interface QueueTask extends TaskFields {
   queued_at: string

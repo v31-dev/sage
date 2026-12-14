@@ -4,6 +4,7 @@ import type { Container } from './applications'
 import type { Build, BuildApplication } from './builds'
 import type { MetricsPoint } from './metrics'
 import type { TunnelStatus } from './settings'
+import type { TaskRunTimes } from './tasks'
 
 export interface InfraContainer {
   name: string
@@ -81,6 +82,8 @@ export interface WorkerEvent {
   operation_id: string | null
   reason: Record<string, unknown> | null
   task_id: string | null
+  // Its task's times; none for an event without a task or once the task has left the history.
+  task: TaskRunTimes | null
   created_at: string
 }
 

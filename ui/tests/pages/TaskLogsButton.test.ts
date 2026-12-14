@@ -39,7 +39,7 @@ const task: QueueTask = {
 
 async function open(shown: QueueTask = task) {
   const wrapper = mount(TaskLogsButton, {
-    props: { task: shown, section: 'running' },
+    props: { task: shown },
     global: { stubs },
   })
   wrapper.findComponent(stubs.Dialog).vm.$emit('update:open', true)
@@ -50,18 +50,18 @@ async function open(shown: QueueTask = task) {
 describe('the task log dialog', () => {
   beforeEach(() => setActivePinia(createPinia()))
 
-  it('is headed by the task name, status, and copyable task id, with subjects in the info card', async () => {
+  it('is headed by the task name, status, with its task id beneath and subjects in the info card', async () => {
     const wrapper = await open()
 
     expect(wrapper.text()).toContain('deploy_application')
     expect(wrapper.text()).toContain('running')
-    expect(wrapper.get('[data-log-dialog-id]').text()).toContain('t1')
+    expect(wrapper.get('[data-log-dialog-id]').text()).toBe('t1')
     expect(wrapper.get('[data-subjects]').text().replace(/\s+/g, ' ')).toBe(
       'Application: shop / web'
     )
   })
 
-  it('sums up the executor, times, scopes and params above the logs', async () => {
+  it('gives the times under the title and sums up the executor, scopes and params above the logs', async () => {
     const wrapper = await open({ ...task, scopes: ['app', 'app:demo-web'] })
     const scopes = wrapper
       .get('[data-scopes]')
@@ -73,11 +73,10 @@ describe('the task log dialog', () => {
       .map(dt => [dt.text(), dt.element.nextElementSibling!.textContent!.trim()])
 
     expect(wrapper.get('[data-executor]').text()).toBe('app')
-    expect(wrapper.findAll('[data-time]').map(time => time.text())).toEqual([
-      formatDate(task.queued_at),
-      formatDate(task.started_at!),
-      '5 secs',
-    ])
+    expect(wrapper.get('[data-log-dialog-run]').text().replace(/\s+/g, ' ')).toBe(
+      `Task t1 · Queued ${formatDate(task.queued_at)} · waited 5 secs · started ${formatDate(task.started_at!)}`
+    )
+    expect(wrapper.get('[data-log-dialog-info]').text()).not.toContain('Queued')
     expect(scopes).toEqual(['app', 'app:demo-web'])
     expect(params).toEqual([
       ['application_id', '3'],

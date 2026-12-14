@@ -5,7 +5,6 @@ from fastapi import APIRouter, Body, Query
 import config
 from services.applications import commands
 from services.applications.lookup import find_application, find_container
-from services.history import container_events
 from services.manager import Manager
 
 router = APIRouter()
@@ -40,4 +39,4 @@ def get_container_events(project: str, application: str, container: str,
                          limit: Annotated[int, Query(ge=1, le=config.LIST_MAX_ROWS)] = config.LIST_MAX_ROWS):
   """The newest `limit` recorded events of the container."""
   find_container(find_application(project, application).id, container)
-  return container_events(container, limit)
+  return Manager().container_events(container, limit)

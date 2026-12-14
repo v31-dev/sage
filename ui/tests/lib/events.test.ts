@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  containerEventDetails,
   dedupeEventRuns,
   eventRunKey,
   formatContainerEventSummary,
-  formatEventReason,
+  formatEventDetails,
   formatWorkerEventSummary,
+  workerEventDetails,
 } from '@/lib/events'
 import type { ContainerEvent, WorkerEvent } from '@/services/api'
 
@@ -15,6 +17,7 @@ const containerEvent = (overrides: Partial<ContainerEvent> = {}): ContainerEvent
   operation_id: 'o1',
   reason: null,
   task_id: 't1',
+  task: null,
   created_at: '2026-01-01T12:00:00',
   ...overrides,
 })
@@ -26,6 +29,7 @@ const workerEvent = (overrides: Partial<WorkerEvent> = {}): WorkerEvent => ({
   operation_id: null,
   reason: null,
   task_id: 't1',
+  task: null,
   created_at: '2026-01-01T12:00:00',
   ...overrides,
 })
@@ -86,10 +90,61 @@ describe('event helpers', () => {
     ).toBe('Stack repair succeeded')
   })
 
-  it('formats structured reasons cleanly and skips empty values', () => {
-    expect(formatEventReason(null)).toBe('')
-    expect(formatEventReason({ error: 'timeout', streak: 2, empty: '', ignored: null })).toBe(
-      'error: timeout · streak: 2'
-    )
+  it('formats structured reasons into readable label/value pairs and skips empty/omitted entries', () => {
+    expect(formatEventDetails(workerEvent({ reason: null }))).toEqual([])
+    expect(
+      formatEventDetails(
+        workerEvent({
+          action: 'registry_cleanup',
+          reason: { deleted: 1, kept: 2, empty: '', ignored: null },
+        })
+      )
+    ).toEqual([
+      { label: 'Deleted', value: '1 image' },
+      { label: 'Kept', value: '2 images' },
+    ])
+    expect(
+      formatEventDetails(
+        workerEvent({
+          action: 'infrastructure',
+          reason: { force: true, failed: [] },
+        })
+      )
+    ).toEqual([{ label: 'Mode', value: 'Forced resync' }])
+    expect(
+      formatEventDetails(
+        workerEvent({
+          action: 'connectivity',
+          transition: 'observed',
+          reason: { status: 'online', reason: null },
+        }),
+        ['status', 'reason']
+      )
+    ).toEqual([])
+  })
+
+  it('leaves out of the details what the summary already says', () => {
+    const health = containerEvent({
+      action: 'health',
+      transition: 'observed',
+      reason: { health: 'unhealthy', failing_streak: 2, detail: 'timeout' },
+    })
+    expect(containerEventDetails(health)).toEqual([{ label: 'Detail', value: 'timeout' }])
+    expect(
+      containerEventDetails(containerEvent({ reason: { health: 'x', phase: 'pull' } }))
+    ).toEqual([
+      { label: 'Health', value: 'x' },
+      { label: 'Phase', value: 'pull' },
+    ])
+
+    const observed = workerEvent({
+      action: 'connectivity',
+      transition: 'observed',
+      reason: { status: 'online', reason: 'ok', from: 'a', to: 'b', detail: 'ping' },
+    })
+    expect(workerEventDetails(observed)).toEqual([{ label: 'Detail', value: 'ping' }])
+    expect(workerEventDetails(workerEvent({ reason: { status: 'done' } }))).toEqual([
+      { label: 'Status', value: 'done' },
+    ])
   })
 })

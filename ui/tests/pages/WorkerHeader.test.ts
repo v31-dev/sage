@@ -1,9 +1,16 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import ResourceEventsButton from '@/components/ResourceEventsButton.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import WorkerHeader from '@/pages/Worker/WorkerHeader.vue'
-import { rebootWorker, resyncWorker, type Worker, type WorkerMinute } from '@/services/api'
+import {
+  fetchWorkerEvents,
+  rebootWorker,
+  resyncWorker,
+  type Worker,
+  type WorkerMinute,
+} from '@/services/api'
 import { worker as listed } from '../helpers/workers'
 
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
@@ -12,6 +19,7 @@ vi.mock('@/services/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
   rebootWorker: vi.fn(async () => ({ task_id: 't1' })),
   resyncWorker: vi.fn(async () => ({ task_id: 't1' })),
+  fetchWorkerEvents: vi.fn(async () => []),
 }))
 
 const worker = (subdomain: string | null, overrides: Partial<Worker> = {}): Worker => ({
@@ -30,7 +38,7 @@ function shown(current: Worker, label: string) {
         EditWorkerButton: true,
         ConfirmationButton: true,
         StateIndicator: true,
-        WorkerEventsButton: true,
+        ResourceEventsButton: true,
         CopyButton: true,
       },
     },
@@ -38,6 +46,9 @@ function shown(current: Worker, label: string) {
   const field = wrapper.findAll('label').find(found => found.text() === label)!
   return field.element.nextElementSibling!.textContent!.trim()
 }
+
+// The shared events button is generic, so its props are read by their shape.
+type EventsProps = { title: string; load: () => Promise<unknown> }
 
 beforeEach(() => {
   setActivePinia(createPinia())
@@ -62,7 +73,7 @@ describe('application memory', () => {
           EditWorkerButton: true,
           ConfirmationButton: true,
           CopyButton: true,
-          WorkerEventsButton: true,
+          ResourceEventsButton: true,
         },
       },
     })
@@ -107,7 +118,7 @@ describe('live metrics', () => {
           EditWorkerButton: true,
           ConfirmationButton: true,
           CopyButton: true,
-          WorkerEventsButton: true,
+          ResourceEventsButton: true,
         },
       },
     })
@@ -137,7 +148,7 @@ describe('the worker', () => {
         stubs: {
           EditWorkerButton: true,
           ConfirmationButton: confirmation,
-          WorkerEventsButton: true,
+          ResourceEventsButton: true,
         },
       },
     })
@@ -168,7 +179,7 @@ describe('the worker', () => {
         props: { worker: current, loadWorkerStatus: async () => {} },
         global: {
           stubs: {
-            WorkerEventsButton: { template: '<button>Event Logs</button>' },
+            ResourceEventsButton: { template: '<button>Event Logs</button>' },
           },
         },
       })
@@ -255,5 +266,20 @@ describe('the worker', () => {
         .wrapper.get('[data-builds-badge]')
         .text()
     ).toBe('Builds')
+  })
+})
+
+describe('the event logs of the worker', () => {
+  it('are titled by its hostname and load its own events', async () => {
+    const events = mount(WorkerHeader, {
+      props: { worker: worker('eu1'), loadWorkerStatus: async () => {} },
+      global: { stubs: { ResourceEventsButton: true } },
+    })
+      .findComponent(ResourceEventsButton)
+      .props() as EventsProps
+
+    expect(events.title).toBe('Event Logs · w1')
+    await events.load()
+    expect(fetchWorkerEvents).toHaveBeenCalledWith('w1')
   })
 })

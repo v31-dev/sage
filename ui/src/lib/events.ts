@@ -8,6 +8,11 @@ import {
 
 export type ResourceEvent = ContainerEvent | WorkerEvent
 
+export interface EventDetail {
+  label: string
+  value: string
+}
+
 // Each operation whose task holds its lines is listed once by its newest event; events without a task stay individually.
 export function dedupeEventRuns<T extends ResourceEvent>(events: readonly T[]): T[] {
   const seen = new Set<string>()
@@ -40,7 +45,7 @@ export function formatContainerEventSummary(event: ContainerEvent): string {
 }
 
 export function formatContainerEventOption(event: ContainerEvent): string {
-  return `${formatDate(event.created_at)} - ${formatContainerEventSummary(event)}`
+  return `${formatDate(event.created_at)} · ${formatContainerEventSummary(event)}`
 }
 
 export function formatWorkerEventSummary(event: WorkerEvent): string {
@@ -58,16 +63,89 @@ export function formatWorkerEventSummary(event: WorkerEvent): string {
 }
 
 export function formatWorkerEventOption(event: WorkerEvent): string {
-  return `${formatDate(event.created_at)} - ${formatWorkerEventSummary(event)}`
+  return `${formatDate(event.created_at)} · ${formatWorkerEventSummary(event)}`
 }
 
-export function formatEventReason(reason: Record<string, unknown> | null): string {
-  if (!reason) return ''
-  const entries = Object.entries(reason).filter(
-    ([, value]) => value !== null && value !== undefined && value !== ''
+const DETAIL_LABELS: Record<string, string> = {
+  deleted: 'Deleted',
+  kept: 'Kept',
+  reclaimed: 'Reclaimed',
+  certificates: 'Certificates',
+  started: 'Started',
+  failed: 'Failed',
+  error: 'Error',
+  refusal: 'Refusal',
+  detail: 'Detail',
+  phase: 'Phase',
+  outcome: 'Outcome',
+  worker: 'Worker',
+  boot_id: 'Boot ID',
+  ssh: 'SSH',
+  setup: 'Setup',
+  owner: 'Owner',
+}
+
+function humanizeKey(key: string): string {
+  if (DETAIL_LABELS[key]) return DETAIL_LABELS[key]
+  return key
+    .split('_')
+    .map(part => (part ? part[0]!.toUpperCase() + part.slice(1) : ''))
+    .join(' ')
+}
+
+function plural(count: number, singular: string, pluralWord = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : pluralWord}`
+}
+
+export function formatEventDetails(
+  event: ResourceEvent,
+  omitKeys: readonly string[] = []
+): EventDetail[] {
+  if (!event.reason) return []
+  const details: EventDetail[] = []
+  for (const [key, raw] of Object.entries(event.reason)) {
+    if (omitKeys.includes(key) || raw === null || raw === undefined || raw === '') continue
+    if (Array.isArray(raw)) {
+      if (raw.length === 0) continue
+      details.push({ label: humanizeKey(key), value: raw.map(String).join(', ') })
+      continue
+    }
+    if (key === 'force' && typeof raw === 'boolean') {
+      if (raw) details.push({ label: 'Mode', value: 'Forced resync' })
+      continue
+    }
+    if (key === 'cleaned' && typeof raw === 'boolean') {
+      details.push({
+        label: 'Cleanup',
+        value: raw ? 'Worker cleaned' : 'Removed from Sage only',
+      })
+      continue
+    }
+    if (
+      event.action === 'registry_cleanup' &&
+      (key === 'deleted' || key === 'kept') &&
+      typeof raw === 'number'
+    ) {
+      details.push({ label: humanizeKey(key), value: plural(raw, 'image') })
+      continue
+    }
+    details.push({
+      label: humanizeKey(key),
+      value:
+        typeof raw === 'string' ? raw : typeof raw === 'number' ? String(raw) : JSON.stringify(raw),
+    })
+  }
+  return details
+}
+
+// An event's summary already names these keys, so its details leave them out.
+export function containerEventDetails(event: ContainerEvent): EventDetail[] {
+  return formatEventDetails(event, event.action === 'health' ? ['health', 'failing_streak'] : [])
+}
+
+export function workerEventDetails(event: WorkerEvent): EventDetail[] {
+  return formatEventDetails(
+    event,
+    event.transition === 'observed' ? ['status', 'reason', 'from', 'to'] : []
   )
-  if (entries.length === 0) return ''
-  return entries
-    .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
-    .join(' · ')
 }

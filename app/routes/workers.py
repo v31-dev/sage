@@ -4,7 +4,6 @@ from fastapi import APIRouter, Body, Query
 
 import config
 from services.db.models import Worker
-from services.history import worker_events
 from services.manager import Manager
 from services.metrics.series import PERIODS
 from services.workers import commands
@@ -65,7 +64,7 @@ def get_worker_events(hostname: str,
   """The newest `limit` recorded events of the worker."""
   if Worker.get_or_none(Worker.hostname == hostname) is None:
     raise LookupError("Worker not found.")
-  return worker_events(hostname, limit)
+  return Manager().worker_events(hostname, limit)
 
 
 @router.post("/{hostname}/registry/cleanup")

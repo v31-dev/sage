@@ -23,7 +23,7 @@ import {
   type ApplicationBuildsResponse,
   type Build,
 } from '@/services/api'
-import { duration } from '@/pages/Tasks/times'
+import { duration } from '@/lib/tasks'
 import BuildSummaryCard from './BuildSummaryCard.vue'
 
 const route = useRoute()

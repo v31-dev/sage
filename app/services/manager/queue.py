@@ -1,6 +1,6 @@
 import logging
 
-from services.history import record_task, task_history_filters
+from services.history import container_events, record_task, task_history_filters, worker_events
 from services.updates import Fact, UpdateFeed, Updates, UpdateSource
 from utils.executor import LANES
 from utils.queue import Added, Cancelled
@@ -113,6 +113,18 @@ class QueueMixin:
   def task_snapshot(self) -> dict:
     """Running + queued tasks held in memory by the queue."""
     return self.task_queue.snapshot()
+
+  def _live_tasks(self) -> list[dict]:
+    snapshot = self.task_snapshot()
+    return [*snapshot["running"], *snapshot["queued"]]
+
+  def container_events(self, container_id: str, limit: int) -> list[dict]:
+    """The container's newest `limit` events, each with its task's times, running and queued tasks included."""
+    return container_events(container_id, self._live_tasks(), limit)
+
+  def worker_events(self, hostname: str, limit: int) -> list[dict]:
+    """The worker's newest `limit` events, each with its task's times, running and queued tasks included."""
+    return worker_events(hostname, self._live_tasks(), limit)
 
   def tasks_queue_facts(self) -> list[Fact]:
     """What the queue itself holds that topics show: its tasks and its state."""

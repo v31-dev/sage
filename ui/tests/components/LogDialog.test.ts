@@ -14,17 +14,16 @@ const stubs = {
   DialogHeader: inline,
   DialogTitle: { template: '<h2 data-title><slot /></h2>' },
   DialogDescription: { template: '<p data-desc><slot /></p>' },
-  CopyButton: { props: ['text'], template: '<button data-copy :data-text="text" />' },
 }
 
 describe('LogDialog', () => {
-  it('renders title, status indicator, copyable ID, info card, controls, and body in order', () => {
+  it('renders title and status, the run and its times beneath, then controls, info card, and body in order', () => {
     const wrapper = mount(LogDialog, {
       props: {
         open: true,
         title: 'deploy_container',
-        copyId: 'task-123',
-        copyIdLabel: 'Task',
+        runId: 'task-123',
+        runTimes: 'Queued today',
         indicator: { state: 'busy', label: 'running' },
         monoTitle: true,
       },
@@ -40,15 +39,20 @@ describe('LogDialog', () => {
     expect(wrapper.get('[data-title]').text()).toBe('deploy_container')
     expect(wrapper.get('[data-title]').classes()).toContain('font-mono')
     expect(wrapper.text()).toContain('running')
-    expect(wrapper.get('[data-log-dialog-id]').text()).toContain('Task:')
-    expect(wrapper.get('[data-log-dialog-id]').text()).toContain('task-123')
-    expect(wrapper.get('[data-copy]').attributes('data-text')).toBe('task-123')
+    expect(wrapper.get('[data-log-dialog-run]').text().replace(/\s+/g, ' ')).toBe(
+      'Task task-123 · Queued today'
+    )
+    expect(wrapper.get('[data-log-dialog-id]').classes()).toContain('font-mono')
     expect(wrapper.get('[data-log-dialog-info]').text()).toContain('Meta info')
     expect(wrapper.get('[data-log-dialog-controls]').text()).toContain('Picker')
     expect(wrapper.get('[data-log-dialog-body]').text()).toContain('Log lines')
+    const order = wrapper
+      .findAll('[data-log-dialog-controls], [data-log-dialog-info], [data-log-dialog-body]')
+      .map(section => section.text())
+    expect(order).toEqual(['Picker', 'Meta info', 'Log lines'])
   })
 
-  it('omits optional ID pill, info card, and controls when not provided', () => {
+  it('omits the run subtitle, info card, and controls when not provided', () => {
     const wrapper = mount(LogDialog, {
       props: { open: true, title: 'Migration Logs' },
       slots: {
@@ -58,9 +62,18 @@ describe('LogDialog', () => {
       global: { stubs },
     })
 
-    expect(wrapper.find('[data-log-dialog-id]').exists()).toBe(false)
+    expect(wrapper.find('[data-log-dialog-run]').exists()).toBe(false)
     expect(wrapper.find('[data-log-dialog-info]').exists()).toBe(false)
     expect(wrapper.find('[data-log-dialog-controls]').exists()).toBe(false)
     expect(wrapper.get('[data-desc]').classes()).toContain('sr-only')
+  })
+  it('names a run by its own label and shows it alone when it has no times', () => {
+    const wrapper = mount(LogDialog, {
+      props: { open: true, title: 'Migration Logs', runId: 'r1', runLabel: 'Run' },
+      slots: { trigger: '<button>Open</button>' },
+      global: { stubs },
+    })
+
+    expect(wrapper.get('[data-log-dialog-run]').text().replace(/\s+/g, ' ')).toBe('Run r1')
   })
 })

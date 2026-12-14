@@ -11,18 +11,25 @@ import {
 import { RouterLink } from 'vue-router'
 import { ExternalLink } from 'lucide-vue-next'
 
+import { containerEventDetails, formatContainerEventOption } from '@/lib/events'
 import { workerIndicator as toWorkerIndicator } from '@/lib/indicators'
 import { ENTITY_LINK_CLASS } from '@/lib/tone'
 import { useAppStore } from '@/stores/app'
-import EventLogsButton from './EventLogsButton.vue'
 import DeleteContainerButton from './DeleteContainerButton.vue'
 import ContainerMenu from './ContainerMenu.vue'
 import DeployApplicationButton from './DeployApplicationButton.vue'
 import StopApplicationButton from './StopApplicationButton.vue'
-import { type Application, buildCommitLabel, type Container, type Domain } from '@/services/api'
+import {
+  type Application,
+  buildCommitLabel,
+  type Container,
+  type Domain,
+  fetchContainerEvents,
+} from '@/services/api'
 import ContainerStatus from '@/components/ContainerStatus.vue'
 import DomainCard from '@/components/DomainCard.vue'
 import DomainDialog from '@/components/DomainDialog.vue'
+import ResourceEventsButton from '@/components/ResourceEventsButton.vue'
 import SectionTitle from '@/components/SectionTitle.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
 
@@ -33,6 +40,13 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {})
+
+const loadEvents = () =>
+  fetchContainerEvents(
+    props.container.application.project.name,
+    props.container.application.name,
+    props.container.id
+  )
 
 const appStore = useAppStore()
 
@@ -135,7 +149,14 @@ const buildCommit = computed(() =>
           :loadApplication="props.loadApplication"
         />
       </div>
-      <EventLogsButton :container="props.container" class="w-full min-w-0" />
+      <ResourceEventsButton
+        :key="props.container.id"
+        :title="`Event Logs · ${props.container.application.label} · ${props.container.worker.hostname}`"
+        :load="loadEvents"
+        :format-option="formatContainerEventOption"
+        :details="containerEventDetails"
+        class="w-full min-w-0"
+      />
     </CardFooter>
     <CardContent class="space-y-4 border-t pt-6" data-domains>
       <div class="flex items-center justify-between gap-2">

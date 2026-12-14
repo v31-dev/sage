@@ -7,9 +7,10 @@ import { taskIndicator } from '@/lib/indicators'
 import { LINK_CLASS } from '@/lib/tone'
 import { type FinishedTask, type QueueTask } from '@/services/api'
 import KeyValueLines from './KeyValueLines.vue'
-import { taskTimes, type TaskSection } from './times'
+import { taskRunTimes } from './times'
+import { taskTimeline } from '@/lib/tasks'
 
-const props = defineProps<{ task: QueueTask | FinishedTask; section: TaskSection }>()
+const props = defineProps<{ task: QueueTask | FinishedTask }>()
 const isOpen = ref(false)
 
 const labelEntries = computed(() => Object.entries(props.task.labels))
@@ -19,8 +20,9 @@ const labelEntries = computed(() => Object.entries(props.task.labels))
   <LogDialog
     v-model:open="isOpen"
     :title="props.task.name"
-    :copy-id="props.task.task_id"
+    :run-id="props.task.task_id"
     :indicator="taskIndicator(props.task.status)"
+    :run-times="taskTimeline(taskRunTimes(props.task))"
     mono-title
   >
     <template #trigger>
@@ -42,10 +44,6 @@ const labelEntries = computed(() => Object.entries(props.task.labels))
         >
           <dt class="text-muted-foreground">Executor</dt>
           <dd data-executor>{{ props.task.executor }}</dd>
-          <template v-for="time in taskTimes(props.task, props.section)" :key="time.label">
-            <dt class="text-muted-foreground">{{ time.label }}</dt>
-            <dd data-time>{{ time.value }}</dd>
-          </template>
           <template v-if="labelEntries.length">
             <dt class="text-muted-foreground">Subjects</dt>
             <dd class="space-y-0.5" data-subjects>

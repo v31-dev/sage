@@ -6,7 +6,9 @@ import {
   containerIndicator,
   domainIndicator,
   domainReason,
+  eventIndicator,
   infraIndicator,
+  migrationIndicator,
   pathIndicator,
   settingIndicator,
   stackServiceIndicator,
@@ -194,6 +196,22 @@ describe('indicators', () => {
     ['anything else', 'idle'],
   ])('taskIndicator: %s is %s', (status, state) => {
     expect(taskIndicator(status)).toEqual({ state, label: status })
+  })
+
+  it.each([
+    ['admitted', { state: 'busy', label: 'admitted' }],
+    ['succeeded', { state: 'ok', label: 'succeeded' }],
+    ['interrupted', { state: 'warning', label: 'interrupted' }],
+    ['rejected', { state: 'error', label: 'rejected' }],
+    ['recovery_failed', { state: 'error', label: 'recovery failed' }],
+    ['observed', undefined],
+  ] as const)('eventIndicator: %s', (transition, expected) => {
+    expect(eventIndicator(transition)).toEqual(expected)
+  })
+
+  it('migrationIndicator says whether a run was applied or refused', () => {
+    expect(migrationIndicator(false)).toEqual({ state: 'ok', label: 'applied' })
+    expect(migrationIndicator(true)).toEqual({ state: 'error', label: 'refused' })
   })
 
   it.each([

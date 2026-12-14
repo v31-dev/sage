@@ -42,7 +42,7 @@ const finished = computed(() => props.section === 'finished')
         <TableCell>
           <div class="flex items-center gap-1.5">
             <StateIndicator v-if="finished" v-bind="taskIndicator(t.status)" />
-            <TaskLogsButton :task="t" :section="props.section" />
+            <TaskLogsButton :task="t" />
           </div>
         </TableCell>
         <TableCell class="font-mono text-xs">{{ t.name }}</TableCell>

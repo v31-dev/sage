@@ -56,6 +56,35 @@ class TestContainerEvents:
         ("stop", "succeeded", "op2", "t1"), ("deploy", "succeeded", "op1", "t1")]
 
 
+class TestEventTaskTimes:
+  def test_each_event_carries_its_task_times_from_the_queue_or_the_history(self, container, clock):
+    for task, transition in (("t-done", "succeeded"), ("t-live", "admitted"), ("t-gone", "succeeded"),
+                             (None, "observed")):
+      token = task_id.set(task)
+      record_container_event(container, "deploy", transition)
+      task_id.reset(token)
+    queued = datetime(2026, 1, 1, 11, 0)
+    record_task(finished("t-done", queued_at=queued, started_at=queued + timedelta(seconds=2)), "completed")
+    live = {"task_id": "t-live", "queued_at": queued, "started_at": None}
+
+    times = {event["task_id"]: event["task"] for event in container_events(container.id, [live])}
+
+    assert times == {
+        None: None,
+        "t-gone": None,
+        "t-live": {"queued_at": queued, "started_at": None, "finished_at": None},
+        "t-done": {"queued_at": queued, "started_at": queued + timedelta(seconds=2),
+                   "finished_at": datetime(2026, 1, 1, 12, 0)},
+    }
+
+  def test_a_task_still_in_the_queue_takes_its_times_from_there(self, worker, in_task):
+    record_worker_event("w1", "reboot", "admitted")
+    queued = datetime(2026, 1, 1, 11, 0)
+    live = {"task_id": "t1", "queued_at": queued, "started_at": queued}
+
+    assert worker_events("w1", [live])[0]["task"] == {"queued_at": queued, "started_at": queued, "finished_at": None}
+
+
 class TestWorkerEvents:
   def test_an_event_of_a_worker_is_linked_to_its_row(self, worker):
     record_worker_event("w1", "reboot", "admitted", operation_id="op1")

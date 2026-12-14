@@ -181,14 +181,13 @@ class TestContainers:
       assert response.status_code == 404
     assert manager.calls == []
 
-  def test_container_events_return_newest_first_and_validate_limit(self, client, application, worker):
-    from services.history import record_container_event
+  def test_container_events_are_the_managers_reading_and_validate_limit(self, client, manager, application, worker):
     container = Container.create(application=application, worker=worker)
-    record_container_event(container, "deploy", "admitted", operation_id="op1")
-    record_container_event(container, "deploy", "succeeded", operation_id="op1")
+    manager.answers["container_events"] = [{"action": "deploy", "transition": "succeeded", "task": None}]
     response = client.get(f"{URL}/web/containers/{container.id}/events", params={"limit": 1})
     assert response.status_code == 200
-    assert [(event["action"], event["transition"]) for event in response.json()] == [("deploy", "succeeded")]
+    assert response.json() == [{"action": "deploy", "transition": "succeeded", "task": None}]
+    assert manager.called("container_events") == [((container.id, 1), {})]
     assert client.get(f"{URL}/web/containers/{container.id}/events", params={"limit": 0}).status_code == 422
     assert client.get(f"{URL}/web/containers/{container.id}/events",
                       params={"limit": config.LIST_MAX_ROWS + 1}).status_code == 422

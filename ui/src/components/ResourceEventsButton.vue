@@ -1,5 +1,5 @@
-<script setup lang="ts">
-import { computed, ref, useAttrs } from 'vue'
+<script setup lang="ts" generic="T extends ResourceEvent">
+import { computed, ref, shallowRef, useAttrs } from 'vue'
 import { Logs } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import {
@@ -12,40 +12,42 @@ import {
 import { Spinner } from '@/components/ui/spinner'
 import LogDialog from '@/components/LogDialog.vue'
 import TaskLogs from '@/components/TaskLogs.vue'
-import {
-  dedupeEventRuns,
-  eventRunKey,
-  formatEventReason,
-  formatWorkerEventOption,
-  formatWorkerEventSummary,
-} from '@/lib/events'
-import { formatDate } from '@/lib/utils'
-import { fetchWorkerEvents, type WorkerEvent } from '@/services/api'
+import { dedupeEventRuns, eventRunKey, type EventDetail, type ResourceEvent } from '@/lib/events'
+import { eventIndicator } from '@/lib/indicators'
+import { taskTimeline } from '@/lib/tasks'
 
 defineOptions({ inheritAttrs: false })
 
-const props = defineProps<{ hostname: string }>()
+const props = defineProps<{
+  title: string
+  load: () => Promise<T[]>
+  formatOption: (event: T) => string
+  details: (event: T) => EventDetail[]
+}>()
 const attrs = useAttrs()
 
 const isOpen = ref(false)
 const loading = ref(false)
 const error = ref('')
-const events = ref<WorkerEvent[]>([])
+const events = shallowRef<T[]>([])
 const selectedRun = ref('')
+// Only the newest load's answer is shown.
 let loads = 0
 
 const runs = computed(() => dedupeEventRuns(events.value))
 const selectedEvent = computed(() =>
   runs.value.find(event => eventRunKey(event) === selectedRun.value)
 )
-const selectedReason = computed(() => formatEventReason(selectedEvent.value?.reason ?? null))
+const selectedDetails = computed(() =>
+  selectedEvent.value ? props.details(selectedEvent.value) : []
+)
 
-async function load() {
+async function loadEvents() {
   const current = ++loads
   loading.value = true
   error.value = ''
   try {
-    const fetched = await fetchWorkerEvents(props.hostname)
+    const fetched = await props.load()
     if (current !== loads) return
     events.value = fetched
     const nextRuns = dedupeEventRuns(fetched)
@@ -61,58 +63,43 @@ async function load() {
 
 <template>
   <LogDialog
-    :key="props.hostname"
     v-model:open="isOpen"
-    :title="`Event Logs · ${props.hostname}`"
-    :copy-id="selectedEvent?.task_id ?? null"
-    copy-id-label="Task"
+    :title="props.title"
+    :run-id="selectedEvent?.task_id ?? null"
+    :run-times="selectedEvent?.task ? taskTimeline(selectedEvent.task) : ''"
+    :indicator="selectedEvent ? eventIndicator(selectedEvent.transition) : undefined"
   >
     <template #trigger>
-      <Button v-bind="attrs" variant="outline" size="sm" @click="load">
+      <Button v-bind="attrs" variant="outline" size="sm" @click="loadEvents">
         <Logs />
         Event Logs
       </Button>
     </template>
 
-    <template #info>
-      <dl
-        class="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 sm:grid-cols-2 sm:gap-x-8"
-      >
-        <div
-          class="contents sm:grid sm:grid-cols-[max-content_minmax(0,1fr)] sm:content-start sm:gap-x-4 sm:gap-y-1"
-        >
-          <dt class="text-muted-foreground">Worker</dt>
-          <dd class="font-mono">{{ props.hostname }}</dd>
-          <template v-if="selectedEvent">
-            <dt class="text-muted-foreground">Event</dt>
-            <dd data-event-summary>{{ formatWorkerEventSummary(selectedEvent) }}</dd>
-          </template>
-        </div>
-        <div
-          v-if="selectedEvent"
-          class="contents sm:grid sm:grid-cols-[max-content_minmax(0,1fr)] sm:content-start sm:gap-x-4 sm:gap-y-1"
-        >
-          <dt class="text-muted-foreground">Recorded</dt>
-          <dd>{{ formatDate(selectedEvent.created_at) }}</dd>
-          <template v-if="selectedReason">
-            <dt class="text-muted-foreground">Details</dt>
-            <dd class="break-words font-mono" data-event-reason>{{ selectedReason }}</dd>
-          </template>
-        </div>
-      </dl>
-    </template>
-
     <template v-if="!loading && !error && runs.length > 0" #controls>
       <Select v-model="selectedRun">
-        <SelectTrigger id="worker-event-select" class="w-full" aria-label="Select event">
+        <SelectTrigger id="event-select" class="w-full" aria-label="Select event">
           <SelectValue placeholder="Select event" />
         </SelectTrigger>
         <SelectContent>
           <SelectItem v-for="event in runs" :key="eventRunKey(event)" :value="eventRunKey(event)">
-            {{ formatWorkerEventOption(event) }}
+            {{ props.formatOption(event) }}
           </SelectItem>
         </SelectContent>
       </Select>
+    </template>
+
+    <template v-if="!loading && !error && selectedDetails.length > 0" #info>
+      <dl class="flex flex-wrap gap-x-6 gap-y-1.5" data-event-reason>
+        <div
+          v-for="detail in selectedDetails"
+          :key="detail.label"
+          class="flex items-baseline gap-1.5"
+        >
+          <dt class="text-muted-foreground">{{ detail.label }}</dt>
+          <dd class="font-medium break-words">{{ detail.value }}</dd>
+        </div>
+      </dl>
     </template>
 
     <div v-if="loading" class="flex justify-center py-8" data-loading>

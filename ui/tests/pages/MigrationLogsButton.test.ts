@@ -17,6 +17,7 @@ const stubs = {
   DialogTitle: inline,
   DialogDescription: inline,
   DialogFooter: inline,
+  StateIndicator: { props: ['label'], template: '<span data-indicator>{{ label }}</span>' },
   SelectTrigger: inline,
   SelectContent: inline,
   SelectValue: inline,
@@ -60,7 +61,7 @@ async function opened() {
   const wrapper = mount(MigrationLogsButton, { global: { stubs } })
   await wrapper
     .findAll('button')
-    .find(button => button.text().includes('Migration logs'))!
+    .find(button => button.text().includes('Migration Logs'))!
     .trigger('click')
   await flushPromises()
   return wrapper
@@ -77,6 +78,7 @@ describe('the migration logs', () => {
 
     expect(fetchMigrations).toHaveBeenCalledTimes(1)
     expect(wrapper.find('[data-select]').attributes('data-selected')).toBe('b')
+    expect(wrapper.get('[data-log-dialog-run]').text().replace(/\s+/g, ' ')).toBe('Run b')
     const lines = wrapper.findAll('[data-line]')
     expect(lines.map(line => line.findAll('td')[1]!.text())).toEqual(['INFO', 'CRITICAL'])
     expect(lines[0]!.text()).toContain('Kept [2] applications with their ids.')
@@ -91,6 +93,7 @@ describe('the migration logs', () => {
     const items = wrapper.findAll('[data-item]').map(item => item.text())
     expect(items[0]).toContain('Sage 0.3.0 · At start · Refused')
     expect(items[1]).toMatch(/Sage 0\.2\.0 · Platform restore$/)
+    expect(wrapper.get('[data-indicator]').text()).toBe('refused')
   })
 
   it('open on the run they are given, loading at once', async () => {
@@ -147,7 +150,7 @@ describe('the migration logs', () => {
       .mockImplementationOnce(() => new Promise(resolve => (first = resolve)))
       .mockResolvedValueOnce([runs[1]!])
     const wrapper = mount(MigrationLogsButton, { global: { stubs } })
-    const button = wrapper.findAll('button').find(b => b.text().includes('Migration logs'))!
+    const button = wrapper.findAll('button').find(b => b.text().includes('Migration Logs'))!
     await button.trigger('click')
     await button.trigger('click')
     await flushPromises()

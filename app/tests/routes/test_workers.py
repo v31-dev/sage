@@ -2,7 +2,6 @@ import pytest
 
 import config
 from services.db.models import Worker
-from services.history import record_worker_event
 
 URL = "/api/workers"
 
@@ -26,12 +25,12 @@ class TestReads:
     assert client.get(f"{URL}/w1/metrics", params={"period": "2h"}).status_code == 422
     assert manager.calls == []
 
-  def test_worker_events_are_returned_newest_first_with_limit_and_404_when_missing(self, client, worker):
-    record_worker_event("w1", "infrastructure", "succeeded")
-    record_worker_event("w1", "reboot", "succeeded")
+  def test_worker_events_are_the_managers_reading_with_limit_and_404_when_missing(self, client, manager, worker):
+    manager.answers["worker_events"] = [{"action": "reboot", "task": None}]
     response = client.get(f"{URL}/w1/events", params={"limit": 1})
     assert response.status_code == 200
-    assert [event["action"] for event in response.json()] == ["reboot"]
+    assert response.json() == [{"action": "reboot", "task": None}]
+    assert manager.called("worker_events") == [(("w1", 1), {})]
     assert client.get(f"{URL}/w1/events", params={"limit": 0}).status_code == 422
     assert client.get(f"{URL}/w1/events", params={"limit": config.LIST_MAX_ROWS + 1}).status_code == 422
     assert client.get(f"{URL}/missing/events").status_code == 404

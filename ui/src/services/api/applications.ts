@@ -2,6 +2,7 @@ import { request } from '@/lib/api'
 import { saveJson } from '@/lib/utils'
 import { applicationPath, type Fields } from './_common'
 import type { Build, DeployedBuild } from './builds'
+import type { TaskRunTimes } from './tasks'
 import type { Domain } from './domains'
 
 // What an application runs, and how many of its containers are active; an application has no state of its own.
@@ -155,6 +156,8 @@ export interface ContainerEvent {
   operation_id: string | null
   reason: Record<string, unknown> | null
   task_id: string | null
+  // Its task's times; none for an event without a task or once the task has left the history.
+  task: TaskRunTimes | null
   created_at: string
 }
 
