@@ -92,6 +92,29 @@ const testingIn = (sections: Record<string, boolean>) => {
     settings[key as keyof typeof settings] = { ...section('ok'), testing }
 }
 
+describe('the buttons', () => {
+  it("put the form's own on the right, saving last, with Reset only once something changed", async () => {
+    vi.mocked(fetchSetting).mockResolvedValue({ key: 's3', value: { bucket: 'b' } } as never)
+    const wrapper = mount(SettingsSection, {
+      props: { title: 'S3', description: 'Backups', section: 's3', fields },
+      slots: { links: '<a data-link>Elsewhere</a>', actions: '<button data-action>More</button>' },
+    })
+    await flushPromises()
+    const formButtons = () =>
+      wrapper
+        .get('[data-form-actions]')
+        .findAll('button')
+        .map(b => b.text())
+
+    expect(formButtons()).toEqual(['Test', 'Save changes'])
+    await wrapper.findAll('input')[0]!.setValue('other')
+    expect(formButtons()).toEqual(['Reset', 'Test', 'Save changes'])
+    expect(wrapper.get('[data-form-actions]').find('[data-link]').exists()).toBe(false)
+    expect(wrapper.find('[data-slot=card-footer] [data-link]').exists()).toBe(true)
+    expect(wrapper.find('[data-slot=card-action] [data-action]').exists()).toBe(true)
+  })
+})
+
 describe('testing', () => {
   it("is busy while its section's Test is queued or running, and not for another section's", async () => {
     const wrapper = await mountSection({ bucket: 'backups', endpoint: null })

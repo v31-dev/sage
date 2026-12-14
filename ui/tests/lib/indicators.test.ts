@@ -8,6 +8,7 @@ import {
   domainReason,
   eventIndicator,
   infraIndicator,
+  issuedCertificateIndicator,
   migrationIndicator,
   pathIndicator,
   settingIndicator,
@@ -224,5 +225,22 @@ describe('indicators', () => {
     ['exited', 'degraded', { state: 'error', label: 'exited · degraded' }],
   ] as const)('stackServiceIndicator: %s + %s', (status, tunnel, expected) => {
     expect(stackServiceIndicator({ name: 'cloudflared', status }, tunnel)).toEqual(expected)
+  })
+
+  it.each([
+    [[], false, { state: 'idle', label: 'retiring' }],
+    [[], true, { state: 'idle', label: 'retiring' }],
+    [['a.example.test'], true, { state: 'ok', label: 'ready' }],
+    [['a.example.test'], false, { state: 'warning', label: 'not ready' }],
+  ] as const)('issuedCertificateIndicator: names %j, valid %s', (names, valid, expected) => {
+    expect(
+      issuedCertificateIndicator({
+        id: 'manager',
+        names: [...names],
+        valid,
+        expiry: null,
+        error: null,
+      })
+    ).toEqual(expected)
   })
 })

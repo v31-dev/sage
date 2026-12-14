@@ -56,7 +56,7 @@ container counts, and each container owns its headline, runtime details and queu
   - Filtered by name, executor and status (dropdowns from `GET /tasks/history/filters`), a scope (its children too, `*` for any characters), a literal case-insensitive substring of any resource label value, and a From/To window the task was active in.
   - The newest 100 that match at first, newest finished first, and the list grows with the tasks pushed, up to 1000; the title counts all that match, and a note says when not all are shown. There is no paging.
   - The desktop tables and mobile cards show resource labels alongside task details and when each task was queued, started and finished.
-- `backup-status`: the Create Backup and Discover Backups buttons and Settings → S3's Clear S3, each mirroring its own flag (loading `GET /backups/platform_backup_status`).
+- `backup-status`: the Create Backup and Discover Backups buttons and Settings → S3's Delete all backups, each mirroring its own flag (loading `GET /backups/platform_backup_status`).
 - `backups`: the Backups page (loading `GET /backups`), newest first; each pushed list replaces the shown one. A delete on the page loads the list again at once.
 - `volume-backups:<volume id>`: a volume's restore dialog while it is open (loading `GET …/volumes/{volume}/backups/`), newest first, so a backup shows in progress, and then taken or why it was not; each pushed list replaces the shown one, and a row's open restore closes when its backup can no longer be restored.
 - `release`: the Upgrade page (loading `GET /release`). A check for updates is over when a release with a new `fetched_at` is pushed, or after 60 s with an error.
@@ -136,6 +136,17 @@ newest-first order supplied by the backend.
   trailing icons are actions on the value: at most two (copy, reveal, clear), reveal
   outermost.
 
+## Button Placement
+
+- A form's own buttons (submit, test, reset, cancel) sit at its bottom right with the primary one last,
+  in dialogs (`DialogFooter`) and settings forms alike.
+- Links to places elsewhere (a dashboard, another page) sit at the bottom left.
+- Actions on the thing a card shows sit at its header's top right: common ones as icon buttons, rare or
+  destructive ones in a ⋯ "More actions" menu (`DropdownMenu` with an `IconButton` trigger). A menu item
+  that needs confirming opens `ConfirmationDialog` through its `open` model; elsewhere
+  `ConfirmationButton` wraps the same dialog around its own trigger.
+- An entity's everyday actions (Deploy, Stop, Resync, Restart) sit along its card's bottom left.
+
 ## Status Colours & Primitives
 
 A state's look is chosen by its meaning, never by a palette colour. The theme tokens
@@ -204,7 +215,7 @@ update the fields without page polling.
 
 ## Settings Pages
 
-Every settings page is a `SettingsSection.vue` given a `fields` list (`key`, `label`, and optionally `description`, `placeholder`, `type`, `secret`, `readonly`, `value`). A `readonly` field shows its `value` and is never loaded or saved. Tailscale and Cloudflare are env vars, so all their fields are read-only: the section then shows no Save / Test / Reset, and the page adds its dashboard links (`links` slot: the manager's machine in the Tailscale console; the tunnel and DNS records in Cloudflare) and its resync actions (`after` slot). S3 and notifications have editable fields: for those the section draws the inputs, loads, saves, tests and resets the values, shows a failing field's reason from the status under it, and handles the unsaved-changes dialog and the route-leave guard. Errors show inline; successes as toasts. The sidebar
+Every settings page is a `SettingsSection.vue` given a `fields` list (`key`, `label`, and optionally `description`, `placeholder`, `type`, `secret`, `readonly`, `value`). A `readonly` field shows its `value` and is never loaded or saved. Tailscale and Cloudflare are env vars, so all their fields are read-only: the section then shows no Save / Test / Reset, and the page adds its dashboard links (`links` slot, at the foot's left: the manager's machine in the Tailscale console; the tunnel and DNS records in Cloudflare) and its certificates (`after` slot). S3 adds a ⋯ menu beside its status (`actions` slot, given the saved values) with Delete all backups, which names the `s3://<bucket>/<path>/backups/` it empties and asks for “delete all backups” typed, and a "Deleting all backups…" line while one runs (`status` slot). S3 and notifications have editable fields: for those the section draws the inputs, loads, saves, tests and resets the values, shows a failing field's reason from the status under it, and handles the unsaved-changes dialog and the route-leave guard. Errors show inline; successes as toasts. The sidebar
 and the pages read each section's status from the app store (`info.settings`). States are
 drawn by `components/StateIndicator.vue` (see State Indicators).
 

@@ -1,6 +1,7 @@
 import type {
   ApplicationSummary,
   BuildStatus,
+  CertificateInfo,
   ContainerHeadline,
   DomainStatus,
   DomainView,
@@ -119,6 +120,12 @@ const BUILD_INDICATORS: Record<BuildStatus | 'cancelling', Indicator> = {
 
 export function settingIndicator(state: SettingState): Indicator {
   return SETTING_INDICATORS[state]
+}
+
+// A certificate Sage issues for its names: retiring once no name needs it, else whether it is ready.
+export function issuedCertificateIndicator({ names, valid }: CertificateInfo): Indicator {
+  if (!names.length) return { state: 'idle', label: 'retiring' }
+  return valid ? { state: 'ok', label: 'ready' } : { state: 'warning', label: 'not ready' }
 }
 
 // Whether the worker's internal names have their certificate: issued for them, then synced to the worker.

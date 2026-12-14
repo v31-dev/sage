@@ -92,7 +92,7 @@ describe('ConfirmationButton', () => {
       await wrapper.get('button').trigger('click')
       await flushPromises()
 
-      expect(document.body.textContent).toContain('Type DELETE S3 to confirm')
+      expect(document.body.textContent).toContain('Type “DELETE S3” to confirm')
       expect(confirm().disabled).toBe(true)
       await type('delete s3')
       expect(confirm().disabled).toBe(true)

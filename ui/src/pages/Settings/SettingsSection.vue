@@ -72,8 +72,12 @@ const props = withDefaults(
   }
 )
 
+// `actions` sits beside the status in the header (rare actions on the section's data, given the saved values),
+// `status` above the fields,
+// `links` at the foot's left (places elsewhere), `after` below the card.
 defineSlots<{
-  save(): unknown
+  actions(props: { saved: SettingValues }): unknown
+  status(): unknown
   links(): unknown
   after(): unknown
 }>()
@@ -228,8 +232,9 @@ onUnmounted(() => {
         <CardHeader>
           <CardTitle>{{ title }}</CardTitle>
           <CardDescription>{{ description }}</CardDescription>
-          <CardAction v-if="indicator">
-            <StateIndicator v-bind="indicator" show-label />
+          <CardAction v-if="indicator || $slots.actions" class="flex items-center gap-2">
+            <StateIndicator v-if="indicator" v-bind="indicator" show-label />
+            <slot name="actions" :saved="saved" />
           </CardAction>
         </CardHeader>
 
@@ -237,6 +242,7 @@ onUnmounted(() => {
           <p v-if="status?.message" class="text-sm text-muted-foreground">
             {{ status.message }}
           </p>
+          <slot name="status" />
 
           <div v-if="isLoading" class="flex items-center gap-3 py-8 text-sm text-muted-foreground">
             <Spinner class="animate-spin" />
@@ -285,24 +291,23 @@ onUnmounted(() => {
           </Alert>
         </CardContent>
 
-        <CardFooter v-if="editable || $slots.links" class="flex flex-wrap gap-2">
-          <template v-if="editable">
-            <slot name="save">
-              <Button :disabled="saving || isLoading" @click="save()">
-                <Spinner v-if="saving" class="animate-spin" />
-                Save changes
-              </Button>
-            </slot>
-            <Button variant="outline" :disabled="testing || isLoading" @click="test()">
-              <Spinner v-if="testing" class="animate-spin" />
-              {{ testLabel }}
-            </Button>
+        <!-- Places elsewhere on the left; the form's own buttons on the right, saving last. -->
+        <CardFooter v-if="editable || $slots.links" class="flex flex-wrap items-center gap-2">
+          <slot name="links" />
+          <div v-if="editable" class="ml-auto flex flex-wrap justify-end gap-2" data-form-actions>
             <Button v-if="dirty" variant="ghost" :disabled="saving" @click="reset()">
               <Undo2 />
               Reset
             </Button>
-          </template>
-          <slot name="links" />
+            <Button variant="outline" :disabled="testing || isLoading" @click="test()">
+              <Spinner v-if="testing" class="animate-spin" />
+              {{ testLabel }}
+            </Button>
+            <Button :disabled="saving || isLoading" @click="save()">
+              <Spinner v-if="saving" class="animate-spin" />
+              Save changes
+            </Button>
+          </div>
         </CardFooter>
       </Card>
 

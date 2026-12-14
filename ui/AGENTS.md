@@ -18,6 +18,7 @@ Durable UI-wide rules. Read root [../AGENTS.md](../AGENTS.md) first; feature spe
 - **UI text & refusals:** write for people — summarize user intent/state plainly without commands, file names, or Sage internals (queue, tasks, records, worker stack). In-progress toasts read "Backing up volume data", completed toasts "Domain deleted" — never "queued" or "initiated". Refusals state plainly what isn't allowed (no consequences or remedies).
 - **Conventions (specs in [docs/frontend.md](../docs/frontend.md)):**
   - Forms: example-only `"e.g. …"` placeholders, prefilled defaults, `"(optional)"` labels.
+  - Buttons: a form's own at its bottom right, primary last (dialogs and settings alike); links elsewhere bottom left; actions on a card's subject top right, rare or destructive ones in a ⋯ menu.
   - State colours & cues: use tones (`lib/tone.ts`) and `StateIndicator` — never raw palette classes.
   - Dates: display via `formatDate` / `formatDateStringAgo` (`ui/src/lib/utils.ts`), never raw.
 - **State & pushed updates:** the app store follows `info` and `workers`; pages follow their own topics via `watchState` / `watchFeed` (`ui/src/lib/updates.ts`) with no polling of their own. When an action's request returns, update the store at once and let the next push confirm.

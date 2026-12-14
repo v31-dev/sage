@@ -1,8 +1,52 @@
 <script setup lang="ts">
-import { Card, CardContent } from '@/components/ui/card'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { toast } from 'vue-sonner'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Spinner } from '@/components/ui/spinner'
 import CodeBlock from '@/components/CodeBlock.vue'
-import ClearS3Button from './ClearS3Button.vue'
+import { watchState } from '@/lib/updates'
+import { clearBackups, fetchBackupStatus, type BackupStatus } from '@/services/api'
+import { useAppStore } from '@/stores/app'
+import S3ActionsMenu from './S3ActionsMenu.vue'
 import SettingsSection from './SettingsSection.vue'
+
+const appStore = useAppStore()
+const configured = computed(() => {
+  const state = appStore.info?.settings?.s3?.state
+  return state !== undefined && state !== 'not_configured'
+})
+
+// Where deleting all backups deletes: `<path>/backups/` in the saved bucket.
+function backupsLocation(saved: Record<string, string>) {
+  if (!saved.bucket) return undefined
+  const key = [saved.path?.replace(/^\/+|\/+$/g, ''), 'backups'].filter(Boolean).join('/')
+  return `s3://${saved.bucket}/${key}/`
+}
+
+// A deletion of all backups shows while it runs, wherever it was started (the backup status says so).
+const clearing = ref(false)
+let stop: (() => void) | undefined
+
+async function clear() {
+  clearing.value = true
+  try {
+    await clearBackups()
+  } catch (err) {
+    clearing.value = false
+    throw err
+  }
+  toast.success('Deleting all backups')
+}
+
+onMounted(() => {
+  const status = watchState('backup-status', fetchBackupStatus, (next: BackupStatus) => {
+    clearing.value = next.clear_in_progress
+  })
+  stop = status.stop
+  status.first.catch(error => console.error('Error checking backup status:', error))
+})
+
+onUnmounted(() => stop?.())
 
 const fields = [
   { key: 'access_key', label: 'Access Key' },
@@ -42,13 +86,32 @@ const platformCommand = `head -c -32 <timestamp>.db.enc \\
     section="s3"
     :fields="fields"
   >
-    <template #links>
-      <ClearS3Button />
+    <template #actions="{ saved }">
+      <S3ActionsMenu
+        :configured="configured"
+        :clearing="clearing"
+        :location="backupsLocation(saved)"
+        :on-clear="clear"
+      />
+    </template>
+
+    <template #status>
+      <p
+        v-if="clearing"
+        class="flex items-center gap-2 text-sm text-muted-foreground"
+        data-clearing
+      >
+        <Spinner class="animate-spin" />
+        Deleting all backups…
+      </p>
     </template>
 
     <template #after>
       <Card>
-        <CardContent class="space-y-4 pt-4 text-sm">
+        <CardHeader>
+          <CardTitle>Decrypting backups</CardTitle>
+        </CardHeader>
+        <CardContent class="space-y-4 text-sm">
           <div class="space-y-2">
             <p class="text-muted-foreground">
               Backups are encrypted with the <code>ENCRYPTION_KEY</code> env, in one format: AES-256
