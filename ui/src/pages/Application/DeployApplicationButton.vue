@@ -42,10 +42,16 @@ const noBuilder = computed(
         worker.view.status !== 'removing'
     )
 )
+// A Docker application deploys its image, a Git one builds its repository's Dockerfile, as the manager requires.
+const missingSource = computed(() => {
+  const { type, image, repo, path } = props.application
+  return type === 'docker' ? !image?.trim() : !(repo?.trim() && path?.trim())
+})
 const disabled = computed(
   () =>
     isRequesting.value ||
     containers.value.length === 0 ||
+    missingSource.value ||
     containers.value.some(container => refuses(container, 'deploy')) ||
     noBuilder.value
 )

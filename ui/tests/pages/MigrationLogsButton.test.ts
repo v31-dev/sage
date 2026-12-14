@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import LogDialog from '@/components/LogDialog.vue'
 import MigrationLogsButton from '@/pages/Upgrade/MigrationLogsButton.vue'
 import { fetchMigrations, type MigrationRun } from '@/services/api'
 
@@ -99,7 +100,7 @@ describe('the migration logs', () => {
   it('open on the run they are given, loading at once', async () => {
     vi.mocked(fetchMigrations).mockResolvedValue(runs)
     const wrapper = mount(MigrationLogsButton, {
-      props: { run: 'a', open: true },
+      props: { run: 'a' },
       global: { stubs },
     })
     await flushPromises()
@@ -107,10 +108,35 @@ describe('the migration logs', () => {
     expect(wrapper.find('[data-select]').attributes('data-selected')).toBe('a')
   })
 
+  it('open again on another run they are given, whether still open or closed', async () => {
+    vi.mocked(fetchMigrations).mockResolvedValue(runs)
+    const wrapper = mount(MigrationLogsButton, { props: { run: 'a' }, global: { stubs } })
+    await flushPromises()
+    const dialog = wrapper.findComponent(LogDialog)
+
+    await wrapper.setProps({ run: 'b' })
+    await flushPromises()
+    expect([
+      dialog.props('open'),
+      wrapper.get('[data-select]').attributes('data-selected'),
+    ]).toEqual([true, 'b'])
+
+    dialog.vm.$emit('update:open', false)
+    await flushPromises()
+    expect(dialog.props('open')).toBe(false)
+    await wrapper.setProps({ run: 'a' })
+    await flushPromises()
+    expect([
+      dialog.props('open'),
+      wrapper.get('[data-select]').attributes('data-selected'),
+    ]).toEqual([true, 'a'])
+    expect(fetchMigrations).toHaveBeenCalledTimes(3)
+  })
+
   it('open on the newest when the run they are given is not listed', async () => {
     vi.mocked(fetchMigrations).mockResolvedValue(runs)
     const wrapper = mount(MigrationLogsButton, {
-      props: { run: 'gone', open: true },
+      props: { run: 'gone' },
       global: { stubs },
     })
     await flushPromises()

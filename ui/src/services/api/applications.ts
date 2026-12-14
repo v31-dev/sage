@@ -175,11 +175,13 @@ export interface ContainerReference {
   view: ContainerView
 }
 
-// The record of the container's last successful deployment, as last read from its worker.
+// The container's record as last read from its worker: its last successful deployment, and the outcome of its last
+// intentional action (none for a container never deployed).
 export interface ContainerTarget {
   kind: string
   record: {
     applied: { deployment_id: string; config_hash: string; committed_at: string } | null
+    settled: { runtime_goal: string; result: string; committed_at: string } | null
   } | null
 }
 

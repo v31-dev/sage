@@ -25,15 +25,17 @@ import {
   refuses,
   type Volume,
 } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 
-// A backup of the volume from each of the application's containers, which must all be stopped, or all running for a
-// volume with a backup command; the page is loaded again once they are queued.
+// A backup of the volume to S3 from each of the application's containers, which must all have been deployed and be
+// stopped, or all running for a volume with a backup command; the page is loaded again once they are queued.
 const props = defineProps<{
   application: Application
   volume: Volume
   loadApplication: () => Promise<void>
 }>()
 
+const appStore = useAppStore()
 const isOpen = ref(false)
 const note = ref('')
 const isRequesting = ref(false)
@@ -42,9 +44,13 @@ const disabled = computed(() => {
   const needed = backsUpLive(props.volume) ? 'running' : 'stopped'
   return (
     isRequesting.value ||
+    !appStore.s3Configured ||
     props.application.containers.length === 0 ||
     props.application.containers.some(
-      container => settledState(container.view) !== needed || refuses(container, 'backup')
+      container =>
+        container.target.record?.settled == null ||
+        settledState(container.view) !== needed ||
+        refuses(container, 'backup')
     )
   )
 })

@@ -38,6 +38,12 @@ export const useAppStore = defineStore('app', () => {
     return !!(latest && latest !== info.value?.version)
   })
 
+  // Whether S3 holds a complete config, as the manager's backup actions need it; false before the info has loaded.
+  const s3Configured = computed(() => {
+    const state = info.value?.settings?.s3?.state
+    return state !== undefined && state !== 'not_configured'
+  })
+
   // The status of the worker in the list, undefined before the list has loaded or for a name that is not in it.
   function workerStatus(hostname: string): WorkerStatus | undefined {
     return workers.value?.find(worker => worker.hostname === hostname)?.view.status
@@ -124,6 +130,7 @@ export const useAppStore = defineStore('app', () => {
     // Getters
     workersIndicator,
     updateAvailable,
+    s3Configured,
     workerStatus,
     workerCertificate,
     sectionIndicator,

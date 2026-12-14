@@ -129,7 +129,7 @@ describe('EditProjectButton', () => {
     await wrapper.find('button[aria-label="Edit"]').trigger('click')
     expect((wrapper.get('#edit-project-label-shop').element as HTMLInputElement).value).toBe('Shop')
 
-    await wrapper.get('#edit-project-label-shop').setValue('Shop v2')
+    await wrapper.get('#edit-project-label-shop').setValue('  Shop v2  ')
     await wrapper
       .findAll('button')
       .find(b => b.text().trim() === 'Save')!
@@ -142,6 +142,25 @@ describe('EditProjectButton', () => {
       env: 'FOO=bar',
     })
     expect(wrapper.emitted('changed')).toHaveLength(1)
+  })
+
+  it.each(['', '   '])('requires a label, as the manager does: %j', async label => {
+    const wrapper = mount(EditProjectButton, {
+      props: { project: sampleProject },
+      global: { stubs: dialogStubs },
+    })
+
+    await wrapper.find('button[aria-label="Edit"]').trigger('click')
+    expect(wrapper.get('label[for="edit-project-label-shop"]').text()).toBe('Label')
+    await wrapper.get('#edit-project-label-shop').setValue(label)
+    await wrapper
+      .findAll('button')
+      .find(b => b.text().trim() === 'Save')!
+      .trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Project label is required')
+    expect(updateProject).not.toHaveBeenCalled()
   })
 
   it('shows error on update failure', async () => {

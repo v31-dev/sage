@@ -51,11 +51,15 @@ function openDialog() {
 
 async function handleUpdate() {
   errorMessage.value = ''
+  if (!editForm.value.label.trim()) {
+    errorMessage.value = 'Project label is required'
+    return
+  }
 
   try {
     isSubmitting.value = true
     await updateProject(props.project.name, {
-      label: editForm.value.label || null,
+      label: editForm.value.label.trim(),
       description: editForm.value.description || null,
       env: editForm.value.env || null,
     })
@@ -82,9 +86,7 @@ async function handleUpdate() {
       <FieldSet>
         <FieldGroup>
           <Field>
-            <FieldLabel :for="`edit-project-label-${props.project.name}`">
-              Label (optional)
-            </FieldLabel>
+            <FieldLabel :for="`edit-project-label-${props.project.name}`">Label</FieldLabel>
             <Input
               :id="`edit-project-label-${props.project.name}`"
               v-model="editForm.label"

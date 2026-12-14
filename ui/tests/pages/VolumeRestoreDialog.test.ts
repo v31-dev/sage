@@ -212,6 +212,49 @@ describe('what the dialog follows', () => {
     expect(row(wrapper, 'b8').text()).not.toContain('In progress')
     expect(buttons(wrapper, 'b8')).toEqual(['Restore'])
   })
+
+  it('shows the list pushed after a first load that failed', async () => {
+    const topics = followTopics({ pending: true })
+    vi.mocked(fetchProjects).mockResolvedValue(defaultProjects)
+    const wrapper = mount(VolumeRestoreDialog, {
+      props: { application: application(), volume: data, loadApplication: vi.fn(async () => {}) },
+      global: { stubs },
+    })
+    await flushPromises()
+    const followed = topics.topic('volume-backups:v1')
+    followed.failed(new Error('S3 could not be reached.'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('S3 could not be reached.')
+
+    followed.push([backup('b7')])
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('S3 could not be reached.')
+    expect(row(wrapper, 'b7').exists()).toBe(true)
+  })
+
+  it.each([
+    ['a deletion', [backup('b8')], 'removed'],
+    ['a deletion that runs on', [backup('b7', { deleting: true }), backup('b8')], 'Deleting'],
+    ['a note saved', [backup('b7', { saving_note: true }), backup('b8')], 'Saving note'],
+  ])('loads the list again after %s, without waiting for a push', async (_name, after, shown) => {
+    vi.mocked(deleteVolumeBackup).mockResolvedValue({ task_id: shown === 'removed' ? null : 't1' })
+    vi.mocked(updateVolumeBackupNote).mockResolvedValue({ task_id: 't9' })
+    const { wrapper } = await mountDialog([stopped], [backup('b7'), backup('b8')])
+    vi.mocked(fetchVolumeBackups).mockResolvedValue(after)
+
+    if (shown === 'Saving note') {
+      await menuItem(wrapper, 'b7', 'Add note').trigger('click')
+      await row(wrapper, 'b7').get('[data-note-editor] input').setValue('Fixed')
+      await row(wrapper, 'b7').get('[data-note-editor] form').trigger('submit')
+      await flushPromises()
+    } else {
+      await confirmDelete(wrapper, 'b7')
+    }
+
+    if (shown === 'removed') expect(row(wrapper, 'b7').exists()).toBe(false)
+    else expect(row(wrapper, 'b7').text()).toContain(shown)
+  })
 })
 
 describe('each backup', () => {

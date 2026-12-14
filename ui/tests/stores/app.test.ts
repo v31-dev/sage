@@ -344,6 +344,31 @@ describe('whether an update is available', () => {
   })
 })
 
+describe('whether S3 is configured', () => {
+  it('is not before the info arrives or without settings', async () => {
+    const store = useAppStore()
+    expect(store.s3Configured).toBe(false)
+
+    fetchInfo.mockResolvedValue(appInfo({ settings: null }))
+    await store.init()
+    expect(store.s3Configured).toBe(false)
+  })
+
+  it.each([
+    ['not_configured', false],
+    ['applying', true],
+    ['ok', true],
+    ['retrying', true],
+    ['error', true],
+  ] as const)('with S3 %s is %s', async (state, expected) => {
+    fetchInfo.mockResolvedValue(appInfo({ settings: settings(state) }))
+    const store = useAppStore()
+    await store.init()
+
+    expect(store.s3Configured).toBe(expected)
+  })
+})
+
 describe('pausing and resuming', () => {
   it('shows the new state as soon as the manager answers', async () => {
     fetchInfo.mockResolvedValue(appInfo())

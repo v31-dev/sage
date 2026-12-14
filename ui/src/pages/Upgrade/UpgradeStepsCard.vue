@@ -63,7 +63,7 @@ onUnmounted(() => stop?.())
     <CardHeader>
       <CardTitle>How to upgrade</CardTitle>
       <CardAction class="flex flex-wrap justify-end gap-2">
-        <MigrationLogsButton :run="props.migrationRun" :open="!!props.migrationRun" />
+        <MigrationLogsButton :run="props.migrationRun" />
         <Button
           :variant="state === 'paused' ? 'default' : 'outline'"
           size="sm"

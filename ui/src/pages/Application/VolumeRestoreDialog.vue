@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { ArchiveRestore } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
@@ -22,7 +22,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
-import { watchState } from '@/lib/updates'
+import { useWatchedState } from '@/composables/useWatchedState'
 import {
   deleteVolumeBackup,
   downloadVolumeBackup,
@@ -47,10 +47,9 @@ const props = defineProps<{
 }>()
 
 const isOpen = ref(false)
-const isLoading = ref(false)
+const volumesLoading = ref(false)
+const volumesError = ref('')
 const isRestoring = ref(false)
-const loadError = ref('')
-const backups = ref<Backup[]>([])
 const restoringId = ref('')
 const editingNoteId = ref('')
 const projects = ref<ProjectPage[]>([])
@@ -58,7 +57,6 @@ const sourceProject = ref('')
 const sourceApplication = ref('')
 const sourceVolume = ref('')
 const sourceVolumes = ref<Volume[]>([])
-let stop: (() => void) | undefined
 let openGen = 0
 let sourceGen = 0
 
@@ -89,46 +87,30 @@ const isOwnVolume = computed(
     sourceVolume.value === props.volume.name
 )
 
+// The chosen volume's backups, followed while the dialog is open.
+const backupsTopic = computed(() =>
+  isOpen.value && activeSourceVolume.value ? `volume-backups:${activeSourceVolume.value.id}` : null
+)
+const followed = useWatchedState<Backup[]>({
+  topic: backupsTopic,
+  load: () => fetchVolumeBackups(sourceProject.value, sourceApplication.value, sourceVolume.value),
+  errorMessage: 'Failed to load backups',
+  onState: showBackups,
+})
+const backups = computed(() => followed.data.value ?? [])
+const isLoading = computed(() => volumesLoading.value || followed.loading.value)
+const loadError = computed(() => volumesError.value || followed.error.value)
+
 function showBackups(next: Backup[]) {
-  backups.value = next
   const stillActionable = (id: string) =>
     next.some(backup => backup.id === id && backup.status === 'succeeded' && !backup.deleting)
   if (!stillActionable(restoringId.value)) restoringId.value = ''
   if (!stillActionable(editingNoteId.value)) editingNoteId.value = ''
 }
 
-async function followSourceVolume(gen: number) {
-  stop?.()
-  stop = undefined
+function closeRows() {
   restoringId.value = ''
   editingNoteId.value = ''
-  backups.value = []
-  loadError.value = ''
-  const chosen = activeSourceVolume.value
-  if (!chosen) {
-    isLoading.value = false
-    return
-  }
-  const project = sourceProject.value
-  const application = sourceApplication.value
-  const volumeName = chosen.name
-  isLoading.value = true
-  const followed = watchState(
-    `volume-backups:${chosen.id}`,
-    () => fetchVolumeBackups(project, application, volumeName),
-    next => {
-      if (gen === sourceGen) showBackups(next)
-    }
-  )
-  stop = followed.stop
-  try {
-    await followed.first
-  } catch (err) {
-    if (gen === sourceGen)
-      loadError.value = err instanceof Error ? err.message : 'Failed to load backups'
-  } finally {
-    if (gen === sourceGen) isLoading.value = false
-  }
 }
 
 async function onSelectProject(projectName: string) {
@@ -142,17 +124,13 @@ async function onSelectProject(projectName: string) {
 
 async function onSelectApplication(appName: string) {
   sourceApplication.value = appName
-  stop?.()
-  stop = undefined
-  restoringId.value = ''
-  editingNoteId.value = ''
-  backups.value = []
-  loadError.value = ''
+  closeRows()
+  volumesError.value = ''
+  volumesLoading.value = false
   const gen = ++sourceGen
   if (!appName) {
     sourceVolumes.value = []
     sourceVolume.value = ''
-    isLoading.value = false
     return
   }
   if (
@@ -161,29 +139,28 @@ async function onSelectApplication(appName: string) {
   ) {
     sourceVolumes.value = props.application.volumes
     sourceVolume.value = props.volume.name
-    await followSourceVolume(gen)
     return
   }
   sourceVolumes.value = []
   sourceVolume.value = ''
-  isLoading.value = true
+  volumesLoading.value = true
   try {
     const loaded = await fetchApplication(sourceProject.value, appName)
     if (gen !== sourceGen || !isOpen.value) return
     sourceVolumes.value = loaded.volumes
     sourceVolume.value = loaded.volumes[0]?.name ?? ''
-    await followSourceVolume(gen)
   } catch (err) {
     if (gen === sourceGen && isOpen.value) {
-      loadError.value = err instanceof Error ? err.message : 'Failed to load volumes'
-      isLoading.value = false
+      volumesError.value = err instanceof Error ? err.message : 'Failed to load volumes'
     }
+  } finally {
+    if (gen === sourceGen) volumesLoading.value = false
   }
 }
 
-async function onSelectVolume(volumeName: string) {
+function onSelectVolume(volumeName: string) {
   sourceVolume.value = volumeName
-  await followSourceVolume(++sourceGen)
+  closeRows()
 }
 
 function toggleRestore(backup: Backup) {
@@ -204,6 +181,7 @@ async function onSaveNote(backup: Backup, note: string | null) {
     backup.id,
     note
   )
+  await followed.refresh()
 }
 
 async function onClickDownload(backup: Backup) {
@@ -228,6 +206,7 @@ async function onConfirmDelete(backup: Backup) {
       backup.id
     )
     toast.success(task_id ? 'Deleting the backup' : 'Backup deleted')
+    await followed.refresh()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Failed to delete backup')
   }
@@ -272,12 +251,17 @@ async function onClickRestore(backup: Backup, containerId: string, targetVolume:
   }
 }
 
-watch(isOpen, async open => {
-  stop?.()
-  stop = undefined
+watch(isOpen, open => {
   const session = ++openGen
-  const gen = ++sourceGen
-  if (!open) return
+  ++sourceGen
+  closeRows()
+  volumesError.value = ''
+  volumesLoading.value = false
+  if (!open) {
+    sourceVolumes.value = []
+    sourceVolume.value = ''
+    return
+  }
 
   sourceProject.value = props.application.project.name
   sourceApplication.value = props.application.name
@@ -288,9 +272,7 @@ watch(isOpen, async open => {
       if (isOpen.value && session === openGen) projects.value = list
     })
     .catch(() => {})
-  await followSourceVolume(gen)
 })
-onUnmounted(() => stop?.())
 </script>
 
 <template>

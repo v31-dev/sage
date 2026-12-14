@@ -135,6 +135,18 @@ describe('the release notes', () => {
 
     expect(wrapper.text()).toContain('No release known yet')
   })
+
+  it('show the release that the manager pushes after a first load that failed', async () => {
+    const { wrapper, topics } = await mountPage('running', { pending: true })
+    topics.topic('release').failed(new Error('No release known yet'))
+    await flushPromises()
+
+    topics.topic('release').push(release('t1', { name: 'Sage 1.2.4' }))
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('No release known yet')
+    expect(wrapper.text()).toContain('Sage 1.2.4')
+  })
 })
 
 describe('checking for updates', () => {

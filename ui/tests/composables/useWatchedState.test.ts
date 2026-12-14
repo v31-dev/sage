@@ -114,4 +114,52 @@ describe('useWatchedState', () => {
     expect(state.loading.value).toBe(false)
     expect(state.data.value).toBe('app-2')
   })
+  it('follows nothing while the topic is null, and starts and stops as it is set and cleared', async () => {
+    const topics = followTopics({ pending: true })
+    const name = ref<string | null>(null)
+    const { state } = mountWatched(() =>
+      useWatchedState<string>({
+        topic: () => (name.value ? `volume-backups:${name.value}` : null),
+        load: vi.fn(),
+      })
+    )
+    await flushPromises()
+    expect([topics.followed.length, state.loading.value, state.data.value]).toEqual([
+      0,
+      false,
+      null,
+    ])
+
+    name.value = 'v1'
+    await flushPromises()
+    const followed = topics.topic('volume-backups:v1')
+    expect(state.loading.value).toBe(true)
+    followed.push('backups')
+    followed.loaded()
+    await flushPromises()
+    expect([state.loading.value, state.data.value]).toEqual([false, 'backups'])
+
+    name.value = null
+    await flushPromises()
+    expect(followed.stop).toHaveBeenCalledOnce()
+    expect([state.loading.value, state.data.value]).toEqual([false, null])
+    await state.refresh()
+    expect(followed.refresh).not.toHaveBeenCalled()
+  })
+
+  it('clears an error from the first load when a state is pushed', async () => {
+    const topics = followTopics({ pending: true })
+    const { state } = mountWatched(() =>
+      useWatchedState<string>({ topic: 'release', load: vi.fn() })
+    )
+    const followed = topics.topic('release')
+    followed.failed(new Error('down'))
+    await flushPromises()
+    expect(state.error.value).toBe('down')
+
+    followed.push('v2')
+    await flushPromises()
+
+    expect([state.error.value, state.data.value]).toEqual(['', 'v2'])
+  })
 })

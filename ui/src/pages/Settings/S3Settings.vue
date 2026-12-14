@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
@@ -11,10 +11,6 @@ import S3ActionsMenu from './S3ActionsMenu.vue'
 import SettingsSection from './SettingsSection.vue'
 
 const appStore = useAppStore()
-const configured = computed(() => {
-  const state = appStore.info?.settings?.s3?.state
-  return state !== undefined && state !== 'not_configured'
-})
 
 // Where deleting all backups deletes: `<path>/backups/` in the saved bucket.
 function backupsLocation(saved: Record<string, string>) {
@@ -88,7 +84,7 @@ const platformCommand = `head -c -32 <timestamp>.db.enc \\
   >
     <template #actions="{ saved }">
       <S3ActionsMenu
-        :configured="configured"
+        :configured="appStore.s3Configured"
         :clearing="clearing"
         :location="backupsLocation(saved)"
         :on-clear="clear"

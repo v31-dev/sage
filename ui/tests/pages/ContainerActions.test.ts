@@ -21,7 +21,8 @@ import {
   type Volume,
 } from '@/services/api'
 import { useAppStore } from '@/stores/app'
-import { container } from '../helpers/containers'
+import { setS3State } from '../helpers/app'
+import { container, deployedTarget } from '../helpers/containers'
 import { worker } from '../helpers/workers'
 
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -48,11 +49,26 @@ const stopped = (id: string, overrides: Partial<Container> = {}) =>
   container({
     id,
     view: { headline: 'inactive', config: 'current', reason: null, detail: null },
+    target: deployedTarget('stopped'),
     ...overrides,
   })
 
 const application = (containers: Container[]) =>
-  ({ name: 'web', project: { name: 'demo', label: 'Demo' }, containers }) as unknown as Application
+  ({
+    name: 'web',
+    project: { name: 'demo', label: 'Demo' },
+    type: 'docker',
+    image: 'nginx:latest',
+    containers,
+  }) as unknown as Application
+const gitApplication = (containers: Container[]) =>
+  ({
+    ...application(containers),
+    type: 'git',
+    image: null,
+    repo: 'https://git.example.test/web.git',
+    path: 'Dockerfile',
+  }) as Application
 
 function mountButton(component: unknown, props: Record<string, unknown>) {
   const loadApplication = vi.fn(async () => {})
@@ -177,10 +193,33 @@ describe('Deploy', () => {
   ])('of a Git application with %s is disabled: %s', (_name, workers, disabled) => {
     useAppStore().workers = workers
     const { wrapper } = mountButton(DeployApplicationButton, {
-      application: { ...application([stopped('c1')]), type: 'git' },
+      application: gitApplication([stopped('c1')]),
     })
 
     expect(wrapper.get('button').attributes('disabled') !== undefined).toBe(disabled)
+  })
+
+  it.each([
+    ['a Docker application without an image', { image: null }, true],
+    ['a Docker application with a blank image', { image: '   ' }, true],
+    ['a Docker application with an image', {}, false],
+    ['a Git application without a repository', { type: 'git', repo: null }, true],
+    ['a Git application with a blank repository', { type: 'git', repo: ' ' }, true],
+    ['a Git application without a Dockerfile path', { type: 'git', path: null }, true],
+    ['a Git application with a blank Dockerfile path', { type: 'git', path: '  ' }, true],
+    ['a Git application with a repository and a Dockerfile path', { type: 'git' }, false],
+  ] as const)('of %s is disabled: %s', (_name, overrides, disabled) => {
+    useAppStore().workers = [worker('w1', 'online', { builds: true })]
+    const one = stopped('c1')
+    const base = 'type' in overrides ? gitApplication([one]) : application([one])
+    const props = { ...base, ...overrides } as Application
+    const single = mountButton(DeployApplicationButton, { application: props, container: one })
+    const all = mountButton(DeployApplicationButton, { application: props })
+
+    expect([
+      single.wrapper.get('button').attributes('disabled') !== undefined,
+      all.wrapper.get('button').attributes('disabled') !== undefined,
+    ]).toEqual([disabled, disabled])
   })
 
   it.each([
@@ -434,6 +473,8 @@ describe('Delete', () => {
 })
 
 describe('a volume backup', () => {
+  beforeEach(() => setS3State('ok'))
+
   const volume = { id: 'v1', name: 'data' } as Volume
   const inline = { template: '<div><slot /></div>' }
   const dialogStubs = {

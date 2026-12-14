@@ -6,7 +6,9 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { toast } from 'vue-sonner'
 import { ScanSearch } from 'lucide-vue-next'
+import { useAppStore } from '@/stores/app'
 
+const appStore = useAppStore()
 const isDiscovering = ref(false)
 let stop: (() => void) | undefined
 
@@ -35,7 +37,11 @@ onUnmounted(() => stop?.())
 </script>
 
 <template>
-  <Button variant="outline" :disabled="isDiscovering" @click="onClickDiscover">
+  <Button
+    variant="outline"
+    :disabled="isDiscovering || !appStore.s3Configured"
+    @click="onClickDiscover"
+  >
     <Spinner v-if="isDiscovering" class="animate-spin" />
     <ScanSearch v-else />
     Discover Backups

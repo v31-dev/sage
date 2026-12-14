@@ -18,8 +18,8 @@ import { migrationIndicator } from '@/lib/indicators'
 import { formatDate, levelClass } from '@/lib/utils'
 import { fetchMigrations, type MigrationRun } from '@/services/api'
 
-// `run` is the run to show first, the newest when it is not listed; with `open` the dialog opens on it at once.
-const props = defineProps<{ run?: string; open?: boolean }>()
+// `run` is the run to show first, the newest when it is not listed; the dialog opens on it whenever it is given.
+const props = defineProps<{ run?: string }>()
 
 const TRIGGERS: Record<MigrationRun['trigger'], string> = {
   boot: 'At start',
@@ -59,9 +59,9 @@ async function load() {
 }
 
 watch(
-  () => props.open,
-  shown => {
-    if (shown) {
+  () => props.run,
+  run => {
+    if (run) {
       isOpen.value = true
       load()
     }

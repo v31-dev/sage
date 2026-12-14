@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
 import { CircleArrowUp, CircleCheck, RefreshCw, TriangleAlert } from 'lucide-vue-next'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -13,18 +13,26 @@ import {
 } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { formatDate } from '@/lib/utils'
-import { watchState } from '@/lib/updates'
+import { useWatchedState } from '@/composables/useWatchedState'
 import { fetchRelease, refreshRelease, type Release } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 import ReleaseNotes from './ReleaseNotes.vue'
 
 const appStore = useAppStore()
 
-const release = ref<Release | null>(null)
-const notesLoading = ref(true)
-const notesError = ref('')
 const refreshing = ref(false)
 const refreshError = ref('')
+
+const {
+  data: release,
+  loading: notesLoading,
+  error: notesError,
+} = useWatchedState<Release>({
+  topic: 'release',
+  load: fetchRelease,
+  errorMessage: 'Failed to load release notes',
+  onState: finishRefresh,
+})
 
 const publishedDate = computed(() =>
   release.value?.published_at ? formatDate(release.value.published_at) : ''
@@ -33,11 +41,9 @@ const publishedDate = computed(() =>
 const REFRESH_TIMEOUT_MS = 60_000
 let fetchedBefore: string | null = null
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
-let stop: (() => void) | undefined
 
 // A refresh is over when a release fetched after the click is pushed.
-function showRelease(next: Release) {
-  release.value = next
+function finishRefresh(next: Release) {
   if (refreshing.value && next.fetched_at && next.fetched_at !== fetchedBefore) {
     clearTimeout(refreshTimer)
     refreshing.value = false
@@ -62,22 +68,7 @@ async function onRefresh() {
   }
 }
 
-onMounted(async () => {
-  const releaseWatch = watchState('release', fetchRelease, showRelease)
-  stop = releaseWatch.stop
-  try {
-    await releaseWatch.first
-  } catch (err) {
-    notesError.value = err instanceof Error ? err.message : 'Failed to load release notes'
-  } finally {
-    notesLoading.value = false
-  }
-})
-
-onUnmounted(() => {
-  clearTimeout(refreshTimer)
-  stop?.()
-})
+onUnmounted(() => clearTimeout(refreshTimer))
 </script>
 
 <template>

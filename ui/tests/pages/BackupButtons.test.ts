@@ -1,10 +1,13 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'vue-sonner'
 import { watchState } from '@/lib/updates'
 import CreateBackupButton from '@/pages/Backup/CreateBackupButton.vue'
 import DiscoverBackupsButton from '@/pages/Backup/DiscoverBackupsButton.vue'
 import { createBackup, discoverBackups, fetchBackupStatus, type BackupStatus } from '@/services/api'
+import { useAppStore } from '@/stores/app'
+import { setS3State } from '../helpers/app'
 import { followTopics } from '../helpers/topics'
 
 vi.mock('@/lib/updates', () => ({ watchState: vi.fn(), watchFeed: vi.fn() }))
@@ -45,6 +48,8 @@ const disabled = (wrapper: ReturnType<typeof setup>['wrapper']) =>
   wrapper.get('button').attributes('disabled') !== undefined
 
 beforeEach(() => {
+  setActivePinia(createPinia())
+  setS3State('ok')
   vi.mocked(createBackup).mockReset()
   vi.mocked(discoverBackups).mockReset()
   vi.mocked(fetchBackupStatus).mockReset()
@@ -98,6 +103,20 @@ describe.each([
 
     expect([busy(wrapper), disabled(wrapper)]).toEqual([false, false])
   })
+
+  it('is disabled while S3 is not configured, as the manager refuses it then', async () => {
+    useAppStore().info = null
+    const { wrapper } = setup(component)
+    expect(disabled(wrapper)).toBe(true)
+
+    setS3State('not_configured')
+    await flushPromises()
+    expect(disabled(wrapper)).toBe(true)
+
+    setS3State('ok')
+    await flushPromises()
+    expect(disabled(wrapper)).toBe(false)
+  })
 })
 
 describe('the Create Backup button', () => {
@@ -126,12 +145,12 @@ describe('the Create Backup button', () => {
 
   it('gives the button back, saying why, when the backup could not be started', async () => {
     const { wrapper } = setup(CreateBackupButton)
-    vi.mocked(createBackup).mockRejectedValue(new Error('S3 is not configured.'))
+    vi.mocked(createBackup).mockRejectedValue(new Error('S3 could not be reached.'))
 
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
-    expect(toast.error).toHaveBeenCalledWith('S3 is not configured.')
+    expect(toast.error).toHaveBeenCalledWith('S3 could not be reached.')
     expect(disabled(wrapper)).toBe(false)
   })
 
@@ -162,12 +181,12 @@ describe('the Discover Backups button', () => {
 
   it('gives the button back, saying why, when the search could not be started', async () => {
     const { wrapper } = setup(DiscoverBackupsButton)
-    vi.mocked(discoverBackups).mockRejectedValue(new Error('S3 is not configured.'))
+    vi.mocked(discoverBackups).mockRejectedValue(new Error('S3 could not be reached.'))
 
     await wrapper.get('button').trigger('click')
     await flushPromises()
 
-    expect(toast.error).toHaveBeenCalledWith('S3 is not configured.')
+    expect(toast.error).toHaveBeenCalledWith('S3 could not be reached.')
     expect(disabled(wrapper)).toBe(false)
   })
 

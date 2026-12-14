@@ -22,7 +22,9 @@ import { Label } from '@/components/ui/label'
 import { Spinner } from '@/components/ui/spinner'
 import { toast } from 'vue-sonner'
 import { CloudBackup } from 'lucide-vue-next'
+import { useAppStore } from '@/stores/app'
 
+const appStore = useAppStore()
 const isOpen = ref(false)
 const note = ref('')
 const isSubmitting = ref(false)
@@ -66,7 +68,7 @@ onUnmounted(() => stop?.())
 <template>
   <Dialog v-model:open="isOpen">
     <DialogTrigger asChild>
-      <Button :disabled="isBackupInProgress" @click="openDialog">
+      <Button :disabled="isBackupInProgress || !appStore.s3Configured" @click="openDialog">
         <CloudBackup />
         <Spinner v-if="isBackupInProgress" class="animate-spin" />
         Create Backup
@@ -101,7 +103,11 @@ onUnmounted(() => stop?.())
           >
             Cancel
           </Button>
-          <Button size="sm" type="submit" :disabled="isSubmitting || isBackupInProgress">
+          <Button
+            size="sm"
+            type="submit"
+            :disabled="isSubmitting || isBackupInProgress || !appStore.s3Configured"
+          >
             <Spinner v-if="isSubmitting" class="animate-spin" />
             <CloudBackup v-else />
             Create Backup

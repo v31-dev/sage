@@ -3,7 +3,8 @@ import type { APIError } from '@/lib/api'
 import { watchState, type WatchHandle } from '@/lib/updates'
 
 export interface WatchedStateOptions<T> {
-  topic: MaybeRefOrGetter<string>
+  // Null follows nothing: no data, not loading.
+  topic: MaybeRefOrGetter<string | null>
   load: () => Promise<T>
   trackNotFound?: boolean
   errorMessage?: string
@@ -18,7 +19,7 @@ export interface WatchedStateOptions<T> {
  */
 export function useWatchedState<T>(options: WatchedStateOptions<T>) {
   const data = ref<T | null>(null) as Ref<T | null>
-  const loading = ref(true)
+  const loading = ref(toValue(options.topic) !== null)
   const error = ref('')
   const notFound = ref(false)
 
@@ -41,13 +42,15 @@ export function useWatchedState<T>(options: WatchedStateOptions<T>) {
     options.onNotFound?.()
   }
 
-  async function subscribe(topic: string) {
+  async function subscribe(topic: string | null) {
     handle?.stop()
+    handle = undefined
     const current = ++generation
     data.value = null
     error.value = ''
     notFound.value = false
-    loading.value = true
+    loading.value = topic !== null
+    if (topic === null) return
 
     const next = options.trackNotFound
       ? watchState(topic, options.load, handleState, handleNotFound)
