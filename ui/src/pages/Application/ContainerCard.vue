@@ -71,7 +71,7 @@ const buildCommit = computed(() =>
 <template>
   <Card data-container>
     <CardHeader class="flex items-start justify-between border-b">
-      <div class="min-w-0 space-y-3">
+      <div class="min-w-0 flex-1 space-y-3">
         <CardTitle class="min-w-0">
           <ContainerStatus :container="props.container" />
         </CardTitle>
@@ -116,7 +116,7 @@ const buildCommit = computed(() =>
                 rel="noopener noreferrer"
                 title="View commit"
                 aria-label="View commit"
-                class="inline-flex items-center text-muted-foreground hover:text-foreground transition-colors"
+                class="-my-1 inline-flex size-6 items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
                 data-deployed-commit
               >
                 <ExternalLink class="w-3 h-3 shrink-0" />
@@ -125,7 +125,7 @@ const buildCommit = computed(() =>
           </template>
         </dl>
       </div>
-      <CardAction>
+      <CardAction class="shrink-0">
         <div class="flex items-center gap-1">
           <DeleteContainerButton
             :application="props.application"

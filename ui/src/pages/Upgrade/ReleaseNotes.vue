@@ -58,6 +58,7 @@ const html = computed(() => renderMarkdown(props.body))
   text-underline-offset: 2px;
 }
 .release-notes :deep(code) {
+  overflow-wrap: anywhere;
   padding: 0.1rem 0.3rem;
   border-radius: 0.25rem;
   background: var(--muted);

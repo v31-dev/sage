@@ -122,14 +122,14 @@ const indicators = computed(() =>
 
     <div v-else class="space-y-6">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div class="relative w-full sm:max-w-xs">
+        <div class="relative w-full sm:max-w-sm">
           <Search
             class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
           />
           <Input
             v-model="search"
             type="search"
-            placeholder="Filter domains, apps, workers..."
+            placeholder="Domain, app or worker…"
             aria-label="Filter domains"
             class="pl-8 pr-8"
             data-domains-search

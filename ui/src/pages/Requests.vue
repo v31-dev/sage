@@ -134,7 +134,7 @@ const {
       <PageState v-else-if="!requests.length" kind="empty" title="No requests found" />
       <template v-else>
         <div v-if="desktop" class="border rounded-lg bg-card">
-          <Table>
+          <Table tabindex="0" aria-label="Requests">
             <TableHeader class="bg-muted/50">
               <TableRow>
                 <TableHead class="pl-4 text-xs">Time</TableHead>

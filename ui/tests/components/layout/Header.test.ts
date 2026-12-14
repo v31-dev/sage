@@ -51,6 +51,23 @@ describe('the header', () => {
     expect(wrapper.get('h1').text()).toBe('Builds')
   })
 
+  it('keeps only the parent and the page on a phone, and every crumb from md up', () => {
+    crumbs.value = [
+      { label: 'Applications', to: '/applications' },
+      { label: 'demo', to: '/applications?project=demo' },
+      { label: 'web', to: '/applications/demo/web' },
+      { label: 'Builds' },
+    ]
+    const items = mountHeader().findAll('[data-slot="breadcrumb-item"]')
+
+    expect(items.map(item => [item.text(), item.classes('max-md:hidden')])).toEqual([
+      ['Applications', true],
+      ['demo', true],
+      ['web', false],
+      ['Builds', false],
+    ])
+  })
+
   it('shows a breadcrumb with nowhere to go as plain text', () => {
     crumbs.value = [{ label: 'Settings' }, { label: 'S3' }]
     const wrapper = mountHeader()

@@ -126,8 +126,8 @@ async function handleUpdateApplication() {
           </Field>
           <Field>
             <FieldLabel for="type"> Type </FieldLabel>
-            <Select id="type" v-model="editFormData.type">
-              <SelectTrigger>
+            <Select v-model="editFormData.type">
+              <SelectTrigger id="type">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -189,7 +189,7 @@ async function handleUpdateApplication() {
               </Field>
             </div>
           </template>
-          <div class="grid grid-cols-2 gap-3">
+          <div class="grid gap-3 sm:grid-cols-2">
             <Field>
               <FieldLabelHelp for="memory-limit" :help="memoryTooltip">
                 Memory Limit (optional)

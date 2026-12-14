@@ -44,8 +44,16 @@ function toggleTheme() {
       <Breadcrumb class="min-w-0">
         <BreadcrumbList class="flex-nowrap overflow-hidden">
           <template v-for="(crumb, index) in breadcrumbs" :key="`${index}-${crumb.label}`">
-            <BreadcrumbSeparator v-if="index > 0" class="shrink-0" />
-            <BreadcrumbItem class="min-w-0">
+            <!-- A phone shows the parent and the page only. -->
+            <BreadcrumbSeparator
+              v-if="index > 0"
+              class="shrink-0"
+              :class="index < breadcrumbs.length - 1 && 'max-md:hidden'"
+            />
+            <BreadcrumbItem
+              class="min-w-0"
+              :class="index < breadcrumbs.length - 2 && 'max-md:hidden'"
+            >
               <BreadcrumbPage v-if="index === breadcrumbs.length - 1" class="truncate">
                 {{ crumb.label }}
               </BreadcrumbPage>

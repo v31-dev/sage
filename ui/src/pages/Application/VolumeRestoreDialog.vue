@@ -291,13 +291,13 @@ watch(isOpen, open => {
 
       <div class="grid gap-3 sm:grid-cols-3" data-source-picker>
         <div class="space-y-2">
-          <Label>Project</Label>
+          <Label for="restore-source-project">Project</Label>
           <Select
             :model-value="sourceProject"
             data-source-project
             @update:model-value="value => onSelectProject(String(value))"
           >
-            <SelectTrigger class="w-full">
+            <SelectTrigger id="restore-source-project" class="w-full">
               <SelectValue placeholder="Select a project" />
             </SelectTrigger>
             <SelectContent>
@@ -312,14 +312,14 @@ watch(isOpen, open => {
           </Select>
         </div>
         <div class="space-y-2">
-          <Label>Application</Label>
+          <Label for="restore-source-application">Application</Label>
           <Select
             :model-value="sourceApplication"
             :disabled="applicationOptions.length === 0"
             data-source-application
             @update:model-value="value => onSelectApplication(String(value))"
           >
-            <SelectTrigger class="w-full">
+            <SelectTrigger id="restore-source-application" class="w-full">
               <SelectValue placeholder="Select an application" />
             </SelectTrigger>
             <SelectContent>
@@ -334,14 +334,14 @@ watch(isOpen, open => {
           </Select>
         </div>
         <div class="space-y-2">
-          <Label>Volume</Label>
+          <Label for="restore-source-volume">Volume</Label>
           <Select
             :model-value="sourceVolume"
             :disabled="sourceVolumes.length === 0"
             data-source-volume
             @update:model-value="value => onSelectVolume(String(value))"
           >
-            <SelectTrigger class="w-full">
+            <SelectTrigger id="restore-source-volume" class="w-full">
               <SelectValue
                 :placeholder="
                   sourceVolumes.length === 0 && !isLoading ? 'No volumes' : 'Select a volume'
@@ -374,26 +374,26 @@ watch(isOpen, open => {
         No backups of this volume yet.
       </div>
       <ItemGroup v-else class="min-h-0 flex-1 gap-2 overflow-y-auto">
-        <VolumeBackupRow
-          v-for="backup in backups"
-          :key="backup.id"
-          :application="props.application"
-          :volume="props.volume"
-          :backup="backup"
-          :restoring="restoringId === backup.id"
-          :editing-note="editingNoteId === backup.id"
-          :is-restoring="isRestoring"
-          :on-delete="() => onConfirmDelete(backup)"
-          :on-save-note="note => onSaveNote(backup, note)"
-          @toggle-restore="toggleRestore(backup)"
-          @toggle-note="toggleNote(backup)"
-          @close-restore="restoringId = ''"
-          @close-note="editingNoteId = ''"
-          @download="onClickDownload(backup)"
-          @restore="
-            (containerId, targetVolume) => onClickRestore(backup, containerId, targetVolume)
-          "
-        />
+        <div v-for="backup in backups" :key="backup.id" role="listitem">
+          <VolumeBackupRow
+            :application="props.application"
+            :volume="props.volume"
+            :backup="backup"
+            :restoring="restoringId === backup.id"
+            :editing-note="editingNoteId === backup.id"
+            :is-restoring="isRestoring"
+            :on-delete="() => onConfirmDelete(backup)"
+            :on-save-note="note => onSaveNote(backup, note)"
+            @toggle-restore="toggleRestore(backup)"
+            @toggle-note="toggleNote(backup)"
+            @close-restore="restoringId = ''"
+            @close-note="editingNoteId = ''"
+            @download="onClickDownload(backup)"
+            @restore="
+              (containerId, targetVolume) => onClickRestore(backup, containerId, targetVolume)
+            "
+          />
+        </div>
       </ItemGroup>
 
       <DialogFooter>

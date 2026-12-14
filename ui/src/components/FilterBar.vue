@@ -42,7 +42,7 @@ function set(key: string, value: string) {
 </script>
 
 <template>
-  <div class="grid gap-3 grid-cols-2 sm:grid-cols-4">
+  <div class="grid gap-3 grid-cols-2 xl:grid-cols-4">
     <div v-for="dropdown in props.dropdowns" :key="dropdown.key" class="space-y-1">
       <Label :for="`${props.id}-${dropdown.key}`" class="text-xs">{{ dropdown.label }}</Label>
       <Select
@@ -60,7 +60,7 @@ function set(key: string, value: string) {
         </SelectContent>
       </Select>
     </div>
-    <div v-for="field in props.fields" :key="field.key" class="space-y-1">
+    <div v-for="field in props.fields" :key="field.key" class="col-span-2 space-y-1 sm:col-span-1">
       <Label :for="`${props.id}-${field.key}`" class="text-xs">{{ field.label }}</Label>
       <Input
         :id="`${props.id}-${field.key}`"

@@ -244,12 +244,12 @@ async function save() {
     <CollapsibleContent>
       <Card>
         <CardContent>
-          <Table>
+          <Table tabindex="0" aria-label="Response headers">
             <TableHeader>
               <TableRow>
                 <TableHead>Header</TableHead>
                 <TableHead>Value</TableHead>
-                <TableHead />
+                <TableHead><span class="sr-only">Actions</span></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>

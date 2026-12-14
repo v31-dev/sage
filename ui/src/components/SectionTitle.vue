@@ -29,14 +29,15 @@ const headingSize = computed(() => {
 </script>
 
 <template>
-  <div class="flex w-fit items-center" :class="headingSize">
-    <div v-if="props.title" class="font-semibold inline-flex items-center">
+  <!-- The badges wrap below the title when the line is too narrow for both (a phone), never pushing the card's actions out. -->
+  <div class="flex min-w-0 w-fit flex-wrap items-center gap-y-1" :class="headingSize">
+    <div v-if="props.title" class="font-semibold inline-flex min-w-0 items-center break-words">
       {{ props.title }}
     </div>
     <!-- A badge is centred on the lowercase body of the title, which sits below its cap-height centre; an icon or dot stays on the middle of the line. -->
     <div
       v-if="$slots.default"
-      class="ml-2 flex items-center has-data-[slot=badge]:translate-y-[0.09em]"
+      class="ml-2 flex flex-wrap items-center gap-y-1 has-data-[slot=badge]:translate-y-[0.09em]"
     >
       <slot />
     </div>
