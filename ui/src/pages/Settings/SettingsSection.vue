@@ -28,6 +28,7 @@ import { FieldGroup, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Spinner } from '@/components/ui/spinner'
+import PageShell from '@/components/PageShell.vue'
 import CopyButton from '@/components/CopyButton.vue'
 import CustomInput from '@/components/CustomInput.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
@@ -221,8 +222,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="flex-1 px-2 sm:px-4 py-4">
-    <div class="max-w-3xl mx-auto flex flex-col gap-6">
+  <PageShell width="narrow">
+    <div class="flex flex-col gap-6">
       <Card>
         <CardHeader>
           <CardTitle>{{ title }}</CardTitle>
@@ -322,5 +323,5 @@ onUnmounted(() => {
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
-  </main>
+  </PageShell>
 </template>

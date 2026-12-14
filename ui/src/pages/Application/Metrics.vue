@@ -2,7 +2,8 @@
 import { ref, computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { Card, CardHeader, CardTitle } from '@/components/ui/card'
-import { Spinner } from '@/components/ui/spinner'
+import PageShell from '@/components/PageShell.vue'
+import PageState from '@/components/PageState.vue'
 
 import { type ContainerMetricsPoint, type MetricsPeriod } from '@/services/api'
 import MetricChart from '@/components/MetricChart.vue'
@@ -37,149 +38,139 @@ const containerChartData = computed(() => processContainerData(data.value))
 </script>
 
 <template>
-  <main class="flex-1 px-2 sm:px-4 py-6 relative">
-    <div class="mx-auto space-y-6 max-w-7xl">
-      <!-- Loading State -->
-      <div v-if="isLoading" class="absolute inset-0 z-50 flex items-center justify-center">
-        <div class="flex flex-col items-center gap-4">
-          <Spinner />
-          <p class="text-sm text-muted-foreground">Loading metrics...</p>
-        </div>
-      </div>
+  <PageShell>
+    <PageState v-if="isLoading" kind="loading" title="Loading metrics..." />
+    <PageState
+      v-else-if="loadError && data.length === 0"
+      kind="error"
+      title="Failed to load metrics"
+      :description="loadError"
+    />
 
-      <Card v-else-if="loadError && data.length === 0">
+    <div v-else class="space-y-6">
+      <!-- Header Card -->
+      <Card>
         <CardHeader>
-          <CardTitle class="text-lg">Failed to load metrics</CardTitle>
-          <p class="text-sm text-muted-foreground">{{ loadError }}</p>
+          <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+            <div>
+              <CardTitle class="text-lg">{{ appName }}</CardTitle>
+            </div>
+            <div class="flex gap-1 rounded-md border p-1 text-sm">
+              <button
+                v-for="p in periods"
+                :key="p"
+                :class="[
+                  'px-3 py-1 rounded transition-colors whitespace-nowrap',
+                  period === p ? 'bg-primary text-primary-foreground' : 'hover:bg-muted',
+                ]"
+                @click="period = p"
+              >
+                {{ p }}
+              </button>
+            </div>
+          </div>
         </CardHeader>
       </Card>
 
-      <!-- Content -->
-      <div v-else class="space-y-6">
-        <!-- Header Card -->
-        <Card>
-          <CardHeader>
-            <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-              <div>
-                <CardTitle class="text-lg">{{ appName }}</CardTitle>
-              </div>
-              <div class="flex gap-1 rounded-md border p-1 text-sm">
-                <button
-                  v-for="p in periods"
-                  :key="p"
-                  :class="[
-                    'px-3 py-1 rounded transition-colors whitespace-nowrap',
-                    period === p ? 'bg-primary text-primary-foreground' : 'hover:bg-muted',
-                  ]"
-                  @click="period = p"
-                >
-                  {{ p }}
-                </button>
-              </div>
-            </div>
-          </CardHeader>
-        </Card>
+      <!-- Charts Grid -->
+      <div class="grid grid-cols-1 gap-4">
+        <MetricChart
+          title="CPU Usage"
+          type="line"
+          :data="
+            containerChartData.data.map(d => {
+              const { date, ...rest } = d
+              return {
+                date,
+                ...Object.fromEntries(
+                  Object.entries(rest).filter(
+                    ([k]) => k.endsWith('_cpu_pct') || k.endsWith('_cpu_pct_label')
+                  )
+                ),
+              }
+            })
+          "
+          :yMax="100"
+          unit="%"
+          :height="'300px'"
+          :series="
+            containerChartData.colors.map(({ name, color }) => ({
+              key: `${name}_cpu_pct`,
+              tooltip_label: `${name}_cpu_pct_label`,
+              name,
+              color,
+            }))
+          "
+        />
 
-        <!-- Charts Grid -->
-        <div class="grid grid-cols-1 gap-4">
-          <MetricChart
-            title="CPU Usage"
-            type="line"
-            :data="
-              containerChartData.data.map(d => {
-                const { date, ...rest } = d
-                return {
-                  date,
-                  ...Object.fromEntries(
-                    Object.entries(rest).filter(
-                      ([k]) => k.endsWith('_cpu_pct') || k.endsWith('_cpu_pct_label')
-                    )
-                  ),
-                }
-              })
-            "
-            :yMax="100"
-            unit="%"
-            :height="'300px'"
-            :series="
-              containerChartData.colors.map(({ name, color }) => ({
-                key: `${name}_cpu_pct`,
-                tooltip_label: `${name}_cpu_pct_label`,
-                name,
-                color,
-              }))
-            "
-          />
+        <MetricChart
+          title="Memory Usage"
+          type="line"
+          :data="
+            containerChartData.data.map(d => {
+              const { date, ...rest } = d
+              return {
+                date,
+                ...Object.fromEntries(
+                  Object.entries(rest).filter(
+                    ([k]) => k.endsWith('_mem_used_mb') || k.endsWith('_mem_used_mb_label')
+                  )
+                ),
+              }
+            })
+          "
+          :yMax="containerChartData.memMax"
+          unit="MB"
+          :height="'300px'"
+          :series="
+            containerChartData.colors.map(({ name, color }) => ({
+              key: `${name}_mem_used_mb`,
+              tooltip_label: `${name}_mem_used_mb_label`,
+              name,
+              color,
+            }))
+          "
+        />
 
-          <MetricChart
-            title="Memory Usage"
-            type="line"
-            :data="
-              containerChartData.data.map(d => {
-                const { date, ...rest } = d
-                return {
-                  date,
-                  ...Object.fromEntries(
-                    Object.entries(rest).filter(
-                      ([k]) => k.endsWith('_mem_used_mb') || k.endsWith('_mem_used_mb_label')
-                    )
-                  ),
-                }
-              })
-            "
-            :yMax="containerChartData.memMax"
-            unit="MB"
-            :height="'300px'"
-            :series="
-              containerChartData.colors.map(({ name, color }) => ({
-                key: `${name}_mem_used_mb`,
-                tooltip_label: `${name}_mem_used_mb_label`,
-                name,
-                color,
-              }))
-            "
-          />
-
-          <MetricChart
-            title="Network"
-            type="line"
-            :data="
-              containerChartData.data.map(d => {
-                const { date, ...rest } = d
-                return {
-                  date,
-                  ...Object.fromEntries(
-                    Object.entries(rest).filter(
-                      ([k]) =>
-                        k.endsWith('_net_rx') ||
-                        k.endsWith('_net_rx_label') ||
-                        k.endsWith('_net_tx') ||
-                        k.endsWith('_net_tx_label')
-                    )
-                  ),
-                }
-              })
-            "
-            :yMax="containerChartData.netMax"
-            unit="Mbps"
-            :height="'300px'"
-            :series="[
-              ...containerChartData.colors.map(({ name, color }) => ({
-                key: `${name}_net_rx`,
-                tooltip_label: `${name}_net_rx_label`,
-                name: `${name} Download`,
-                color,
-              })),
-              ...containerChartData.colors.map(({ name, color }) => ({
-                key: `${name}_net_tx`,
-                tooltip_label: `${name}_net_tx_label`,
-                name: `${name} Upload`,
-                color,
-              })),
-            ]"
-          />
-        </div>
+        <MetricChart
+          title="Network"
+          type="line"
+          :data="
+            containerChartData.data.map(d => {
+              const { date, ...rest } = d
+              return {
+                date,
+                ...Object.fromEntries(
+                  Object.entries(rest).filter(
+                    ([k]) =>
+                      k.endsWith('_net_rx') ||
+                      k.endsWith('_net_rx_label') ||
+                      k.endsWith('_net_tx') ||
+                      k.endsWith('_net_tx_label')
+                  )
+                ),
+              }
+            })
+          "
+          :yMax="containerChartData.netMax"
+          unit="Mbps"
+          :height="'300px'"
+          :series="[
+            ...containerChartData.colors.map(({ name, color }) => ({
+              key: `${name}_net_rx`,
+              tooltip_label: `${name}_net_rx_label`,
+              name: `${name} Download`,
+              color,
+            })),
+            ...containerChartData.colors.map(({ name, color }) => ({
+              key: `${name}_net_tx`,
+              tooltip_label: `${name}_net_tx_label`,
+              name: `${name} Upload`,
+              color,
+            })),
+          ]"
+        />
       </div>
     </div>
-  </main>
+  </PageShell>
 </template>

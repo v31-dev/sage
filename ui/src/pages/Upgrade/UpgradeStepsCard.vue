@@ -3,13 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { CircleCheck, TriangleAlert } from 'lucide-vue-next'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
 import { taskSummary } from '@/lib/tasks'
 import { TONES } from '@/lib/tone'

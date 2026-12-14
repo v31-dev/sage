@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
-import { Spinner } from '@/components/ui/spinner'
 import { toast } from 'vue-sonner'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import FieldHelp from '@/components/FieldHelp.vue'
 import FilterBar, { type FilterDropdown, type FilterField } from '@/components/FilterBar.vue'
+import PageShell from '@/components/PageShell.vue'
+import PageState from '@/components/PageState.vue'
 import TaskCard from './TaskCard.vue'
 import TaskTable from './TaskTable.vue'
 import { useFeedList } from '@/composables/useFeedList'
@@ -129,75 +130,68 @@ onUnmounted(() => stopQueue?.())
 </script>
 
 <template>
-  <main class="flex-1 px-4 py-4 relative">
-    <div class="mx-auto space-y-6 max-w-7xl">
-      <div v-if="isLoading" class="absolute inset-0 z-50 flex items-center justify-center">
-        <div class="flex flex-col items-center gap-4">
-          <Spinner class="animate-spin" />
-          <p class="text-sm text-muted-foreground">Loading tasks...</p>
-        </div>
-      </div>
+  <PageShell>
+    <PageState v-if="isLoading" kind="loading" title="Loading tasks..." />
 
-      <div v-else class="space-y-6">
-        <!-- Running and queued tasks (in-memory) -->
-        <Card v-for="section in queueSections" :key="section.title">
-          <CardHeader>
-            <CardTitle>{{ section.title }} ({{ section.rows.length }})</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <!-- Desktop table (md+) -->
-            <div class="hidden md:block">
-              <TaskTable :rows="section.rows" :section="section.section" />
-            </div>
+    <div v-else class="space-y-6">
+      <!-- Running and queued tasks (in-memory) -->
+      <Card v-for="section in queueSections" :key="section.title">
+        <CardHeader>
+          <CardTitle>{{ section.title }} ({{ section.rows.length }})</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <!-- Desktop table (md+) -->
+          <div class="hidden md:block">
+            <TaskTable :rows="section.rows" :section="section.section" />
+          </div>
 
-            <!-- Mobile cards (< md) -->
-            <div class="md:hidden space-y-2">
-              <p v-if="!section.rows.length" class="py-4 text-center text-sm text-muted-foreground">
-                No {{ section.section }} tasks
-              </p>
-              <TaskCard
-                v-for="t in section.rows"
-                :key="t.task_id"
-                :task="t"
-                :section="section.section"
-              />
-            </div>
-          </CardContent>
-        </Card>
-
-        <!-- Completed, failed and cancelled tasks (from the DB) -->
-        <Card>
-          <CardHeader>
-            <CardTitle>Finished ({{ total ?? 0 }})</CardTitle>
-          </CardHeader>
-          <CardContent class="space-y-4">
-            <FilterBar id="task" v-model="filters" :dropdowns="dropdowns" :fields="fields" />
-
-            <p
-              v-if="total !== null && total > finished.length"
-              class="flex items-center gap-1 text-xs text-muted-foreground"
-            >
-              Showing the latest {{ finished.length }} of {{ total }}.
-              <FieldHelp
-                :text="`The latest ${FIRST} load at first, and the list grows as tasks finish, up to ${CEILING}. Narrow the filters to see older ones.`"
-              />
+          <!-- Mobile cards (< md) -->
+          <div class="md:hidden space-y-2">
+            <p v-if="!section.rows.length" class="py-4 text-center text-sm text-muted-foreground">
+              No {{ section.section }} tasks
             </p>
+            <TaskCard
+              v-for="t in section.rows"
+              :key="t.task_id"
+              :task="t"
+              :section="section.section"
+            />
+          </div>
+        </CardContent>
+      </Card>
 
-            <!-- Desktop table (md+) -->
-            <div class="hidden md:block">
-              <TaskTable :rows="finished" section="finished" />
-            </div>
+      <!-- Completed, failed and cancelled tasks (from the DB) -->
+      <Card>
+        <CardHeader>
+          <CardTitle>Finished ({{ total ?? 0 }})</CardTitle>
+        </CardHeader>
+        <CardContent class="space-y-4">
+          <FilterBar id="task" v-model="filters" :dropdowns="dropdowns" :fields="fields" />
 
-            <!-- Mobile cards (< md) -->
-            <div class="md:hidden space-y-2">
-              <p v-if="!finished.length" class="py-4 text-center text-sm text-muted-foreground">
-                No finished tasks
-              </p>
-              <TaskCard v-for="t in finished" :key="t.task_id" :task="t" section="finished" />
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+          <p
+            v-if="total !== null && total > finished.length"
+            class="flex items-center gap-1 text-xs text-muted-foreground"
+          >
+            Showing the latest {{ finished.length }} of {{ total }}.
+            <FieldHelp
+              :text="`The latest ${FIRST} load at first, and the list grows as tasks finish, up to ${CEILING}. Narrow the filters to see older ones.`"
+            />
+          </p>
+
+          <!-- Desktop table (md+) -->
+          <div class="hidden md:block">
+            <TaskTable :rows="finished" section="finished" />
+          </div>
+
+          <!-- Mobile cards (< md) -->
+          <div class="md:hidden space-y-2">
+            <p v-if="!finished.length" class="py-4 text-center text-sm text-muted-foreground">
+              No finished tasks
+            </p>
+            <TaskCard v-for="t in finished" :key="t.task_id" :task="t" section="finished" />
+          </div>
+        </CardContent>
+      </Card>
     </div>
-  </main>
+  </PageShell>
 </template>

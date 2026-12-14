@@ -3,10 +3,11 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Filter, Flag } from 'lucide-vue-next'
 import { Card, CardContent } from '@/components/ui/card'
-import { Spinner } from '@/components/ui/spinner'
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import FieldHelp from '@/components/FieldHelp.vue'
 import FilterBar, { type FilterDropdown, type FilterField } from '@/components/FilterBar.vue'
+import PageShell from '@/components/PageShell.vue'
+import PageState from '@/components/PageState.vue'
 import { useFeedList } from '@/composables/useFeedList'
 import { LINK_CLASS } from '@/lib/tone'
 import { formatDate, localTimeToUTC, toLocalTime } from '@/lib/utils'
@@ -114,101 +115,95 @@ watch(
 </script>
 
 <template>
-  <main class="flex flex-col flex-1 overflow-hidden">
-    <div class="flex-shrink-0 px-0 sm:px-4 py-2 sm:py-4">
-      <div class="max-w-7xl mx-auto bg-muted/30 p-2 rounded-lg">
-        <FilterBar id="logs" v-model="filters" :dropdowns="dropdowns" :fields="fields" />
-      </div>
-    </div>
+  <PageShell full-height>
+    <FilterBar
+      id="logs"
+      v-model="filters"
+      class="shrink-0"
+      :dropdowns="dropdowns"
+      :fields="fields"
+    />
 
-    <div class="flex-1 flex flex-col overflow-hidden px-2 sm:pb-4 sm:px-4">
-      <div class="max-w-7xl mx-auto w-full flex flex-col flex-1 overflow-hidden gap-2">
-        <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
-        <p v-if="more" class="flex items-center gap-1 text-xs text-muted-foreground">
-          Showing the latest {{ CEILING }} lines that match.
-          <FieldHelp
-            :text="`Only the latest ${CEILING} lines are shown. Narrow the search or the window to see older ones.`"
-          />
-        </p>
-        <div v-if="loading" class="flex justify-center py-12">
-          <Spinner class="animate-spin" />
-        </div>
-        <Card v-else-if="logs.length === 0" class="flex-1">
-          <CardContent class="flex items-center justify-center py-12">
-            <p class="text-muted-foreground">No logs found</p>
-          </CardContent>
-        </Card>
-        <div
-          v-else
-          ref="viewport"
-          class="min-h-0 flex-1 overflow-y-auto space-y-2 md:space-y-0 md:border md:rounded-lg md:bg-card"
-        >
-          <!-- Desktop table (md+): the time and the worker as wide as they are, the message the rest -->
-          <table class="hidden md:table w-full caption-bottom text-sm">
-            <TableHeader class="sticky top-0 z-10 bg-muted">
-              <TableRow class="hover:bg-muted">
-                <TableHead class="pl-4 py-2 text-xs w-px whitespace-nowrap">Timestamp</TableHead>
-                <TableHead class="py-2 text-xs w-px whitespace-nowrap">Worker</TableHead>
-                <TableHead class="py-2 text-xs">Message</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              <TableRow v-for="entry in logs" :key="entry.id" :class="rowClass(entry)">
-                <TableCell
-                  class="pl-4 py-2 text-xs w-px font-mono text-muted-foreground whitespace-nowrap"
-                >
-                  {{ formatDate(entry.ts) }}
-                </TableCell>
-                <TableCell class="py-2 text-xs w-px font-mono whitespace-nowrap">
-                  <button
-                    :class="['flex items-center gap-0.5', LINK_CLASS]"
-                    :title="`Filter by worker ${entry.hostname}`"
-                    @click="filterByWorker(entry.hostname)"
-                  >
-                    <Filter class="w-3 h-3 shrink-0" />
-                    {{ entry.hostname }}
-                  </button>
-                </TableCell>
-                <TableCell class="py-2 text-xs">
-                  <div class="flex items-start gap-1.5">
-                    <Flag
-                      v-if="entry.stream === MARKER_STREAM"
-                      class="w-3 h-3 mt-0.5 shrink-0 text-primary"
-                      data-marker
-                    />
-                    <pre
-                      class="font-mono break-all whitespace-pre-wrap"
-                      :class="{ 'font-medium text-primary': entry.stream === MARKER_STREAM }"
-                      >{{ entry.message }}</pre
-                    >
-                  </div>
-                </TableCell>
-              </TableRow>
-            </TableBody>
-          </table>
-
-          <!-- Mobile cards (< md) -->
-          <Card v-for="entry in logs" :key="entry.id" class="md:hidden" :class="cardClass(entry)">
-            <CardContent class="px-3 py-2 space-y-2 text-xs">
-              <div class="flex flex-wrap items-center gap-x-3 font-mono text-muted-foreground">
-                <span>{{ formatDate(entry.ts) }}</span>
+    <div class="flex min-h-0 flex-1 flex-col gap-2">
+      <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
+      <p v-if="more" class="flex items-center gap-1 text-xs text-muted-foreground">
+        Showing the latest {{ CEILING }} lines that match.
+        <FieldHelp
+          :text="`Only the latest ${CEILING} lines are shown. Narrow the search or the window to see older ones.`"
+        />
+      </p>
+      <PageState v-if="loading" kind="loading" title="Loading logs..." />
+      <PageState v-else-if="logs.length === 0" kind="empty" title="No logs found" />
+      <div
+        v-else
+        ref="viewport"
+        class="min-h-0 flex-1 overflow-y-auto space-y-2 md:space-y-0 md:border md:rounded-lg md:bg-card"
+      >
+        <!-- Desktop table (md+): the time and the worker as wide as they are, the message the rest -->
+        <table class="hidden md:table w-full caption-bottom text-sm">
+          <TableHeader class="sticky top-0 z-10 bg-muted">
+            <TableRow class="hover:bg-muted">
+              <TableHead class="pl-4 py-2 text-xs w-px whitespace-nowrap">Timestamp</TableHead>
+              <TableHead class="py-2 text-xs w-px whitespace-nowrap">Worker</TableHead>
+              <TableHead class="py-2 text-xs">Message</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow v-for="entry in logs" :key="entry.id" :class="rowClass(entry)">
+              <TableCell
+                class="pl-4 py-2 text-xs w-px font-mono text-muted-foreground whitespace-nowrap"
+              >
+                {{ formatDate(entry.ts) }}
+              </TableCell>
+              <TableCell class="py-2 text-xs w-px font-mono whitespace-nowrap">
                 <button
                   :class="['flex items-center gap-0.5', LINK_CLASS]"
                   :title="`Filter by worker ${entry.hostname}`"
                   @click="filterByWorker(entry.hostname)"
                 >
-                  <Filter class="w-3 h-3 shrink-0" />{{ entry.hostname }}
+                  <Filter class="w-3 h-3 shrink-0" />
+                  {{ entry.hostname }}
                 </button>
-              </div>
-              <pre
-                class="font-mono break-all whitespace-pre-wrap leading-relaxed"
-                :class="{ 'font-medium text-primary': entry.stream === MARKER_STREAM }"
-                >{{ entry.message }}</pre
+              </TableCell>
+              <TableCell class="py-2 text-xs">
+                <div class="flex items-start gap-1.5">
+                  <Flag
+                    v-if="entry.stream === MARKER_STREAM"
+                    class="w-3 h-3 mt-0.5 shrink-0 text-primary"
+                    data-marker
+                  />
+                  <pre
+                    class="font-mono break-all whitespace-pre-wrap"
+                    :class="{ 'font-medium text-primary': entry.stream === MARKER_STREAM }"
+                    >{{ entry.message }}</pre
+                  >
+                </div>
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </table>
+
+        <!-- Mobile cards (< md) -->
+        <Card v-for="entry in logs" :key="entry.id" class="md:hidden" :class="cardClass(entry)">
+          <CardContent class="px-3 py-2 space-y-2 text-xs">
+            <div class="flex flex-wrap items-center gap-x-3 font-mono text-muted-foreground">
+              <span>{{ formatDate(entry.ts) }}</span>
+              <button
+                :class="['flex items-center gap-0.5', LINK_CLASS]"
+                :title="`Filter by worker ${entry.hostname}`"
+                @click="filterByWorker(entry.hostname)"
               >
-            </CardContent>
-          </Card>
-        </div>
+                <Filter class="w-3 h-3 shrink-0" />{{ entry.hostname }}
+              </button>
+            </div>
+            <pre
+              class="font-mono break-all whitespace-pre-wrap leading-relaxed"
+              :class="{ 'font-medium text-primary': entry.stream === MARKER_STREAM }"
+              >{{ entry.message }}</pre
+            >
+          </CardContent>
+        </Card>
       </div>
     </div>
-  </main>
+  </PageShell>
 </template>
