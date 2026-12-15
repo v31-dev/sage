@@ -24,14 +24,16 @@ def get(model, *where):
 
 
 def merged(row, fields: dict, allowed: tuple[str, ...]) -> dict:
-  """The `allowed` values of `row` with the sent `fields` over them, trimmed."""
+  """The `allowed` values of `row` with the sent `fields` over them, trimmed. A required field can't be cleared: sent
+  as None, or blank when it has no default to stand for it (a label)."""
   if unknown := set(fields) - set(allowed):
     raise ValueError(f"Unknown fields: {', '.join(sorted(unknown))}.")
   config = {name: getattr(row, name) for name in allowed}
   for name, value in fields.items():
-    if value is None and not row._meta.fields[name].null:
+    field, value = row._meta.fields[name], trim(value)
+    if not field.null and (value is None or (value == "" and field.default is None)):
       raise ValueError(f"{name} is required.")
-    config[name] = trim(value)
+    config[name] = value
   return config
 
 

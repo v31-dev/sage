@@ -71,6 +71,19 @@ async function saved(wrapper: Awaited<ReturnType<typeof open>>) {
 
 beforeEach(() => vi.mocked(updateApplication).mockClear())
 
+it('requires a label, as the manager does', async () => {
+  const wrapper = await open(null)
+  await wrapper.get('#label').setValue('   ')
+  await wrapper
+    .findAll('button')
+    .find(button => button.text() === 'Save')!
+    .trigger('click')
+  await flushPromises()
+
+  expect(updateApplication).not.toHaveBeenCalled()
+  expect(wrapper.text()).toContain('Application label is required')
+})
+
 it('names its label field Label, as the other forms do', async () => {
   const wrapper = await open(null)
   expect(wrapper.get('label[for="label"]').text()).toBe('Label')

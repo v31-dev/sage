@@ -46,6 +46,7 @@ class _Module:
     self.tree = ast.parse(self.source)
     self.manager = self.name.startswith("services/manager/")
     self.imports: dict[str, str] = {}
+    self.wildcards: list[str] = []
     package = self.name.rsplit("/", 1)[0].split("/") if "/" in self.name else []
     for node in ast.walk(self.tree):
       if isinstance(node, ast.Import):
@@ -58,7 +59,9 @@ class _Module:
         if node.module:
           base = [*base, *node.module.split(".")]
         for alias in node.names:
-          if alias.name != "*":
+          if alias.name == "*":
+            self.wildcards.append("/".join(base))
+          else:
             self.imports[alias.asname or alias.name] = "/".join([*base, alias.name])
 
 
@@ -696,24 +699,19 @@ def test_placement_writers_stop_their_leftovers():
 
 
 def test_no_queue_readers_read_identity_from_params():
-  _, functions, *_ = _codebase()
+  """Queue readers identify a task by its key, scopes or name, never its `params`, which only its body reads (as
+  arguments): nothing outside `utils/queue.py` reads a task's `params`."""
+  modules, *_ = _codebase()
   violations = []
-  for fn in functions:
-    if fn.module.path == "utils/queue.py":
+  for m in modules:
+    if m.path == "utils/queue.py":
       continue
-    reads_queue = any(
-        isinstance(n, ast.Call) and ((isinstance(n.func, ast.Attribute) and n.func.attr in QUEUE_READERS)
-                                     or (isinstance(n.func, ast.Name) and n.func.id in QUEUE_READERS))
-        for n in _own_nodes(fn.node)
-    )
-    if not reads_queue:
-      continue
-    for node in _own_nodes(fn.node):
+    for node in ast.walk(m.tree):
       if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and node.slice.value == "params":
-        violations.append(f"{fn.module.path}:{node.lineno} ({fn.name}): reads ['params']")
+        violations.append(f"{m.path}:{node.lineno}: reads ['params']")
       elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get"
             and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == "params"):
-        violations.append(f"{fn.module.path}:{node.lineno} ({fn.name}): reads .get('params')")
+        violations.append(f"{m.path}:{node.lineno}: reads .get('params')")
   assert not violations, "Queue readers must read identity from key/scope/name, never params:\n" + "\n".join(violations)
 
 
@@ -871,12 +869,36 @@ def test_pure_modules_reach_no_client_singleton_queue_or_updates():
     for local, target in module.imports.items():
       if IMPURE_IMPORTS.match(target) or (no_db and NO_DB_IMPORTS.match(target)):
         violations.append(f"{module.path}: imports {target.replace('/', '.')}")
-      elif local in singletons:
-        violations.append(f"{module.path}: imports the singleton {local}")
+      elif target.rsplit("/", 1)[-1] in singletons:
+        violations.append(f"{module.path}: imports the singleton {target.replace('/', '.')} as {local}")
     for node in ast.walk(module.tree):
       if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in singletons:
         violations.append(f"{module.path}:{node.lineno}: calls the singleton {node.func.id}()")
   assert not violations, "Pure modules must stay pure:\n" + "\n".join(violations)
+
+
+MODEL_IMPORTS = re.compile(r"(peewee|playhouse/sqlite_ext|services/db/fields|utils/common)/[A-Za-z_]+")
+
+
+def test_models_declare_schema_codecs_and_constraints_only():
+  """`services/db/models.py` declares the schema, its codecs and constraints: it imports only Peewee, the field codecs
+  and the clock, opens no database at import (`SqliteDatabase(None)`), and holds no method but `BaseModel.save`'s
+  timestamp, so no save hook or signal reaches another resource."""
+  modules, functions, *_ = _codebase()
+  [models] = [module for module in modules if module.name == "services/db/models"]
+  violations = [f"imports {target.replace('/', '.')}" for target in models.imports.values() if not MODEL_IMPORTS.fullmatch(target)]
+  violations += [f"{fn.where}: {fn.name}" for fn in functions if fn.module is models and fn.name != "BaseModel.save"]
+  violations += [f"{models.path}:{node.lineno}: {ast.unparse(node)}" for node in ast.walk(models.tree)
+                 if isinstance(node, ast.Call) and _dotted(node.func)[-1:] == ["SqliteDatabase"]
+                 and ast.unparse(node) != "SqliteDatabase(None)"]
+  assert not violations, "Models declare schema, codecs and constraints only:\n" + "\n".join(violations)
+
+
+def test_no_wildcard_imports():
+  """Every import names what it takes, so the import-boundary checks see it."""
+  modules, *_ = _codebase()
+  violations = [f"{m.path}: from {base.replace('/', '.')} import *" for m in modules for base in m.wildcards]
+  assert not violations, "Name what is imported:\n" + "\n".join(violations)
 
 
 def test_only_main_starts_the_scheduler_and_only_the_manager_enqueues():
@@ -896,13 +918,14 @@ def test_only_main_starts_the_scheduler_and_only_the_manager_enqueues():
   assert not violations, "The scheduler belongs to main.py and the queue to the Manager:\n" + "\n".join(violations)
 
 
-ROUTE_FORBIDDEN_IMPORTS = re.compile(r"(peewee|playhouse|services/db/models|services/s3|services/cloudflare|services/tailscale"
-                                     r"|services/certs)(/|$)")
+ROUTE_FORBIDDEN_IMPORTS = re.compile(rf"({'|'.join(sorted(CLIENT_LIBS))}|peewee|playhouse|services/db/(models|database|writes)"
+                                     r"|services/s3|services/cloudflare|services/tailscale|services/certs)(/|$)")
 
 
 def test_routes_import_no_models_or_external_clients():
-  """Routes hold no policy: they call a command, a lookup or the Manager, so they import no database model and none of
-  the external clients (S3, Cloudflare, Tailscale, certificates), whose admission and lookups are the services'."""
+  """Routes hold no policy: they call a command, a lookup or the Manager, so they import no database model, connection
+  or write helper, no client library and none of the external clients (S3, Cloudflare, Tailscale, certificates), whose
+  admission and lookups are the services'."""
   modules, *_ = _codebase()
   routes = [module for module in modules if module.name.startswith("routes/")]
   assert routes, "No route module found."
@@ -927,8 +950,8 @@ def _in_write(fn: _Function, node: ast.AST) -> bool:
 def test_commands_write_in_their_transaction_and_intent_is_recorded_by_the_task():
   """A resource command writes in its own transaction: a Peewee write in `services/*/commands.py` is inside `with
   write():`, or in a private helper (`_name`) that is only called inside one. Task-lifetime intent is recorded by the
-  task as its first step: `record_intent` is never called by a `request_*` or beside an enqueue."""
-  _, functions, *_ = _codebase()
+  task as its first step: `record_intent` is never reached from a `request_*` or a function that enqueues."""
+  _, functions, _, resolve_calls, _ = _codebase()
   commands = [fn for fn in functions if re.fullmatch(r"services/[a-z_]+/commands", fn.module.name) and fn.parent is None]
   helpers = {(fn.module.name, fn.node.name) for fn in commands if fn.node.name.startswith("_") and any(
       isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in PEEWEE_WRITES
@@ -945,11 +968,25 @@ def test_commands_write_in_their_transaction_and_intent_is_recorded_by_the_task(
       if ((fn.module.name, called) in helpers and isinstance(node.func, ast.Name) and not fn.node.name.startswith("_")
               and not _in_write(fn, node)):
         violations.append(f"{fn.where} ({fn.name}): calls the writing helper {called} outside `with write():`")
+
+  def records_intent(fn):
+    return any(isinstance(node, ast.Call) and (_dotted(node.func) or [""])[-1] == "record_intent"
+               for node in _own_nodes(fn.node))
+
   for fn in functions:
     own = [node for node in _own_nodes(fn.node) if isinstance(node, ast.Call)]
-    if any((_dotted(node.func) or [""])[-1] == "record_intent" for node in own) and (
-            fn.node.name.startswith("request_") or any((_dotted(node.func) or [""])[-1] in ENQUEUE_CALLS for node in own)):
-      violations.append(f"{fn.where} ({fn.name}): records intent where a task is requested")
+    if not (fn.node.name.startswith("request_") or any((_dotted(node.func) or [""])[-1] in ENQUEUE_CALLS for node in own)):
+      continue
+    seen, stack = {fn}, [(fn, [fn.name])]
+    while stack:
+      cur, path = stack.pop()
+      if records_intent(cur):
+        violations.append(f"{fn.where} ({' -> '.join(path)}): records intent where a task is requested")
+        continue
+      for callee in resolve_calls(cur):
+        if callee not in seen:
+          seen.add(callee)
+          stack.append((callee, [*path, callee.name]))
   assert helpers, "No writing command helper found."
   assert not violations, "Commands must write in their transaction, and intent is the task's:\n" + "\n".join(violations)
 

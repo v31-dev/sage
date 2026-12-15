@@ -91,7 +91,7 @@ export function applicationToForm(application: Application): ApplicationFormStat
 
 export function formToApplicationUpdate(form: ApplicationFormState) {
   return {
-    label: form.label || null,
+    label: form.label.trim() || null,
     description: form.description || null,
     type: form.type || null,
     image: form.image || null,

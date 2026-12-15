@@ -44,6 +44,11 @@ class TestProject:
     patch_project("demo", {"description": "From the second"})
     assert (stored(project).label, stored(project).description) == ("From the first", "From the second")
 
+  def test_a_blank_label_is_refused_as_on_creation(self, project, signals):
+    with pytest.raises(ValueError, match="^label is required.$"):
+      patch_project("demo", {"label": "   ", "description": "Changed"})
+    assert (stored(project).label, stored(project).description, signals) == ("Demo", None, [])
+
   def test_an_invalid_env_is_refused_and_nothing_of_the_patch_is_written(self, project, signals):
     with pytest.raises(ValueError, match="^Environment variables must contain lines in KEY=value format"):
       patch_project("demo", {"label": "Renamed", "env": "9BAD=1"})
@@ -202,6 +207,7 @@ class TestApplication:
       ({"env": "9BAD=1"}, "^Environment variables must contain"),
       ({"type": "git", "args": "9BAD=1"}, "^Build arguments must contain"),
       ({"type": "git", "build_secrets": "9BAD=1"}, "^Build secrets must contain"),
+      ({"label": "   "}, "^label is required.$"),
   ])
   def test_an_invalid_value_is_refused_and_nothing_of_the_patch_is_written(self, application, signals, patch, message):
     with pytest.raises(ValueError, match=message):

@@ -84,6 +84,10 @@ function openEditDialog() {
 
 async function handleUpdateApplication() {
   editDialogErrorMessage.value = ''
+  if (!editFormData.value.label.trim()) {
+    editDialogErrorMessage.value = 'Application label is required'
+    return
+  }
 
   try {
     isClickedEditConfirm.value = true

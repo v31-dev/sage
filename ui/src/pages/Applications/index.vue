@@ -112,6 +112,7 @@ onMounted(() => {
             </InputGroupAddon>
             <InputGroupInput
               v-model="search"
+              type="search"
               aria-label="Filter projects and applications"
               placeholder="Search projects, apps…"
             />

@@ -175,7 +175,7 @@ containers in transition; `warning` (amber) is for warnings. `Alert` supports `d
 `text-green-600`, `bg-red-500`, `text-violet-600`, `text-gray-500` and the like.
 
 Shared page primitives live in `components/`:
-- `PageShell.vue`: standard `<main>` wrapper and centered container (`width`: `'default'` or `'narrow'`, `fullHeight` for flex-scroll views).
+- `PageShell.vue`: a page's centered container inside the app's one `<main>` (`SidebarInset` in `App.vue`) (`width`: `'default'` or `'narrow'`, `fullHeight` for flex-scroll views).
 - `PageState.vue`: unified `loading`, `error`, `notFound`, and `empty` state display.
 - `LogDialog.vue`: unified wide inspection/log dialog (header with what is shown and its status; a subtitle with the run's ID, `Task` or `Run`, and its times → `Controls` → `Info` card describing the selection → scrollable logs body).
 - `ResourceEventsButton.vue`: the Event Logs button and dialog for a container or a worker; the caller passes the title, the events fetch, and how an event is named and detailed (`lib/events.ts`). Each operation is listed once by its newest event, headed by its outcome, with its task ID and times beneath (each event carries its task's times: the running queue's while it runs, the Task history's once it has finished), and its task logs.
@@ -203,7 +203,7 @@ settings badge and sidebar, the Workers menu item, the application, container, w
 task statuses, a domain's sync state and a worker's status beside its name. A title with a
 state beside it is a `SectionTitle` with the indicator in its slot. Both Domain views read the same record status:
 `pending` (idle), queue-derived `syncing` (busy), `synced` (ok) or `error` (error, labelled “sync failed”).
-Failure detail is available on the indicator. A container has no health badge of its own: an unhealthy one is in
+A domain's failure detail shows as text under its card's fields (`domainReason`). A container has no health badge of its own: an unhealthy one is in
 error with the reason `unhealthy`, and Docker's state shows beside the headline only in error, from a current report.
 
 ## Dates
