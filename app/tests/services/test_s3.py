@@ -13,6 +13,7 @@ from services.backups.keys import APPLICATIONS_PREFIX, parse_volume_archive, vol
 from services.s3 import S3, StorageTarget, client_kwargs, region_of
 from services.settings import Settings
 from services.updates import UpdateSource
+from utils import retry as retry_module
 from utils.errors import Conflict
 from utils.executor import active_executor
 
@@ -176,11 +177,14 @@ class TestCheckConfig:
     with pytest.raises(ValueError, match="Fill in every field, or leave them all empty."):
       unconfigured.check_config({**VALUES, missing: ""})
 
-  def test_its_client_waits_the_test_timeout_and_tries_once_more_than_the_test_delays(self, unconfigured, monkeypatch):
-    built = []
+  def test_its_client_waits_the_test_timeout_and_retries_only_through_the_test_delays(self, unconfigured, monkeypatch):
+    built, calls, sleeps = [], [], []
 
     class Client:
       def list_objects_v2(self, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+          raise botocore.exceptions.EndpointConnectionError(endpoint_url="https://s3.example")
         return {}
 
     class Clients:
@@ -191,9 +195,11 @@ class TestCheckConfig:
     monkeypatch.setattr(config, "SETTINGS_TEST_TIMEOUT_SECONDS", 3)
     monkeypatch.setattr(config, "SETTINGS_TEST_RETRY_DELAYS", (1, 1))
     monkeypatch.setattr(s3_module.boto3.session, "Session", Clients)
+    monkeypatch.setattr(retry_module.time, "sleep", sleeps.append)
     unconfigured.check_config(VALUES)
     [client_config] = built
-    assert (client_config.connect_timeout, client_config.read_timeout, client_config.retries) == (3, 3, {"total_max_attempts": 3})
+    assert (client_config.connect_timeout, client_config.read_timeout, client_config.retries) == (3, 3, {"total_max_attempts": 1})
+    assert (len(calls), sleeps) == (2, [1])
 
 
 class TestPresignedUrls:
@@ -286,7 +292,8 @@ class TestDeleteKey:
     assert await s3.delete_key("x", filter=lambda key: "old_" in key) == ["backups/old_1"]
 
   async def test_a_failure_is_retried_after_each_delay(self, make_s3, sleeps):
-    s3 = self.with_listing(make_s3().session(), [self.client_error(), Exception("flaky"), ["backups/a"]])
+    s3 = self.with_listing(make_s3().session(), [
+        self.client_error(), botocore.exceptions.EndpointConnectionError(endpoint_url="https://s3.example"), ["backups/a"]])
 
     assert await s3.delete_key("old") == ["backups/a"]
     assert s3.attempts == 3
@@ -300,12 +307,12 @@ class TestDeleteKey:
     assert s3.attempts == 3
     assert sleeps == [1, 2]
 
-  async def test_any_other_error_that_persists_is_raised_as_it_is(self, make_s3, sleeps):
+  async def test_an_error_that_does_not_clear_by_itself_is_raised_at_once(self, make_s3, sleeps):
     s3 = self.with_listing(make_s3().session(), [ValueError("listing broke")])
 
     with pytest.raises(ValueError, match="listing broke"):
       await s3.delete_key("old")
-    assert s3.attempts == 3
+    assert (s3.attempts, sleeps) == (1, [])
 
   async def test_invalid_credentials_are_not_retried(self, make_s3, sleeps):
     s3 = self.with_listing(make_s3().session(), [botocore.exceptions.NoCredentialsError()])
@@ -400,8 +407,16 @@ class TestObjectIO:
     monkeypatch.setattr(asyncio, "sleep", sleep)
     return delays
 
-  def client_error(self, code="SlowDown"):
-    return botocore.exceptions.ClientError({"Error": {"Code": code}}, "ObjectOp")
+  def client_error(self, code="SlowDown", status=503):
+    return botocore.exceptions.ClientError({"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": status}},
+                                           "ObjectOp")
+
+  async def test_a_refusal_is_not_retried(self, make_s3, sleeps):
+    s3 = make_s3().session()
+    s3._client = SimpleNamespace(get_object=lambda Bucket, Key: (_ for _ in ()).throw(self.client_error("AccessDenied", 403)))
+    with pytest.raises(Exception, match="AccessDenied"):
+      await s3.get_object("base/a.meta.json", raw_path=True)
+    assert sleeps == []
 
   async def test_put_object_writes_and_retries_transient_errors(self, make_s3, sleeps):
     s3 = make_s3().session()
@@ -429,7 +444,7 @@ class TestObjectIO:
     s3._client = SimpleNamespace(get_object=lambda Bucket, Key: {"Body": SimpleNamespace(read=lambda: b'{"note":"hi"}')})
     assert await s3.get_object("base/a.meta.json", raw_path=True) == b'{"note":"hi"}'
 
-    s3._client = SimpleNamespace(get_object=lambda Bucket, Key: (_ for _ in ()).throw(self.client_error("NoSuchKey")))
+    s3._client = SimpleNamespace(get_object=lambda Bucket, Key: (_ for _ in ()).throw(self.client_error("NoSuchKey", 404)))
     assert await s3.get_object("base/missing.meta.json", raw_path=True) is None
     assert sleeps == []
 

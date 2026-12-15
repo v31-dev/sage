@@ -45,9 +45,9 @@ def update_project(project: str, data: dict = Body(...)):
 
 
 @router.get("/{project}/export")
-def export_project(project: str, applications: Annotated[list[str], Query()] = []):
+def export_project(project: str, applications: Annotated[list[str] | None, Query()] = None):
   """The project's export file, with the applications named, or all of them when none is."""
-  return project_export(project, applications)
+  return project_export(project, applications or [])
 
 
 @router.delete("/{project}", status_code=204)

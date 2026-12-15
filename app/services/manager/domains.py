@@ -3,6 +3,7 @@ over every Domain's artifacts, which sees what they are, removes those left behi
 for; the requests that queue them, and each Domain's state, with what tells its pages that it changed."""
 import asyncio
 import logging
+import shlex
 from datetime import datetime
 
 import config
@@ -292,8 +293,9 @@ class DomainsMixin:
     container's state, which is its apply's."""
     obsolete = sorted(domain_id for domain_id in listed if domain_id not in configs or hostname not in configs[domain_id].workers)
     if obsolete:
-      await Tailscale().exec_command(hostname, "rm -f " + " ".join(
-          f"{config.WORKER_HOME_DIR}/traefik/dynamic/{domain_artifact_name('file', domain_id)}" for domain_id in obsolete), timeout=30)
+      await Tailscale().exec_command(hostname, "rm -f -- " + " ".join(
+          shlex.quote(f"{config.WORKER_HOME_DIR}/traefik/dynamic/{domain_artifact_name('file', domain_id)}")
+          for domain_id in obsolete), timeout=30)
       logger.info(f"Removed the routing files of {len(obsolete)} domain(s) gone or moved from {hostname}.")
 
   def _applying_domains(self) -> dict[str, datetime]:

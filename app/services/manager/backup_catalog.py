@@ -17,6 +17,7 @@ from services.backups.keys import (APPLICATIONS_PREFIX, BACKUPS_PREFIX, PLATFORM
 from services.backups.metadata import decode_metadata, encode_metadata, validate_note
 from services.backups.payload import platform_backups, volume_backups
 from services.backups.updates import backups_changed
+from services.containers.decisions import volume_deletion_refusal
 from services.db.models import Backup, Container, Volume
 from services.notification import Notifications
 from services.s3 import S3, DeletionFailed
@@ -178,8 +179,8 @@ class BackupCatalogMixin:
     if volume is None:
       raise LookupError("Volume not found.")
     states = self.container_states(list(Container.select().where(Container.application == volume.application_id)))
-    if any(state.view.headline != "inactive" or state.queued for state in states.values()):
-      raise Conflict("A volume can be deleted only while every container of its application is stopped.")
+    if refusal := volume_deletion_refusal((state.view, state.queued) for state in states.values()):
+      raise Conflict(refusal)
     delete_volume(volume_id)
     self.request_volume_archives_deletion([volume])
 

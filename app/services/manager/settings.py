@@ -80,8 +80,8 @@ class SettingsMixin:
   def request_test(self, key: str, value: dict) -> str:
     """Queues the explicit Test of a section's candidate values, with its test effects, apart from the section's
     check: one per section, a Conflict while one is queued or running. The task's id."""
-    if key not in SETTING_SECTIONS:
-      raise KeyError(f"Unknown settings section: {key}")
+    if key not in SETTING_DEFINITIONS:
+      raise LookupError("Setting not found.")
     added = self.add_task(task=self.run_test, key=(f"test_{key}",), scopes=set(), executor="main",
                           params={"section": key, **TESTED.get(key, lambda value: {})(value)}, inputs={"value": value},
                           labels={"Section": key})

@@ -1,5 +1,6 @@
 """A container's status, decided from the facts its owners hold: the record on its worker, what the worker reports
 of its runtime and the operation running on it."""
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 from services.applications.rules import backs_up_live
@@ -214,6 +215,15 @@ def restore_rule(backup_command: str | None, restore_command: str | None) -> str
   if not backs_up_live(backup_command):
     return "restore_stopped"
   return "backup_live" if restore_command else "restore_live"
+
+
+def volume_deletion_refusal(containers: Iterable[tuple[ContainerView, tuple]]) -> str | None:
+  """Why a volume may not be deleted now, given each container of its application as its view and the requests
+  queued on it: one is not stopped, or has a request queued (a queued Deploy mounts the volumes it was requested
+  with)."""
+  if any(view.headline != "inactive" or queued for view, queued in containers):
+    return "A volume can be deleted only while every container of its application is stopped."
+  return None
 
 
 def maintenance_admission(contract: str, view: ContainerView, settled: Settled | None, applied: Applied | None,

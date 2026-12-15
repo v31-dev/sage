@@ -317,6 +317,12 @@ class TestTest:
     await drain(settled)
     assert settled.request_test("s3", STORE) is not None
 
+  @pytest.mark.parametrize("section", ["tailscale", "cloudflare", "unknown"])
+  def test_a_section_not_saved_in_the_ui_is_not_tested(self, settled, section):
+    with pytest.raises(LookupError, match="Setting not found."):
+      settled.request_test(section, {})
+    assert settled.task_snapshot()["queued"] == []
+
   async def test_its_outcome_is_one_line_of_its_log_and_one_row_of_its_sections_feed_and_a_failure_fails_it(
           self, settled, register, clock, caplog):
     with caplog.at_level(logging.INFO, logger="services.manager.settings"):

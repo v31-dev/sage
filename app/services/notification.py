@@ -12,7 +12,7 @@ from services.db.models import Notification, db
 from services.updates import UpdateFeed, Updates
 from utils.common import get_env, utcnow
 from utils.executor import NOTIFICATIONS_EXECUTOR, submit_with_context
-from utils.retry import is_transient
+from utils.retry import is_transient, retry
 
 logger = logging.getLogger(__name__)
 
@@ -41,10 +41,11 @@ def webhook_failure(error: Exception, name: str) -> tuple[str, bool]:
   return message, is_transient(error)
 
 
-def _request_webhook(method: str, url: str, name: str, **kwargs) -> tuple[str, bool] | None:
-  """Request a webhook; returns why it failed and whether that clears by itself, or None."""
+def _request_webhook(method: str, url: str, name: str, timeout: float, delays=(), **kwargs) -> tuple[str, bool] | None:
+  """Request a webhook, waiting `timeout` seconds for each attempt and retrying a failure that clears by itself after
+  each of `delays`; returns why it failed and whether that clears by itself, or None."""
   try:
-    _session.request(method, url, timeout=5, **kwargs).raise_for_status()
+    retry(lambda: _session.request(method, url, timeout=timeout, **kwargs).raise_for_status(), delays=delays)
   except Exception as e:
     return webhook_failure(e, name)
   return None
@@ -151,20 +152,21 @@ class Notifications(Base):
     with self.lock:
       return self.notifications_config.get(key, default)
 
-  def check_config(self, config: dict, send: bool = True) -> list[str]:
+  def check_config(self, values: dict, send: bool = True) -> list[str]:
     """Check every configured channel (each is optional) and return their names. Raises
     ChannelCheckFailed naming the ones that failed. With send, each gets a test message;
     without, its webhook is only read, which posts nothing to the channel."""
     source = _source()
-    configured = {field: channel for field, channel in CHANNELS.items() if config.get(field)}
+    configured = {field: channel for field, channel in CHANNELS.items() if values.get(field)}
+    checked = {"timeout": config.SETTINGS_TEST_TIMEOUT_SECONDS, "delays": config.SETTINGS_TEST_RETRY_DELAYS}
 
     failures = {}
     for field, channel in configured.items():
       if send:
-        failure = _request_webhook("POST", config[field], channel["name"],
+        failure = _request_webhook("POST", values[field], channel["name"], **checked,
                                    json=channel["payload"](TEST_NOTIFICATION, source))
       else:
-        failure = _request_webhook("GET", config[field], channel["name"])
+        failure = _request_webhook("GET", values[field], channel["name"], **checked)
       if failure:
         failures[field] = failure
 
@@ -186,8 +188,8 @@ class Notifications(Base):
       if not webhook_url:
         continue
       try:
-        failure = _request_webhook(
-            "POST", webhook_url, channel["name"], json=channel["payload"](instance, source))
+        failure = _request_webhook("POST", webhook_url, channel["name"], timeout=config.NOTIFICATION_TIMEOUT_SECONDS,
+                                   json=channel["payload"](instance, source))
         if failure:
           logger.error(f"Failed to send notification to {channel['name']}: {failure[0]}")
       except Exception as e:

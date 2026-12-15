@@ -9,6 +9,7 @@ from pathlib import Path
 from services.containers.decisions import PRECEDENCE
 from services.manager.queue import TASK_NAMES
 from services.manager.settings import SETTING_SECTIONS
+from services.settings import SETTING_DEFINITIONS
 
 APP_DIR = Path(__file__).resolve().parents[1]
 OPERATIONS_DOC = APP_DIR.parent / "docs" / "operations.md"
@@ -285,16 +286,24 @@ def _codebase():
 
 def test_no_asyncio_to_thread_or_raw_run_in_executor():
   """Blocking work goes to a pool through `utils/executor.py`, which carries the context (`task_id`) across: never
-  `asyncio.to_thread`, and `loop.run_in_executor` only there."""
-  modules, *_ = _codebase()
+  `asyncio.to_thread`, and `loop.run_in_executor` and a pool of its own only there. A function of a module that reads
+  the `task_id` context never takes a parameter of that name, which would hide it (the queue's own API names the tasks
+  it holds so)."""
+  modules, functions, *_ = _codebase()
   violations = []
   for m in modules:
     for node in ast.walk(m.tree):
       if isinstance(node, ast.Call):
         parts = _dotted(node.func)
-        if parts and (parts[-1] == "to_thread" or (parts[-1] == "run_in_executor" and m.path != "utils/executor.py")):
+        if parts and (parts[-1] == "to_thread" or (parts[-1] in ("run_in_executor", "ThreadPoolExecutor", "ProcessPoolExecutor")
+                                                   and m.path != "utils/executor.py")):
           violations.append(f"{m.path}:{node.lineno}: {ast.unparse(node)}")
-  assert not violations, "Use utils/executor.py helpers instead of asyncio.to_thread or run_in_executor:\n" + "\n".join(violations)
+  for fn in functions:
+    arguments = fn.node.args
+    if (fn.module.path != "utils/queue.py" and fn.module.imports.get("task_id") == "utils/logging/task_id"
+            and "task_id" in [arg.arg for arg in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)]):
+      violations.append(f"{fn.where} ({fn.name}): a task_id parameter hides the task_id context")
+  assert not violations, "Use utils/executor.py helpers and the task_id context:\n" + "\n".join(violations)
 
 
 def test_task_catalog_matches_task_names():
@@ -308,7 +317,9 @@ def test_task_catalog_matches_task_names():
     head = re.split(r"\(|→|, as ", first_col)[0]
     for name in re.findall(r"`([a-z0-9_<>]+)`", head):
       if "<section>" in name:
-        documented.update(name.replace("<section>", sec) for sec in SETTING_SECTIONS)
+        # Every section is checked; only those saved in the UI (`SETTING_DEFINITIONS`) are tested there.
+        sections = SETTING_DEFINITIONS if name.startswith("test_") else SETTING_SECTIONS
+        documented.update(name.replace("<section>", sec) for sec in sections)
       else:
         documented.add(name)
   assert documented == set(TASK_NAMES), (
@@ -992,6 +1003,75 @@ def test_settings_are_read_where_they_are_used():
               and (m.path, node.attr) not in IMPORT_CONFIG_ALLOWLIST):
         violations.append(f"{m.path}:{node.lineno}: config.{node.attr} read at import")
   assert not violations, "Read settings as config.NAME where they are used:\n" + "\n".join(violations)
+
+
+def test_external_clients_retry_only_through_utils_retry():
+  """Retries are `utils.retry`'s, on the failures `is_transient` takes as clearing by themselves: a botocore `Config`
+  turns botocore's own off (`retries={"total_max_attempts": 1}`), every S3 client is built from `client_kwargs`,
+  whose config does, and no other client is given retries of its own (`retries=`, `max_retries=`)."""
+  modules, *_ = _codebase()
+  violations = []
+  for m in modules:
+    for node in ast.walk(m.tree):
+      if not isinstance(node, ast.Call):
+        continue
+      called = (_dotted(node.func) or [""])[-1]
+      keywords = {k.arg: k.value for k in node.keywords if k.arg}
+      if called == "Config" and m.imports.get("Config") == "botocore/config/Config":
+        retries = keywords.get("retries")
+        if retries is None or ast.unparse(retries) != "{'total_max_attempts': 1}":
+          violations.append(f"{m.path}:{node.lineno}: botocore Config without retries={{'total_max_attempts': 1}}")
+      elif called in ("retries", "max_retries") or {"retries", "max_retries"} & set(keywords):
+        violations.append(f"{m.path}:{node.lineno}: {ast.unparse(node.func)} given retries of its own")
+      elif called == "client" and "boto3" in ast.unparse(node.func):
+        spread = [k.value for k in node.keywords if k.arg is None]
+        if not spread or not all(isinstance(value, ast.Name) and value.id == "kwargs"
+                                 or (isinstance(value, ast.Call) and _dotted(value.func)[-1:] == ["client_kwargs"])
+                                 for value in spread):
+          violations.append(f"{m.path}:{node.lineno}: an S3 client not built from client_kwargs")
+  assert not violations, "External clients retry only through utils.retry:\n" + "\n".join(violations)
+
+
+def test_manager_mixins_take_worker_and_container_questions_from_their_owners():
+  """A Manager mixin owns workflows: whether a worker can be acted on is `services/workers/state.py`'s (`is_workable`),
+  and a `request_*` admits from a container's decided refusals in `services/containers/decisions.py`, never by reading
+  a view's headline or status itself."""
+  _, functions, *_ = _codebase()
+  violations = []
+  for fn in functions:
+    if not fn.module.manager:
+      continue
+    admission = (fn.parent or fn).node.name.startswith("request_")
+    for node in _own_nodes(fn.node):
+      if isinstance(node, ast.Call) and (_dotted(node.func) or [""])[-1] == "workable":
+        violations.append(f"{fn.where} ({fn.name}): workable(...) recomposed from raw facts")
+      elif (admission and isinstance(node, ast.Attribute) and node.attr in ("headline", "status")
+            and isinstance(node.value, ast.Attribute) and node.value.attr == "view"):
+        violations.append(f"{fn.module.path}:{node.lineno} ({fn.name}): admits by reading {ast.unparse(node)}")
+  assert not violations, "Manager mixins take decided questions from their owners:\n" + "\n".join(violations)
+
+
+def test_worker_commands_quote_joined_paths_and_scripts_are_executable_only_by_their_owner():
+  """A command run on a worker that removes paths joined from names (a listing's, which a worker could plant) quotes
+  each (`shlex.quote`), and a script synced to a worker gets mode `0o700` (Tailscale SSH ignores directory modes)."""
+  _, functions, *_ = _codebase()
+  violations = []
+  for fn in functions:
+    for node in _own_nodes(fn.node):
+      if not isinstance(node, ast.Call):
+        continue
+      called = (_dotted(node.func) or [""])[-1]
+      if called == "exec_command" and len(node.args) >= 2 and "rm " in ast.unparse(node.args[1]):
+        for join in ast.walk(node.args[1]):
+          if (isinstance(join, ast.Call) and _dotted(join.func)[-1:] == ["join"] and join.args
+                  and isinstance(join.args[0], ast.GeneratorExp)
+                  and _dotted(getattr(join.args[0].elt, "func", ast.Constant(None)))[-1:] != ["quote"]):
+            violations.append(f"{fn.where} ({fn.name}): rm of joined paths not each shlex.quote'd")
+      elif called == "sync_file" and len(node.args) >= 3 and ".sh" in ast.unparse(node.args[2]):
+        mode = next((k.value for k in node.keywords if k.arg == "mode"), None)
+        if not (isinstance(mode, ast.Constant) and mode.value == 0o700):
+          violations.append(f"{fn.where} ({fn.name}): script {ast.unparse(node.args[2])} synced without mode=0o700")
+  assert not violations, "Worker commands must quote joined paths and scripts be 0o700:\n" + "\n".join(violations)
 
 
 UI_TEXT_FORBIDDEN = re.compile(r"\b(queued|initiat\w*|worker stack|tasks?|try again|please|first|retry)\b", re.IGNORECASE)

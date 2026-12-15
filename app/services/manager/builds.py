@@ -23,10 +23,9 @@ from services.notification import Notifications
 from services.tailscale import Tailscale
 from services.updates import Fact, Updates, UpdateSource
 from services.worker_reports import WorkerReports
-from services.workers.decisions import workable
 from services.workers.rendering import (BUILD_UNIT, LOCAL_REGISTRY, REGISTRY_CONTAINER, REGISTRY_DIR, WORKER_UNIT, build_scope, registry_host,
                                         stack_scope)
-from services.workers.state import Workers, is_workable
+from services.workers.state import is_workable
 from utils.common import get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
@@ -134,16 +133,16 @@ class BuildsMixin:
             "active_builds": registry_active_builds(active, active_rows, active_apps),
             "images": registry_images(stored, applied, config.LIST_MAX_ROWS)}
 
-  def cancel_build(self, application_id: int, task_id: str) -> Cancelled:
-    """Cancels the build of `application_id` queued or running as the task `task_id`, never another of it or of another
+  def cancel_build(self, application_id: int, build_id: str) -> Cancelled:
+    """Cancels the build of `application_id` queued or running as the task `build_id`, never another of it or of another
     application: removed while queued, else its running unit stopped by its own cleanup, which records it cancelled. A
     LookupError when no build of that application and id is queued or running."""
     key = ("build", str(application_id))
     snapshot = self.task_snapshot()
-    if not any(task["task_id"] == task_id and task["name"] == "build" and tuple(task["key"]) == key
+    if not any(task["task_id"] == build_id and task["name"] == "build" and tuple(task["key"]) == key
                for task in (*snapshot["running"], *snapshot["queued"])):
       raise LookupError("This build is no longer in progress.")
-    cancelled = self.cancel_task(task_id)
+    cancelled = self.cancel_task(build_id)
     if cancelled == Cancelled.UNKNOWN:
       raise LookupError("This build is no longer in progress.")
     return cancelled
@@ -159,7 +158,7 @@ class BuildsMixin:
     """The workers enabled for builds, by hostname, and those of them online now: reachable and set up."""
     enabled = [worker.hostname for worker in Worker.select(Worker.hostname).where(Worker.builds & ~Worker.removing)
                .order_by(Worker.hostname)]
-    return enabled, {hostname for hostname in enabled if workable(Tailscale().ssh(hostname), Workers().setup(hostname))}
+    return enabled, {hostname for hostname in enabled if is_workable(hostname)}
 
   def choose_build_worker(self, targets: list[str]) -> str:
     """The worker that builds for a Deploy of `targets` (`build_worker`), by what is known now. A ValueError when no

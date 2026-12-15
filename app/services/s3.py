@@ -17,7 +17,7 @@ from services.base import Base
 from services.settings import SETTING_DEFINITIONS, fields_set, validate_section
 from utils.errors import Conflict
 from utils.executor import run_in_executor_with_context
-from utils.retry import retry_async
+from utils.retry import retry, retry_async
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +63,8 @@ def client_kwargs(endpoint: str, access_key: str, secret_key: str) -> dict:
       "aws_access_key_id": access_key,
       "aws_secret_access_key": secret_key,
       "endpoint_url": endpoint,
-      "config": Config(signature_version='s3v4'),
+      # Retries are `utils.retry`'s, on the failures it takes as clearing by themselves.
+      "config": Config(signature_version='s3v4', retries={"total_max_attempts": 1}),
   }
   if region := region_of(endpoint):
     kwargs["region_name"] = region
@@ -108,15 +109,15 @@ class S3(Base):
 
     kwargs = client_kwargs(values["endpoint"], values["access_key"], values["secret_key"])
     kwargs["config"] = Config(signature_version='s3v4', connect_timeout=config.SETTINGS_TEST_TIMEOUT_SECONDS,
-                              read_timeout=config.SETTINGS_TEST_TIMEOUT_SECONDS,
-                              retries={"total_max_attempts": len(config.SETTINGS_TEST_RETRY_DELAYS) + 1})
+                              read_timeout=config.SETTINGS_TEST_TIMEOUT_SECONDS, retries={"total_max_attempts": 1})
     client = boto3.session.Session().client('s3', **kwargs)
     prefix = values["path"].strip('/')
-    client.list_objects_v2(Bucket=values["bucket"], Prefix=prefix, MaxKeys=1)
+    retry(lambda: client.list_objects_v2(Bucket=values["bucket"], Prefix=prefix, MaxKeys=1),
+          delays=config.SETTINGS_TEST_RETRY_DELAYS)
     if write:
       marker = f"{prefix}/.sage-check"
-      client.put_object(Bucket=values["bucket"], Key=marker, Body=b"")
-      client.delete_object(Bucket=values["bucket"], Key=marker)
+      retry(lambda: client.put_object(Bucket=values["bucket"], Key=marker, Body=b""), delays=config.SETTINGS_TEST_RETRY_DELAYS)
+      retry(lambda: client.delete_object(Bucket=values["bucket"], Key=marker), delays=config.SETTINGS_TEST_RETRY_DELAYS)
 
 
 class S3Session:
@@ -193,7 +194,7 @@ class S3Session:
 
   async def put_object(self, s3_path: str, body: bytes, content_type: str = "application/octet-stream",
                        raw_path: bool = False) -> str:
-    """Write `body` directly to one object, retried with `S3_RETRY_DELAYS` except for invalid credentials."""
+    """Write `body` directly to one object, retried with `S3_RETRY_DELAYS` on a failure that clears by itself."""
     s3_key = s3_path.strip('/') if raw_path else self.get_full_path(s3_path)
 
     async def attempt():
@@ -203,14 +204,15 @@ class S3Session:
 
     try:
       return await retry_async(
-          attempt, delays=config.S3_RETRY_DELAYS, should_retry=lambda error: not isinstance(error, NoCredentialsError))
+          attempt, delays=config.S3_RETRY_DELAYS)
     except NoCredentialsError:
       raise Exception("S3 credentials are not valid.")
     except ClientError as e:
       raise Exception(f"Failed to upload to S3 after {len(config.S3_RETRY_DELAYS) + 1} attempts: {e}")
 
   async def get_object(self, s3_path: str, raw_path: bool = False) -> bytes | None:
-    """Read one object's bytes, or None when it is absent, retried with `S3_RETRY_DELAYS` on other failures."""
+    """Read one object's bytes, or None when it is absent, retried with `S3_RETRY_DELAYS` on a failure that clears by
+    itself."""
     s3_key = s3_path.strip('/') if raw_path else self.get_full_path(s3_path)
 
     def read():
@@ -224,15 +226,14 @@ class S3Session:
 
     try:
       return await retry_async(
-          lambda: run_in_executor_with_context(read), delays=config.S3_RETRY_DELAYS,
-          should_retry=lambda error: not isinstance(error, NoCredentialsError))
+          lambda: run_in_executor_with_context(read), delays=config.S3_RETRY_DELAYS)
     except NoCredentialsError:
       raise Exception("S3 credentials are not valid.")
     except ClientError as e:
       raise Exception(f"Failed to read from S3 after {len(config.S3_RETRY_DELAYS) + 1} attempts: {e}")
 
   async def delete_object(self, s3_path: str, raw_path: bool = False):
-    """Delete one object, retried with `S3_RETRY_DELAYS` except for invalid credentials."""
+    """Delete one object, retried with `S3_RETRY_DELAYS` on a failure that clears by itself."""
     s3_key = s3_path.strip('/') if raw_path else self.get_full_path(s3_path)
 
     async def attempt():
@@ -240,7 +241,7 @@ class S3Session:
 
     try:
       await retry_async(
-          attempt, delays=config.S3_RETRY_DELAYS, should_retry=lambda error: not isinstance(error, NoCredentialsError))
+          attempt, delays=config.S3_RETRY_DELAYS)
     except NoCredentialsError:
       raise Exception("S3 credentials are not valid.")
     except ClientError as e:
@@ -249,13 +250,12 @@ class S3Session:
   async def delete_key(self, s3_path, filter=None, raw_path=False):
     """Deletes the objects under `s3_path` (relative to the base path, or the full key with `raw_path`) that `filter`
     accepts, every one when it is None, and returns the full keys deleted. The folder is listed once, then each batch
-    of up to 1000 is deleted on its own, each retried after every one of `config.S3_RETRY_DELAYS` except for invalid
-    credentials: a batch sent again reports the keys an earlier attempt deleted as deleted, as S3 answers for a key it
+    of up to 1000 is deleted on its own, each retried after every one of `config.S3_RETRY_DELAYS` on a failure that
+    clears by itself: a batch sent again reports the keys an earlier attempt deleted as deleted, as S3 answers for a key it
     doesn't find. A batch that still fails raises `DeletionFailed` with every key deleted until then."""
     prefix = s3_path.strip('/') if raw_path else self.get_full_path(s3_path)
     try:
-      keys = await retry_async(lambda: run_in_executor_with_context(self._list_keys, prefix), delays=config.S3_RETRY_DELAYS,
-                               should_retry=lambda error: not isinstance(error, NoCredentialsError))
+      keys = await retry_async(lambda: run_in_executor_with_context(self._list_keys, prefix), delays=config.S3_RETRY_DELAYS)
     except NoCredentialsError:
       raise Exception("S3 credentials are not valid.")
     except ClientError as e:
@@ -268,12 +268,13 @@ class S3Session:
           self._client.delete_objects, Bucket=self.target.bucket, Delete={'Objects': batch})
       deleted.update(dict.fromkeys(item['Key'] for item in response.get('Deleted', [])))
       for error in response.get('Errors', []):
-        raise Exception(f"Failed to delete {error['Key']}: {error['Message']}")
+        failure = Exception(f"Failed to delete {error['Key']}: {error['Message']}")
+        failure.transient = True
+        raise failure
 
     for i in range(0, len(targets), 1000):
       try:
-        await retry_async(partial(attempt, [{'Key': key} for key in targets[i:i + 1000]]), delays=config.S3_RETRY_DELAYS,
-                          should_retry=lambda error: not isinstance(error, NoCredentialsError))
+        await retry_async(partial(attempt, [{'Key': key} for key in targets[i:i + 1000]]), delays=config.S3_RETRY_DELAYS)
       except NoCredentialsError:
         raise DeletionFailed("S3 credentials are not valid.", list(deleted))
       except ClientError as e:

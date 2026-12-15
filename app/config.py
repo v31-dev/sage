@@ -74,6 +74,8 @@ S3_RETRY_DELAYS = (1, 2)
 # this long (seconds) and is retried after these delays.
 SETTINGS_TEST_TIMEOUT_SECONDS = 5
 SETTINGS_TEST_RETRY_DELAYS = (1,)
+# A notice is sent to each channel's webhook within this long (seconds), once.
+NOTIFICATION_TIMEOUT_SECONDS = 5
 # A cold start without a certificate retries before giving up (seconds).
 STARTUP_RETRY_DELAYS = (60, 240, 960)
 # A schedule's slot is taken by any backup of the same container's volume, or of the platform, this close to it (seconds).

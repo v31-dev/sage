@@ -15,10 +15,11 @@ target-version = "py314"
 exclude = [".venv", "__pycache__", "build", "dist"]
 
 [tool.ruff.lint]
-# Correctness rules only: syntax errors and every Pyflakes check (unused imports and variables included). Formatting
-# stays with autopep8, and import ordering stays with isort. DTZ003 and DTZ005 keep the clock in `utils.common.utcnow`:
-# no `datetime.utcnow()` and no `datetime.now()` without a zone.
-select = ["E9", "F", "DTZ003", "DTZ005"]
+# Correctness rules only: syntax errors, every Pyflakes check (unused imports and variables included) and mutable
+# default arguments (B006). Formatting stays with autopep8, and import ordering stays with isort. DTZ002 to DTZ006 keep
+# the clock in `utils.common.utcnow`: no `datetime.today()`, `utcnow()` or `utcfromtimestamp()`, and no `now()` or
+# `fromtimestamp()` without a zone. DTZ001 and DTZ007 stay off: naive UTC datetimes are built and parsed on purpose.
+select = ["E9", "F", "B006", "DTZ002", "DTZ003", "DTZ004", "DTZ005", "DTZ006"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

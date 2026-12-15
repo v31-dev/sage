@@ -60,7 +60,7 @@ class TestIsTransient:
   def test_network_failures_are(self, error):
     assert is_transient(error) is True
 
-  @pytest.mark.parametrize("status, transient", [(500, True), (503, True), (429, False), (404, False), (403, False)])
+  @pytest.mark.parametrize("status, transient", [(500, True), (503, True), (429, True), (404, False), (403, False)])
   def test_an_s3_error_is_by_its_status(self, status, transient):
     assert is_transient(client_error(status)) is transient
 

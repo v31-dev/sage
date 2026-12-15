@@ -8,7 +8,7 @@ from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING
                                            RuntimeReading, available, container_refusal, correction, cpu_limit_refusal, decide_container,
                                            emergency_by_intent, health_change, inherited_failure, lifecycle_refusal, maintenance_admission,
                                            maintenance_refusal, outranked, reconciliation, recovery_incident, restore_rule, routable,
-                                           stopped_by_intent)
+                                           stopped_by_intent, volume_deletion_refusal)
 from services.containers.record import CONTRACTS, PHASES, READS, Applied, Authority, Operation, Settled, TargetRead, TargetRecord
 
 AT = datetime(2026, 1, 1, 12)
@@ -720,3 +720,15 @@ def test_the_health_changes_recorded(seen, view, runtime, change, now):
     (None, 2, None), (2.0, 2, None), (2.1, 2, "cpu_limit"), (64.0, None, None)])
 def test_a_cpu_limit_over_the_workers_cpus_refuses_a_deploy(cpu_limit, cores, refusal):
   assert cpu_limit_refusal(cpu_limit, cores) == refusal
+
+
+@pytest.mark.parametrize("containers, refused", [
+    ([], False),
+    ([(ContainerView("inactive", "current"), ())], False),
+    ([(ContainerView("inactive", "not_deployed"), ()), (ContainerView("inactive", "dirty"), ())], False),
+    ([(ContainerView("inactive", "current"), ()), (ContainerView("active", "current"), ())], True),
+    ([(ContainerView("inactive", "current"), ("deploy",))], True),
+    ([(ContainerView("error", "current", "failed"), ())], True),
+])
+def test_a_volume_is_deleted_only_while_every_container_is_stopped_with_nothing_queued(containers, refused):
+  assert (volume_deletion_refusal(containers) is not None) == refused

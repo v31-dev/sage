@@ -1,6 +1,7 @@
 import logging
 
 from services.history import container_events, record_task, task_history_filters
+from services.settings import SETTING_DEFINITIONS
 from services.updates import Fact, UpdateFeed, Updates, UpdateSource
 from utils.executor import LANES
 from utils.queue import Added, Cancelled
@@ -58,8 +59,9 @@ TASK_NAMES = frozenset({*REQUESTS,
                         "safety_copies_cleanup",
                         "refresh_latest_release",
                         "send_summary_notification",
-                        *(f"{kind}_{section}" for kind in ("check",
-                                                           "test") for section in SETTING_SECTIONS),
+                        *(f"check_{section}" for section in SETTING_SECTIONS),
+                        # Only a section saved in the UI is tested there; the required env sections are only checked.
+                        *(f"test_{section}" for section in SETTING_DEFINITIONS),
                         })
 
 

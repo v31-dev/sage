@@ -1,6 +1,7 @@
 """Discovery's publication: each worker's discovery files, from the Domains with a service and what their owners hold,
 and the discovery DNS records, with the requests that queue them."""
 import logging
+import shlex
 
 import config
 from services.cloudflare import Cloudflare
@@ -59,7 +60,7 @@ class DiscoveryMixin:
       for name in written:
         await Tailscale().sync_file(hostname, config.TEMPLATES_DIR / "worker/file", f"{dynamic}/{name}", {"CONTENT": files[name][1]})
       if stale := sorted(present.keys() - files.keys()):
-        await Tailscale().exec_command(hostname, "rm -f " + " ".join(f"{dynamic}/{name}" for name in stale), timeout=30)
+        await Tailscale().exec_command(hostname, "rm -f -- " + " ".join(shlex.quote(f"{dynamic}/{name}") for name in stale), timeout=30)
     except Exception as error:
       Notifications().notify(f"Service discovery could not be updated on worker {hostname}: {error}", "error", f"/workers/{hostname}",
                              ("publish_discovery", hostname))

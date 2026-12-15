@@ -113,7 +113,7 @@ class Hosts:
       return 0, [f"{path[len(hostname) + 1:]}:{content.splitlines()[0]}" for path, (content, _) in self.files.items()
                  if path.startswith(prefix)]
     if command.startswith("rm -f "):
-      for path in command[len("rm -f "):].split():
+      for path in command[len("rm -f "):].removeprefix("-- ").split():
         self.files.pop(f"{hostname}:{path}", None)
     if command.startswith(f"cd {HOME} && find "):
       under = [path.split(f"{hostname}:{HOME}/", 1)[1] for path in self.files if path.startswith(f"{hostname}:{HOME}/")]
@@ -589,7 +589,7 @@ class TestRoutesLeftBehind:
     _, moved, gone = routed
     await manager.converge_worker("w1")
     removal = next(index for index, command in enumerate(hosts.commands) if command.startswith("rm -f "))
-    assert hosts.commands[removal] == "rm -f " + " ".join(
+    assert hosts.commands[removal] == "rm -f -- " + " ".join(
         f"{HOME}/traefik/dynamic/domain-{domain_id}.yml" for domain_id in sorted((moved.id, gone)))
     assert removal < next(index for index, command in enumerate(hosts.commands) if " up -d " in command)
 
