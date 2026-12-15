@@ -77,8 +77,8 @@ export function matchesTaskHistoryQuery(query: TaskHistoryQuery, task: FinishedT
     (!status || task.status === status) &&
     (!scoped || task.scopes.some(each => scoped.test(each))) &&
     (!label || Object.values(task.labels).some(value => fold(value).includes(fold(label)))) &&
-    (!from_ts || parseDate(task.finished_at) >= new Date(from_ts)) &&
-    (!to_ts || parseDate(task.created_at) <= new Date(to_ts))
+    (!from_ts || parseDate(task.finished_at) >= parseDate(from_ts)) &&
+    (!to_ts || parseDate(task.created_at) <= parseDate(to_ts))
   )
 }
 

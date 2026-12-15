@@ -398,7 +398,7 @@ class Certs(Base):
       resolver = dns.resolver.Resolver()
     resolver.lifetime = 10
 
-    deadline = time.time() + config.DNS_PROPAGATION_TIMEOUT
+    deadline = time.monotonic() + config.DNS_PROPAGATION_TIMEOUT
     pending = list(records)
     while pending:
       remaining = []
@@ -411,7 +411,7 @@ class Certs(Base):
         if not visible:
           remaining.append((name, value))
       pending = remaining
-      if pending and time.time() >= deadline:
+      if pending and time.monotonic() >= deadline:
         raise TimeoutError(
             f"DNS-01 TXT records not visible on authoritative nameservers after "
             f"{config.DNS_PROPAGATION_TIMEOUT}s: {[name for name, _ in pending]}")

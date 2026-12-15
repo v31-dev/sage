@@ -112,8 +112,8 @@ async function onClickEditVolumeConfirm() {
       backup_command: editForm.value.backup_command || null,
       restore_command: editForm.value.restore_command || null,
     })
-    isEditVolumeDialogOpen.value = false
     await props.loadApplication()
+    isEditVolumeDialogOpen.value = false
     toast.success('Volume updated successfully')
   } catch (err) {
     editVolumeErrorMessage.value = err instanceof Error ? err.message : 'Failed to update volume'
@@ -243,7 +243,7 @@ async function onClickConfirmDelete() {
         </Button>
         <Button
           size="sm"
-          :disabled="isClickedEditVolumeConfirm || !editForm.name.trim()"
+          :disabled="isClickedEditVolumeConfirm || !editForm.name.trim() || !editForm.path.trim()"
           @click="onClickEditVolumeConfirm"
         >
           <Spinner v-if="isClickedEditVolumeConfirm" class="animate-spin" />

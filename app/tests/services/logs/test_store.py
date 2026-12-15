@@ -277,6 +277,17 @@ class TestCleanup:
     assert [row["message"] for row in logs.query_application_lines(kept)["lines"]] == ["recent"]
     assert [path.stem for path in (logs.db_path / "logs").glob("*.db")] == [kept]
 
+  def test_without_days_it_applies_and_logs_the_configured_retention(self, logs, application, monkeypatch, caplog):
+    monkeypatch.setattr(config, "RETENTION_DAYS", 7)
+    name = qualified_name(application.project_id, application.name)
+    logs.write_application_lines(name, [
+        {"hostname": "w1", "ts": (utcnow() - timedelta(days=8)).isoformat(), "stream": "stdout", "message": "stale"},
+        {"hostname": "w1", "ts": (utcnow() - timedelta(days=6)).isoformat(), "stream": "stdout", "message": "kept"}])
+    with caplog.at_level(logging.INFO):
+      logs.cleanup()
+    assert [row["message"] for row in logs.query_application_lines(name)["lines"]] == ["kept"]
+    assert "older than 7 days" in caplog.text and "None" not in caplog.text
+
   def test_a_line_older_than_the_cutoff_goes_whatever_the_precision_of_its_time(self, logs, application, clock):
     clock.set(datetime(2026, 1, 15, 12, 0, 0, 500000))
     name = qualified_name(application.project_id, application.name)

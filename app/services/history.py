@@ -68,25 +68,26 @@ def _with_task_times(events: list[ContainerEvent] | list[WorkerEvent], live_task
   return [{**_event_payload(event), "task": times.get(event.task_id)} for event in events]
 
 
-def container_events(container_id: str, live_tasks: Iterable[dict] = (),
-                     limit: int = config.LIST_MAX_ROWS) -> list[dict]:
-  """The newest `limit` recorded events of `container_id`, newest first, each with its task's times."""
+def container_events(container_id: str, live_tasks: Iterable[dict] = (), limit: int | None = None) -> list[dict]:
+  """The newest `limit` (`LIST_MAX_ROWS` when not given) recorded events of `container_id`, newest first, each with
+  its task's times."""
   rows = (ContainerEvent.select().where(ContainerEvent.container == container_id)
-          .order_by(ContainerEvent.id.desc()).limit(limit))
+          .order_by(ContainerEvent.id.desc()).limit(config.LIST_MAX_ROWS if limit is None else limit))
   return _with_task_times(list(rows), live_tasks)
 
 
-def worker_events(hostname: str, live_tasks: Iterable[dict] = (), limit: int = config.LIST_MAX_ROWS) -> list[dict]:
-  """The newest `limit` recorded events of `hostname` (including before/after its row existed), newest first, each
-  with its task's times."""
+def worker_events(hostname: str, live_tasks: Iterable[dict] = (), limit: int | None = None) -> list[dict]:
+  """The newest `limit` (`LIST_MAX_ROWS` when not given) recorded events of `hostname` (including before/after its
+  row existed), newest first, each with its task's times."""
   rows = (WorkerEvent.select().where(WorkerEvent.subject_id == hostname)
-          .order_by(WorkerEvent.id.desc()).limit(limit))
+          .order_by(WorkerEvent.id.desc()).limit(config.LIST_MAX_ROWS if limit is None else limit))
   return _with_task_times(list(rows), live_tasks)
 
 
-def purge_history(days: int = config.RETENTION_DAYS) -> int:
+def purge_history(days: int | None = None) -> int:
   """Deletes the history (container and worker events, notifications, tasks, and the builds that ended without an
-  image) older than `days`, and returns how many rows."""
+  image) older than `days` (`RETENTION_DAYS` when not given), and returns how many rows."""
+  days = config.RETENTION_DAYS if days is None else days
   before = utcnow() - timedelta(days=days)
   removed = sum(model.delete().where(model.created_at < before).execute() for model in HISTORY) + purge_builds(before)
   logger.info(f"Removed {removed} history rows older than {days} days.")
@@ -132,8 +133,9 @@ def _labelled(text: str):
 
 def task_history(name: str = "", scope: str = "", label: str = "", executor: str = "", status: str = "",
                  from_ts: datetime | None = None, to_ts: datetime | None = None,
-                 limit: int = config.LIST_MAX_ROWS) -> dict:
-  """The finished tasks `record_task` stored, newest finished first: the newest `limit` and how many match. A name,
+                 limit: int | None = None) -> dict:
+  """The finished tasks `record_task` stored, newest finished first: the newest `limit` (`LIST_MAX_ROWS` when not
+  given) and how many match. A name,
   an executor and a status match exactly, a scope as `_in_scope` says, a label as `_labelled` says, and a window
   holds a task active at any point in it, from queued to finished."""
   query = Task.select()
@@ -151,7 +153,7 @@ def task_history(name: str = "", scope: str = "", label: str = "", executor: str
     query = query.where(Task.finished_at >= _naive_utc(from_ts))
   if to_ts:
     query = query.where(Task.created_at <= _naive_utc(to_ts))
-  newest = query.order_by(Task.finished_at.desc(), Task.task_id.desc()).limit(limit)
+  newest = query.order_by(Task.finished_at.desc(), Task.task_id.desc()).limit(config.LIST_MAX_ROWS if limit is None else limit)
   return {"tasks": list(newest.dicts()), "total": query.count()}
 
 

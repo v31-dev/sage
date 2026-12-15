@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { TONES } from '@/lib/tone'
 import Home from '@/pages/Home/index.vue'
 import { fetchHomeSummary, type HomeSummary } from '@/services/api'
 
@@ -189,4 +190,23 @@ it('shows an error state with retry when the initial summary load fails', async 
   await flushPromises()
   expect(wrapper.text()).toContain('System overview')
   wrapper.unmount()
+})
+
+it.each([
+  ['in Emergency mode', { emergency: 2 }, TONES.warning.bar],
+  ['changing', { emergency: 2, deploying: 1 }, TONES.info.bar],
+  ['in error', { emergency: 2, error: 1 }, TONES.error.bar],
+  ['all active', {}, TONES.success.bar],
+])('tints the Containers bar for containers %s', async (_name, counts, bar) => {
+  const containers = Object.fromEntries(Object.keys(summary.containers).map(key => [key, 0]))
+  vi.mocked(fetchHomeSummary).mockResolvedValue({
+    ...structuredClone(summary),
+    containers: { ...containers, total: 5, active: 2, ...counts } as HomeSummary['containers'],
+  })
+  const wrapper = mountPage()
+  await flushPromises()
+
+  expect(wrapper.findAll('[data-slot="progress"]')[1]!.classes()).toEqual(
+    expect.arrayContaining(bar.split(' '))
+  )
 })

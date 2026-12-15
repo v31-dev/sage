@@ -8,7 +8,7 @@ from services.applications.commands import (attach_container, check_application_
                                             patch_volume)
 from services.applications.transfer import application_export, project_export
 from services.builds.commands import begin_build
-from services.db.models import Application, Backup, Build, Container, ContainerEvent, Domain, Project, Volume, Worker
+from services.db.models import Application, Backup, Build, Container, ContainerEvent, Domain, DomainCaller, Project, Volume, Worker
 from services.updates import UpdateSource
 from utils.errors import Conflict
 
@@ -44,8 +44,13 @@ class TestProject:
     patch_project("demo", {"description": "From the second"})
     assert (stored(project).label, stored(project).description) == ("From the first", "From the second")
 
+  def test_a_blank_label_is_refused_as_on_creation(self, project, signals):
+    with pytest.raises(ValueError, match="^label is required.$"):
+      patch_project("demo", {"label": "   ", "description": "Changed"})
+    assert (stored(project).label, stored(project).description, signals) == ("Demo", None, [])
+
   def test_an_invalid_env_is_refused_and_nothing_of_the_patch_is_written(self, project, signals):
-    with pytest.raises(ValueError, match="project.env"):
+    with pytest.raises(ValueError, match="^Environment variables must contain lines in KEY=value format"):
       patch_project("demo", {"label": "Renamed", "env": "9BAD=1"})
     assert (stored(project).label, stored(project).env) == ("Demo", None)
     assert signals == []
@@ -129,7 +134,32 @@ class TestApplication:
 
     assert stored(project).application_count == 0
     assert not Volume.select().exists() and not Build.select().exists()
-    assert signals == [(UpdateSource.APPLICATION, "demo/web")]
+    assert signals == [(UpdateSource.APPLICATION, "demo/web"), (UpdateSource.WORKER_CONTAINERS, "w1")]
+
+  def test_deleting_one_a_domain_allows_tells_the_domains_pages(self, application, worker, signals):
+    caller = create_application("demo", "Api")
+    owner = Container.create(application=application, worker=worker)
+    domain = Domain.create(name="db", type="tcp", port=5432, container=owner, namespace_worker=worker)
+    DomainCaller.create(domain=domain, application=caller)
+    signals.clear()
+
+    delete_application(caller.id)
+
+    assert not DomainCaller.select().exists()
+    assert signals == [(UpdateSource.APPLICATION, "demo/api"), (UpdateSource.DOMAINS, None),
+                       (UpdateSource.APPLICATION, "demo/web"), (UpdateSource.WORKER_CONTAINERS, "w1")]
+
+  def test_relabelling_one_a_domain_allows_tells_the_domains_pages(self, application, worker, signals):
+    caller = create_application("demo", "Api")
+    owner = Container.create(application=application, worker=worker)
+    DomainCaller.create(domain=Domain.create(name="db", type="tcp", port=5432, container=owner, namespace_worker=worker),
+                        application=caller)
+    signals.clear()
+
+    patch_application(caller.id, {"label": "Backend"})
+
+    assert signals == [(UpdateSource.APPLICATION, "demo/api"), (UpdateSource.DOMAINS, None),
+                       (UpdateSource.APPLICATION, "demo/web"), (UpdateSource.WORKER_CONTAINERS, "w1")]
 
   def test_one_with_containers_cannot_be_deleted(self, application, worker):
     assert check_application_deletion(application.id).id == application.id
@@ -174,9 +204,10 @@ class TestApplication:
       ({"image": "nginx latest"}, "Invalid image reference"),
       ({"type": "git", "repo": "git@github.com:user/repo.git"}, "Invalid Git repository URL"),
       ({"type": "bogus"}, "Invalid choice 'bogus'"),
-      ({"env": "9BAD=1"}, "application.env"),
-      ({"type": "git", "args": "9BAD=1"}, "application.args"),
-      ({"type": "git", "build_secrets": "9BAD=1"}, "application.build_secrets"),
+      ({"env": "9BAD=1"}, "^Environment variables must contain"),
+      ({"type": "git", "args": "9BAD=1"}, "^Build arguments must contain"),
+      ({"type": "git", "build_secrets": "9BAD=1"}, "^Build secrets must contain"),
+      ({"label": "   "}, "^label is required.$"),
   ])
   def test_an_invalid_value_is_refused_and_nothing_of_the_patch_is_written(self, application, signals, patch, message):
     with pytest.raises(ValueError, match=message):
@@ -341,6 +372,19 @@ class TestVolume:
     assert not Volume.select().exists()
     assert signals[-1] == (UpdateSource.APPLICATION, "demo/web")
 
+  def test_each_change_tells_the_workers_its_containers_run_on_whose_config_it_changes(self, application, worker, signals):
+    Container.create(application=application, worker=worker)
+    told = [(UpdateSource.APPLICATION, "demo/web"), (UpdateSource.WORKER_CONTAINERS, "w1"), (UpdateSource.DOMAINS, None)]
+
+    volume = create_volume(application.id, "data", "/data")
+    assert signals == told
+    signals.clear()
+    patch_volume(volume.id, {"path": "/srv"})
+    assert signals == told
+    signals.clear()
+    delete_volume(volume.id)
+    assert signals == told
+
 
 class TestContainer:
   def test_attaching_counts_it_and_tells_its_pages(self, application, worker, signals):
@@ -469,7 +513,7 @@ class TestImport:
 
   @pytest.mark.parametrize("change, refusal", [
       (lambda f: f["project"]["applications"][1].update(image="bad image"), "Application 'web' in the file: Invalid image"),
-      (lambda f: f["project"]["applications"][1].update(env="not a pair"), "Application 'web' in the file: application.env"),
+      (lambda f: f["project"]["applications"][1].update(env="not a pair"), "Application 'web' in the file: Environment variables must contain"),
       (lambda f: f["project"]["applications"][1].update(type="helm"), "Application 'web' in the file: Invalid choice 'helm'"),
       (lambda f: f["project"]["applications"][1].update(name="We b"), "Application 'We b' in the file: Invalid name"),
       (lambda f: f["project"]["applications"][1].update(label=" "), "Application 'web' in the file: label is required."),
@@ -479,7 +523,7 @@ class TestImport:
       (lambda f: f["project"]["applications"][0]["volumes"].append(dict(f["project"]["applications"][0]["volumes"][0])),
        "Application 'api' in the file: two volumes are named 'db'."),
       (lambda f: f["project"]["applications"][1].update(name="api"), "More than one application in the file is named api."),
-      (lambda f: f["project"].update(env="9BAD=1"), "project.env"),
+      (lambda f: f["project"].update(env="9BAD=1"), "Environment variables must contain"),
       (lambda f: f["project"]["applications"][0].update(extra=1), "An application in the file has unknown fields: extra."),
       (lambda f: f["project"]["applications"][1].update(health_check={"mode": "custom", "command": "true"}),
        "Application 'web' in the file: A health check's interval must be"),

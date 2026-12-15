@@ -95,6 +95,147 @@ describe('the lint boundaries', () => {
     ])
   })
 
+  it.each([
+    ['ConfirmationButton', '<ConfirmationButton :disabled="true" :onConfirm="go" />'],
+    ['ActionButton', '<ActionButton disabled>Go</ActionButton>'],
+    ['IconButton', '<IconButton :disabled="true" label="Edit" />'],
+    ['a link', '<a href="/x" :disabled="true">Go</a>'],
+    ['a RouterLink', '<RouterLink to="/x" :disabled="true">Go</RouterLink>'],
+    ['a Button rendered as a link', '<Button as="a" href="/x" :disabled="true">Go</Button>'],
+  ])('refuse a disabled %s that does not say why', async (_name, template) => {
+    const code = `<script setup lang="ts">\nconst go = async () => {}\n</script>\n\n<template>${template}</template>`
+    expect(await restricted('src/pages/X/A.vue', code)).toEqual(['vue/no-restricted-syntax'])
+  })
+
+  it.each([
+    [
+      'a timestamp read with new Date in the API layer',
+      'src/services/api/a.ts',
+      'export const at = (value: string) => new Date(value)',
+    ],
+    [
+      'a timestamp read with Date.parse in the API layer',
+      'src/services/api/a.ts',
+      'export const at = (value: string) => Date.parse(value)',
+    ],
+    [
+      'a date shown with toLocaleDateString',
+      'src/pages/X/a.ts',
+      'export const at = (value: Date) => value.toLocaleDateString()',
+    ],
+    [
+      'a date shown with Intl.DateTimeFormat',
+      'src/pages/X/a.ts',
+      'export const at = new Intl.DateTimeFormat()',
+    ],
+    [
+      'a date shown with toLocaleTimeString in the API layer',
+      'src/services/api/a.ts',
+      'export const at = (value: { toLocaleTimeString(): string }) => value.toLocaleTimeString()',
+    ],
+    [
+      'a toast saying queued in the API layer',
+      'src/services/api/a.ts',
+      "import { toast } from 'vue-sonner'\nexport const b = () => toast.success('Backup queued')",
+    ],
+    [
+      'a toast saying queued beside the date formatters',
+      'src/lib/utils.ts',
+      "import { toast } from 'vue-sonner'\nexport const b = () => toast.success('Backup queued')",
+    ],
+  ])('refuse %s', async (_name, file, code) => {
+    expect(await restricted(file, code)).toEqual(['no-restricted-syntax'])
+  })
+
+  it.each([
+    [
+      'a store in the API layer',
+      'src/services/api/a.ts',
+      "import { useAppStore } from '@/stores/app'\nexport const b = useAppStore",
+      'no-restricted-imports',
+    ],
+    [
+      'a relative import in the API layer',
+      'src/services/api/a.ts',
+      "import { a } from '../lib/a'\nexport const b = a",
+      'no-restricted-imports',
+    ],
+    [
+      'routing in src/lib/',
+      'src/lib/a.ts',
+      "import router from '@/router'\nexport const b = router",
+      'no-restricted-imports',
+    ],
+    [
+      "Vue's onScopeDispose in src/lib/",
+      'src/lib/a.ts',
+      "import { onScopeDispose } from 'vue'\nexport const b = onScopeDispose",
+      'no-restricted-imports',
+    ],
+    [
+      'a dynamic import in src/lib/',
+      'src/lib/a.ts',
+      "export const b = () => import('@/stores/app')",
+      'no-restricted-syntax',
+    ],
+    [
+      'a dynamic import in a page',
+      'src/pages/X/a.ts',
+      "export const b = () => import('@/pages/Y.vue')",
+      'no-restricted-syntax',
+    ],
+    [
+      'a bare toast saying queued',
+      'src/pages/X/a.ts',
+      "import { toast } from 'vue-sonner'\nexport const b = () => toast('Backup queued')",
+      'no-restricted-syntax',
+    ],
+    [
+      'a timer of its own',
+      'src/pages/X/a.ts',
+      'export const b = () => setInterval(() => {}, 1000)',
+      'no-restricted-globals',
+    ],
+    [
+      "the window's timer",
+      'src/pages/X/a.ts',
+      'export const b = () => window.setInterval(() => {}, 1000)',
+      'no-restricted-properties',
+    ],
+    [
+      'route params read once at setup',
+      'src/pages/X/A.vue',
+      '<script setup lang="ts">\nimport { useRoute } from \'vue-router\'\nconst route = useRoute()\nconst id = route.params.id\n</script>\n\n<template><div>{{ id }}</div></template>',
+      'no-restricted-syntax',
+    ],
+    [
+      'a placeholder that is no example',
+      'src/pages/X/A.vue',
+      '<script setup lang="ts">\nimport { Input } from \'@/components/ui/input\'\n</script>\n\n<template><Input placeholder="Name" /></template>',
+      'vue/no-restricted-syntax',
+    ],
+    [
+      "a field's placeholder that is no example",
+      'src/pages/X/a.ts',
+      "export const fields = [{ key: 'a', placeholder: 'Name' }]",
+      'no-restricted-syntax',
+    ],
+    [
+      'a chained skip',
+      'tests/a.test.ts',
+      "it.concurrent.skip('x', () => {})",
+      'no-restricted-syntax',
+    ],
+    [
+      "a test context's skip",
+      'tests/a.test.ts',
+      "it('x', ctx => {\n  ctx.skip()\n})",
+      'no-restricted-syntax',
+    ],
+  ])('refuse %s', async (_name, file, code, rule) => {
+    expect(await restricted(file, code)).toEqual([rule])
+  })
+
   it('refuse Date in the API layer, whose JSON timestamps are strings', async () => {
     expect(
       await restricted('src/services/api/a.ts', 'export interface A {\n  at: Date\n}')
@@ -161,6 +302,41 @@ describe('the lint boundaries', () => {
       'the API client calling fetch',
       'src/lib/api.ts',
       "export const b = () => window.fetch('/api')",
+    ],
+    [
+      'the router loading its pages lazily',
+      'src/router/index.ts',
+      "export const Home = () => import('@/pages/Home/index.vue')",
+    ],
+    [
+      'route params read in a computed',
+      'src/pages/X/A.vue',
+      "<script setup lang=\"ts\">\nimport { computed } from 'vue'\nimport { useRoute } from 'vue-router'\nconst route = useRoute()\nconst id = computed(() => route.params.id)\n</script>\n\n<template><div>{{ id }}</div></template>",
+    ],
+    [
+      'an example placeholder and a search box',
+      'src/pages/X/A.vue',
+      '<script setup lang="ts">\nimport { Input } from \'@/components/ui/input\'\n</script>\n\n<template><Input placeholder="e.g. shop" /><Input type="search" placeholder="Search" /></template>',
+    ],
+    [
+      'the date formatters formatting dates',
+      'src/lib/utils.ts',
+      'export const at = (value: Date) => value.toLocaleDateString()',
+    ],
+    [
+      'the time now in the API layer',
+      'src/services/api/a.ts',
+      'export const now = () => new Date()',
+    ],
+    [
+      'the time zone read from Intl',
+      'src/pages/X/a.ts',
+      'export const zone = Intl.DateTimeFormat().resolvedOptions().timeZone',
+    ],
+    [
+      'a disabled action saying why',
+      'src/pages/X/A.vue',
+      '<script setup lang="ts">\nimport ActionButton from \'@/components/ActionButton.vue\'\n</script>\n\n<template><ActionButton :disabled="true" reason="Not now.">Go</ActionButton></template>',
     ],
   ])('allow %s', async (_name, file, code) => {
     expect(await restricted(file, code)).toEqual([])

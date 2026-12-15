@@ -1,6 +1,6 @@
 from collections.abc import Iterable
 
-from services.db.models import Application, Container
+from services.db.models import Application, Build, Container
 from services.updates import Updates, UpdateSource
 
 
@@ -19,19 +19,28 @@ def applications_changed(application_ids: Iterable[int]):
     application_changed(application)
 
 
+def build_hosts(application_id: int) -> set[str]:
+  """The workers whose page shows builds of the application: those running and those their registry holds, with where
+  each is deployed."""
+  return set(Build.select(Build.worker).where(Build.application == application_id).distinct().scalars())
+
+
 def container_changed(container: Container):
-  """A container was written: its application's page, its Builds page, its worker's page and the Domains page show it."""
+  """A container was written: its application's page, its Builds page, its worker's page, the pages of the workers
+  holding builds of its application (where each is deployed) and the Domains page show it."""
   application_changed(container.application)
-  Updates().changed(UpdateSource.WORKER_CONTAINERS, container.worker_id)
+  for hostname in [container.worker_id, *sorted(build_hosts(container.application_id) - {container.worker_id})]:
+    Updates().changed(UpdateSource.WORKER_CONTAINERS, hostname)
   Updates().changed(UpdateSource.DOMAINS)
 
 
-def hosts_changed(application: Application):
+def hosts_changed(application: Application, build_workers: set[str] | None = None):
   """What the pages of the workers and the Builds page show of an application (its label, its project's) was
-  written, besides the application itself."""
+  written, besides the application itself: the workers it is on and those holding builds of it (`build_workers`
+  when given, for an application deleted with its builds)."""
   application_changed(application)
   hostnames = {container.worker_id for container in application.containers}
-  for hostname in hostnames:
+  for hostname in sorted(hostnames | (build_hosts(application.id) if build_workers is None else build_workers)):
     Updates().changed(UpdateSource.WORKER_CONTAINERS, hostname)
   if hostnames:
     Updates().changed(UpdateSource.DOMAINS)

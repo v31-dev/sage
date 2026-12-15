@@ -4,8 +4,9 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 
-// An action as its icon alone, named by `label`, which is also its tooltip. The tooltip hangs on a wrapper, so a
-// disabled button still shows it; attributes, such as a wrapping trigger's click, go to the button itself.
+// An action as its icon alone, named by `label`, which is also its tooltip. The tooltip hangs on a wrapper that takes
+// keyboard focus while the button is disabled, so a disabled button still tells why; attributes, such as a wrapping
+// trigger's click, go to the button itself.
 defineOptions({ inheritAttrs: false })
 
 const props = defineProps<{
@@ -23,7 +24,7 @@ const props = defineProps<{
   <TooltipProvider>
     <Tooltip>
       <TooltipTrigger as-child>
-        <span class="inline-flex" data-icon-button>
+        <span class="inline-flex" :tabindex="props.disabled ? 0 : undefined" data-icon-button>
           <Button
             v-bind="$attrs"
             variant="ghost"

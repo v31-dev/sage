@@ -41,7 +41,7 @@ class DiscoveryHosts(Hosts):
           f"{path}:{line}" for path, content in files for line in content.splitlines() if "Sage-Endpoints: " in line]
     if command.startswith("rm -f ") and " " in command[len("rm -f "):]:
       self.commands.append((hostname, command))
-      for path in command[len("rm -f "):].split():
+      for path in command[len("rm -f "):].removeprefix("-- ").split():
         self.files.pop((hostname, path), None)
       return 0, []
     return await super().exec_command(hostname, command, timeout)
@@ -264,7 +264,7 @@ class TestPublication:
     assert ("w1", f"{DYNAMIC}/domain-0123456789abcdef.yml") in hosts.files
     assert writes(hosts, "w1") == [
         f"write {DYNAMIC}/_discovery-public-shop.yml",
-        f"rm -f {DYNAMIC}/_discovery-internal-gone.yml {DYNAMIC}/_discovery-public-old.yml"]
+        f"rm -f -- {DYNAMIC}/_discovery-internal-gone.yml {DYNAMIC}/_discovery-public-old.yml"]
 
   @pytest.mark.parametrize("found, setup", [("unreachable", "succeeded"), ("reachable", "failed"), ("reachable", None)])
   async def test_a_worker_not_reachable_and_set_up_by_the_time_it_runs_is_left_alone(self, manager, hosts, shop, found, setup):

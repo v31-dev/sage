@@ -2,6 +2,7 @@ import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, expect, it, vi } from 'vitest'
 import ApplicationHeader from '@/pages/Application/ApplicationHeader.vue'
+import IconButton from '@/components/IconButton.vue'
 import { cancelBuild, type Application, type Build, type HealthCheck } from '@/services/api'
 
 vi.mock('vue-router', async () => {
@@ -44,11 +45,29 @@ function deleteButton(containerCount: number) {
   return wrapper.findAll('button').find(button => button.attributes('aria-label') === 'Delete')!
 }
 
+function deleteTooltip(containerCount: number) {
+  return mount(ApplicationHeader, {
+    props: { application: application(containerCount), loadApplication: async () => {} },
+    global: {
+      stubs: {
+        DeployApplicationButton: true,
+        StopApplicationButton: true,
+        EditApplicationButton: true,
+      },
+    },
+  })
+    .findAllComponents(IconButton)
+    .find(button => button.props('label') === 'Delete')!
+    .props('tooltip')
+}
+
 beforeEach(() => setActivePinia(createPinia()))
 
-it('allows deleting only an application with no containers', () => {
+it('allows deleting only an application with no containers, and says why', () => {
   expect(deleteButton(1).attributes('disabled')).toBeDefined()
   expect(deleteButton(0).attributes('disabled')).toBeUndefined()
+  expect(deleteTooltip(1)).toBe("An application with containers can't be deleted.")
+  expect(deleteTooltip(0)).toBeUndefined()
 })
 
 it("shows the header's Edit, Delete and more actions as icons", () => {

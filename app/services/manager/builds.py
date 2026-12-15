@@ -11,12 +11,11 @@ from services.applications.deploy_input import DeployConfig
 from services.applications.lookup import find_application
 from services.applications.updates import applications_changed
 from services.builds import commands
-from services.builds.decisions import (build_context, build_hash, build_tag, build_worker, manifest_answer, parse_catalog, parse_digests, parse_repo,
-                                       parse_tags, pushed_digest, resolved_sha, unused_digests, used_digests, vanished)
-from services.builds.payload import active_builds, application_reference, finished_build, queued_build
+from services.builds.decisions import (build_context, build_failure, build_hash, build_tag, build_worker, manifest_answer, parse_catalog,
+                                       parse_digests, parse_repo, parse_tags, pushed_digest, resolved_sha, unused_digests, used_digests, vanished)
+from services.builds.payload import active_builds, application_reference, finished_build, queued_build, registry_active_builds, registry_images
 from services.builds.rendering import (catalog_command, collect_command, delete_command, digests_command, ls_remote_command, manifest_command,
                                        probe_command, registry_url, render_build, render_run_files, tags_command)
-from services.containers.decisions import build_failure
 from services.containers.targets import Containers
 from services.db.models import Application, Build, Container, Project, Worker
 from services.history import record_worker_event
@@ -24,10 +23,9 @@ from services.notification import Notifications
 from services.tailscale import Tailscale
 from services.updates import Fact, Updates, UpdateSource
 from services.worker_reports import WorkerReports
-from services.workers.decisions import workable
 from services.workers.rendering import (BUILD_UNIT, LOCAL_REGISTRY, REGISTRY_CONTAINER, REGISTRY_DIR, WORKER_UNIT, build_scope, registry_host,
                                         stack_scope)
-from services.workers.state import Workers, is_workable
+from services.workers.state import is_workable
 from utils.common import get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
@@ -127,53 +125,26 @@ class BuildsMixin:
     stored = list(Build.select(Build, Application, Project).join(Application).join(Project)
                   .where((Build.worker == worker.hostname) & (Build.status == "succeeded"))
                   .order_by(Build.finished_at.desc(), Build.task_id.desc()))
-    unique: list[Build] = []
-    seen: set[tuple[int, str | None]] = set()
-    task_to_image: dict[str, tuple[int, str | None]] = {}
-    for row in stored:
-      key = (row.application_id, row.digest)
-      if key not in seen:
-        seen.add(key)
-        unique.append(row)
-      task_to_image[row.task_id] = key
-    unique = unique[:config.LIST_MAX_ROWS]
-    app_ids = {row.application_id for row in unique}
-    deployed_on: dict[tuple[int, str | None], list[str]] = {}
-    if app_ids:
-      for container in (Container.select(Container.id, Container.worker)
-                        .where(Container.application.in_(app_ids)).order_by(Container.worker)):
-        target = Containers().target(container.id)
-        if target.record and target.record.applied and target.record.applied.build:
-          image_key = task_to_image.get(target.record.applied.build)
-          if image_key is not None and container.worker_id not in deployed_on.setdefault(image_key, []):
-            deployed_on[image_key].append(container.worker_id)
-    return {
-        "host": registry_host(worker.subdomain, get_env("DOMAIN")),
-        "cleaning": cleaning,
-        "active_builds": [
-            {**queued_build(build, active_rows.get(build["task_id"]), app.repo),
-             "application": application_reference(app)}
-            for build in active if (app := active_apps.get(build["application_id"])) is not None
-        ],
-        "images": [
-            {**finished_build(row, row.application.repo, deployed_on.get((row.application_id, row.digest), ())),
-             "application": application_reference(row.application)}
-            for row in unique
-        ],
-    }
+    containers = (Container.select(Container.id, Container.worker).where(
+        Container.application.in_({row.application_id for row in stored})).order_by(Container.worker)) if stored else ()
+    applied = [(container.worker_id, record.applied.build) for container in containers
+               if (record := Containers().target(container.id).record) and record.applied and record.applied.build]
+    return {"host": registry_host(worker.subdomain, get_env("DOMAIN")), "cleaning": cleaning,
+            "active_builds": registry_active_builds(active, active_rows, active_apps),
+            "images": registry_images(stored, applied, config.LIST_MAX_ROWS)}
 
-  def cancel_build(self, application_id: int, task_id: str) -> Cancelled:
-    """Cancels the build of `application_id` queued or running as the task `task_id`, never another of it or of another
+  def cancel_build(self, application_id: int, build_id: str) -> Cancelled:
+    """Cancels the build of `application_id` queued or running as the task `build_id`, never another of it or of another
     application: removed while queued, else its running unit stopped by its own cleanup, which records it cancelled. A
     LookupError when no build of that application and id is queued or running."""
     key = ("build", str(application_id))
     snapshot = self.task_snapshot()
-    if not any(task["task_id"] == task_id and task["name"] == "build" and tuple(task["key"]) == key
+    if not any(task["task_id"] == build_id and task["name"] == "build" and tuple(task["key"]) == key
                for task in (*snapshot["running"], *snapshot["queued"])):
-      raise LookupError("This build is no longer queued or running.")
-    cancelled = self.cancel_task(task_id)
+      raise LookupError("This build is no longer in progress.")
+    cancelled = self.cancel_task(build_id)
     if cancelled == Cancelled.UNKNOWN:
-      raise LookupError("This build is no longer queued or running.")
+      raise LookupError("This build is no longer in progress.")
     return cancelled
 
   def cancel_builds(self, application_id: int):
@@ -187,7 +158,7 @@ class BuildsMixin:
     """The workers enabled for builds, by hostname, and those of them online now: reachable and set up."""
     enabled = [worker.hostname for worker in Worker.select(Worker.hostname).where(Worker.builds & ~Worker.removing)
                .order_by(Worker.hostname)]
-    return enabled, {hostname for hostname in enabled if workable(Tailscale().ssh(hostname), Workers().setup(hostname))}
+    return enabled, {hostname for hostname in enabled if is_workable(hostname)}
 
   def choose_build_worker(self, targets: list[str]) -> str:
     """The worker that builds for a Deploy of `targets` (`build_worker`), by what is known now. A ValueError when no

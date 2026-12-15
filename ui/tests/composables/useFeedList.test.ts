@@ -1,10 +1,21 @@
 import { defineComponent, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
-import { useFeedList } from '@/composables/useFeedList'
+import { useFeedList, type FeedListOptions } from '@/composables/useFeedList'
 import { followTopics } from '../helpers/topics'
 
 vi.mock('@/lib/updates', () => ({ watchState: vi.fn(), watchFeed: vi.fn() }))
+
+function mountList<Row, Query = void>(options: FeedListOptions<Row, Query>) {
+  let list!: ReturnType<typeof useFeedList<Row, Query>>
+  const Host = defineComponent({
+    setup() {
+      list = useFeedList(options)
+      return () => null
+    },
+  })
+  return { wrapper: mount(Host), list }
+}
 
 describe('useFeedList', () => {
   it('re-subscribes and resets rows when the reactive topic changes', async () => {
@@ -14,20 +25,13 @@ describe('useFeedList', () => {
       rows: [{ id: app.value === 'app-1' ? 1 : 2, text: app.value }],
     }))
 
-    let list!: ReturnType<typeof useFeedList<{ id: number; text: string }>>
-    const Host = defineComponent({
-      setup() {
-        list = useFeedList({
-          topic: () => `application-logs:p-${app.value}`,
-          order: (a, b) => a.id - b.id,
-          newestFirst: false,
-          key: row => row.id,
-          load,
-        })
-        return () => null
-      },
+    const { wrapper, list } = mountList<{ id: number; text: string }>({
+      topic: () => `application-logs:p-${app.value}`,
+      order: (a, b) => a.id - b.id,
+      newestFirst: false,
+      key: row => row.id,
+      load,
     })
-    const wrapper = mount(Host)
 
     const first = topics.topic('application-logs:p-app-1')
     await first.load()
@@ -46,5 +50,38 @@ describe('useFeedList', () => {
 
     wrapper.unmount()
     expect(second.stop).toHaveBeenCalledOnce()
+  })
+
+  it('clears the error of a load for new filters once a later load for them answers', async () => {
+    const topics = followTopics({ pending: true })
+    const level = ref('all')
+    const load = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Network error'))
+      .mockResolvedValue({ rows: [{ id: 1 }] })
+    const { list } = mountList<{ id: number }, string>({
+      topic: 'tasks',
+      order: (a, b) => a.id - b.id,
+      newestFirst: false,
+      key: row => row.id,
+      load,
+      query: () => level.value,
+    })
+    await flushPromises()
+
+    level.value = 'errors'
+    await flushPromises()
+    expect(list.error.value).toBe('Network error')
+
+    const feed = topics.topic('tasks')
+    await feed.load()
+    feed.loaded()
+    await flushPromises()
+
+    expect([list.rows.value, list.error.value, list.loading.value]).toEqual([
+      [{ id: 1 }],
+      '',
+      false,
+    ])
   })
 })

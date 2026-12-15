@@ -1,6 +1,6 @@
 """An application's builds as its Builds page and containers show them: the builds queued and running from the queue,
 each finished build from its row, and the build a container currently runs."""
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from services.builds.decisions import commit_url
 from services.db.models import Application, Build
@@ -43,6 +43,31 @@ def finished_build(row: Build, repo: str | None, deployed_on: Sequence[str] = ()
   return {"task_id": row.task_id, "status": row.status, "worker": row.worker_id, "ref": row.ref, "sha": row.sha,
           "commit_url": commit_url(repo, row.sha), "digest": row.digest, "reason": row.reason, "queued_at": None,
           "started_at": row.started_at, "finished_at": row.finished_at, "deploys": [], "deployed_on": list(deployed_on)}
+
+
+def registry_active_builds(active: Sequence[dict], rows: Mapping[str, Build],
+                           applications: Mapping[int, Application]) -> list[dict]:
+  """The builds running and queued on a build worker (`active_builds`), each with what its row says (`rows`, by task
+  id) and its application; one whose application is gone is left out."""
+  return [{**queued_build(build, rows.get(build["task_id"]), application.repo), "application": application_reference(application)}
+          for build in active if (application := applications.get(build["application_id"])) is not None]
+
+
+def registry_images(stored: Sequence[Build], applied: Iterable[tuple[str, str]], limit: int) -> list[dict]:
+  """The images a build worker's registry holds, from its succeeded builds newest first (`stored`, with their
+  applications): one per application and digest, as its newest build, at most `limit`, each with its application and
+  the workers whose containers run any build of that image (`applied`: each container's worker and applied build id,
+  in worker order)."""
+  image_of = {row.task_id: (row.application_id, row.digest) for row in stored}
+  newest: dict[tuple[int, str | None], Build] = {}
+  for row in stored:
+    newest.setdefault(image_of[row.task_id], row)
+  deployed_on: dict[tuple[int, str | None], list[str]] = {}
+  for worker, build_id in applied:
+    if (image := image_of.get(build_id)) is not None and worker not in deployed_on.setdefault(image, []):
+      deployed_on[image].append(worker)
+  return [{**finished_build(row, row.application.repo, deployed_on.get(image, ())), "application": application_reference(row.application)}
+          for image, row in list(newest.items())[:limit]]
 
 
 def deployed_build(build_id: str | None, row: Build | None, repo: str | None) -> dict | None:

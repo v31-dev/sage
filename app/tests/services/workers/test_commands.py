@@ -16,6 +16,15 @@ class TestAdd:
     add_worker(" w1 ", " eu1 ")
     assert stored("w1").subdomain == "eu1"
 
+  def test_the_worker_list_is_told(self, db, signals):
+    add_worker("w1", "eu1")
+    assert signals == [(UpdateSource.WORKER_LIST, None)]
+
+  def test_a_refusal_tells_nothing(self, worker, signals):
+    with pytest.raises(Conflict):
+      add_worker("w1", "eu1")
+    assert signals == []
+
   def test_a_worker_already_added_is_refused(self, worker):
     with pytest.raises(Conflict, match="Worker w1 is already added."):
       add_worker("w1", "eu1")
@@ -60,12 +69,14 @@ class TestSubdomain:
 
   def test_the_same_subdomain_changes_nothing_and_says_nothing(self, db, signals):
     add_worker("w1", "eu1")
+    signals.clear()
     assert update_worker("w1", {"subdomain": "eu1"}) == set()
     assert signals == []
 
   def test_one_another_worker_has_is_refused(self, db, signals):
     add_worker("w1", "eu1")
     add_worker("w2", "eu2")
+    signals.clear()
     with pytest.raises(Conflict, match="A worker with subdomain eu1 already exists."):
       update_worker("w2", {"subdomain": "eu1"})
     assert stored("w2").subdomain == "eu2"
@@ -110,6 +121,7 @@ class TestBuilds:
 
   def test_the_same_value_changes_nothing_and_says_nothing(self, db, signals):
     add_worker("w1", "eu1")
+    signals.clear()
     assert update_worker("w1", {"subdomain": "eu1", "builds": False}) == set()
     assert signals == []
 
@@ -151,6 +163,7 @@ class TestRemove:
   def test_removing_a_worker_deletes_its_builds_and_tells_affected_applications_only_when_it_had_some(
           self, application, signals):
     add_worker("w1", "eu1")
+    signals.clear()
     remove_worker("w1")
     assert signals == []
     add_worker("w1", "eu1")

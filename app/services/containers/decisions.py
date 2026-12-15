@@ -1,8 +1,9 @@
 """A container's status, decided from the facts its owners hold: the record on its worker, what the worker reports
 of its runtime and the operation running on it."""
-import re
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
+from services.applications.rules import backs_up_live
 from services.containers.record import Applied, Authority, Operation, Settled, TargetRead
 
 HEADLINES = ("active", "emergency", "inactive", "deploying", "starting", "stopping", "deleting", "backup", "restoring", "recovering", "error",
@@ -16,6 +17,11 @@ RUNNING = ("running", "paused", "restarting")
 # maintenance operation that needs it running or stopped takes.
 RUNNING_VIEWS = (("active", None), ("error", "unhealthy"))
 STOPPED_VIEWS = (("inactive", None),)
+# The views (headline and reason) each container may have for a manual backup or restore, by the rules it follows,
+# with the refusal of any other. Live contracts let `emergency` through so `maintenance_refusal` gives its reason.
+ADMITTED = {"backup_stopped": (STOPPED_VIEWS, "not_stopped"), "restore_stopped": (STOPPED_VIEWS, "not_stopped"),
+            "backup_live": (RUNNING_VIEWS + (("emergency", None),), "not_running"),
+            "restore_live": (RUNNING_VIEWS + STOPPED_VIEWS + (("emergency", None),), "not_settled")}
 
 
 @dataclass(frozen=True)
@@ -202,6 +208,35 @@ def maintenance_refusal(contract: str, settled: Settled | None, applied: Applied
   return None if agrees else "unexpected_runtime"
 
 
+def restore_rule(backup_command: str | None, restore_command: str | None) -> str:
+  """The rules of `maintenance_refusal` and `ADMITTED` a restore into a volume with these commands follows: into a
+  stopped container without a backup command; in place with one, and with a restore command the container running, as
+  a backup by commands needs it."""
+  if not backs_up_live(backup_command):
+    return "restore_stopped"
+  return "backup_live" if restore_command else "restore_live"
+
+
+def volume_deletion_refusal(containers: Iterable[tuple[ContainerView, tuple]]) -> str | None:
+  """Why a volume may not be deleted now, given each container of its application as its view and the requests
+  queued on it: one is not stopped, or has a request queued (a queued Deploy mounts the volumes it was requested
+  with)."""
+  if any(view.headline != "inactive" or queued for view, queued in containers):
+    return "A volume can be deleted only while every container of its application is stopped."
+  return None
+
+
+def maintenance_admission(contract: str, view: ContainerView, settled: Settled | None, applied: Applied | None,
+                          reading: RuntimeReading | None) -> str | None:
+  """Why a manual backup or a restore under the rules `contract` names may not be requested of a container: `ADMITTED`'s
+  refusal unless its view is one they take (inactive: its record this Sage's, its runtime current and stopped), then
+  what `maintenance_refusal` gives from its record and runtime."""
+  views, refused = ADMITTED[contract]
+  if (view.headline, view.reason) not in views:
+    return refused
+  return maintenance_refusal(contract, settled, applied, reading)
+
+
 @dataclass(frozen=True)
 class Correction:
   """What reconciliation does about a container: `read` its record, `recover` from an operation that never settled,
@@ -209,6 +244,17 @@ class Correction:
   `resume` the request of its intent (`reconciliation`), with the cause: for `resume`, the intent."""
   kind: str
   cause: str | None = None
+
+
+def recovery_incident(target: TargetRead, instance_id: str) -> str | None:
+  """What the container's record, as read, needs recovering from: `unreadable`, or the id of an operation of this
+  Sage's instance that never settled; None when nothing."""
+  if target.kind == "invalid":
+    return "unreadable"
+  operation = target.record.operation if target.kind == "present" and target.record is not None else None
+  if operation is not None and target.record.authority.instance_id == instance_id and operation.phase != "settled":
+    return operation.id
+  return None
 
 
 def correction(target: TargetRead, runtime: Runtime, live: str | None, expected: Authority,
@@ -226,8 +272,8 @@ def correction(target: TargetRead, runtime: Runtime, live: str | None, expected:
     return None
   if target.kind == "unreachable":
     return Correction("read")
-  if target.kind == "invalid":
-    return Correction("recover", "unreadable")
+  if (incident := recovery_incident(target, expected.instance_id)) is not None:
+    return Correction("recover", "unreadable" if incident == "unreadable" else "interrupted")
   record = target.record
   reading = runtime.reading if runtime.knowledge == "known" else None
   running = reading is not None and reading.state in RUNNING
@@ -236,9 +282,6 @@ def correction(target: TargetRead, runtime: Runtime, live: str | None, expected:
     return Correction("reset", "no_record") if running and ours else None
   if record.authority.instance_id != expected.instance_id:
     return None
-  operation = record.operation
-  if operation is not None and operation.phase != "settled":
-    return Correction("recover", "interrupted")
   if record.authority != expected:
     return Correction("reset", "restored")
   settled = record.settled
@@ -360,18 +403,6 @@ def cpu_limit_refusal(cpu_limit: float | None, cores: int | None) -> str | None:
   """Why a Deploy may not begin for its CPU limit: more than the worker's CPUs (Docker would refuse it after the stop).
   None without a limit, or while the worker's CPUs aren't known, which leaves it to Docker."""
   return "cpu_limit" if cpu_limit is not None and cores is not None and cpu_limit > cores else None
-
-
-def build_failure(error: str, hostname: str, memory_mb: int | None, reserve_mb: int) -> str:
-  """What failed a build, in words: running out of memory when it exited 137 or says it was killed, naming the worker
-  with its memory (`memory_mb`, None when not known) and what of it the applications' slice, where builds run too,
-  has once `reserve_mb` is kept back; else its error."""
-  if not re.search(r"exit code:? 137\b|\bkilled\b", error, re.IGNORECASE):
-    return error
-  if memory_mb is None:
-    return f"it ran out of memory on worker {hostname}"
-  return (f"it ran out of memory on worker {hostname}, which has {memory_mb} MB, "
-          f"{max(memory_mb - reserve_mb, 0)} MB of it for its applications and their builds")
 
 
 def available(facts: ContainerFacts) -> bool | None:

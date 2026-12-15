@@ -122,3 +122,15 @@ describe('the clone dialog', () => {
     )
   })
 })
+
+it('closes on Cancel without cloning', async () => {
+  const onClone = vi.fn(async () => {})
+  const wrapper = await open({ onClone })
+  await wrapper
+    .findAll('button')
+    .find(item => item.text() === 'Cancel')!
+    .trigger('click')
+
+  expect(wrapper.emitted('update:open')).toEqual([[false]])
+  expect(onClone).not.toHaveBeenCalled()
+})

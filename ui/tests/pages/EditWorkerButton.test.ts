@@ -51,16 +51,19 @@ beforeEach(() => {
 })
 
 describe('editing a worker', () => {
-  it('is not offered while the worker is being removed', () => {
+  it('is not offered while the worker is being removed, and says so', () => {
     const wrapper = mount(EditWorkerButton, {
       props: { worker: worker('eu1', 'removing'), loadWorkerStatus },
-      global: { stubs },
+      global: {
+        stubs: { ...stubs, TooltipContent: { template: '<div data-tooltip><slot /></div>' } },
+      },
     })
 
     const edit = wrapper
       .findAll('button')
       .find(button => button.attributes('aria-label') === 'Edit')!
     expect(edit.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-tooltip]').text()).toBe('This worker is being removed.')
   })
 
   it("opens with the worker's subdomain", async () => {

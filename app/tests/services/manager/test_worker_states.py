@@ -15,6 +15,7 @@ from services.history import record_worker_event
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.manager.workers import WorkersMixin
 from services.metrics import Metrics
+from services.notification import Notifications
 from services.tailscale import Tailscale
 from services.updates import UpdateSource
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
@@ -381,6 +382,25 @@ class TestEvents:
     assert notices() == [("error", "Worker w1 is offline.", "https://manager.core.example.test/workers/w1"),
                          ("success", "Worker w1 is back online.", "https://manager.core.example.test/workers/w1")]
 
+  async def test_a_notice_that_fails_is_retried_without_recording_the_change_twice(
+          self, manager, tailnet, workers, notices, monkeypatch):
+    notify, failures = Notifications.notify, [OSError("database is locked")]
+
+    def flaky(self, *args, **kwargs):
+      if failures:
+        raise failures.pop()
+      return notify(self, *args, **kwargs)
+
+    tailnet.answers = {"w1": "reachable"}
+    ready("w1")
+    await manager.observe_workers()
+    monkeypatch.setattr(Notifications, "notify", flaky)
+    tailnet.answers = {"w1": "unreachable"}
+    for _ in range(3):
+      await manager.observe_workers()
+    assert [(action, reason["status"]) for _, action, _, reason in events()] == [("connectivity", "offline")]
+    assert notices() == [("error", "Worker w1 is offline.", "https://manager.core.example.test/workers/w1")]
+
   @pytest.mark.parametrize("found", ["unreachable", "unknown"], ids=["not over the tailnet", "manager cut off"])
   async def test_a_worker_whose_tunnel_still_answers_is_not_offline_until_its_tunnel_is_down_too(
           self, manager, tailnet, workers, notices, found):
@@ -542,11 +562,14 @@ class TestPayloads:
     Container.create(application=application, worker="w1")
     assert manager.worker_page("w1")["removal_refusal"] == "A worker with containers can't be removed."
 
-  def test_a_worker_that_is_not_configured_has_no_page_or_graphs(self, manager, workers, metrics):
+  def test_a_worker_that_is_not_configured_has_no_page_graphs_or_events(self, manager, workers, metrics):
     with pytest.raises(LookupError):
       manager.worker_page("nobody")
     with pytest.raises(LookupError):
       manager.worker_graphs("nobody", "1h")
+    with pytest.raises(LookupError):
+      manager.worker_events("nobody", 10)
+    assert manager.worker_events("w1", 10) == []
 
   def test_a_placements_series_is_named_by_its_application_and_a_stack_services_by_its_own_name(
           self, manager, tailnet, workers, metrics, application):

@@ -4,10 +4,10 @@ import logging
 from fastapi import APIRouter, HTTPException, Request, Response
 
 import config
-from services.db.models import Worker
 from services.manager import Manager
 from services.metrics import Metrics
 from services.worker_reports import WorkerReports, parse_batch
+from services.workers.state import is_configured
 from utils.api import read_body
 from utils.logging import NO_ACCESS_LOG
 
@@ -22,11 +22,7 @@ async def telegraf_report(request: Request):
   # After the last await: a restore can't start between this check and the database work below.
   if Manager().task_state() == "restoring":
     raise HTTPException(status_code=503, detail="Sage is restoring a backup.")
-  try:
-    known = Worker.get_or_none(Worker.hostname == hostname) is not None
-  except ValueError:  # not a name a worker can have
-    known = False
-  if not known:
+  if not is_configured(hostname):
     if WorkerReports().first_unknown(hostname):
       logger.warning(f"Ignoring reports from unknown worker {hostname!r}.")
     raise HTTPException(status_code=404, detail="Unknown worker.")

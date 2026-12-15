@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'vue-sonner'
+import ActionButton from '@/components/ActionButton.vue'
 import { watchState } from '@/lib/updates'
 import VolumeRestoreDialog from '@/pages/Application/VolumeRestoreDialog.vue'
 import {
@@ -166,6 +167,9 @@ const button = (wrapper: Wrapper, id: string, text: string) =>
   row(wrapper, id)
     .findAll('button')
     .find(found => found.text() === text)!
+
+const restoreAction = (wrapper: Wrapper) =>
+  wrapper.findAllComponents(ActionButton).find(action => action.text().includes('Restore here'))!
 
 async function openRestore(wrapper: Wrapper, id: string) {
   await button(wrapper, id, 'Restore').trigger('click')
@@ -408,6 +412,46 @@ describe('a volume restore', () => {
       expect(wrapper.text()).not.toContain('needs the container')
     }
   )
+
+  it.each([
+    [
+      'a Delete waits',
+      { queued: [{ operation: 'delete' as const, task_id: 't1', after: null }] },
+      'This container is being deleted.',
+    ],
+    ['a Stop runs', { live: 'stop' as const }, 'This container is being stopped.'],
+    [
+      'Sage recovers it',
+      {
+        view: {
+          headline: 'recovering' as const,
+          config: 'current' as const,
+          reason: null,
+          detail: null,
+        },
+      },
+      'This container is being recovered.',
+    ],
+  ])(
+    'into a container that refuses it while %s says why, in its text and tooltip',
+    async (_name, fields, said) => {
+      const { wrapper } = await mountDialog([container({ ...stopped, ...fields })])
+      await openRestore(wrapper, 'b7')
+
+      expect(button(wrapper, 'b7', 'Restore here').attributes('disabled')).toBeDefined()
+      expect(wrapper.get('[data-restore-reason]').text()).toBe(said)
+      expect(restoreAction(wrapper).props('reason')).toBe(said)
+    }
+  )
+
+  it('with no containers says there is none to restore into', async () => {
+    const { wrapper } = await mountDialog([])
+    await openRestore(wrapper, 'b7')
+
+    expect(button(wrapper, 'b7', 'Restore here').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-restore-reason]').text()).toBe('No containers to restore into.')
+    expect(restoreAction(wrapper).props('reason')).toBe('No containers to restore into.')
+  })
 
   it('into a volume with a backup command needs the container running or stopped, and says so', async () => {
     const failed = container({

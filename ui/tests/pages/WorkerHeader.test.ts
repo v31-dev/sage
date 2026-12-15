@@ -135,9 +135,9 @@ describe('live metrics', () => {
 
 describe('the worker', () => {
   const confirmation = {
-    props: ['triggerText', 'onConfirm', 'disabled', 'body'],
+    props: ['triggerText', 'onConfirm', 'disabled', 'disabledReason', 'body'],
     template:
-      '<button :data-action="triggerText" :disabled="disabled" :data-body="body" @click="onConfirm()">{{ triggerText }}</button>',
+      '<button :data-action="triggerText" :disabled="disabled" :data-reason="disabled ? disabledReason : undefined" :data-body="body" @click="onConfirm()">{{ triggerText }}</button>',
   }
 
   function mountHeader(current: Worker) {
@@ -161,6 +161,9 @@ describe('the worker', () => {
     )
 
     expect(wrapper.get('[data-action="Delete"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-action="Delete"]').attributes('data-reason')).toBe(
+      "A worker with containers can't be removed."
+    )
     expect(wrapper.get('[data-removal-refusal]').text()).toBe(
       "A worker with containers can't be removed."
     )
@@ -211,6 +214,44 @@ describe('the worker', () => {
       ['Metrics', undefined, false],
     ])
   })
+
+  it.each([
+    ['online', '', '', ''],
+    ['not ready', '', '', ''],
+    ['offline', '', '', 'This worker is offline.'],
+    ['checking', '', '', 'This worker is being checked.'],
+    ['rebooting', '', '', 'This worker is restarting.'],
+    [
+      'adding',
+      'This worker is being added.',
+      'This worker is being added.',
+      'This worker is being added.',
+    ],
+    [
+      'removing',
+      'This worker is being removed.',
+      'This worker is being removed.',
+      'This worker is being removed.',
+    ],
+  ] as const)(
+    '%s, says why Delete, Resync and Restart are disabled',
+    (status, del, resync, restart) => {
+      const { wrapper } = mountHeader(
+        worker('eu1', { view: { status, reason: null, detail: null, ready: false } })
+      )
+      const reason = (action: string) => {
+        const button = wrapper.get(`[data-action="${action}"]`)
+        expect(button.attributes('disabled') !== undefined).toBe(!!button.attributes('data-reason'))
+        return button.attributes('data-reason') ?? ''
+      }
+
+      expect([reason('Delete'), reason('Resync'), reason('Restart')]).toEqual([
+        del,
+        resync,
+        restart,
+      ])
+    }
+  )
 
   it('says that an offline worker is removed from Sage only', () => {
     const { wrapper } = mountHeader(

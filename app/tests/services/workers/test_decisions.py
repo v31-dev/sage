@@ -8,7 +8,7 @@ import config
 from services.worker_reports import ContainerReading, Received, Snapshot
 from services.workers.decisions import (REPAIRED, SETUPS, SSH, STATUSES, TUNNELS, WorkerFacts, WorkerReport, addressable, alias_changes,
                                         cloudflare_drift, connectivity, correction, decide_worker, discovery_member, dns_exceptions, edge_subnets,
-                                        parse_aliases, parse_networks, reboot_outcome, report_of, stack_services, stray_traefik_files,
+                                        parse_aliases, parse_networks, reboot_outcome, report_of, stack_services, status_change, stray_traefik_files,
                                         traefik_network_changes, workable, worker_claim_refusal, worker_owner)
 from services.workers.rendering import traefik_files_command
 
@@ -437,9 +437,8 @@ class TestWorkerClaimRefusal:
   def test_a_worker_of_this_sage_may_be_set_up_whatever_its_domain_says(self):
     assert worker_claim_refusal({"owner": "me old.test"}, "me") is None
 
-  def test_a_worker_of_another_sage_is_refused_with_its_domain_and_what_to_do(self):
-    refusal = worker_claim_refusal({"owner": "other other.test"}, "me")
-    assert "managed by another Sage (other.test)" in refusal and "remove it from there first" in refusal
+  def test_a_worker_of_another_sage_is_refused_with_its_domain(self):
+    assert worker_claim_refusal({"owner": "other other.test"}, "me") == "it is managed by another Sage (other.test)"
 
   def test_a_worker_of_another_sage_with_no_domain_is_still_refused(self):
     assert "unknown domain" in worker_claim_refusal({"owner": "other"}, "me")
@@ -500,3 +499,20 @@ class TestCloudflareDrift:
           "a duplicate", "none wanted, none there", "one there, none wanted", "both"])
   def test_what_differs_from_what_the_setup_writes(self, tunnel_listed, records, wanted, drifted):
     assert cloudflare_drift(tunnel_listed, records, wanted) == drifted
+
+
+@pytest.mark.parametrize("seen, status, ssh, prior_ssh, expected", [
+    (None, "online", "reachable", None, (None, None, "online")),
+    ("online", "online", "reachable", "reachable", (None, None, "online")),
+    ("online", "not ready", "reachable", "reachable", ("readiness", None, "not ready")),
+    ("not ready", "online", "reachable", "reachable", ("readiness", None, "online")),
+    ("online", "offline", "unreachable", "reachable", ("connectivity", "offline", "offline")),
+    ("offline", "checking", "reachable", "unreachable", (None, "back", "offline")),
+    ("offline", "online", "reachable", "unreachable", ("connectivity", "back", "online")),
+    ("offline", "online", "reachable", "reachable", ("connectivity", None, "online")),
+    ("offline", "checking", "reachable", None, (None, None, "offline")),
+    ("online", "rebooting", "unreachable", "reachable", (None, None, "online")),
+], ids=["first seen", "unchanged", "not ready", "ready again", "offline", "answers again while checking", "back online",
+        "online after a reachable state", "no state before", "a task's status"])
+def test_a_status_change_is_recorded_and_noticed_as_its_rules_say(seen, status, ssh, prior_ssh, expected):
+  assert status_change(seen, status, ssh, prior_ssh) == expected

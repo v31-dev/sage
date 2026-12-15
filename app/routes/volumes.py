@@ -3,6 +3,7 @@ from fastapi import APIRouter, Body
 from services.applications import commands
 from services.applications.lookup import find_application, find_container, find_volume
 from services.applications.payload import volume_payload
+from services.backups.metadata import note_from
 from services.backups.payload import volume_backup
 from services.manager import Manager
 
@@ -35,11 +36,8 @@ def list_backups(project: str, application: str, volume: str):
 @router.post("/{volume}/backups/")
 def back_up(project: str, application: str, volume: str, data: dict | None = Body(default=None)):
   """A backup of the volume from each of the application's containers, all of them stopped."""
-  if data and (unknown := set(data) - {"note"}):
-    raise ValueError(f"Unknown fields: {', '.join(sorted(unknown))}.")
   owner = find_application(project, application)
-  return {"task_ids": Manager().request_backup(owner.id, [find_volume(owner.id, volume).id],
-                                               note=(data or {}).get("note"))}
+  return {"task_ids": Manager().request_backup(owner.id, [find_volume(owner.id, volume).id], note=note_from(data))}
 
 
 @router.get("/{volume}/backups/{backup}/download")
@@ -50,12 +48,9 @@ def download_backup(project: str, application: str, volume: str, backup: str):
 @router.put("/{volume}/backups/{backup}")
 def update_backup(project: str, application: str, volume: str, backup: str, data: dict = Body(...)):
   """Queues updating or clearing the note of a completed volume backup."""
-  if unknown := set(data) - {"note"}:
-    raise ValueError(f"Unknown fields: {', '.join(sorted(unknown))}.")
-  if "note" not in data:
-    raise ValueError("note is required.")
   return {"task_id": Manager().request_backup_note(
-      volume_backup(find_volume(find_application(project, application).id, volume).id, backup).id, data["note"])}
+      volume_backup(find_volume(find_application(project, application).id, volume).id, backup).id,
+      note_from(data, required=True))}
 
 
 @router.delete("/{volume}/backups/{backup}")

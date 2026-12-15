@@ -9,7 +9,13 @@ import StateIndicator from '@/components/StateIndicator.vue'
 import { containerIndicator, domainIndicator, workerIndicator } from '@/lib/indicators'
 import { TONES } from '@/lib/tone'
 import { formatDateStringAgo } from '@/lib/utils'
-import type { ContainerHeadline, DomainStatus, HomeSummary, WorkerStatus } from '@/services/api'
+import type {
+  ContainerHeadline,
+  DomainStatus,
+  HomeSummary,
+  IndicatorState,
+  WorkerStatus,
+} from '@/services/api'
 
 const props = defineProps<{
   summary: HomeSummary
@@ -25,12 +31,12 @@ const workerCounts = computed(() => stateCounts<WorkerStatus>(props.summary.work
 const containerCounts = computed(() => stateCounts<ContainerHeadline>(props.summary.containers))
 const domainCounts = computed(() => stateCounts<DomainStatus>(props.summary.domains))
 
-const containersInTransition = computed(() =>
+// How many containers are in a state of the indicator's: the bar is busy or amber from them.
+const containersIn = (state: IndicatorState) =>
   containerCounts.value.reduce(
-    (total, [status, count]) => total + (containerIndicator(status).state === 'busy' ? count : 0),
+    (total, [status, count]) => total + (containerIndicator(status).state === state ? count : 0),
     0
   )
-)
 
 function ratio(part: number, total: number) {
   return total > 0 ? (part / total) * 100 : 0
@@ -81,7 +87,7 @@ function healthBarClass(errorCount: number, transitionCount: number, warningCoun
               v-for="[status, count] in workerCounts"
               :key="status"
               v-bind="workerIndicator(status)"
-              :label="`${count} ${status}`"
+              :label="`${count} ${workerIndicator(status).label}`"
               show-label
             />
             <Badge v-if="!props.summary.workers.total" variant="secondary">No workers</Badge>
@@ -141,7 +147,13 @@ function healthBarClass(errorCount: number, transitionCount: number, warningCoun
         </div>
         <Progress
           class="h-1.5 bg-muted"
-          :class="healthBarClass(props.summary.containers.error, containersInTransition)"
+          :class="
+            healthBarClass(
+              props.summary.containers.error,
+              containersIn('busy'),
+              containersIn('warning')
+            )
+          "
           :model-value="ratio(props.summary.containers.active, props.summary.containers.total)"
         />
         <div class="flex flex-wrap gap-1.5">
@@ -149,7 +161,7 @@ function healthBarClass(errorCount: number, transitionCount: number, warningCoun
             v-for="[status, count] in containerCounts"
             :key="status"
             v-bind="containerIndicator(status)"
-            :label="`${count} ${status}`"
+            :label="`${count} ${containerIndicator(status).label}`"
             show-label
           />
           <Badge v-if="!props.summary.containers.total" variant="secondary">No containers</Badge>
@@ -189,7 +201,7 @@ function healthBarClass(errorCount: number, transitionCount: number, warningCoun
               v-for="[status, count] in domainCounts"
               :key="status"
               v-bind="domainIndicator(status)"
-              :label="`${count} ${status === 'error' ? 'sync failed' : status}`"
+              :label="`${count} ${domainIndicator(status).label}`"
               show-label
             />
             <Badge v-if="!props.summary.domains.total" variant="secondary">No domains</Badge>

@@ -112,6 +112,9 @@ async function onClickClone() {
         </FieldGroup>
       </FieldSet>
       <DialogFooter>
+        <Button size="sm" type="button" variant="outline" :disabled="cloning" @click="open = false">
+          Cancel
+        </Button>
         <Button
           size="sm"
           :disabled="

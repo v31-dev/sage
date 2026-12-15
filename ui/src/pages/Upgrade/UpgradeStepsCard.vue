@@ -2,9 +2,9 @@
 import { computed, ref } from 'vue'
 import { CircleCheck, TriangleAlert } from '@lucide/vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
+import ActionButton from '@/components/ActionButton.vue'
 import { useWatchedState } from '@/composables/useWatchedState'
 import { taskSummary } from '@/lib/tasks'
 import { TONES } from '@/lib/tone'
@@ -53,15 +53,15 @@ async function onToggle() {
       <CardTitle>How to upgrade</CardTitle>
       <CardAction class="flex flex-wrap justify-end gap-2">
         <MigrationLogsButton :run="props.migrationRun" />
-        <Button
+        <ActionButton
           :variant="state === 'paused' ? 'default' : 'outline'"
-          size="sm"
           :disabled="toggling || state === 'stopping'"
+          :reason="state === 'stopping' ? 'Sage is stopping.' : undefined"
           @click="onToggle"
         >
           <Spinner v-if="toggling" class="animate-spin" />
           {{ state === 'paused' ? 'Resume' : 'Pause' }}
-        </Button>
+        </ActionButton>
       </CardAction>
     </CardHeader>
     <CardContent class="space-y-3">

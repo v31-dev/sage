@@ -113,7 +113,7 @@ class Hosts:
       return 0, [f"{path[len(hostname) + 1:]}:{content.splitlines()[0]}" for path, (content, _) in self.files.items()
                  if path.startswith(prefix)]
     if command.startswith("rm -f "):
-      for path in command[len("rm -f "):].split():
+      for path in command[len("rm -f "):].removeprefix("-- ").split():
         self.files.pop(f"{hostname}:{path}", None)
     if command.startswith(f"cd {HOME} && find "):
       under = [path.split(f"{hostname}:{HOME}/", 1)[1] for path in self.files if path.startswith(f"{hostname}:{HOME}/")]
@@ -405,6 +405,12 @@ class TestConvergence:
             "Resync: its certificates, its Domains' routes and its discovery files are written again."} <= set(caplog.messages)
     assert [transition for _, transition in events()] == ["admitted", "succeeded"] * 2
 
+  def test_the_resync_request_forces_its_convergence_and_an_unknown_worker_is_refused(self, manager, worker):
+    manager.request_resync("w1")
+    assert [(name, key) for name, key, *_ in requested(manager)] == [("converge_worker", ["converge_worker", "w1", "force"])]
+    with pytest.raises(LookupError, match="Worker not found."):
+      manager.request_resync("w2")
+
   async def test_a_resync_writes_again_its_certificates_its_domains_routes_and_its_discovery(
           self, manager, hosts, worker, application):
     hosts.files[f"w1:{HOME}/revisions/certs"] = ('{"discovery": "p2", "worker": "old"}', 0o644)
@@ -583,7 +589,7 @@ class TestRoutesLeftBehind:
     _, moved, gone = routed
     await manager.converge_worker("w1")
     removal = next(index for index, command in enumerate(hosts.commands) if command.startswith("rm -f "))
-    assert hosts.commands[removal] == "rm -f " + " ".join(
+    assert hosts.commands[removal] == "rm -f -- " + " ".join(
         f"{HOME}/traefik/dynamic/domain-{domain_id}.yml" for domain_id in sorted((moved.id, gone)))
     assert removal < next(index for index, command in enumerate(hosts.commands) if " up -d " in command)
 
@@ -891,7 +897,7 @@ class TestTraefikNetworks:
     assert asked == [None, None]
 
   def test_a_new_subdomain_has_every_workers_callers_follow_it(self, manager, worker, asked):
-    manager.worker_subdomain_changed("w1")
+    manager.worker_edited("w1", {"subdomain"})
     assert asked == [None]
 
   def test_the_request_holds_the_stack_so_it_waits_for_repair_and_setup_and_for_no_container_and_a_second_replaces_it(
@@ -1464,8 +1470,15 @@ class TestReboot:
 
 class TestSubdomain:
   def test_a_new_subdomain_converges_the_worker_so_its_record_moves(self, manager, worker):
-    manager.worker_subdomain_changed("w1")
+    manager.worker_edited("w1", {"subdomain"})
     assert [name for name, *_ in requested(manager)] == ["converge_worker"]
+
+  def test_builds_alone_converge_it_and_nothing_else(self, manager, worker, application):
+    Domain.create(name="api", type="internal", port=80, container=Container.create(application=application, worker="w1"),
+                  namespace_worker="w1")
+    manager.worker_edited("w1", {"builds"})
+    assert [name for name, *_ in requested(manager)] == ["converge_worker"]
+    assert (manager.applied, manager.renewals) == ([], 0)
 
   async def test_a_change_during_a_running_setup_is_set_up_again_after_it(self, manager, hosts, provider, worker):
     inside, release = asyncio.Event(), asyncio.Event()
@@ -1484,7 +1497,7 @@ class TestSubdomain:
     manager.request_convergence("w1")
     assert requested(manager) == []
     commands.update_worker("w1", {"subdomain": "blue"})
-    manager.worker_subdomain_changed("w1")
+    manager.worker_edited("w1", {"subdomain"})
     manager.request_convergence("w1")
     assert [(name, key) for name, key, *_ in requested(manager)] == [("converge_worker", ["converge_worker", "w1"])]
     release.set()
@@ -1497,7 +1510,7 @@ class TestSubdomain:
     assert provider.records["w1"] == ("blue", "100.64.0.2")
 
   def test_its_certificate_is_renewed_for_the_new_names_whether_or_not_it_answers(self, manager, worker):
-    manager.worker_subdomain_changed("w1")
+    manager.worker_edited("w1", {"subdomain"})
     assert manager.renewals == 1
 
   def test_the_internal_and_tcp_domains_under_it_are_applied_again(self, manager, worker, application):
@@ -1508,7 +1521,7 @@ class TestSubdomain:
     Worker.create(hostname="w2", subdomain="blue")
     Domain.create(name="api", type="internal", port=80, container=Container.create(application=application, worker="w2"),
                   namespace_worker="w2")
-    manager.worker_subdomain_changed("w1")
+    manager.worker_edited("w1", {"subdomain"})
     assert manager.applied == [under]
 
 

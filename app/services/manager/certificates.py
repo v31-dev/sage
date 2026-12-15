@@ -4,6 +4,7 @@ of the manager's domain and certificate before Sage serves, and Cloudflare's con
 import hashlib
 import json
 import logging
+import shlex
 
 import config
 from services.certs import TEMPLATE_DIGEST, Certs, certificate_files_scope, certificate_scope
@@ -145,7 +146,7 @@ class CertificatesMixin:
           await Tailscale().sync_file(hostname, source, f"{managed}/{name}", mode=mode)
       await Tailscale().sync_file(hostname, template, dynamic, {"CERTIFICATES": certificates})
       if stale := sorted(present - files.keys()):
-        await Tailscale().exec_command(hostname, "rm -rf -- " + " ".join(f"{managed}/{name}" for name in stale), timeout=30)
+        await Tailscale().exec_command(hostname, "rm -rf -- " + " ".join(shlex.quote(f"{managed}/{name}") for name in stale), timeout=30)
       await Workers().write_revision(hostname, "certs", json.dumps(proofs, sort_keys=True))
       Workers().record_certificates(hostname, proofs)
       record_worker_event(hostname, "certificates", "succeeded", reason={"certificates": sorted(proofs)})

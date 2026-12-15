@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Body
 
+from services.backups.metadata import note_from
 from services.backups.payload import platform_backup
 from services.manager import Manager
-from services.s3 import S3
 from utils.api import CHANGES
 from utils.errors import Conflict
 
@@ -22,17 +22,13 @@ def get_status():
 @router.post("/")
 def back_up(data: dict | None = Body(default=None)):
   """A platform backup into the configured store."""
-  if data and (unknown := set(data) - {"note"}):
-    raise ValueError(f"Unknown fields: {', '.join(sorted(unknown))}.")
-  S3().session()  # a Conflict without S3, where the request alone skips quietly, as the schedule's does
-  return {"task_id": Manager().request_platform_backup(note=(data or {}).get("note"))}
+  return {"task_id": Manager().request_platform_backup(note=note_from(data))}
 
 
 @router.post("/discover")
 def discover_backups():
   """Lists the backups in the configured store that the table does not hold yet, and drops those gone from it."""
-  S3().session()  # a Conflict without S3, where the request alone skips quietly, as the schedule's does
-  return {"task_id": Manager().request_backup_discovery()}
+  return {"task_id": Manager().request_backup_discovery(required=True)}
 
 
 @router.post("/clear")
@@ -49,11 +45,7 @@ def download_backup(backup: str):
 @router.put("/{backup}")
 def update_backup(backup: str, data: dict = Body(...)):
   """Queues updating or clearing the note of a completed platform backup."""
-  if unknown := set(data) - {"note"}:
-    raise ValueError(f"Unknown fields: {', '.join(sorted(unknown))}.")
-  if "note" not in data:
-    raise ValueError("note is required.")
-  return {"task_id": Manager().request_backup_note(platform_backup(backup).id, data["note"])}
+  return {"task_id": Manager().request_backup_note(platform_backup(backup).id, note_from(data, required=True))}
 
 
 @router.delete("/{backup}")
@@ -66,5 +58,5 @@ def delete_backup(backup: str):
 async def restore_backup(backup: str):
   # On the event loop with no await before `add_restore`, so no other change can slip in between the check and restoring.
   if CHANGES.count > 1:
-    raise Conflict("Another change is in progress; try again.")
+    raise Conflict("Another change is in progress.")
   return {"task_id": Manager().request_platform_restore(backup)}

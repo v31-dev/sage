@@ -167,3 +167,15 @@ def unused_digests(listed: Iterable[str], in_use: set[str], newest: Mapping[str,
   either no build row names it or the newest that does (`newest`, by when it started) is older than `retention`."""
   return {digest for digest in listed if digest not in in_use
           and (digest not in newest or newest[digest] < now - retention)}
+
+
+def build_failure(error: str, hostname: str, memory_mb: int | None, reserve_mb: int) -> str:
+  """What failed a build, in words: running out of memory when it exited 137 or says it was killed, naming the worker
+  with its memory (`memory_mb`, None when not known) and what of it the applications' slice, where builds run too,
+  has once `reserve_mb` is kept back; else its error."""
+  if not re.search(r"exit code:? 137\b|\bkilled\b", error, re.IGNORECASE):
+    return error
+  if memory_mb is None:
+    return f"it ran out of memory on worker {hostname}"
+  return (f"it ran out of memory on worker {hostname}, which has {memory_mb} MB, "
+          f"{max(memory_mb - reserve_mb, 0)} MB of it for its applications and their builds")

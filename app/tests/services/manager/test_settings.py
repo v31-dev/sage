@@ -66,7 +66,7 @@ class TestDescribeCheckError:
   def test_a_network_error_reaching_cloudflare_is_transient_and_hides_the_details(self, error):
     assert describe(error) == ("could not reach Cloudflare", True)
 
-  @pytest.mark.parametrize("error", [ValueError("Fill in every S3 field first."), RuntimeError("boom"), KeyError("x")])
+  @pytest.mark.parametrize("error", [ValueError("Every S3 field is required."), RuntimeError("boom"), KeyError("x")])
   def test_anything_else_is_permanent_with_its_own_message(self, error):
     assert describe(error) == (str(error), False)
 
@@ -316,6 +316,12 @@ class TestTest:
     release.set()
     await drain(settled)
     assert settled.request_test("s3", STORE) is not None
+
+  @pytest.mark.parametrize("section", ["tailscale", "cloudflare", "unknown"])
+  def test_a_section_not_saved_in_the_ui_is_not_tested(self, settled, section):
+    with pytest.raises(LookupError, match="Setting not found."):
+      settled.request_test(section, {})
+    assert settled.task_snapshot()["queued"] == []
 
   async def test_its_outcome_is_one_line_of_its_log_and_one_row_of_its_sections_feed_and_a_failure_fails_it(
           self, settled, register, clock, caplog):

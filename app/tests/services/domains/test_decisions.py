@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 
 from services.domains.config import ROUTING_TEMPLATES, domain_artifact_name, parse_route_listing, routes_command
-from services.domains.decisions import ROUTES, STATUSES, ApplyOutcome, DomainFacts, RouteObservation, WorkerRoute, decide_domain, route_goal
+from services.domains.decisions import (ROUTES, STATUSES, ApplyOutcome, DomainFacts, RouteObservation, WorkerRoute, decide_domain, dns_conforms,
+                                        route_goal)
 
 NOW_HASH, OLD_HASH = "a" * 64, "b" * 64
 QUEUED = datetime(2026, 1, 1, 12)
@@ -185,3 +186,25 @@ def test_every_routing_template_starts_with_the_header_the_listing_reads(templat
   first = (TEMPLATES / template).read_text().splitlines()[0]
   rendered = re.sub(r"\$\{(\w+)\}", lambda m: {"ID": ID, "FINGERPRINT": NOW_HASH}[m[1]], first)
   assert parse_route_listing([f"/x/{domain_artifact_name('file', ID)}:{rendered}"]) == {ID: NOW_HASH}
+
+
+WANTED = {"shop.example.test": "t1.cfargotunnel.com"}
+
+
+def cname(name="shop.example.test", content="t1.cfargotunnel.com", **fields):
+  return {"name": name, "content": content, "type": "CNAME", "proxied": True, **fields}
+
+
+@pytest.mark.parametrize("records, wanted, conforms", [
+    ([cname()], WANTED, True),
+    ([], {}, True),
+    ([], WANTED, False),
+    ([cname(), cname("old.example.test")], WANTED, False),
+    ([cname(content="t2.cfargotunnel.com")], WANTED, False),
+    ([cname(type="A")], WANTED, False),
+    ([cname(proxied=False)], WANTED, False),
+    ([cname()], {}, False),
+], ids=["as wanted", "none wanted, none there", "missing", "one too many", "another target", "another type", "not proxied",
+        "one where none is wanted"])
+def test_a_domains_records_conform_only_when_exactly_the_proxied_cnames_wanted(records, wanted, conforms):
+  assert dns_conforms(records, wanted) is conforms

@@ -5,9 +5,10 @@ from datetime import datetime
 import pytest
 
 from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING, RUNNING_VIEWS, ContainerFacts, ContainerView, Correction, Runtime,
-                                           RuntimeReading, available, build_failure, container_refusal, correction, cpu_limit_refusal,
-                                           decide_container, emergency_by_intent, health_change, inherited_failure, lifecycle_refusal,
-                                           maintenance_refusal, outranked, reconciliation, routable, stopped_by_intent)
+                                           RuntimeReading, available, container_refusal, correction, cpu_limit_refusal, decide_container,
+                                           emergency_by_intent, health_change, inherited_failure, lifecycle_refusal, maintenance_admission,
+                                           maintenance_refusal, outranked, reconciliation, recovery_incident, restore_rule, routable,
+                                           stopped_by_intent, volume_deletion_refusal)
 from services.containers.record import CONTRACTS, PHASES, READS, Applied, Authority, Operation, Settled, TargetRead, TargetRecord
 
 AT = datetime(2026, 1, 1, 12)
@@ -350,6 +351,20 @@ class TestLifecycleRefusal:
 
 UNSETTLED = Operation("d3", "deploy", "executing", AT)
 
+
+@pytest.mark.parametrize("target, incident", [
+    (TargetRead("invalid"), "unreadable"),
+    (present(applied=APPLIED, settled=RUNNING_OK, operation=UNSETTLED), "d3"),
+    (TargetRead("present", TargetRecord(RESTORED, operation=UNSETTLED)), "d3"),
+    (present(applied=APPLIED, settled=RUNNING_OK), None),
+    (TargetRead("present", TargetRecord(FOREIGN, operation=UNSETTLED)), None),
+    (TargetRead("unreachable", present(operation=UNSETTLED).record), None),
+    (TargetRead("absent"), None),
+], ids=["unreadable", "unsettled", "unsettled before a restore", "settled", "another Sage's", "unreachable", "absent"])
+def test_the_incident_to_recover_from_is_an_unreadable_record_or_an_unsettled_operation_of_this_sage(target, incident):
+  assert recovery_incident(target, OURS.instance_id) == incident
+
+
 CORRECTIONS = {
     "never read": (TargetRead("unobserved"), Runtime("unobserved"), False, Correction("read")),
     "a read that failed, the worker reporting": (TargetRead("unreachable", DEPLOYED.record), known(), True, Correction("read")),
@@ -535,6 +550,32 @@ def test_the_backup_refusal_table(contract, settled, applied, reading, expected)
   assert maintenance_refusal(contract, settled, applied, reading) == expected
 
 
+@pytest.mark.parametrize("backup_command, restore_command, rule", [
+    (None, None, "restore_stopped"), ("", "restore", "restore_stopped"), ("dump", None, "restore_live"), ("dump", "load", "backup_live")])
+def test_a_restore_follows_the_rules_its_volumes_commands_give(backup_command, restore_command, rule):
+  assert restore_rule(backup_command, restore_command) == rule
+
+
+@pytest.mark.parametrize("contract, view, expected", [
+    ("backup_stopped", ContainerView("inactive", "current"), None),
+    ("backup_stopped", ContainerView("active", "current"), "not_stopped"),
+    ("restore_stopped", ContainerView("error", "current", "failed"), "not_stopped"),
+    ("backup_live", ContainerView("error", "current", "unhealthy"), None),
+    ("backup_live", ContainerView("inactive", "current"), "not_running"),
+    ("restore_live", ContainerView("inactive", "current"), None),
+    ("restore_live", ContainerView("checking", "unknown"), "not_settled"),
+], ids=["stopped", "running for a stopped backup", "failed for a stopped restore", "unhealthy for a backup by commands",
+        "stopped for a backup by commands", "stopped for a restore in place", "checking for a restore in place"])
+def test_a_request_takes_only_the_views_its_rules_admit(contract, view, expected):
+  settled, reading = (RUNNING_OK, RuntimeReading("running", "d1")) if view.headline in ("active", "error") else (STOPPED_OK, RuntimeReading("absent"))
+  assert maintenance_admission(contract, view, settled, APPLIED, reading) == expected
+
+
+def test_an_admitted_view_still_gets_the_refusal_of_its_record_and_runtime():
+  assert maintenance_admission("backup_live", ContainerView("emergency", "current"), RUNNING_OK, EMERGENCY,
+                               RuntimeReading("running", "d1")) == "emergency"
+
+
 def test_every_combination_gets_the_backup_refusal_its_rules_give():
   readings = [None, *(RuntimeReading(state, deployment) for state in ("absent", "exited", "created", *RUNNING) for deployment in (None, "d0", "d1"))]
   for contract, settled, applied, reading in itertools.product(
@@ -681,13 +722,13 @@ def test_a_cpu_limit_over_the_workers_cpus_refuses_a_deploy(cpu_limit, cores, re
   assert cpu_limit_refusal(cpu_limit, cores) == refusal
 
 
-@pytest.mark.parametrize("error, memory, said", [
-    ('ERROR: failed to solve: process "/bin/sh -c npm ci" did not complete successfully: exit code: 137', 4096,
-     "it ran out of memory on worker w1, which has 4096 MB, 3584 MB of it for its applications and their builds"),
-    ("Error executing command on w1: exit code 137", None, "it ran out of memory on worker w1"),
-    ("npm ci\nKilled", 256, "it ran out of memory on worker w1, which has 256 MB, 0 MB of it for its applications and their builds"),
-    ("ERROR: failed to solve: exit code: 1370", 4096, "ERROR: failed to solve: exit code: 1370"),
-    ("Command on w1 timed out after 1800s: build.sh", 4096, "Command on w1 timed out after 1800s: build.sh"),
-], ids=["a step killed", "the build killed", "killed in its output", "another exit code", "a timeout"])
-def test_a_build_that_ran_out_of_memory_says_so_and_any_other_failure_says_its_error(error, memory, said):
-  assert build_failure(error, "w1", memory, 512) == said
+@pytest.mark.parametrize("containers, refused", [
+    ([], False),
+    ([(ContainerView("inactive", "current"), ())], False),
+    ([(ContainerView("inactive", "not_deployed"), ()), (ContainerView("inactive", "dirty"), ())], False),
+    ([(ContainerView("inactive", "current"), ()), (ContainerView("active", "current"), ())], True),
+    ([(ContainerView("inactive", "current"), ("deploy",))], True),
+    ([(ContainerView("error", "current", "failed"), ())], True),
+])
+def test_a_volume_is_deleted_only_while_every_container_is_stopped_with_nothing_queued(containers, refused):
+  assert (volume_deletion_refusal(containers) is not None) == refused

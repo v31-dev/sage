@@ -81,10 +81,10 @@ class ApplicationsMixin:
         name, [{"hostname": hostname, "ts": stored_time(utcnow()), "stream": MARKER_STREAM, "message": text}])
 
   def query_application_lines(self, name: str, hostname: str = "", search: str = "", from_ts: datetime | None = None,
-                              to_ts: datetime | None = None, after_id: int = 0, limit: int = config.LIST_MAX_ROWS) -> dict:
-    """An application's lines, in the order they were stored: the newest `limit` (after the line `after_id`, if
-    given) from `hostname` (all workers if empty) that contain `search` anywhere, in any case, and whose
-    time is at or after `from_ts` and before `to_ts`, and whether there were more. The search walks the message index
+                              to_ts: datetime | None = None, after_id: int = 0, limit: int | None = None) -> dict:
+    """An application's lines, in the order they were stored: the newest `limit` (`LIST_MAX_ROWS` when not given;
+    after the line `after_id`, if given) from `hostname` (all workers if empty) that contain `search` anywhere, in any
+    case, and whose time is at or after `from_ts` and before `to_ts`, and whether there were more. The search walks the message index
     newest first (the trigram tokenizer finds three characters or more through it; shorter text, or a shard indexed
     before it, is scanned) and stops at the cap."""
     store = self.application_store(name)
@@ -102,5 +102,5 @@ class ApplicationsMixin:
       query = query.where(lines.ts < stored_time(to_ts))
     if after_id:
       query = query.where(lines.id > after_id)
-    rows, more = newest(query, order, limit)
+    rows, more = newest(query, order, config.LIST_MAX_ROWS if limit is None else limit)
     return {"lines": rows[::-1], "more": more}

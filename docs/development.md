@@ -154,8 +154,10 @@ A bug fix comes with a regression test: reproduce the bug in a test and see it f
 and keep the test so the bug can't return unnoticed.
 
 A known bug is never parked behind `xfail`: `tests/conftest.py` reports an expected failure as a
-failure, so the run stays red until the bug is fixed. pytest lists every failed and skipped test
-with its reason in the summary by default (`-ra`).
+failure, so the run stays red until the bug is fixed. A skip is only for a tool the host lacks: an
+unconditional `@pytest.mark.skip` or a `pytest.skip()` without a reason fails too, while `skipif`
+with its reason passes. pytest lists every failed and skipped test with its reason in the summary by
+default (`-ra`).
 
 ### Vector Config
 

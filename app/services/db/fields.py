@@ -18,8 +18,7 @@ class EncryptedTextField(TextField):
 
 class EncryptedKeyValueField(EncryptedTextField):
   def db_value(self, value):
-    field_name = f"{self.model._meta.table_name}.{self.name}" if hasattr(self, "model") else "config"
-    validate_multiline_kv(value, field_name)
+    validate_multiline_kv(value, self.verbose_name or "Value")
     return super().db_value(value)
 
 

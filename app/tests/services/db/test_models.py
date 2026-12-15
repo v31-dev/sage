@@ -89,7 +89,7 @@ class TestProject:
   def test_an_invalid_env_is_refused_and_not_stored(self, project):
     project.env = "A=1\n9BAD=2"
 
-    with pytest.raises(ValueError, match="project.env"):
+    with pytest.raises(ValueError, match="^Environment variables must contain"):
       project.save()
 
     assert Project.get_by_id("demo").env is None
@@ -116,9 +116,10 @@ class TestApplication:
     with pytest.raises(IntegrityError):
       project.delete_instance()
 
-  @pytest.mark.parametrize("field", ["env", "args", "build_secrets"])
-  def test_env_style_fields_are_checked_and_the_error_names_the_field(self, project, field):
-    with pytest.raises(ValueError, match=f"application.{field}"):
+  @pytest.mark.parametrize("field, label", [("env", "Environment variables"), ("args", "Build arguments"),
+                                            ("build_secrets", "Build secrets")])
+  def test_env_style_fields_are_checked_and_the_error_names_the_field_as_people_know_it(self, project, field, label):
+    with pytest.raises(ValueError, match=f"^{label} must contain"):
       Application.create(project=project, name="git", label="Git", type="git", **{field: "9BAD=1"})
 
   @pytest.mark.parametrize("field", ["env", "args", "build_secrets"])

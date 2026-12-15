@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 import requests
 
+import config
 from services import notification
 from services.db.models import Notification
 from services.notification import (CHANNELS, NOTIFICATION_STYLES, TEST_NOTIFICATION, ChannelCheckFailed, Notifications, _request_webhook,
@@ -12,6 +13,7 @@ from services.notification import (CHANNELS, NOTIFICATION_STYLES, TEST_NOTIFICAT
 from services.settings import Settings
 from services.updates import UpdateFeed, Updates
 from tests.conftest import Signals
+from utils import retry as retry_module
 
 URL = "https://discord.test/api/webhooks/1/SECRET-TOKEN"
 
@@ -102,19 +104,28 @@ class TestWebhookFailure:
 
 class TestRequestWebhook:
   def test_a_successful_request_has_no_failure(self, session):
-    assert _request_webhook("POST", URL, "Discord", json={"a": 1}) is None
+    assert _request_webhook("POST", URL, "Discord", 5, json={"a": 1}) is None
 
   def test_it_passes_the_method_url_timeout_and_arguments_on(self, session):
-    _request_webhook("POST", URL, "Discord", json={"a": 1})
-    assert session.calls == [("POST", URL, {"timeout": 5, "json": {"a": 1}})]
+    _request_webhook("POST", URL, "Discord", 3, json={"a": 1})
+    assert session.calls == [("POST", URL, {"timeout": 3, "json": {"a": 1}})]
 
   def test_an_http_error_status_is_a_failure(self, session):
     session.outcome = http_response(500)
-    assert _request_webhook("GET", URL, "Discord") == ("Discord answered HTTP 500", True)
+    assert _request_webhook("GET", URL, "Discord", 5) == ("Discord answered HTTP 500", True)
 
   def test_an_exception_from_the_request_is_a_failure(self, session):
     session.outcome = requests.ConnectionError("down")
-    assert _request_webhook("GET", URL, "Discord") == ("could not reach Discord", True)
+    assert _request_webhook("GET", URL, "Discord", 5) == ("could not reach Discord", True)
+
+  @pytest.mark.parametrize("outcome, attempts", [(http_response(503), 3), (http_response(404), 1)])
+  def test_a_failure_that_clears_by_itself_is_tried_again_after_each_delay(self, session, monkeypatch, outcome, attempts):
+    sleeps = []
+    monkeypatch.setattr(retry_module.time, "sleep", sleeps.append)
+    session.outcome = outcome
+
+    assert _request_webhook("GET", URL, "Discord", 5, delays=(1, 2)) is not None
+    assert (len(session.calls), sleeps) == (attempts, [1, 2][:attempts - 1])
 
 
 class TestChannelCheckFailed:
@@ -211,7 +222,8 @@ class TestCheckConfig:
 
   def test_without_send_the_webhook_is_only_read(self, notifications, webhook):
     notifications.check_config({"discord_webhook": URL}, send=False)
-    assert webhook.calls == [("GET", URL, "Discord", {})]
+    assert webhook.calls == [("GET", URL, "Discord", {"timeout": config.SETTINGS_TEST_TIMEOUT_SECONDS,
+                                                      "delays": config.SETTINGS_TEST_RETRY_DELAYS})]
 
   def test_a_failing_channel_raises_with_the_reason(self, notifications, webhook):
     webhook.failure = ("Discord answered HTTP 404", False)
@@ -247,7 +259,7 @@ class TestDispatch:
     configured_notifications.dispatch({"type": "error", "content": "Deploy failed", "link": "https://app.example.test/p"})
 
     [(method, url, name, kwargs)] = webhook.calls
-    assert (method, url, name) == ("POST", URL, "Discord")
+    assert (method, url, name, kwargs["timeout"]) == ("POST", URL, "Discord", config.NOTIFICATION_TIMEOUT_SECONDS)
     embed = kwargs["json"]["embeds"][0]
     assert embed["title"] == f"{NOTIFICATION_STYLES['error']['emoji']} manager example.test"
     assert embed["description"] == "Deploy failed"

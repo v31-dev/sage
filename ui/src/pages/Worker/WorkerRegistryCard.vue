@@ -31,7 +31,13 @@ const registryContainer = computed(() => {
   return entry ? { name: entry[0], status: entry[1] } : null
 })
 
-const canClean = computed(() => props.worker.view.status === 'online' && !props.registry.cleaning)
+const cleanReason = computed(() =>
+  props.registry.cleaning
+    ? 'The registry is being cleaned up.'
+    : props.worker.view.status !== 'online'
+      ? 'This worker is not online.'
+      : ''
+)
 
 function buildLink(build: WorkerRegistryBuild): string {
   return `/applications/${build.application.project.name}/${build.application.name}/builds?build=${build.task_id}`
@@ -74,7 +80,8 @@ async function onConfirmCleanup() {
           body="Removes unused images older than retention from this worker's registry and collects unused storage. Active builds wait until cleanup finishes."
           :description="props.worker.hostname"
           :icon="Eraser"
-          :disabled="!canClean"
+          :disabled="!!cleanReason"
+          :disabledReason="cleanReason"
           :onConfirm="onConfirmCleanup"
         />
       </CardAction>

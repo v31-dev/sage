@@ -55,8 +55,8 @@ async function onConfirm() {
       subdomain: subdomain.value.trim(),
       builds: builds.value,
     })
-    isOpen.value = false
     await props.loadWorkerStatus()
+    isOpen.value = false
     toast.success(`Worker ${props.worker.hostname} updated`)
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : 'Failed to update worker'
@@ -73,6 +73,9 @@ async function onConfirm() {
         :icon="Edit"
         label="Edit"
         :disabled="props.worker.view.status === 'removing'"
+        :tooltip="
+          props.worker.view.status === 'removing' ? 'This worker is being removed.' : undefined
+        "
         @click="openDialog"
       />
     </DialogTrigger>

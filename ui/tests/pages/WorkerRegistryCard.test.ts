@@ -37,9 +37,9 @@ const registryBuild = (overrides: Partial<WorkerRegistryBuild> = {}): WorkerRegi
 })
 
 const confirmation = {
-  props: ['triggerText', 'onConfirm', 'disabled'],
+  props: ['triggerText', 'onConfirm', 'disabled', 'disabledReason'],
   template:
-    '<button data-cleanup :disabled="disabled" @click="onConfirm()">{{ triggerText }}</button>',
+    '<button data-cleanup :disabled="disabled" :data-reason="disabled ? disabledReason : undefined" @click="onConfirm()">{{ triggerText }}</button>',
 }
 
 function mountCard(registry: WorkerRegistry, workerOverrides: Partial<Worker> = {}) {
@@ -135,11 +135,17 @@ describe('WorkerRegistryCard', () => {
     }).wrapper
     expect(cleaning.get('[data-cleanup]').attributes('disabled')).toBeDefined()
     expect(cleaning.get('[data-cleanup]').text()).toBe('Cleaning...')
+    expect(cleaning.get('[data-cleanup]').attributes('data-reason')).toBe(
+      'The registry is being cleaned up.'
+    )
 
     const offline = mountCard(
       { host: 'registry.red.int.example.test', cleaning: false, active_builds: [], images: [] },
       { view: { status: 'offline', reason: 'ssh_unreachable', detail: null, ready: false } }
     ).wrapper
     expect(offline.get('[data-cleanup]').attributes('disabled')).toBeDefined()
+    expect(offline.get('[data-cleanup]').attributes('data-reason')).toBe(
+      'This worker is not online.'
+    )
   })
 })

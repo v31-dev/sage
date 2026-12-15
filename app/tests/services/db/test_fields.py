@@ -215,7 +215,7 @@ def test_key_value_writes_preserve_text(rows, writer):
 @pytest.mark.parametrize("value", ["A=1\nnot a pair", "A= leading space", 5, False])
 def test_key_value_writes_refuse_invalid_text(rows, writer, value):
   row = rows.create(config="A=original")
-  with pytest.raises(ValueError, match="payload.config"):
+  with pytest.raises(ValueError, match="^Value must "):
     if writer == "save":
       row.config = value
       row.save()

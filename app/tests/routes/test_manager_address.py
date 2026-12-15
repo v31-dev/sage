@@ -7,7 +7,7 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocketDisconnect
 
-from api import OnlyManagerAddress, build_asgi_app
+from api import OnlyManagerAddress, app_redirect, build_asgi_app
 from services.cloudflare import Cloudflare
 
 MANAGER = "manager.core.example.test"
@@ -126,3 +126,30 @@ class TestTheComposedApp:
   def test_the_managers_own_page_is_served(self, composed):
     response = composed(True, MANAGER).get(self.URL, headers={"Sec-Fetch-Site": "same-origin", "Origin": f"https://{MANAGER}"})
     assert response.status_code == 200
+
+
+class TestPlainHttp:
+  """The plain HTTP server, which only sends browsers to the manager's address."""
+
+  @pytest.fixture
+  def plain(self, register):
+    register(Cloudflare, SimpleNamespace(manager_hostname=MANAGER))
+    return TestClient(app_redirect, base_url="http://100.64.0.1", follow_redirects=False)
+
+  @pytest.mark.parametrize("headers", [
+      {},
+      {"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"},
+      {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"},
+  ], ids=["no browser", "typed", "followed link"])
+  def test_a_navigation_is_sent_to_the_manager_address(self, plain, headers):
+    response = plain.get("/page?x=1", headers=headers)
+    assert response.status_code == 308
+    assert response.headers["location"] == f"https://{MANAGER}/page?x=1"
+
+  @pytest.mark.parametrize("method, headers", [
+      ("GET", {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"}),
+      ("POST", {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}),
+      ("POST", {"Origin": "https://evil.example"}),
+  ], ids=["fetch", "form", "older browser"])
+  def test_another_sites_request_is_refused(self, plain, method, headers):
+    assert plain.request(method, "/api/settings/pause", headers=headers).status_code == 403

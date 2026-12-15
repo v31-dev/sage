@@ -131,10 +131,7 @@ onUnmounted(() => stop?.())
           v-if="unreadNotifications"
           role="img"
           aria-label="New notifications"
-          :class="[
-            'absolute top-1 right-0 size-2.5 text-white text-xs rounded-full flex items-center justify-center font-bold',
-            TONES.error.dot,
-          ]"
+          :class="['absolute top-1 right-0 size-2.5 rounded-full', TONES.error.dot]"
         >
         </span>
       </Button>

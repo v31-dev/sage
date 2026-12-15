@@ -1,5 +1,4 @@
 import contextlib
-import json
 import logging
 import sqlite3
 from pathlib import Path

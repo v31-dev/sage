@@ -32,7 +32,7 @@ const LIB_PURE =
   'src/lib/ stays pure: no stores, components, pages, composables, routing or lifecycle hooks.'
 const LIB_PATTERNS = [
   {
-    group: ['@/stores/*', '@/components/*', '@/pages/*', '@/composables/*'],
+    group: ['@/stores/*', '@/components/*', '@/pages/*', '@/composables/*', '@/router', '@/router/*'],
     message: LIB_PURE,
   },
 ]
@@ -50,22 +50,106 @@ const LIB_PATHS = [
       'onActivated',
       'onDeactivated',
       'onErrorCaptured',
+      'onScopeDispose',
       'provide',
       'inject',
       'getCurrentInstance',
+      'useSlots',
+      'useAttrs',
+      'useTemplateRef',
     ],
     message: LIB_PURE,
   },
 ]
-const PARKED_TESTS = ['it', 'test', 'describe'].flatMap(object =>
+const API_PURE = 'src/services/api/ calls the manager only: no stores, components, pages, composables or routing.'
+const API_PATTERNS = [
+  SRC_PATTERNS[1],
+  {
+    group: ['@/stores/*', '@/components/*', '@/pages/*', '@/composables/*', '@/router', '@/router/*'],
+    message: API_PURE,
+  },
+]
+const API_PATHS = [{ name: 'vue-router', message: API_PURE }]
+const PARKED_TESTS = ['it', 'test', 'describe', 'suite'].flatMap(object =>
   ['skip', 'only', 'todo', 'skipIf', 'runIf'].map(property => ({
     object,
     property,
     message: 'Fix the test or leave it failing; never park or focus one.',
   }))
 )
+const PARKED_SYNTAX = [
+  {
+    selector:
+      "MemberExpression[object.type='MemberExpression'][object.object.name=/^(it|test|describe|suite)$/][property.name=/^(skip|only|todo|skipIf|runIf)$/]",
+    message: 'Fix the test or leave it failing; never park or focus one.',
+  },
+  {
+    selector:
+      "CallExpression[callee.property.name='skip'][callee.object.type='Identifier']:not([callee.object.name=/^(it|test|describe|suite)$/])",
+    message: 'Fix the test or leave it failing; never park or focus one.',
+  },
+]
 const TOAST_WORDING = 'Toasts say what happens, never "queued" or "initiated" (ui/AGENTS.md).'
 const NO_FETCH = 'Use a typed helper in @/services/api (backed by src/lib/api.ts) instead of fetch.'
+const NO_INTERVAL = 'Poll through usePolling (@/composables/usePolling), a single chain of timeouts.'
+// `no-restricted-syntax` is set per file by the last block that matches it, so each block spreads every set of
+// selectors that applies to its files.
+const TOAST_SYNTAX = ['callee.object.name', 'callee.name'].flatMap(callee => [
+  {
+    selector: `CallExpression[${callee}='toast'] Literal[value=/queued|initiat/i]`,
+    message: TOAST_WORDING,
+  },
+  {
+    selector: `CallExpression[${callee}='toast'] TemplateElement[value.raw=/queued|initiat/i]`,
+    message: TOAST_WORDING,
+  },
+])
+// A page reads its route's params where it uses them (a computed), so a change of them in place is followed.
+const ROUTE_PARAMS = [
+  'Program > VariableDeclaration > VariableDeclarator > MemberExpression[property.name="params"]',
+  'Program > VariableDeclaration > VariableDeclarator > MemberExpression > MemberExpression[property.name="params"]',
+].map(selector => ({ selector, message: 'Read route params inside a computed, not once at setup.' }))
+// A form's placeholder is an example (ui/AGENTS.md › Forms).
+const EXAMPLE_PLACEHOLDERS = [
+  {
+    selector: "Property[key.name='placeholder'] > Literal[value!=/^e\\.g\\. /]",
+    message: 'A placeholder is an example: "e.g. …".',
+  },
+]
+// The router alone loads code lazily (its pages); anywhere else a dynamic import would slip past the import rules.
+const DYNAMIC_IMPORTS = [
+  { selector: 'ImportExpression', message: "Import statically; only the router loads its pages lazily." },
+]
+const LOCAL_DATES = [
+  {
+    selector: "CallExpression[callee.property.name=/^toLocale(Date|Time)String$/]",
+    message: 'Show a date through formatDate, formatDateStringAgo or formatTime (src/lib/utils.ts).',
+  },
+  {
+    selector: "NewExpression[callee.object.name='Intl'][callee.property.name='DateTimeFormat']",
+    message: 'Show a date through formatDate, formatDateStringAgo or formatTime (src/lib/utils.ts).',
+  },
+]
+const API_DATES = [
+  {
+    selector: "NewExpression[callee.name='Date'][arguments.length>0]",
+    message: 'Read a timestamp with parseDate, which takes one without a zone as UTC.',
+  },
+  {
+    selector: "CallExpression[callee.object.name='Date'][callee.property.name='parse']",
+    message: 'Read a timestamp with parseDate, which takes one without a zone as UTC.',
+  },
+]
+const DISABLED_REASON =
+  'A disabled action says why, worded from the check that disables it (ui/AGENTS.md › Admission parity).'
+const LINK_DISABLED = 'A link cannot be disabled: render a disabled ActionButton with its reason instead.'
+// An action that can be disabled and the props by which it says why (a component's own template binds them too).
+const REASON_PROPS = {
+  ConfirmationButton: ['disabledReason', 'disabled-reason'],
+  ActionButton: ['reason'],
+  IconButton: ['tooltip'],
+}
+const attribute = name => `VAttribute[key.argument.rawName='${name}'], VAttribute[key.rawName='${name}']`
 
 export default defineConfigWithVueTs(
   {
@@ -144,7 +228,14 @@ export default defineConfigWithVueTs(
     rules: {
       'no-restricted-imports': ['error', { patterns: [API_SUBMODULES] }],
       'no-restricted-properties': ['error', ...PARKED_TESTS],
+      'no-restricted-syntax': ['error', ...PARKED_SYNTAX],
     },
+  },
+
+  {
+    name: 'sage/api-imports',
+    files: ['src/services/api/**/*.ts'],
+    rules: { 'no-restricted-imports': ['error', { patterns: API_PATTERNS, paths: API_PATHS }] },
   },
 
   {
@@ -159,19 +250,61 @@ export default defineConfigWithVueTs(
   },
 
   {
-    name: 'sage/toast-wording',
+    name: 'sage/toast-wording-and-dates',
     files: ['src/**/*.{ts,vue}'],
     rules: {
       'no-restricted-syntax': [
         'error',
+        ...TOAST_SYNTAX,
+        ...LOCAL_DATES,
+        ...DYNAMIC_IMPORTS,
+        ...ROUTE_PARAMS,
+        ...EXAMPLE_PLACEHOLDERS,
+      ],
+    },
+  },
+
+  {
+    name: 'sage/router',
+    files: ['src/router/index.ts'],
+    rules: { 'no-restricted-syntax': ['error', ...TOAST_SYNTAX, ...LOCAL_DATES] },
+  },
+
+  {
+    name: 'sage/api-dates',
+    files: ['src/services/api/**/*.ts'],
+    rules: {
+      'no-restricted-syntax': ['error', ...TOAST_SYNTAX, ...LOCAL_DATES, ...API_DATES, ...DYNAMIC_IMPORTS],
+    },
+  },
+
+  {
+    name: 'sage/date-formatters',
+    files: ['src/lib/utils.ts'],
+    rules: { 'no-restricted-syntax': ['error', ...TOAST_SYNTAX, ...DYNAMIC_IMPORTS] },
+  },
+
+  {
+    name: 'sage/disabled-reasons',
+    files: ['src/**/*.vue'],
+    rules: {
+      'vue/no-restricted-syntax': [
+        'error',
+        ...Object.entries(REASON_PROPS).map(([element, props]) => ({
+          selector: `VElement[rawName='${element}']:has(${attribute('disabled')}):not(:has(${props.map(attribute).join(', ')}))`,
+          message: DISABLED_REASON,
+        })),
         {
-          selector: "CallExpression[callee.object.name='toast'] Literal[value=/queued|initiat/i]",
-          message: TOAST_WORDING,
+          selector: `VElement[rawName=/^(Input|InputGroupInput|Textarea|CustomInput)$/]:has(VAttribute[key.name='placeholder'][value.value!=/^e\\.g\\. /]):not(:has(VAttribute[key.name='type'][value.value='search']))`,
+          message: 'A placeholder is an example: "e.g. …"; a search box says so with type="search".',
         },
         {
-          selector:
-            "CallExpression[callee.object.name='toast'] TemplateElement[value.raw=/queued|initiat/i]",
-          message: TOAST_WORDING,
+          selector: `VElement[rawName=/^(a|RouterLink|router-link)$/]:has(${attribute('disabled')})`,
+          message: LINK_DISABLED,
+        },
+        {
+          selector: `VElement[rawName='Button']:has(VAttribute[key.rawName='as'][value.value='a']):has(${attribute('disabled')})`,
+          message: LINK_DISABLED,
         },
       ],
     },
@@ -182,14 +315,17 @@ export default defineConfigWithVueTs(
     files: ['src/**/*.{ts,vue}'],
     ignores: ['src/lib/api.ts'],
     rules: {
-      'no-restricted-globals': ['error', { name: 'fetch', message: NO_FETCH }],
+      'no-restricted-globals': [
+        'error',
+        { name: 'fetch', message: NO_FETCH },
+        { name: 'setInterval', message: NO_INTERVAL },
+      ],
       'no-restricted-properties': [
         'error',
-        ...['window', 'globalThis', 'self'].map(object => ({
-          object,
-          property: 'fetch',
-          message: NO_FETCH,
-        })),
+        ...['window', 'globalThis', 'self'].flatMap(object => [
+          { object, property: 'fetch', message: NO_FETCH },
+          { object, property: 'setInterval', message: NO_INTERVAL },
+        ]),
       ],
     },
   },

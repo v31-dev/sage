@@ -13,9 +13,9 @@ from services.builds.commands import INTERRUPTED
 from services.builds.decisions import build_hash
 from services.db.models import Application, Build, Container, Worker
 from services.manager.backup_catalog import BackupCatalogMixin
+from services.manager.lifecycle import Refused
 from services.tailscale import Tailscale
 from services.updates import UpdateSource
-from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from services.workers import commands as worker_commands
 from services.workers.rendering import BUILD_UNIT, LOCAL_REGISTRY, build_scope
 from services.workers.state import Workers
@@ -268,6 +268,13 @@ class TestFailures:
     assert events(container)[-1][2]["refusal"] == "pull_failed"
     [(level, content, _)] = notices()
     assert content.startswith("Deploy of Demo / Web on w1 was refused, so it was left as it was: its image could not be pulled")
+
+  async def test_a_pull_from_a_build_worker_removed_meanwhile_is_refused(self, manager, worker_host, container):
+    gone = Build(task_id="b1", application=container.application_id, worker="gone", sha=SHA, build_hash="h", digest=BUILT)
+    with pytest.raises(Refused) as refused:
+      await manager.pull_build(container, gone)
+    assert (refused.value.refusal, refused.value.detail) == ("pull_failed", "its build worker gone was removed")
+    assert not (worker_host.state / "pulled").exists()
 
   async def test_a_build_of_an_application_gone_does_nothing_and_on_a_worker_no_longer_building_fails(
           self, manager, worker_host, container, git, builder, notices):
@@ -597,9 +604,9 @@ class TestCancel:
           self, manager, worker_host, container, git, builder):
     deploy = manager.request_deploy(container.id)
     build_id = manager.task_queue.snapshot()["queued"][0]["task_id"]
-    for app_id, task_id in ((git.id, "nobody"), (git.id, deploy), (git.id + 1, build_id)):
-      with pytest.raises(LookupError, match="This build is no longer queued or running."):
-        manager.cancel_build(app_id, task_id)
+    for app_id, asked in ((git.id, "nobody"), (git.id, deploy), (git.id + 1, build_id)):
+      with pytest.raises(LookupError, match="This build is no longer in progress."):
+        manager.cancel_build(app_id, asked)
     await drain(manager)
     with pytest.raises(LookupError):
       manager.cancel_build(git.id, build_id)

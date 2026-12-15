@@ -1,3 +1,5 @@
+from collections.abc import Iterable
+
 from services.applications.updates import application_changed
 from services.db.models import Container, Domain, DomainCaller
 from services.updates import Updates, UpdateSource
@@ -12,6 +14,13 @@ def domain_changed(domain: Domain):
   domains_changed()
   application_changed(domain.container.application)
   Updates().changed(UpdateSource.WORKER_CONTAINERS, domain.container.worker_id)
+
+
+def callers_changed(domain_ids: Iterable[str]):
+  """What these domains show of an application they allow (its label, its project's) changed, or it was deleted: each
+  domain's pages."""
+  for domain in Domain.select().where(Domain.id.in_(list(domain_ids))):
+    domain_changed(domain)
 
 
 def callers_observed(hostname: str):

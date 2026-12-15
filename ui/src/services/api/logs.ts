@@ -42,7 +42,7 @@ export function matchesLogQuery(query: LogQuery, line: LogEntry) {
   return (
     (!query.hostname || line.hostname === query.hostname) &&
     (!search || line.message.toLowerCase().includes(search)) &&
-    (!query.from_ts || parseDate(line.ts) >= new Date(query.from_ts)) &&
-    (!query.to_ts || parseDate(line.ts) < new Date(query.to_ts))
+    (!query.from_ts || parseDate(line.ts) >= parseDate(query.from_ts)) &&
+    (!query.to_ts || parseDate(line.ts) < parseDate(query.to_ts))
   )
 }

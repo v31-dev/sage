@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { ExternalLink } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import ActionButton from '@/components/ActionButton.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
 import { issuedCertificateIndicator } from '@/lib/indicators'
 import { formatDate } from '@/lib/utils'
@@ -31,16 +32,27 @@ const certificateLabels: Record<string, string> = {
 
 const certificateLabel = (id: string) => certificateLabels[id] ?? `Worker ${id.slice(7)}`
 
-const tunnelUrl = computed(() =>
-  details.value?.account_id && details.value?.tunnel_id
-    ? `https://dash.cloudflare.com/${details.value.account_id}/tunnels/${details.value.tunnel_id}/overview`
-    : null
-)
-const dnsUrl = computed(() =>
-  details.value?.account_id
-    ? `https://dash.cloudflare.com/${details.value.account_id}/${domain.value}/dns/records`
-    : null
-)
+// The account's pages in Cloudflare's dashboard, each until its ids are known a disabled button that says so.
+const links = computed(() => {
+  const account = details.value?.account_id
+  const tunnel = details.value?.tunnel_id
+  const noAccount = 'The Cloudflare account is not known yet.'
+  return [
+    {
+      label: 'Tunnel in Cloudflare',
+      url:
+        account && tunnel
+          ? `https://dash.cloudflare.com/${account}/tunnels/${tunnel}/overview`
+          : null,
+      reason: account ? 'The tunnel is not known yet.' : noAccount,
+    },
+    {
+      label: 'DNS records in Cloudflare',
+      url: account ? `https://dash.cloudflare.com/${account}/${domain.value}/dns/records` : null,
+      reason: noAccount,
+    },
+  ]
+})
 
 const fields = computed(() => [
   { key: 'domain', label: 'Domain', description: 'DOMAIN', readonly: true, value: domain.value },
@@ -69,28 +81,23 @@ const fields = computed(() => [
     :fields="fields"
   >
     <template #links>
-      <Button
-        as="a"
-        variant="outline"
-        :href="tunnelUrl ?? undefined"
-        :disabled="!tunnelUrl"
-        target="_blank"
-        rel="noreferrer"
-      >
-        <ExternalLink />
-        Tunnel in Cloudflare
-      </Button>
-      <Button
-        as="a"
-        variant="outline"
-        :href="dnsUrl ?? undefined"
-        :disabled="!dnsUrl"
-        target="_blank"
-        rel="noreferrer"
-      >
-        <ExternalLink />
-        DNS records in Cloudflare
-      </Button>
+      <template v-for="link in links" :key="link.label">
+        <Button
+          v-if="link.url"
+          as="a"
+          variant="outline"
+          :href="link.url"
+          target="_blank"
+          rel="noreferrer"
+        >
+          <ExternalLink />
+          {{ link.label }}
+        </Button>
+        <ActionButton v-else variant="outline" size="default" disabled :reason="link.reason">
+          <ExternalLink />
+          {{ link.label }}
+        </ActionButton>
+      </template>
     </template>
 
     <template #after>

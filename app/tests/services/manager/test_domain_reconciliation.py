@@ -44,7 +44,7 @@ class ListedHosts(Hosts):
       self.commands.append((hostname, command))
       if self.fails and self.fails in command:
         raise Exception(f"Error executing command on {hostname}: exit code 1")
-      for path in command[len("rm -f "):].split():
+      for path in command[len("rm -f "):].removeprefix("-- ").split():
         self.files.pop((hostname, path), None)
       return 0, []
     return await super().exec_command(hostname, command, timeout)
@@ -193,6 +193,17 @@ class TestEdit:
 
   def test_an_edit_has_every_workers_callers_follow_it(self, manager, public):
     manager.domain_edited(public.id)
+    assert manager.traefik_networks == [None]
+
+
+class TestCreateAndDelete:
+  def test_a_new_domain_is_applied_and_every_workers_callers_follow_it(self, manager, public):
+    manager.domain_created(public.id)
+    assert (applies(manager), manager.traefik_networks) == ([public.id], [None])
+
+  def test_a_deleted_domain_is_withdrawn_by_the_pass_and_every_workers_callers_follow_it(self, manager):
+    manager.domain_deleted()
+    assert [key for key, *_ in queued(manager)] == [("reconcile_domains",)]
     assert manager.traefik_networks == [None]
 
 
@@ -447,7 +458,7 @@ class TestCleanup:
       hosts.put(hostname, domain_id, "0" * 64)
     await manager.reconcile_domains()
     assert (hosts.routes("w1"), hosts.routes("w2")) == ([f"domain-{public.id}.yml"], [f"domain-{moved.id}.yml"])
-    assert writes(hosts) == [("w1", "rm -f " + " ".join(f"{DYNAMIC}/domain-{domain_id}.yml" for domain_id in sorted((moved.id, GONE))))]
+    assert writes(hosts) == [("w1", "rm -f -- " + " ".join(f"{DYNAMIC}/domain-{domain_id}.yml" for domain_id in sorted((moved.id, GONE))))]
 
   async def test_a_route_is_never_removed_for_its_containers_state(self, manager, public, hosts, provider):
     conforming(hosts, provider, public)

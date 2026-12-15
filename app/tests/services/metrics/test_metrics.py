@@ -1,15 +1,19 @@
 import json
+import logging
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+import config
 from services import worker_reports
+from services.db.models import Worker
 from services.metrics import Metrics
 from services.metrics.peaks import MinutePeaks
 from services.updates import UpdateSource
 from tests.services.metrics.test_peaks import MINUTE, container, host, snapshot
+from utils.common import utcnow
 
 
 @pytest.fixture
@@ -348,3 +352,24 @@ class TestQueriesSeeTheMinutesNotYetWritten:
   def test_a_host_nothing_has_been_reported_for_has_no_rows(self, store, clock):
     clock.set(MINUTE + timedelta(seconds=30))
     assert self.host_ts_with_data(self.hour(store, "nobody")) == []
+
+
+class TestCleanup:
+  def test_rows_past_the_retention_and_the_shards_of_hosts_gone_go(self, store, db, data_dir, monkeypatch, caplog):
+    monkeypatch.setattr(config, "RETENTION_DAYS", 7)
+    Worker.create(hostname="w1", subdomain="red")
+    for hostname in ("w1", "gone"):
+      models = store.get_metrics_db(hostname)["models"]
+      for age in (8, 6):
+        ts = utcnow() - timedelta(days=age)
+        models["WorkerMetrics"].create(ts=ts, cpu_pct=1, mem_used_mb=1, mem_cached_mb=0, disk_used_gb=1, net_rx_kbps=0,
+                                       net_tx_kbps=0)
+        models["ContainerMetrics"].create(name="c", ts=ts, cpu_pct=1, mem_used_mb=1, net_rx_kbps=0, net_tx_kbps=0)
+
+    with caplog.at_level(logging.INFO):
+      store.cleanup()
+
+    kept = store.get_metrics_db("w1")["models"]
+    assert (kept["WorkerMetrics"].select().count(), kept["ContainerMetrics"].select().count()) == (1, 1)
+    assert sorted(path.stem for path in (data_dir / "metrics").glob("*.db")) == ["w1"]
+    assert "removed 1 worker rows, 1 container rows older than 7 days; dropped 1 orphaned shard(s)." in caplog.text

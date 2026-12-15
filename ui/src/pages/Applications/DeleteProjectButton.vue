@@ -29,6 +29,7 @@ async function onConfirmDelete() {
     icon-only
     destructive
     :disabled="props.project.application_count > 0"
+    disabledReason="A project with applications can't be deleted."
     :onConfirm="onConfirmDelete"
   />
 </template>

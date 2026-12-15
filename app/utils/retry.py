@@ -19,14 +19,15 @@ NETWORK_ERRORS = (
 def is_transient(error: Exception) -> bool:
   """Whether a failure clears by itself, so trying again can work: the error says so (a
   `transient` attribute), it is a network failure, or the service answered with a server
-  error (HTTP 5xx, and 429 for a webhook)."""
+  error or asked to slow down (HTTP 5xx or 429)."""
   flag = getattr(error, "transient", None)
   if flag is not None:
     return flag
   if isinstance(error, NETWORK_ERRORS):
     return True
   if isinstance(error, botocore.exceptions.ClientError):
-    return error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0) >= 500
+    status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
+    return status >= 500 or status == 429
   if isinstance(error, requests.HTTPError):
     return error.response.status_code >= 500 or error.response.status_code == 429
   return False

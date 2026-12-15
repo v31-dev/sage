@@ -97,6 +97,10 @@ class Manager(BackupCatalogMixin, BuildsMixin, QueueMixin):
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool},
                                 record=lambda task, status: None, notify=self._queue_changed)
 
+  def container_states(self, containers):
+    assert not containers, "its volumes are deleted only from applications without containers here"
+    return {}
+
   async def run(self):
     for _ in range(500):
       if not (self.task_queue.snapshot()["running"] or self.task_queue.snapshot()["queued"]):
@@ -401,6 +405,12 @@ class TestDiscovery:
     assert queued(manager) == [(("discover_backups",), ["backup:store:sa"], {"storage_id": "sa"}, {}, False)]
     stores.configured = None
     assert manager.request_backup_discovery() is None
+
+  def test_a_users_request_without_a_store_is_refused(self, manager, stores, db):
+    stores.configured = None
+    with pytest.raises(Conflict, match="S3 is not configured."):
+      manager.request_backup_discovery(required=True)
+    assert queued(manager) == []
 
   async def test_the_table_comes_to_mirror_the_store(self, manager, stores, volume, signals):
     platform = stores.a.put(f"backups/platform/{named(1)}_0.2.0_1.db.enc")

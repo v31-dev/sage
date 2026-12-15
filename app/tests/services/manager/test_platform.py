@@ -171,14 +171,20 @@ async def take(manager, storage_id="sa", slot=None):
 
 
 class TestBackup:
-  def test_a_users_holds_its_part_of_the_store_with_nothing_recorded_and_is_not_queued_without_one(self, manager, stores, clock):
+  def test_a_users_holds_its_part_of_the_store_with_nothing_recorded_and_is_refused_without_one(self, manager, stores, clock):
     manager.request_platform_backup()
     [task] = manager.task_queue.snapshot()["queued"]
     assert (tuple(task["key"]), task["scopes"], task["params"], task["quiet"]) == (
         ("backup_platform",), ["backup:store:sa:write:platform"], {"storage_id": "sa", "requested_at": clock.current.isoformat()}, False)
     assert Backup.select().count() == 0
     stores.configured = None
-    assert manager.request_platform_backup() is None and len(manager.task_queue.snapshot()["queued"]) == 1
+    with pytest.raises(Conflict, match="S3 is not configured."):
+      manager.request_platform_backup()
+    assert len(manager.task_queue.snapshot()["queued"]) == 1
+
+  def test_the_schedules_is_skipped_quietly_without_a_store(self, manager, stores, clock):
+    stores.configured = None
+    assert manager.request_platform_backup(clock.current) is None and manager.task_queue.snapshot()["queued"] == []
 
   def test_the_schedules_names_its_slot_and_never_replaces_a_users(self, manager, stores, clock):
     slot = clock.current.replace(second=0, microsecond=0).isoformat()

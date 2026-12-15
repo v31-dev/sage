@@ -2,11 +2,11 @@ from datetime import datetime, timedelta
 
 import pytest
 
+import config
 from services.builds.commands import begin_build, settle_build
 from services.db.models import Build, Container, ContainerEvent, Notification, Task, Worker, WorkerEvent
 from services.history import (container_events, purge_history, record_container_event, record_task, record_worker_event, task_history,
                               task_history_filters, worker_events)
-from services.logs import Logs
 from utils.logging import task_id
 from utils.queue import QueuedTask
 
@@ -54,6 +54,12 @@ class TestContainerEvents:
     listed = container_events(container.id, limit=2)
     assert [(event["action"], event["transition"], event["operation_id"], event["task_id"]) for event in listed] == [
         ("stop", "succeeded", "op2", "t1"), ("deploy", "succeeded", "op1", "t1")]
+
+  def test_reading_without_a_limit_takes_the_configured_one(self, container, monkeypatch):
+    monkeypatch.setattr(config, "LIST_MAX_ROWS", 1)
+    record_container_event(container, "deploy", "succeeded")
+    record_container_event(container, "stop", "succeeded")
+    assert [event["action"] for event in container_events(container.id)] == ["stop"]
 
 
 class TestEventTaskTimes:
@@ -139,6 +145,15 @@ def test_purging_deletes_the_history_older_than_its_days_and_keeps_the_rest(cont
   assert [event.action for event in WorkerEvent.select()] == ["repair"]
   assert [notification.content for notification in Notification.select()] == ["Stopped."]
   assert [task.task_id for task in Task.select()] == ["t-new"]
+
+
+def test_purging_without_days_keeps_the_configured_retention(container, clock, monkeypatch):
+  monkeypatch.setattr(config, "RETENTION_DAYS", 1)
+  record_container_event(container, "deploy", "succeeded")
+  clock.advance(timedelta(days=2))
+  record_container_event(container, "stop", "succeeded")
+  assert purge_history() == 1
+  assert [event.action for event in ContainerEvent.select()] == ["stop"]
 
 
 def finished(task_id_="t1", key=("lifecycle", "c1"), labels=None, scopes=("worker:w1:container:c1",), name="deploy",

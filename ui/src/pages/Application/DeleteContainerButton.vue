@@ -49,6 +49,7 @@ async function onConfirmDeleteContainer() {
     icon-only
     destructive
     :disabled="deleting"
+    disabledReason="This container is being deleted."
     :onConfirm="onConfirmDeleteContainer"
   />
 </template>

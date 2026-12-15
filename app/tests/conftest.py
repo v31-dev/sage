@@ -25,13 +25,22 @@ time.tzset()
 def pytest_runtest_makereport(item, call):
   """A known bug keeps the run red until it is fixed: an expected failure, whether set by a
   marker or by pytest.xfail(), is reported as a failure. pytest leaves a failure out of the
-  exit code while the report has `wasxfail`, so that is removed."""
+  exit code while the report has `wasxfail`, so that is removed. A skip is only for a tool the
+  host lacks, so it is conditional and says why: an unconditional `skip` marker, or a
+  `pytest.skip()` without a reason, fails too."""
   report = yield
   if hasattr(report, "wasxfail"):
     reason = report.wasxfail
     del report.wasxfail
     report.outcome = "failed"
     report.longrepr = f"{item.nodeid}: xfail is not allowed, fix the bug instead ({reason or 'no reason given'})."
+  elif report.skipped and item.get_closest_marker("skip") is not None:
+    report.outcome = "failed"
+    report.longrepr = f"{item.nodeid}: an unconditional skip is not allowed; skip only for a missing tool (skipif)."
+  elif (report.skipped and call.excinfo is not None and call.excinfo.errisinstance(pytest.skip.Exception)
+        and not str(call.excinfo.value.msg).strip()):
+    report.outcome = "failed"
+    report.longrepr = f"{item.nodeid}: a skip must say which tool is missing."
   return report
 
 
