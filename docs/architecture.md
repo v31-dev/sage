@@ -30,8 +30,8 @@ policy stays the only way in. The health check is the exception: it answers only
 
 ### Requests From Other Sites
 
-A device the tailnet policy allows also carries, in its browser, the requests of any page it opens. Both servers
-refuse what another site's page sends (`RefuseOtherSites`, `app/utils/api.py`), by any method, over HTTP or a
+A device the tailnet policy allows also carries, in its browser, the requests of any page it opens. Every server
+refuses what another site's page sends (`RefuseOtherSites`, `app/utils/api.py`), by any method, over HTTP or a
 WebSocket, with a 403 or close code 1008:
 
 - The main server (UI, API, Socket.IO) takes a browser request only from its own pages: the browser's
@@ -39,6 +39,8 @@ WebSocket, with a 403 or close code 1008:
   no `Sec-Fetch-Site`, its `Origin` is exactly `https://<TS_NAME>.core.<DOMAIN>`. A link followed from another site
   (a notification's, say), a GET loading a whole tab, opens the page; a frame, a fetch, an image, a form and a
   WebSocket from another site, the customer's own names under `<DOMAIN>` included, are refused.
+- The plain HTTP server (`:80`) redirects only an address the user typed or a link followed to the main server, by
+  the same rules; another site's request gets the 403 there, never a redirect.
 - The ingest server (`:9001`) takes no browser request at all: only the workers' Telegraf and Vector call it. It also
   answers only at the manager's tailnet IP, the address their configurations name, with a 421 for any other host, so
   a page whose name was made to resolve to the manager (DNS rebinding) gets nothing.

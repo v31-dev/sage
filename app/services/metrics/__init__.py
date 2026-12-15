@@ -34,7 +34,7 @@ class Metrics(Base):
 
     self.db_path = config.DATA_DIR
     os.makedirs(f"{self.db_path}/metrics", exist_ok=True)
-    # Every file is migrated at boot, before serving, so a failing step stops the start.
+    # Every file is migrated at boot, before serving; one that fails is recreated empty.
     for path in sorted(Path(self.db_path, "metrics").glob("*.db")):
       open_shard(str(path))["db"].close()
 
@@ -203,15 +203,15 @@ class Metrics(Base):
     WorkerMetrics = db_info["models"]["WorkerMetrics"]
 
     latest = completed[max(completed)]
-    WorkerMeta.replace(
-        id=1,
-        cpu_cores=latest["cpu_cores"],
-        mem_total_mb=latest["mem_total_mb"],
-        disk_total_gb=latest["disk_total_gb"],
-    ).execute()
-
-    for minute in sorted(completed):
-      WorkerMetrics.replace(**host_row(minute, completed[minute])).execute()
+    with db_info["db"].atomic():
+      WorkerMeta.replace(
+          id=1,
+          cpu_cores=latest["cpu_cores"],
+          mem_total_mb=latest["mem_total_mb"],
+          disk_total_gb=latest["disk_total_gb"],
+      ).execute()
+      for minute in sorted(completed):
+        WorkerMetrics.replace(**host_row(minute, completed[minute])).execute()
 
     logger.info(f"Flushed manager metrics for {hostname}: {len(completed)} minute(s).")
 
@@ -240,8 +240,8 @@ class Metrics(Base):
       logger.info(f"Removed orphaned {kind} shard '{key}'.")
     return len(orphans)
 
-  def cleanup(self, days: int = config.RETENTION_DAYS):
-    cutoff = utcnow() - timedelta(days=days)
+  def cleanup(self, days: int | None = None):
+    cutoff = utcnow() - timedelta(days=config.RETENTION_DAYS if days is None else days)
 
     # Drop shards for hosts that no longer exist (keyed by hostname -- manager
     # plus all workers, incl. offline).

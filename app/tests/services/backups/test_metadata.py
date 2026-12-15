@@ -4,7 +4,8 @@ import logging
 import pytest
 
 from services.backups.keys import metadata_key
-from services.backups.metadata import NOTE_MAX_LENGTH, BackupMetadata, decode_metadata, encode_metadata, validate_note, write_backup_metadata
+from services.backups.metadata import (NOTE_MAX_LENGTH, BackupMetadata, decode_metadata, encode_metadata, note_from, validate_note,
+                                       write_backup_metadata)
 
 
 class TestValidateNote:
@@ -29,6 +30,22 @@ class TestValidateNote:
   def test_invalid_values_raise(self, value, match):
     with pytest.raises(ValueError, match=match):
       validate_note(value)
+
+
+class TestNoteFrom:
+  @pytest.mark.parametrize("body, note", [(None, None), ({}, None), ({"note": "Ready"}, "Ready"), ({"note": None}, None)])
+  def test_an_optional_note_is_the_one_sent(self, body, note):
+    assert note_from(body) == note
+
+  def test_an_edit_needs_the_note_even_to_clear_it(self):
+    assert note_from({"note": None}, required=True) is None
+    with pytest.raises(ValueError, match="note is required."):
+      note_from({}, required=True)
+
+  @pytest.mark.parametrize("required", [False, True])
+  def test_any_other_field_is_refused(self, required):
+    with pytest.raises(ValueError, match="Unknown fields: extra, other."):
+      note_from({"note": "x", "other": 1, "extra": 2}, required=required)
 
 
 class TestCodec:

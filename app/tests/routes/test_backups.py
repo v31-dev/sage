@@ -32,13 +32,6 @@ def store(register, archive):
   return store
 
 
-@pytest.fixture
-def no_store(register):
-  def refuse():
-    raise Conflict("S3 is not configured.")
-  register(S3, SimpleNamespace(session=refuse))
-
-
 class TestReads:
   def test_the_list_is_the_platforms_backups_only(self, client, platform, archive, store, manager):
     manager.answers["platform_backup_list"] = lambda: platform_backups(frozenset())
@@ -60,13 +53,7 @@ class TestBackupAndDiscovery:
   def test_discover_answers_its_task(self, client, store, manager):
     manager.answers["request_backup_discovery"] = "t1"
     assert client.post(f"{URL}/discover").json() == {"task_id": "t1"}
-    assert manager.called("request_backup_discovery") == [((), {})]
-
-  @pytest.mark.parametrize("path", ["/", "/discover"])
-  def test_without_s3_each_is_refused_and_asks_for_nothing(self, client, no_store, manager, path):
-    response = client.post(f"{URL}{path}")
-    assert (response.status_code, response.json()["detail"]) == (409, "S3 is not configured.")
-    assert manager.calls == []
+    assert manager.called("request_backup_discovery") == [((), {"required": True})]
 
 
 class TestOneBackup:

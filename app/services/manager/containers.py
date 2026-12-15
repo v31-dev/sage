@@ -18,7 +18,8 @@ from services.builds.commands import INTERRUPTED
 from services.builds.decisions import build_hash, build_tag
 from services.builds.payload import deployed_build
 from services.containers.commands import settle_intent
-from services.containers.decisions import PROGRESS, Runtime, correction, cpu_limit_refusal, health_change, outranked, reconciliation
+from services.containers.decisions import (PROGRESS, Runtime, correction, cpu_limit_refusal, health_change, outranked, reconciliation,
+                                           recovery_incident)
 from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placement_unit,
                                            placements_command, records_command, runtime_name, runtime_owner, volume_dir)
 from services.containers.record import Applied, Authority, Operation, Recovery, Settled, TargetRead, TargetRecord, parse_record_listing
@@ -246,8 +247,7 @@ class ContainersMixin:
       elif found.kind == "reboot_start":
         self.request_reboot_start(container)
       else:
-        operation = state.target.record.operation if state.target.record is not None else None
-        self.request_recovery(container, operation.id if operation is not None else "unreadable")
+        self.request_recovery(container, recovery_incident(state.target, instance.id))
 
     # Runtimes of this Sage's that no container owns any more, on the workers that report.
     placed = {}
@@ -297,13 +297,7 @@ class ContainersMixin:
     target = await Containers().read(container)
     record = target.record if target.kind == "present" else None
     operation = record.operation if record is not None else None
-    if target.kind == "invalid":
-      found = "unreadable"
-    elif record is not None and record.authority.instance_id == instance.id and operation is not None and operation.phase != "settled":
-      found = operation.id
-    else:
-      found = None
-    if found != incident:
+    if recovery_incident(target, instance.id) != incident:
       logger.info(f"Container {container.id} no longer needs the recovery of {incident}; nothing to do.")
       return
     logger.info("Found its record unreadable; recovering." if operation is None else
@@ -705,9 +699,13 @@ class ContainersMixin:
   async def pull_build(self, container: Container, build: Build) -> str:
     """Pulls the image the Git application's `build` pushed on the container's worker as one of its placement's units,
     from its build worker's registry, by its digest: on that worker's loopback when it is the container's worker, else
-    at that worker's subdomain now. Refused (`pull_failed`) with what failed."""
-    registry = (LOCAL_REGISTRY if build.worker_id == container.worker_id
-                else registry_host(Worker.get(Worker.hostname == build.worker_id).subdomain, get_env("DOMAIN")))
+    at that worker's subdomain now. Refused (`pull_failed`) with what failed, or when that worker was removed."""
+    if build.worker_id == container.worker_id:
+      registry = LOCAL_REGISTRY
+    elif (build_worker := Worker.get_or_none(Worker.hostname == build.worker_id)) is not None:
+      registry = registry_host(build_worker.subdomain, get_env("DOMAIN"))
+    else:
+      raise Refused("pull_failed", f"its build worker {build.worker_id} was removed")
     image = f"{registry}/{build_tag(build.application_id, build.sha, build.build_hash)}@{build.digest}"
     try:
       await Tailscale().exec_command(container.worker_id, f"docker pull {shlex.quote(image)}", timeout=config.PULL_TIMEOUT_SECONDS,

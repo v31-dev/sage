@@ -177,10 +177,9 @@ class BackupCatalogMixin:
     volume = Volume.get_or_none(Volume.id == volume_id)
     if volume is None:
       raise LookupError("Volume not found.")
-    for container in Container.select().where(Container.application == volume.application_id):
-      state = self.container_states([container])[container.id]
-      if state.view.headline != "inactive" or state.queued:
-        raise Conflict("A volume can be deleted only while every container of its application is stopped.")
+    states = self.container_states(list(Container.select().where(Container.application == volume.application_id)))
+    if any(state.view.headline != "inactive" or state.queued for state in states.values()):
+      raise Conflict("A volume can be deleted only while every container of its application is stopped.")
     delete_volume(volume_id)
     self.request_volume_archives_deletion([volume])
 
@@ -250,10 +249,10 @@ class BackupCatalogMixin:
     logger.info(f"Removed {len(deleted)} object(s) under {prefix}/ and every backup recorded in this store.")
     Notifications().notify("S3 backups cleared.", "success", "/backups", ("clear_store", storage_id))
 
-  def request_backup_discovery(self) -> str | None:
-    """Queues making the Backup table mirror the configured store; None without a store. A request while one runs gets
-    one of its own after it. The task's id."""
-    session = configured_session()
+  def request_backup_discovery(self, required: bool = False) -> str | None:
+    """Queues making the Backup table mirror the configured store; without a store None, or a Conflict when
+    `required` (a user's request). A request while one runs gets one of its own after it. The task's id."""
+    session = S3().session() if required else configured_session()
     if session is None:
       return None
     return self.add_task(task=self.discover_backups, key=("discover_backups",), scopes={store_scope(session.identity)},

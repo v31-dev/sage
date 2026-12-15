@@ -17,7 +17,7 @@ from services.backups.commands import add_backups, settle_backups
 from services.backups.decisions import slot_due
 from services.backups.keys import VOLUME_ARCHIVE_SUFFIX, archive_name, archive_scope, archive_write_scope, taken_at, volume_archive_key
 from services.backups.metadata import validate_note, write_backup_metadata
-from services.containers.decisions import (RUNNING, RUNNING_VIEWS, STOPPED_VIEWS, emergency_by_intent, maintenance_refusal, outranked,
+from services.containers.decisions import (RUNNING, emergency_by_intent, maintenance_admission, maintenance_refusal, outranked, restore_rule,
                                            stopped_by_intent)
 from services.containers.placement import COMMAND_MARKER, placement_dir, placement_scope, placement_unit, runtime_name
 from services.containers.record import Authority, Baseline, Settled
@@ -35,12 +35,6 @@ from utils.logging import TaskFailed
 from .lifecycle import NAMES, REFUSALS, Refused, Rejected, mark, precedence
 
 logger = logging.getLogger(__name__)
-
-# The views (headline and reason) each container may have for a manual backup or restore, by the rules it follows,
-# with the refusal of any other. Live contracts let `emergency` through so `maintenance_refusal` gives its reason.
-ADMITTED = {"backup_stopped": (STOPPED_VIEWS, "not_stopped"), "restore_stopped": (STOPPED_VIEWS, "not_stopped"),
-            "backup_live": (RUNNING_VIEWS + (("emergency", None),), "not_running"),
-            "restore_live": (RUNNING_VIEWS + STOPPED_VIEWS + (("emergency", None),), "not_settled")}
 
 
 def configured_session(storage_id: str | None = None) -> S3Session | None:
@@ -128,7 +122,7 @@ class BackupsMixin:
     """Queues the restore of a backup of any configured volume into the container's copy of `volume_id`, any volume
     of that container's application, in the container's maintenance slot; refused unless the backup is completed, of a
     configured volume, in the configured store and not being deleted, and the container is as the target volume's
-    restore needs (`_restore_rule`). Its task restores as that volume's kind is then (`restore_volume`). The task's
+    restore needs (`restore_rule`). Its task restores as that volume's kind is then (`restore_volume`). The task's
     id."""
     session = S3().session()
     container = self.lifecycle_container(container_id)
@@ -145,7 +139,7 @@ class BackupsMixin:
       raise Conflict("This backup is not in the S3 storage set in Settings.")
     if (backup.storage_id, backup.s3_path) in self.deleting_archives():
       raise Conflict("A backup that is being deleted can't be restored.")
-    refusal = self._request_refusal(self._restore_rule(volume), [container])
+    refusal = self._request_refusal(restore_rule(volume.backup_command, volume.restore_command), [container])
     if refusal is not None:
       raise Conflict(f"This container can't receive a restore: {REFUSALS[refusal]}.")
     return self.admitted_task_id(self.add_task(**self.lifecycle_request(
@@ -424,7 +418,7 @@ class BackupsMixin:
   async def restore_container_live(self, container_id: str, backup_id: str, volume: Volume, storage_id: str):
     """Puts the backup, read from the store it was requested for, in place of the files of the container's copy of a
     volume with a backup command, whether the container runs or not, then runs the volume's restore command in it.
-    Refused unless the container is as the volume's restore needs (`_restore_rule`), once the configured store is
+    Refused unless the container is as the volume's restore needs (`restore_rule`), once the configured store is
     another, or when the selected backup or the volume is gone. Download, verification, decryption, unpack, re-checks
     and stopping leftovers run before the record is written, leaving the container untouched on failure or cancellation.
     Once the executing record is written and the restore starts, a success settles the operation keeping the
@@ -468,19 +462,10 @@ class BackupsMixin:
     Notifications().notify(f"Volume {volume.name} of {name} restored from the backup of {backup.source_volume_name} taken at "
                            f"{taken_at(backup.s3_path)}.", "success", page, ("restore_live", container.id))
 
-  @staticmethod
-  def _restore_rule(volume: Volume) -> str:
-    """The rules of `maintenance_refusal` and `ADMITTED` a restore into the volume follows: into a stopped container
-    without a backup command; in place with one, and with a restore command the container running, as a backup by
-    commands needs it."""
-    if not backs_up_live(volume.backup_command):
-      return "restore_stopped"
-    return "backup_live" if volume.restore_command else "restore_live"
-
   def _restore_check(self, contract: str, session: S3Session | None, backup: Backup | None, volume: Volume | None):
     """The pre-check of a restore, for `begin_lifecycle`: the store it was requested for is the configured one, the
     backup is of a configured volume, the target volume, as the task read it as it started, is still configured, and
-    the container is as that volume's restore needs (`_restore_rule`; into a stopped container for `restore_stopped`),
+    the container is as that volume's restore needs (`restore_rule`; into a stopped container for `restore_stopped`),
     its runtime read now."""
     async def prepare(container: Container, kept) -> None:
       if session is None or (backup is not None and backup.storage_id != session.identity):
@@ -493,8 +478,8 @@ class BackupsMixin:
         raise Refused("no_volumes")
       reading, _, _ = await self.inspect_runtime(container.worker_id, container.id)
       settled, applied = (kept.settled, kept.applied) if kept is not None else (None, None)
-      refusal = maintenance_refusal("restore_stopped" if contract == "restore_stopped" else self._restore_rule(volume),
-                                    settled, applied, reading)
+      rule = "restore_stopped" if contract == "restore_stopped" else restore_rule(volume.backup_command, volume.restore_command)
+      refusal = maintenance_refusal(rule, settled, applied, reading)
       if refusal is not None:
         raise Refused(refusal)
     return prepare
@@ -515,7 +500,7 @@ class BackupsMixin:
       if (current.backup_command, current.restore_command) != (volume.backup_command, volume.restore_command):
         raise Exception("the volume's commands were changed during the restore")
       reading, _, _ = await self.inspect_runtime(container.worker_id, container.id)
-      rule = "restore_stopped" if contract == "restore_stopped" else self._restore_rule(volume)
+      rule = "restore_stopped" if contract == "restore_stopped" else restore_rule(volume.backup_command, volume.restore_command)
       refusal = maintenance_refusal(rule, record.settled, record.applied, reading)
       if refusal is not None:
         raise Exception(REFUSALS[refusal])
@@ -576,18 +561,13 @@ class BackupsMixin:
         & Backup.slot_at.between(slot_at - buffer, slot_at + buffer)).scalars()), slot_at, buffer)
 
   def _request_refusal(self, contract: str, containers: list[Container]) -> str | None:
-    """The first refusal one of the containers gives under the rules `contract` names: `ADMITTED`'s unless its view
-    is one they take (inactive: its record this Sage's, its runtime current and stopped), then what
-    `maintenance_refusal` gives from that record and runtime."""
+    """The first refusal one of the containers gives under the rules `contract` names (`maintenance_admission`)."""
     states = self.container_states(containers)
-    views, refused = ADMITTED[contract]
     for container in containers:
       state = states[container.id]
-      if (state.view.headline, state.view.reason) not in views:
-        return refused
       record = state.target.record
-      refusal = maintenance_refusal(contract, record.settled if record else None, record.applied if record else None,
-                                    state.runtime.reading)
+      refusal = maintenance_admission(contract, state.view, record.settled if record else None,
+                                      record.applied if record else None, state.runtime.reading)
       if refusal is not None:
         return refusal
     return None

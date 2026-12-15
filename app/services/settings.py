@@ -152,24 +152,21 @@ class Settings(Base):
     if field is not None and field not in SETTING_DEFINITIONS[key]:
       raise KeyError(f"Unknown setting field: {field} for key: {key}")
 
-    if key not in self.values or (field and field not in self.values[key]):
-      return default
-
-    if field:
-      value = self.values[key][field]
-      if value is None or value == "":
+    with self.lock:
+      section = self.values.get(key)
+      if section is None or (field and field not in section):
         return default
-      else:
-        return self.values[key][field]
-    else:
-      return dict(self.values[key])
+      if field:
+        value = section[field]
+        return default if value is None or value == "" else value
+      return dict(section)
 
   def merged(self, key: str, value) -> dict:
     """`value`, a subset of `key`'s fields, over the saved values."""
     if key not in SETTING_DEFINITIONS:
       raise LookupError("Setting not found.")
     if not isinstance(value, dict):
-      raise ValueError(f"Value for key {key} must be a dict with fields from: {list(SETTING_DEFINITIONS[key])}")
+      raise ValueError(f"Send the {key} settings as an object of their fields: {', '.join(SETTING_DEFINITIONS[key])}.")
     with self.lock:
       return {**self.values[key], **value}
 

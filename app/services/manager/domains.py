@@ -6,14 +6,14 @@ import logging
 from datetime import datetime
 
 import config
-from services.cloudflare import Cloudflare, dns_record_matches
+from services.cloudflare import Cloudflare
 from services.containers.placement import networks_command
 from services.containers.state import container_reference
 from services.db.models import Application, Container, Domain, Project, Worker
 from services.domains.callers import domain_file
 from services.domains.config import (ROUTE_FIELDS, DomainConfig, domain_artifact_name, domain_artifact_owner, domain_scope, parse_route_listing,
                                      route_scope, routes_command)
-from services.domains.decisions import ApplyOutcome, RouteObservation, route_goal
+from services.domains.decisions import ApplyOutcome, RouteObservation, dns_conforms, route_goal
 from services.domains.state import Domains, DomainState, domain_payload, domain_state
 from services.domains.updates import domain_changed
 from services.notification import Notifications
@@ -171,6 +171,17 @@ class DomainsMixin:
     else:
       logger.info("Applied: its files and DNS.")
 
+  def domain_created(self, domain_id: str):
+    """After the domain's creation (its command): it is applied and every worker's callers follow it."""
+    self.request_domain_applies([domain_id])
+    self.request_traefik_networks()
+
+  def domain_deleted(self):
+    """After a domain's deletion (its command): the pass withdraws what it left behind, its route and DNS records, and
+    every worker's callers follow it."""
+    self.request_domain_reconciliation()
+    self.request_traefik_networks()
+
   def domain_edited(self, domain_id: str):
     """After the domain's edit (its command): it is applied as it is configured now, the pass withdraws what the edit
     left behind, such as its route on the worker it was on, and every worker's callers follow it."""
@@ -249,9 +260,7 @@ class DomainsMixin:
         except ValueError:
           conforms = False
         else:
-          conforms = len(records) == len(wanted) and all(
-              record["name"] in wanted and dns_record_matches(record, {"content": wanted[record["name"]], "type": "CNAME", "proxied": True})
-              for record in records)
+          conforms = dns_conforms(records, wanted)
         Domains().record_dns(domain, snapshot.content_hash, conforms)
     Domains().retain(configs.keys())
     due = {domain_id: "error" if state.view.status == "error" else state.view.reason.replace("_", " ")

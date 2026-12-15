@@ -4,8 +4,8 @@ from datetime import datetime, timedelta
 import pytest
 
 from services.applications.deploy_input import DeployConfig
-from services.builds.decisions import (build_context, build_hash, build_tag, build_worker, commit_url, manifest_answer, parse_catalog, parse_digests,
-                                       parse_repo, parse_tags, pushed_digest, resolved_sha, unused_digests, used_digests, vanished)
+from services.builds.decisions import (build_context, build_failure, build_hash, build_tag, build_worker, commit_url, manifest_answer, parse_catalog,
+                                       parse_digests, parse_repo, parse_tags, pushed_digest, resolved_sha, unused_digests, used_digests, vanished)
 
 SHA = "a" * 40
 DIGEST = "sha256:" + "ab" * 32
@@ -142,3 +142,15 @@ def test_an_image_is_deleted_once_no_container_uses_it_and_its_newest_build_is_p
   old, young, used, unnamed = ("sha256:" + digit * 64 for digit in "1234")
   newest = {old: now - timedelta(days=15), young: now - timedelta(days=13), used: now - timedelta(days=30)}
   assert unused_digests([old, young, used, unnamed], {used}, newest, now, retention) == {old, unnamed}
+
+
+@pytest.mark.parametrize("error, memory, said", [
+    ('ERROR: failed to solve: process "/bin/sh -c npm ci" did not complete successfully: exit code: 137', 4096,
+     "it ran out of memory on worker w1, which has 4096 MB, 3584 MB of it for its applications and their builds"),
+    ("Error executing command on w1: exit code 137", None, "it ran out of memory on worker w1"),
+    ("npm ci\nKilled", 256, "it ran out of memory on worker w1, which has 256 MB, 0 MB of it for its applications and their builds"),
+    ("ERROR: failed to solve: exit code: 1370", 4096, "ERROR: failed to solve: exit code: 1370"),
+    ("Command on w1 timed out after 1800s: build.sh", 4096, "Command on w1 timed out after 1800s: build.sh"),
+], ids=["a step killed", "the build killed", "killed in its output", "another exit code", "a timeout"])
+def test_a_build_that_ran_out_of_memory_says_so_and_any_other_failure_says_its_error(error, memory, said):
+  assert build_failure(error, "w1", memory, 512) == said

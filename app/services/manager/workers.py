@@ -15,7 +15,7 @@ from services.db.models import Application, Container, Domain, Instance, Project
 from services.domains.callers import called_names, caller_aliases
 from services.domains.config import parse_route_listing, routes_command
 from services.domains.updates import domain_changed
-from services.history import record_worker_event
+from services.history import record_worker_event, worker_events
 from services.metrics import Metrics
 from services.notification import Notifications
 from services.tailscale import Tailscale, still_running
@@ -23,7 +23,7 @@ from services.updates import Fact, Updates, UpdateSource
 from services.worker_reports import WorkerReports
 from services.workers import commands
 from services.workers.decisions import (TASKS, addressable, alias_changes, correction, dns_exceptions, edge_subnets, parse_aliases, parse_networks,
-                                        reboot_outcome, split_stack, stack_services, stray_traefik_files, traefik_network_changes,
+                                        reboot_outcome, split_stack, stack_services, status_change, stray_traefik_files, traefik_network_changes,
                                         worker_claim_refusal, worker_owner)
 from services.workers.rendering import (BUILD_UNIT, DEFAULT_DNS_CONTAINER, EDGE_NETWORK_CREATED, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH,
                                         REGISTRY_DIR, TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, edge_network_command,
@@ -41,9 +41,6 @@ from .lifecycle import mark
 
 logger = logging.getLogger(__name__)
 
-# The statuses between which a worker's observed changes are recorded in its history: what its tasks show is theirs,
-# and checking says nothing is known yet.
-OBSERVED = ("offline", "not ready", "online")
 # Why a reboot was not confirmed in time, by how far it got.
 REBOOT_FAILURES = {"old_boot": "it did not restart", "not_ready": "it restarted but is not ready",
                    "unknown": "it did not answer"}
@@ -85,6 +82,13 @@ class WorkersMixin:
                              Metrics().newest(hostname)),
             "containers": self.container_payloads(containers), "removal_refusal": commands.removal_refusal(worker),
             "registry": self.worker_registry(worker)}
+
+  def worker_events(self, hostname: str, limit: int) -> list[dict]:
+    """The worker's newest `limit` events, each with its task's times, running and queued tasks included; a
+    LookupError when it is not configured."""
+    if Worker.get_or_none(Worker.hostname == hostname) is None:
+      raise LookupError("Worker not found.")
+    return worker_events(hostname, self._live_tasks(), limit)
 
   def worker_graphs(self, hostname: str, period: str) -> dict:
     """The graphs of a worker, or of the manager itself, over `period`: the host's series, each container's series with
@@ -134,17 +138,17 @@ class WorkersMixin:
         if after is None:
           observed.pop(hostname, None)
           continue
-        seen = observed.get(hostname)
-        if after.view.status in OBSERVED and seen is not None and seen != after.view.status:
-          record_worker_event(hostname, "connectivity" if "offline" in (seen, after.view.status) else "readiness",
-                              "observed", reason={"status": after.view.status, "reason": after.view.reason})
-          if after.view.status == "offline":
-            Notifications().notify(f"Worker {hostname} is offline.", "error", f"/workers/{hostname}", ("connectivity", hostname))
-        if seen == "offline" and after.ssh == "reachable" and prior is not None and prior.ssh != "reachable":
+        event, notice, seen = status_change(observed.get(hostname), after.view.status, after.ssh,
+                                            prior.ssh if prior is not None else None)
+        if event is not None:
+          record_worker_event(hostname, event, "observed", reason={"status": after.view.status, "reason": after.view.reason})
+        if notice == "offline":
+          Notifications().notify(f"Worker {hostname} is offline.", "error", f"/workers/{hostname}", ("connectivity", hostname))
+        elif notice == "back":
           Notifications().notify(f"Worker {hostname} is back online.", "success", f"/workers/{hostname}",
                                  ("connectivity", hostname))
-        if after.view.status in OBSERVED:
-          observed[hostname] = after.view.status
+        if seen is not None:
+          observed[hostname] = seen
       readiness = {hostname for hostname in affected if hostname in previous and hostname in current
                    and previous[hostname].view.ready != current[hostname].view.ready}
       published = [({hostname for hostname, state in states.items() if state.view.ready},
@@ -207,6 +211,13 @@ class WorkersMixin:
     for owner in (Workers(), WorkerReports(), Metrics()):
       owner.retain(configured)
     await Tailscale().retain(configured)
+
+  def request_resync(self, hostname: str) -> str:
+    """Queues the worker's resync (`request_convergence` with `force`); a LookupError when it is not configured. The
+    task's id."""
+    if Worker.get_or_none(Worker.hostname == hostname) is None:
+      raise LookupError("Worker not found.")
+    return self.request_convergence(hostname, force=True)
 
   def request_convergence(self, hostname: str, force: bool = False, changed: bool = False) -> str | None:
     """Queues the convergence of the worker's stack with Sage; with `force` (the worker's resync), as a visible task
@@ -702,14 +713,16 @@ class WorkersMixin:
     Notifications().notify(f"Worker {hostname} restarted.", "success", f"/workers/{hostname}", ("reboot_worker", hostname))
     self.request_container_observation()
 
-  def worker_subdomain_changed(self, hostname: str):
-    """After the worker's subdomain changed (its command): its `*.<subdomain>.int` record moves with its convergence,
+  def worker_edited(self, hostname: str, changed: set[str]):
+    """After the worker's edit changed these fields (its command): it converges after any convergence running, which
+    read the configuration before. A new subdomain also moves its `*.<subdomain>.int` record with that convergence,
     its internal and TCP domains, whose names are under it, are applied again, its certificate is renewed for the new
     names, and every worker's callers follow them."""
     self.request_convergence(hostname, changed=True)
-    self.request_domain_applies(domain.id for domain in Domain.select(Domain.id).where(Domain.namespace_worker == hostname))
-    self.request_certificate_renewal()
-    self.request_traefik_networks()
+    if "subdomain" in changed:
+      self.request_domain_applies(domain.id for domain in Domain.select(Domain.id).where(Domain.namespace_worker == hostname))
+      self.request_certificate_renewal()
+      self.request_traefik_networks()
 
   async def _boot_id(self, hostname: str) -> str:
     _, lines = await Tailscale().exec_command(hostname, "cat /proc/sys/kernel/random/boot_id", timeout=10, listing=True)

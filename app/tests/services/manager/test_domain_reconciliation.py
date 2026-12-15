@@ -196,6 +196,17 @@ class TestEdit:
     assert manager.traefik_networks == [None]
 
 
+class TestCreateAndDelete:
+  def test_a_new_domain_is_applied_and_every_workers_callers_follow_it(self, manager, public):
+    manager.domain_created(public.id)
+    assert (applies(manager), manager.traefik_networks) == ([public.id], [None])
+
+  def test_a_deleted_domain_is_withdrawn_by_the_pass_and_every_workers_callers_follow_it(self, manager):
+    manager.domain_deleted()
+    assert [key for key, *_ in queued(manager)] == [("reconcile_domains",)]
+    assert manager.traefik_networks == [None]
+
+
 class TestApplicationEdit:
   async def test_its_headers_reach_the_routes_of_its_domains_and_no_other(self, manager, public, internal, application,
                                                                           hosts, provider):

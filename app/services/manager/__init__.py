@@ -51,8 +51,6 @@ class Manager(
     QueueMixin,
     Base,
 ):
-  worker_home_dir = config.WORKER_HOME_DIR
-
   def __init__(self):
     super().__init__()
 

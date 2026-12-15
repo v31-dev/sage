@@ -113,7 +113,7 @@ class StoreMixin:
     super().__init__()
     self.db_path = config.DATA_DIR
     os.makedirs(f"{self.db_path}/logs", exist_ok=True)
-    # Every file is migrated at boot, before serving, so a failing step stops the start.
+    # Every file is migrated at boot, before serving; one that fails is recreated empty.
     for path in sorted(path for path in Path(self.db_path, "logs").glob("*.db") if path.is_file()):
       self._open(path.stem).db.close()
     self._stores: dict[str, Store] = {}
@@ -253,11 +253,11 @@ class StoreMixin:
     for path in (db_file, f"{db_file}-wal", f"{db_file}-shm"):
       Path(path).unlink(missing_ok=True)
 
-  def cleanup(self, days: int = config.RETENTION_DAYS):
-    """Drop the files that are neither a kind of log nor an application's shard, delete the lines older than `days`,
-    and trim what is over the size limits, holding the trim lock throughout: a trim after a write is skipped meanwhile,
+  def cleanup(self, days: int | None = None):
+    """Drop the files that are neither a kind of log nor an application's shard, delete the lines older than `days`
+    (`RETENTION_DAYS` when not given), and trim what is over the size limits, holding the trim lock throughout: a trim after a write is skipped meanwhile,
     and none reopens a file being dropped."""
-    cutoff = utcnow() - timedelta(days=days)
+    cutoff = utcnow() - timedelta(days=config.RETENTION_DAYS if days is None else days)
 
     with self._trim_lock:
       live = set(self.FILES) | self._application_names()

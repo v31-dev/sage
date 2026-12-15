@@ -122,8 +122,14 @@ async def redirect_to_manager(request: Request):
   return RedirectResponse(
       str(request.url.replace(scheme="https", netloc=Cloudflare().manager_hostname)), status_code=308)
 
-# Plain HTTP only sends browsers to the manager's address.
-app_redirect = Starlette(routes=[Route("/{path:path}", redirect_to_manager)])
+
+def manager_origin() -> str:
+  return f"https://{Cloudflare().manager_hostname}"
+
+
+# Plain HTTP only sends browsers to the manager's address: an address typed or a link followed, never another site's
+# request.
+app_redirect = RefuseOtherSites(Starlette(routes=[Route("/{path:path}", redirect_to_manager)]), manager_origin)
 
 
 class OnlyManagerAddress:
@@ -148,7 +154,7 @@ def build_asgi_app(only_manager_address: bool):
   name or IP, after a certificate warning)."""
   Updates().serve(TOPICS, jsonable_encoder)
   served = RefuseOtherSites(socketio.ASGIApp(sio, other_asgi_app=app, socketio_path=SOCKET_IO_PATH.lstrip("/")),
-                            lambda: f"https://{Cloudflare().manager_hostname}")
+                            manager_origin)
   return OnlyManagerAddress(served) if only_manager_address else served
 
 

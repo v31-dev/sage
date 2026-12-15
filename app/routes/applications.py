@@ -96,7 +96,7 @@ def stop_all(project: str, application: str):
   return {"task_ids": Manager().request_stop_all(find_application(project, application).id)}
 
 
-@router.get("/{application}/metrics")
+@router.get("/{application}/metrics", openapi_extra=NO_ACCESS_LOG)  # the graphs poll it every minute
 def get_metrics(project: str, application: str, period: Literal[tuple(PERIODS)] = "1h"):
   return Manager().application_graphs(project, application, period)
 

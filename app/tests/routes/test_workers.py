@@ -25,7 +25,7 @@ class TestReads:
     assert client.get(f"{URL}/w1/metrics", params={"period": "2h"}).status_code == 422
     assert manager.calls == []
 
-  def test_worker_events_are_the_managers_reading_with_limit_and_404_when_missing(self, client, manager, worker):
+  def test_worker_events_are_the_managers_reading_with_limit(self, client, manager):
     manager.answers["worker_events"] = [{"action": "reboot", "task": None}]
     response = client.get(f"{URL}/w1/events", params={"limit": 1})
     assert response.status_code == 200
@@ -33,7 +33,6 @@ class TestReads:
     assert manager.called("worker_events") == [(("w1", 1), {})]
     assert client.get(f"{URL}/w1/events", params={"limit": 0}).status_code == 422
     assert client.get(f"{URL}/w1/events", params={"limit": config.LIST_MAX_ROWS + 1}).status_code == 422
-    assert client.get(f"{URL}/missing/events").status_code == 404
 
 
 class TestAdd:
@@ -52,28 +51,22 @@ class TestEdit:
   def test_a_new_subdomain_is_written_its_follow_ups_asked_and_the_page_answered(self, client, worker, manager, page):
     assert client.put(f"{URL}/w1", json={"subdomain": " blue "}).json() == {"hostname": "w1"}
     assert Worker.get_by_id("w1").subdomain == "blue"
-    assert manager.called("worker_subdomain_changed") == [(("w1",), {})]
+    assert manager.called("worker_edited") == [(("w1", {"subdomain"}), {})]
 
-  def test_the_same_subdomain_asks_for_nothing(self, client, worker, manager, page):
-    assert client.put(f"{URL}/w1", json={"subdomain": "red"}).status_code == 200
-    assert manager.called("worker_subdomain_changed") == []
-
-  def test_turning_builds_on_or_off_converges_the_worker_after_any_running_convergence(self, client, worker, manager, page):
+  def test_turning_builds_on_or_off_asks_for_its_follow_ups(self, client, worker, manager, page):
     assert client.put(f"{URL}/w1", json={"builds": True}).json() == {"hostname": "w1"}
     assert Worker.get_by_id("w1").builds is True
     client.put(f"{URL}/w1", json={"subdomain": "red", "builds": False})
-    assert manager.called("request_convergence") == [(("w1",), {"changed": True})] * 2
-    assert manager.called("worker_subdomain_changed") == []
+    assert manager.called("worker_edited") == [(("w1", {"builds"}), {})] * 2
 
-  def test_the_same_builds_asks_for_nothing(self, client, worker, manager, page):
+  def test_both_together_are_one_edit(self, client, worker, manager, page):
+    client.put(f"{URL}/w1", json={"subdomain": "blue", "builds": True})
+    assert manager.called("worker_edited") == [(("w1", {"subdomain", "builds"}), {})]
+
+  def test_an_edit_that_changes_nothing_asks_for_nothing(self, client, worker, manager, page):
     assert client.put(f"{URL}/w1", json={"subdomain": "red", "builds": False}).status_code == 200
     assert client.put(f"{URL}/w1", json={}).status_code == 200
-    assert manager.called("request_convergence") == [] and manager.called("worker_subdomain_changed") == []
-
-  def test_a_new_subdomain_and_builds_together_ask_for_both(self, client, worker, manager, page):
-    client.put(f"{URL}/w1", json={"subdomain": "blue", "builds": True})
-    assert manager.called("worker_subdomain_changed") == [(("w1",), {})]
-    assert manager.called("request_convergence") == [(("w1",), {"changed": True})]
+    assert manager.called("worker_edited") == []
 
   @pytest.mark.parametrize("hostname, body, status", [
       ("w9", {"subdomain": "blue"}, 404), ("manager", {"subdomain": "blue"}, 404), ("w1", {"subdomain": "green"}, 409),
@@ -91,14 +84,9 @@ class TestTasks:
   @pytest.mark.parametrize("method, path, request_name, arguments", [
       ("DELETE", "", "request_remove_worker", (("w1",), {})),
       ("POST", "/reboot", "request_reboot", (("w1",), {})),
-      ("POST", "/resync", "request_convergence", (("w1",), {"force": True})),
+      ("POST", "/resync", "request_resync", (("w1",), {})),
       ("POST", "/registry/cleanup", "request_worker_registry_cleanup", (("w1",), {}))])
   def test_each_answers_the_task_it_asked_for(self, client, worker, manager, method, path, request_name, arguments):
     manager.answers[request_name] = "t1"
     assert client.request(method, f"{URL}/w1{path}").json() == {"task_id": "t1"}
     assert manager.called(request_name) == [arguments]
-
-  def test_a_resync_of_a_worker_not_configured_is_a_404_and_asks_for_nothing(self, client, worker, manager):
-    for hostname in ("w9", "manager"):
-      assert client.post(f"{URL}/{hostname}/resync").status_code == 404
-    assert manager.calls == []

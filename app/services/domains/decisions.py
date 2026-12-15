@@ -100,3 +100,11 @@ def decide_domain(facts: DomainFacts) -> DomainView:
   if goal is None:
     return DomainView("pending", conforms, "eligibility_unknown")
   return DomainView("pending", conforms, "not_applied")
+
+
+def dns_conforms(records: list[dict], wanted: dict[str, str]) -> bool:
+  """Whether the Domain's records (those of its comment in the zone) are exactly `wanted`, name to target, as proxied
+  CNAME records."""
+  return len(records) == len(wanted) and all(
+      record["name"] in wanted and record.get("content") == wanted[record["name"]] and record.get("type") == "CNAME"
+      and record.get("proxied") is True for record in records)

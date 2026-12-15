@@ -114,7 +114,7 @@ class TestSet:
 
   @pytest.mark.parametrize("value", ["text", None, ["bucket"], 3])
   def test_a_value_that_is_not_a_dict_raises(self, settings, value):
-    with pytest.raises(ValueError, match="must be a dict"):
+    with pytest.raises(ValueError, match="as an object of their fields"):
       settings.set("s3", value)
 
   def test_the_change_is_stored(self, settings):

@@ -31,6 +31,16 @@ def validate_note(value) -> str | None:
   return cleaned
 
 
+def note_from(body: dict | None, required: bool = False) -> str | None:
+  """The note a request's body sends, its only field; `required` when the request edits it (None clears it)."""
+  body = body or {}
+  if unknown := set(body) - {"note"}:
+    raise ValueError(f"Unknown fields: {', '.join(sorted(unknown))}.")
+  if required and "note" not in body:
+    raise ValueError("note is required.")
+  return body.get("note")
+
+
 def encode_metadata(note: str | None) -> bytes | None:
   """UTF-8 JSON bytes for the sidecar, or None when no metadata field is set."""
   cleaned = validate_note(note)

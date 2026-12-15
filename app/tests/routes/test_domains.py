@@ -32,8 +32,7 @@ class TestCreate:
     response = client.post(f"{URL}/", json={"container": container.id, "name": "shop", "type": "public", "port": 8080})
     domain = Domain.get(Domain.name == "shop")
     assert (response.json(), domain.container_id) == ({"id": domain.id}, container.id)
-    assert manager.called("request_domain_applies") == [(([domain.id],), {})]
-    assert manager.called("request_traefik_networks") == [((), {})]
+    assert manager.called("domain_created") == [((domain.id,), {})]
 
   @pytest.mark.parametrize("linked, fields, status", [
       (None, {"name": "shop"}, 400), ("c0000000000000000", {"name": "shop"}, 404), ("own", {"name": "taken"}, 409),
@@ -68,8 +67,7 @@ class TestDelete:
   def test_a_domain_is_deleted_with_no_content_and_the_pass_asked_for(self, client, domain, manager):
     assert client.delete(f"{URL}/{domain.id}").status_code == 204
     assert Domain.select().count() == 0
-    assert manager.called("request_domain_reconciliation") == [((), {})]
-    assert manager.called("request_traefik_networks") == [((), {})]
+    assert manager.called("domain_deleted") == [((), {})]
 
   def test_an_unknown_domain_is_a_404_and_asks_for_nothing(self, client, domain, manager):
     assert client.delete(f"{URL}/missing").status_code == 404

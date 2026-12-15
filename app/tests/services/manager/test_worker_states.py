@@ -542,11 +542,14 @@ class TestPayloads:
     Container.create(application=application, worker="w1")
     assert manager.worker_page("w1")["removal_refusal"] == "A worker with containers can't be removed."
 
-  def test_a_worker_that_is_not_configured_has_no_page_or_graphs(self, manager, workers, metrics):
+  def test_a_worker_that_is_not_configured_has_no_page_graphs_or_events(self, manager, workers, metrics):
     with pytest.raises(LookupError):
       manager.worker_page("nobody")
     with pytest.raises(LookupError):
       manager.worker_graphs("nobody", "1h")
+    with pytest.raises(LookupError):
+      manager.worker_events("nobody", 10)
+    assert manager.worker_events("w1", 10) == []
 
   def test_a_placements_series_is_named_by_its_application_and_a_stack_services_by_its_own_name(
           self, manager, tailnet, workers, metrics, application):

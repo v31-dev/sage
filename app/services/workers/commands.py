@@ -9,6 +9,7 @@ WORKER_FIELDS = ("subdomain", "builds")
 
 
 def add_worker(hostname: str, subdomain: str | None) -> Worker:
+  """Adds the worker; the worker list is told."""
   hostname, subdomain = trim(hostname), trim(subdomain) or None
   if not hostname:
     raise ValueError("hostname is required.")
@@ -19,7 +20,9 @@ def add_worker(hostname: str, subdomain: str | None) -> Worker:
       raise Conflict(f"Worker {hostname} is already added.")
     if Worker.select().where(Worker.subdomain == subdomain).exists():
       raise Conflict(f"A worker with subdomain {subdomain} already exists.")
-    return Worker.create(hostname=hostname, subdomain=subdomain)
+    worker = Worker.create(hostname=hostname, subdomain=subdomain)
+  Updates().changed(UpdateSource.WORKER_LIST)
+  return worker
 
 
 def update_worker(hostname: str, fields: dict) -> set[str]:

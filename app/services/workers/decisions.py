@@ -21,6 +21,9 @@ SSH = ("unobserved", "reachable", "unreachable", "unknown")
 TUNNELS = (None, "healthy", "degraded", "down", "inactive")
 SETUPS = (None, "succeeded", "failed", "refused")
 TASKS = {"remove_worker": "removing", "add_worker": "adding", "reboot_worker": "rebooting"}
+# The statuses between which a worker's observed changes are recorded in its history: what its tasks show is theirs,
+# and checking says nothing is known yet.
+OBSERVED = ("offline", "not ready", "online")
 
 
 @dataclass(frozen=True)
@@ -343,3 +346,22 @@ def worker_claim_refusal(revisions: dict, instance_id: str) -> str | None:
   if owner and owner[0] != instance_id:
     return f"it is managed by another Sage ({owner[1] or 'unknown domain'}); remove it from there first"
   return None
+
+
+def status_change(seen: str | None, status: str, ssh: str, prior_ssh: str | None) -> tuple[str | None, str | None, str | None]:
+  """What the worker's history and notices say of its status, given the status it was last observed in (`seen`), its
+  status now, and what its SSH server was found to be now and at its state before (None when it had none); with the
+  status observed now. The history records `connectivity` when it goes offline or answers again from offline, and
+  `readiness` between not ready and online; a status that is not observed (`OBSERVED`) records nothing and keeps what
+  was seen. The notice is `offline` when it goes offline, and `back` when one last observed offline is reachable again
+  after a state that was not."""
+  event = None
+  if status in OBSERVED and seen is not None and seen != status:
+    event = "connectivity" if "offline" in (seen, status) else "readiness"
+  if event is not None and status == "offline":
+    notice = "offline"
+  elif seen == "offline" and ssh == "reachable" and prior_ssh is not None and prior_ssh != "reachable":
+    notice = "back"
+  else:
+    notice = None
+  return event, notice, status if status in OBSERVED else seen
