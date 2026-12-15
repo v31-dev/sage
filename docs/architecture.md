@@ -30,9 +30,12 @@ following, by design:
   wait for it.
 - **Kubernetes.** Applications run as Docker containers, with volumes and their S3 backups.
 - **Automatic scaling.** The number of containers of an application is set by hand.
-- **Inbound deploy webhooks.** The manager is reachable only on the tailnet.
-- **Image update notices.** Keeping an application's image and dependencies current is its owner's job: Sage deploys
-  the tag or ref it is given and doesn't report newer versions.
+- **Automatic deploys.** A deploy runs when someone asks for it, with the image tag or git ref they chose: Sage doesn't
+  watch registries or repositories for new versions, and the manager, reachable only on the tailnet, takes no inbound
+  deploy webhooks.
+- **Image update notices and vulnerability scanning.** Keeping an application's image and dependencies current and
+  free of known vulnerabilities is its owner's job, best done where the image is built: Sage deploys the tag or ref it
+  is given and doesn't report newer versions or scan images.
 
 ## Manager Runtime
 
