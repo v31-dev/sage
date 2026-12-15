@@ -15,6 +15,23 @@ Sage requests Let's Encrypt's [`tlsserver` profile](https://letsencrypt.org/docs
 certificates. Renewal becomes due when seven days remain before the certificate's signed expiry. Certificates
 are checked at startup and daily; valid certificates outside that window stay in use.
 
+## Scope
+
+Sage runs one team's applications on one domain, at about 10 workers and 50 applications. It does not do the
+following, by design:
+
+- **More than one domain.** The domain runs through every worker's certificate, tunnel and discovery name and the
+  manager's own address; another domain runs its own Sage.
+- **Users, roles or a login.** The tailnet policy decides who reaches the manager, and everyone who does can do
+  everything.
+- **Zero-downtime deploys or rollbacks.** A deploy replaces each container in place. Versions are chosen through image
+  tags and git refs: deploying an older tag or ref is how to go back.
+- **A highly available manager.** Workers keep serving their applications while the manager is down; only changes
+  wait for it.
+- **Kubernetes.** Applications run as Docker containers, with volumes and their S3 backups.
+- **Automatic scaling.** The number of containers of an application is set by hand.
+- **Inbound deploy webhooks.** The manager is reachable only on the tailnet.
+
 ## Manager Runtime
 
 The container entrypoint (`app/entrypoint.sh`) first brings up the manager's own tailnet
