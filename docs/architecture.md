@@ -31,6 +31,8 @@ following, by design:
 - **Kubernetes.** Applications run as Docker containers, with volumes and their S3 backups.
 - **Automatic scaling.** The number of containers of an application is set by hand.
 - **Inbound deploy webhooks.** The manager is reachable only on the tailnet.
+- **Image update notices.** Keeping an application's image and dependencies current is its owner's job: Sage deploys
+  the tag or ref it is given and doesn't report newer versions.
 
 ## Manager Runtime
 
