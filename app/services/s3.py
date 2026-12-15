@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import boto3
+from boto3.exceptions import S3UploadFailedError
 from botocore.config import Config
 from botocore.exceptions import ClientError, NoCredentialsError
 
@@ -182,10 +183,11 @@ class S3Session:
     )
 
   def key_exists(self, s3_path, raw_path=False) -> bool:
-    """True if the object is in the bucket. Blocking."""
+    """True if the object is in the bucket, retried with `S3_RETRY_DELAYS` on a failure that clears by itself.
+    Blocking."""
     s3_key = s3_path.strip('/') if raw_path else self.get_full_path(s3_path)
     try:
-      self._client.head_object(Bucket=self.target.bucket, Key=s3_key)
+      retry(lambda: self._client.head_object(Bucket=self.target.bucket, Key=s3_key), delays=config.S3_RETRY_DELAYS)
       return True
     except ClientError as e:
       if e.response.get('Error', {}).get('Code') in ('404', 'NoSuchKey', 'NotFound'):
@@ -283,9 +285,20 @@ class S3Session:
         raise DeletionFailed(str(e), list(deleted))
     return list(deleted)
 
+  def _upload_file(self, local_path: str, s3_key: str):
+    """`upload_file`, raising the `ClientError` its `S3UploadFailedError` wraps, so `is_transient` reads its status.
+    Blocking."""
+    try:
+      self._client.upload_file(local_path, self.target.bucket, s3_key)
+    except S3UploadFailedError as error:
+      if isinstance(error.__context__, ClientError):
+        raise error.__context__
+      raise
+
   async def upload_to_key(self, file_path, s3_path):
     """
-    Upload file or directory to S3 (async).
+    Upload file or directory to S3 (async), each file retried with `S3_RETRY_DELAYS` on a failure that clears by
+    itself.
     - If file_path is a file, upload it directly
     - If file_path is a directory, upload all files recursively
 
@@ -293,8 +306,11 @@ class S3Session:
       file_path: Local file or directory path to upload
       s3_path: S3 path relative to base config path (will be combined)
     """
+    async def upload(local: Path, key: str):
+      await retry_async(lambda: run_in_executor_with_context(self._upload_file, str(local), key),
+                        delays=config.S3_RETRY_DELAYS)
+
     try:
-      bucket_name = self.target.bucket
       # Combine base path with s3_path using explicit / separator
       base_s3_path = self.get_full_path(s3_path)
       local_path = Path(file_path)
@@ -305,7 +321,7 @@ class S3Session:
       if local_path.is_file():
         # Single file upload
         s3_path = f"{base_s3_path}/{local_path.name}"
-        await run_in_executor_with_context(self._client.upload_file, str(local_path), bucket_name, s3_path)
+        await upload(local_path, s3_path)
         return s3_path
 
       elif local_path.is_dir():
@@ -315,7 +331,7 @@ class S3Session:
           if file.is_file():
             relative_path = file.relative_to(local_path)
             s3_path = f"{base_s3_path}/{local_path.name}/{relative_path}"
-            await run_in_executor_with_context(self._client.upload_file, str(file), bucket_name, s3_path)
+            await upload(file, s3_path)
             uploaded_files.append(s3_path)
 
         return uploaded_files  # Return list of uploaded file paths
@@ -329,7 +345,7 @@ class S3Session:
 
   async def download_key(self, s3_path, local_path, raw_path=False):
     """
-    Download file from S3 to local filesystem.
+    Download file from S3 to local filesystem, retried with `S3_RETRY_DELAYS` on a failure that clears by itself.
 
     Args:
       s3_path: Full S3 key/path (relative to bucket, not combined with base config path)
@@ -350,7 +366,8 @@ class S3Session:
       # Ensure local directory exists
       Path(local_path).parent.mkdir(parents=True, exist_ok=True)
 
-      await run_in_executor_with_context(self._client.download_file, bucket_name, s3_key, local_path)
+      await retry_async(lambda: run_in_executor_with_context(self._client.download_file, bucket_name, s3_key, local_path),
+                        delays=config.S3_RETRY_DELAYS)
       return local_path
 
     except NoCredentialsError:
@@ -372,7 +389,8 @@ class S3Session:
 
   async def get_keys(self, prefix):
     """
-    Get all S3 keys under the given prefix.
+    Get all S3 keys under the given prefix, the listing retried with `S3_RETRY_DELAYS` on a failure that clears by
+    itself.
 
     Args:
       prefix: Relative path prefix (e.g., "/backups/platform")
@@ -381,7 +399,8 @@ class S3Session:
       List of full S3 keys (relative to bucket) for all objects found
     """
     try:
-      return await run_in_executor_with_context(self._list_keys, self.get_full_path(prefix))
+      return await retry_async(lambda: run_in_executor_with_context(self._list_keys, self.get_full_path(prefix)),
+                               delays=config.S3_RETRY_DELAYS)
     except NoCredentialsError:
       raise Exception("S3 credentials are not valid.")
     except ClientError as e:

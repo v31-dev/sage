@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import botocore.exceptions
 import pytest
+from boto3.exceptions import S3UploadFailedError
 
 import config
 from services import s3 as s3_module
@@ -473,3 +474,78 @@ class TestObjectIO:
     with pytest.raises(Exception, match="S3 credentials are not valid."):
       await s3.delete_object("base/a.meta.json", raw_path=True)
     assert sleeps == []
+
+  def failing(self, *errors):
+    """A call that raises each of `errors` in turn, then returns None; `calls` counts its calls."""
+    def call(*args, **kwargs):
+      call.calls += 1
+      if call.calls <= len(errors):
+        raise errors[call.calls - 1]
+    call.calls = 0
+    return call
+
+  def upload_failed(self, error: botocore.exceptions.ClientError) -> S3UploadFailedError:
+    """What boto3's `upload_file` raises for a `ClientError`: the error wrapped, the `ClientError` its context."""
+    try:
+      raise error
+    except botocore.exceptions.ClientError as cause:
+      try:
+        raise S3UploadFailedError(f"Failed to upload: {cause}")
+      except S3UploadFailedError as wrapped:
+        return wrapped
+
+  async def test_an_upload_is_retried_on_a_failure_that_clears_by_itself(self, make_s3, sleeps, tmp_path):
+    archive = tmp_path / "data.db.enc"
+    archive.write_bytes(b"x")
+    s3 = make_s3().session()
+    s3._client = SimpleNamespace(upload_file=self.failing(
+        self.upload_failed(self.client_error()), botocore.exceptions.EndpointConnectionError(endpoint_url="https://s3.example")))
+
+    assert await s3.upload_to_key(archive, "platform") == "backups/platform/data.db.enc"
+    assert (s3._client.upload_file.calls, sleeps) == (3, [1, 2])
+
+  async def test_an_upload_the_store_refuses_is_not_retried(self, make_s3, sleeps, tmp_path):
+    archive = tmp_path / "data.db.enc"
+    archive.write_bytes(b"x")
+    s3 = make_s3().session()
+    s3._client = SimpleNamespace(upload_file=self.failing(self.upload_failed(self.client_error("AccessDenied", 403))))
+
+    with pytest.raises(Exception, match="AccessDenied"):
+      await s3.upload_to_key(archive, "platform")
+    assert (s3._client.upload_file.calls, sleeps) == (1, [])
+
+  async def test_a_download_is_retried_on_a_failure_that_clears_by_itself(self, make_s3, sleeps, tmp_path):
+    s3 = make_s3().session()
+    s3._client = SimpleNamespace(download_file=self.failing(self.client_error("SlowDown", 429)))
+
+    assert await s3.download_key("backups/platform/a.enc", str(tmp_path / "a.enc"), raw_path=True) == str(tmp_path / "a.enc")
+    assert (s3._client.download_file.calls, sleeps) == (2, [1])
+
+  async def test_a_listing_is_retried_on_a_failure_that_clears_by_itself(self, make_s3, sleeps):
+    s3 = make_s3().session()
+    attempts = []
+
+    def list_keys(prefix):
+      attempts.append(prefix)
+      if len(attempts) == 1:
+        raise self.client_error()
+      return ["backups/platform/a.enc"]
+
+    s3._list_keys = list_keys
+    assert await s3.get_keys("platform") == ["backups/platform/a.enc"]
+    assert (attempts, sleeps) == (["backups/platform"] * 2, [1])
+
+  def test_an_existence_check_is_retried_on_a_failure_that_clears_by_itself_and_not_on_absence(self, make_s3, monkeypatch):
+    waits = []
+    monkeypatch.setattr(config, "S3_RETRY_DELAYS", (1, 2))
+    monkeypatch.setattr(retry_module.time, "sleep", waits.append)
+    s3 = make_s3().session()
+
+    s3._client = SimpleNamespace(head_object=self.failing(self.client_error()))
+    assert s3.key_exists("backups/a.enc", raw_path=True) is True
+    assert (s3._client.head_object.calls, waits) == (2, [1])
+
+    waits.clear()
+    s3._client = SimpleNamespace(head_object=self.failing(self.client_error("404", 404)))
+    assert s3.key_exists("backups/missing.enc", raw_path=True) is False
+    assert (s3._client.head_object.calls, waits) == (1, [])
