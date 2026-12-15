@@ -150,6 +150,14 @@ class WorkerState:
     return addressable(self.ssh, self.address)
 
 
+def is_configured(hostname: str) -> bool:
+  """Whether `hostname` names a configured worker; a name no worker can have names none."""
+  try:
+    return Worker.get_or_none(Worker.hostname == hostname) is not None
+  except ValueError:
+    return False
+
+
 def is_workable(hostname: str) -> bool:
   """Whether Sage can act on the worker now (`workable`); not when it is no longer configured."""
   worker = Worker.get_or_none(Worker.hostname == hostname)

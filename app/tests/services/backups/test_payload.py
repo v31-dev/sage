@@ -80,7 +80,7 @@ def test_a_platform_backup_shows_the_release_that_took_it_and_whether_it_restore
 
 def test_backups_show_their_note_and_saving_note_state(application):
   volume = Volume.create(application=application, name="data", path="/data")
-  plat = backup(datetime(2026, 1, 1), type="platform", note="Before upgrade")
+  backup(datetime(2026, 1, 1), type="platform", note="Before upgrade")
   vol = backup(datetime(2026, 1, 2), type="application", source_volume_id=volume.id, application=application, note="Clean")
   saving = frozenset({("store-a", vol.s3_path)})
   [plat_item] = platform_backups(frozenset(), saving)

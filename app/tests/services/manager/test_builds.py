@@ -16,7 +16,6 @@ from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.lifecycle import Refused
 from services.tailscale import Tailscale
 from services.updates import UpdateSource
-from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from services.workers import commands as worker_commands
 from services.workers.rendering import BUILD_UNIT, LOCAL_REGISTRY, build_scope
 from services.workers.state import Workers
@@ -605,9 +604,9 @@ class TestCancel:
           self, manager, worker_host, container, git, builder):
     deploy = manager.request_deploy(container.id)
     build_id = manager.task_queue.snapshot()["queued"][0]["task_id"]
-    for app_id, task_id in ((git.id, "nobody"), (git.id, deploy), (git.id + 1, build_id)):
+    for app_id, asked in ((git.id, "nobody"), (git.id, deploy), (git.id + 1, build_id)):
       with pytest.raises(LookupError, match="This build is no longer queued or running."):
-        manager.cancel_build(app_id, task_id)
+        manager.cancel_build(app_id, asked)
     await drain(manager)
     with pytest.raises(LookupError):
       manager.cancel_build(git.id, build_id)

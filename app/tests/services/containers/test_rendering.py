@@ -1,6 +1,5 @@
 import dataclasses
 import re
-import shlex
 from pathlib import Path
 
 import pytest

@@ -40,7 +40,7 @@ Scope tables and workflows live in [Resources and scopes](../docs/operations.md#
 
 - Services are thread-safe singletons on `services/base.py`.
 - **Strict one-way lock order:** `state Fact → queue facts → queue lock` (nothing runs under the queue lock).
-  - Service locks and DB transactions guard memory/DB only — never hold across I/O, enqueues, `Fact.check()`, or publishes.
+  - Service locks and DB transactions guard memory, the DB and the local files they own (certificate files, log and metrics shards) — never hold across external I/O (network, SSH, subprocesses), enqueues, `Fact.check()`, or publishes.
   - `Fact` callbacks run under the `Fact`'s lock: they may publish or enqueue, never check another `Fact`. Queue facts publish only.
   - A `Fact`'s computation and callback run under its lock, mostly on the event loop (queue hook, report route, observations): they read owners' memory and local SQLite, never external I/O or subprocesses.
   - A raising `Fact` callback is retried next check — advance internal baselines (`previous`) only after effects succeed and keep repeated work idempotent.
@@ -95,6 +95,6 @@ Mechanics live in [docs/development.md](../docs/development.md#migrations).
 ## Testing
 
 - **Fixtures:** `app/tests/conftest.py` provides `data_dir`, `db`, and `register`.
-- **Static invariants:** `tests/test_engine_invariants.py` automatically enforces the engine's structural rules (lock/tx purity, `Fact` lock order, publish-only queue facts and I/O-free `Fact` computations and callbacks, `TASK_NAMES` ↔ Task Catalog sync, `common` lane scoping, coroutine bodies for the tasks `PRECEDENCE` cancels, `asyncio.to_thread` ban, queue-reader `params` ban, and route/middleware/`GET /api` sync I/O ban).
+- **Static invariants:** `tests/test_engine_invariants.py` automatically enforces the engine's structural rules (lock/tx purity, `Fact` lock order, publish-only queue facts and I/O-free `Fact` computations and callbacks, `TASK_NAMES` ↔ Task Catalog sync, `common` lane scoping, coroutine bodies for the tasks `PRECEDENCE` cancels, `asyncio.to_thread` ban, queue-reader `params` ban, route/middleware/`GET /api`/topic-loader sync I/O ban, served apps behind `RefuseOtherSites`, pure `decisions.py`/db-codec/`values/` modules, the scheduler confined to `main.py` and the queue to the Manager, route import boundaries, settings read as `config.NAME` where used, pure-SQL migrations and disposable side stores, `run_in_executor` only in `utils/executor.py`, temp files under `config.TMP_DIR`, listen addresses from `config.py` and an async `dispatch_tick`, and command writes in their transaction with intent recorded by the task). `tests/conftest.py` fails an `xfail`, an unconditional skip and a reasonless `pytest.skip()`.
 - **Engine & contracts:** exercise real engine classes (`TaskQueue`, reconcilers, decisions) with mocked task bodies, including `tests/utils/test_queue_scenarios.py`. Test cross-layer contracts (UI/API admission parity, restore + cleanup) across both layers.
 - **Runtime verification:** test ingress/proxy changes against real TLS uvicorn + dev Traefik with browser-like headers, Vector config against the workers' Vector image ([Vector Config](../docs/development.md#vector-config)), and migrations from populated 0.1.3 DB + every frozen `schema_<n>.sql` (plus refusal cases).

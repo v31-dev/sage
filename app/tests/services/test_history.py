@@ -7,7 +7,6 @@ from services.builds.commands import begin_build, settle_build
 from services.db.models import Build, Container, ContainerEvent, Notification, Task, Worker, WorkerEvent
 from services.history import (container_events, purge_history, record_container_event, record_task, record_worker_event, task_history,
                               task_history_filters, worker_events)
-from services.logs import Logs
 from utils.logging import task_id
 from utils.queue import QueuedTask
 

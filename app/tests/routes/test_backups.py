@@ -7,7 +7,6 @@ from services.backups.payload import platform_backups
 from services.db.models import Backup, Volume
 from services.s3 import S3
 from tests.services.backups.test_download import Session
-from utils.errors import Conflict
 
 URL = "/api/backups"
 PLATFORM_KEY = "base/backups/platform/20260102_030405_4444444444444444.db.enc"

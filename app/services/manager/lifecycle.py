@@ -1,7 +1,7 @@
 """What the operations on a container share, its own lifecycle and the backups and restores of its volumes: their
 admission, refusals and names, and the steps that begin and fail an operation and act on the runtime."""
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import config

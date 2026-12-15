@@ -15,7 +15,7 @@ import asyncssh
 
 import config
 from services.base import Base
-from utils.common import dict_to_obj, fill, get_env, new_id
+from utils.common import dict_to_obj, fill, new_id
 from utils.executor import run_in_executor_with_context
 
 logger = logging.getLogger(__name__)

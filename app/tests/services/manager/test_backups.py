@@ -1,6 +1,5 @@
 import asyncio
 import hashlib
-import io
 import os
 import stat
 import subprocess

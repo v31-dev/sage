@@ -1,5 +1,6 @@
 """Structural invariants for Sage's operation engine, locks, facts, routes, and task catalog."""
 import ast
+import importlib
 import re
 from collections import defaultdict
 from functools import cache
@@ -18,6 +19,11 @@ SUBPROCESS_CALLS = {"create_subprocess_exec", "create_subprocess_shell"}
 LOCK_FORBIDDEN_CALLS = {"add_task", "add_tasks", "add_restore", "changed", "publish"}
 ENQUEUE_CALLS = {"add_task", "add_tasks", "add_restore"}
 QUEUE_READERS = {"task_snapshot", "has_task", "is_busy"}
+# The helpers that call what they are handed in their caller's place: its retries, a partial, and a function run on a
+# pool and awaited. (A task queued, a Fact's computation and callback and `submit_with_context` run it later or apart.)
+CALLING_HELPERS = {"retry", "retry_async", "partial", "run_in_executor_with_context"}
+# Locks held across I/O on purpose: a per-host single-flight of the SSH connect, which only that host's commands wait on.
+LOCK_IO_ALLOWLIST = {("services/tailscale.py", "Tailscale._get_conn")}
 SYNC_IO_ALLOWLIST = {
     # GET .../download intentionally checks archive existence and signs a presigned S3 URL inline.
     ("services/backups/download.py", "download_link"),
@@ -70,6 +76,25 @@ def _root_name(expr: ast.AST) -> str | None:
   while isinstance(expr, (ast.Attribute, ast.Call, ast.Subscript)):
     expr = expr.func if isinstance(expr, ast.Call) else expr.value
   return expr.id if isinstance(expr, ast.Name) else None
+
+
+def _passed_calls(nodes) -> list[ast.AST]:
+  """`nodes` with what the calls among them hand a helper in `CALLING_HELPERS` to run: a function or method, as a call
+  of it, and the nodes of a lambda."""
+  nodes, expanded = list(nodes), []
+  while nodes:
+    node = nodes.pop()
+    expanded.append(node)
+    if not isinstance(node, ast.Call) or (_dotted(node.func) or [""])[-1] not in CALLING_HELPERS:
+      continue
+    for arg in (*node.args, *(keyword.value for keyword in node.keywords)):
+      if isinstance(arg, ast.Starred):
+        arg = arg.value
+      if isinstance(arg, ast.Lambda):
+        nodes.extend(ast.walk(arg.body))
+      elif isinstance(arg, (ast.Name, ast.Attribute)):
+        expanded.append(ast.Call(func=arg, args=[], keywords=[], lineno=node.lineno))
+  return expanded
 
 
 def _dotted(expr: ast.AST) -> list[str]:
@@ -157,7 +182,7 @@ def _codebase():
     hits = []
     mod_clients = client_names[fn.module.path]
     cls_clients = held_clients[(fn.module.path, fn.owner)] if fn.owner else set()
-    for node in (nodes if nodes is not None else _own_nodes(fn.node)):
+    for node in _passed_calls(nodes if nodes is not None else _own_nodes(fn.node)):
       if not isinstance(node, ast.Call):
         continue
       parts = _dotted(node.func)
@@ -168,8 +193,23 @@ def _codebase():
         hits.append(".".join(parts))
     return hits
 
+  def annotated_classes(annotation: ast.AST | None) -> set[str]:
+    """The classes of the codebase an annotation names: `S3Session`, `S3Session | None`, `"S3Session"`."""
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+      annotation = ast.parse(annotation.value, mode="eval").body
+    return {node.id for node in ast.walk(annotation)
+            if isinstance(node, ast.Name) and node.id in classes} if annotation is not None else set()
+
   def infer_local_classes(fn: _Function) -> dict[str, set[str]]:
+    """The classes of the codebase each local name holds: from its annotation as a parameter, from a constructor or
+    `.session()` call assigned to it, and, in a nested function, what its enclosing one inferred."""
     inferred: dict[str, set[str]] = defaultdict(set)
+    if fn.parent is not None:
+      for name, owners in infer_local_classes(fn.parent).items():
+        inferred[name] |= owners
+    arguments = fn.node.args
+    for arg in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs):
+      inferred[arg.arg] |= annotated_classes(arg.annotation)
     for node in _own_nodes(fn.node):
       if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
         val = node.value
@@ -183,16 +223,10 @@ def _codebase():
   def resolve_calls(fn: _Function, nodes=None) -> list[_Function]:
     inferred = infer_local_classes(fn)
     callees: list[_Function] = []
-    for node in (_own_nodes(fn.node) if nodes is None else nodes):
+    for node in _passed_calls(_own_nodes(fn.node) if nodes is None else nodes):
       if not isinstance(node, ast.Call):
         continue
       func = node.func
-      is_offload = (
-          (isinstance(func, ast.Name) and func.id == "run_in_executor_with_context")
-          or (isinstance(func, ast.Attribute) and func.attr == "run_in_executor_with_context")
-      )
-      if is_offload and node.args:
-        func = node.args[0]
       if isinstance(func, ast.Name):
         if func.id in ENQUEUE_CALLS or func.id == "submit_with_context":
           continue
@@ -227,47 +261,21 @@ def _codebase():
           callees.extend(by_module_fn.get((local_modules[fn.module.imports[val.id]], func.attr), []))
     return callees
 
-  # Per-class methods that reach direct external I/O via `self.*`.
-  io_methods: set[tuple[str, str, str]] = set()
-  for fn in functions:
-    if fn.owner and direct_io_calls(fn):
-      top = fn
-      while top.parent is not None:
-        top = top.parent
-      io_methods.add((top.module.path, top.owner, top.node.name))
-  while True:
-    more = set()
-    for fn in functions:
-      if not fn.owner:
-        continue
-      top = fn
-      while top.parent is not None:
-        top = top.parent
-      key = (top.module.path, top.owner, top.node.name)
-      if key in io_methods:
-        continue
-      for node in _own_nodes(fn.node):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-          if isinstance(node.func.value, ast.Name) and node.func.value.id == "self":
-            if (fn.module.path, fn.owner, node.func.attr) in io_methods:
-              more.add(key)
-    if not more:
-      break
-    io_methods |= more
-
-  return modules, functions, direct_io_calls, resolve_calls, io_methods, nested, by_method, by_module_fn
+  return modules, functions, direct_io_calls, resolve_calls, nested
 
 
-def test_no_asyncio_to_thread():
+def test_no_asyncio_to_thread_or_raw_run_in_executor():
+  """Blocking work goes to a pool through `utils/executor.py`, which carries the context (`task_id`) across: never
+  `asyncio.to_thread`, and `loop.run_in_executor` only there."""
   modules, *_ = _codebase()
   violations = []
   for m in modules:
     for node in ast.walk(m.tree):
       if isinstance(node, ast.Call):
         parts = _dotted(node.func)
-        if parts and parts[-1] == "to_thread":
+        if parts and (parts[-1] == "to_thread" or (parts[-1] == "run_in_executor" and m.path != "utils/executor.py")):
           violations.append(f"{m.path}:{node.lineno}: {ast.unparse(node)}")
-  assert not violations, "Use utils/executor.py helpers instead of asyncio.to_thread:\n" + "\n".join(violations)
+  assert not violations, "Use utils/executor.py helpers instead of asyncio.to_thread or run_in_executor:\n" + "\n".join(violations)
 
 
 def test_task_catalog_matches_task_names():
@@ -314,90 +322,105 @@ def test_scoped_tasks_use_main_lane():
   assert not violations, "Scoped tasks must run on the 'main' lane, never 'common':\n" + "\n".join(violations)
 
 
+def _forbidden_under_lock(nodes) -> list[str]:
+  """What among `nodes` a lock or transaction may not be held across: an enqueue, a request, a publish, a Fact check."""
+  hits = []
+  for call in nodes:
+    if not isinstance(call, ast.Call) or not (parts := _dotted(call.func)):
+      continue
+    last = parts[-1]
+    if last in LOCK_FORBIDDEN_CALLS or last.startswith("request_"):
+      hits.append(".".join(parts))
+    elif last == "check" and isinstance(call.func, ast.Attribute) and not call.args and not call.keywords:
+      hits.append(f"Fact '{'.'.join(parts)}()'")
+  return hits
+
+
 def test_locks_and_transactions_stay_pure():
-  _, functions, direct_io_calls, _, io_methods, *_ = _codebase()
+  """A lock or DB transaction (`with` or `async with`) is never held across external I/O, an enqueue, a request, a
+  publish or a Fact check: neither in its body nor in what its body calls, through the codebase."""
+  _, functions, direct_io_calls, resolve_calls, *_ = _codebase()
+  io_by_fn = {fn: hits for fn in functions if (hits := direct_io_calls(fn))}
   violations = []
   for fn in functions:
-    if fn.module.path == "utils/queue.py" or (fn.module.path == "services/updates.py" and fn.name == "Fact.check"):
+    if (fn.module.path == "utils/queue.py" or (fn.module.path == "services/updates.py" and fn.name == "Fact.check")
+            or (fn.module.path, fn.name) in LOCK_IO_ALLOWLIST):
       continue
     for node in _own_nodes(fn.node):
-      if not isinstance(node, ast.With):
+      if not isinstance(node, (ast.With, ast.AsyncWith)):
         continue
       exprs = [ast.unparse(item.context_expr) for item in node.items]
       if not any("lock" in e.lower() or "atomic(" in e or e == "write()" for e in exprs):
         continue
       body_nodes = [child for stmt in node.body for child in ast.walk(stmt)]
+      label = f"{fn.module.path}:{node.lineno} ({fn.name})"
       for hit in direct_io_calls(fn, body_nodes):
-        violations.append(f"{fn.module.path}:{node.lineno} ({fn.name}): external I/O '{hit}' inside lock/tx")
-      for call in body_nodes:
-        if not isinstance(call, ast.Call):
+        violations.append(f"{label}: external I/O '{hit}' inside lock/tx")
+      for hit in _forbidden_under_lock(body_nodes):
+        violations.append(f"{label}: '{hit}' inside lock/tx")
+      stack = [(callee, [callee.name]) for callee in resolve_calls(fn, body_nodes)]
+      seen = {callee for callee, _ in stack}
+      while stack:
+        cur, path = stack.pop()
+        reached = [*(f"external I/O '{hit}'" for hit in io_by_fn.get(cur, ())),
+                   *(f"'{hit}'" for hit in _forbidden_under_lock(_own_nodes(cur.node)))]
+        if reached:
+          violations.append(f"{label} -> {' -> '.join(path)}: {', '.join(sorted(set(reached)))} inside lock/tx")
           continue
-        parts = _dotted(call.func)
-        if not parts:
-          continue
-        last = parts[-1]
-        if last in LOCK_FORBIDDEN_CALLS or last.startswith("request_"):
-          violations.append(f"{fn.module.path}:{call.lineno} ({fn.name}): '{'.'.join(parts)}' inside lock/tx")
-        elif last == "check" and isinstance(call.func, ast.Attribute) and not call.args and not call.keywords:
-          violations.append(f"{fn.module.path}:{call.lineno} ({fn.name}): Fact '.check()' inside lock/tx")
-        elif len(parts) == 2 and parts[0] == "self" and fn.owner and (fn.module.path, fn.owner, parts[1]) in io_methods:
-          violations.append(f"{fn.module.path}:{call.lineno} ({fn.name}): I/O helper 'self.{parts[1]}' inside lock/tx")
+        for callee in resolve_calls(cur):
+          if callee not in seen:
+            seen.add(callee)
+            stack.append((callee, [*path, callee.name]))
   assert not violations, "Locks and DB transactions must not hold across I/O, enqueues, Fact checks, or publishes:\n" + "\n".join(violations)
 
 
-def test_fact_callbacks_respect_lock_order_and_queue_facts_publish_only():
-  _, functions, _, resolve_calls, _, nested, by_method, by_module_fn = _codebase()
-  violations = []
+def _fact_entries():
+  """Each Fact's computation and callback, where it is made: `Fact(compute, source=None, on_change=None)`, by position or
+  keyword (the source is a name, not code). Each entry as the nodes a call of it runs: a lambda's body walked in place,
+  a reference as a call of it."""
+  _, functions, *_ = _codebase()
   for fn in functions:
     top = fn
     while top.parent is not None:
       top = top.parent
-    is_queue_fact = top.node.name.endswith("_queue_facts")
     for node in _own_nodes(fn.node):
       if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Fact"):
         continue
-      cb_node = next((k.value for k in node.keywords if k.arg == "on_change"), None)
-      if cb_node is None:
-        continue
-      targets: list[_Function] = []
-      if isinstance(cb_node, ast.Name):
-        scope = fn
-        while scope is not None:
-          if (scope, cb_node.id) in nested:
-            targets.append(nested[(scope, cb_node.id)])
-            break
-          scope = scope.parent
-        if not targets:
-          targets.extend(by_module_fn.get((fn.module.name, cb_node.id), ()))
-      elif isinstance(cb_node, ast.Attribute) and isinstance(cb_node.value, ast.Name) and cb_node.value.id == "self" and fn.owner:
-        targets.extend(by_method.get((fn.owner, cb_node.attr), ()))
-      elif isinstance(cb_node, ast.Lambda):
-        for child in ast.walk(cb_node.body):
-          if not isinstance(child, ast.Call):
-            continue
-          parts = _dotted(child.func)
-          last = parts[-1] if parts else ""
-          if last == "check" and isinstance(child.func, ast.Attribute) and not child.args and not child.keywords:
-            violations.append(f"{fn.module.path}:{child.lineno} ({fn.name}): Fact lambda calls '.check()'")
-          if is_queue_fact and (last in ENQUEUE_CALLS or last.startswith("request_")):
-            violations.append(f"{fn.module.path}:{child.lineno} ({fn.name}): queue fact lambda enqueues '{'.'.join(parts)}'")
+      for entry in [*node.args[:1], *node.args[2:3], *(k.value for k in node.keywords if k.arg in ("compute", "on_change"))]:
+        nodes = list(ast.walk(entry.body)) if isinstance(entry, ast.Lambda) else [ast.Call(func=entry, args=[], keywords=[])]
+        yield fn, top.node.name.endswith("_queue_facts"), f"{fn.where} ({fn.name}: Fact {ast.unparse(entry)})", nodes
 
-      seen, stack = set(targets), list(targets)
-      while stack:
-        cur = stack.pop()
-        for child in _own_nodes(cur.node):
-          if not isinstance(child, ast.Call):
-            continue
-          parts = _dotted(child.func)
-          last = parts[-1] if parts else ""
-          if last == "check" and isinstance(child.func, ast.Attribute) and not child.args and not child.keywords:
-            violations.append(f"{cur.module.path}:{child.lineno} ({cur.name}): Fact callback calls '.check()'")
-          if is_queue_fact and (last in ENQUEUE_CALLS or last.startswith("request_")):
-            violations.append(f"{cur.module.path}:{child.lineno} ({cur.name}): queue fact enqueues '{'.'.join(parts)}'")
-        for callee in resolve_calls(cur):
-          if callee not in seen and callee.module.path == cur.module.path:
-            seen.add(callee)
-            stack.append(callee)
+
+def test_fact_callbacks_respect_lock_order_and_queue_facts_publish_only():
+  """A Fact's computation and callback run under its lock: through all they call, they never check a Fact, and a queue
+  fact's never enqueue or request either, only publish."""
+  _, _, _, resolve_calls, *_ = _codebase()
+  violations = []
+
+  def misuse(nodes, is_queue_fact):
+    for call in nodes:
+      if not isinstance(call, ast.Call):
+        continue
+      parts = _dotted(call.func)
+      last = parts[-1] if parts else ""
+      if last == "check" and isinstance(call.func, ast.Attribute) and not call.args and not call.keywords:
+        yield f"checks '{'.'.join(parts)}()'"
+      if is_queue_fact and (last in ENQUEUE_CALLS or last.startswith("request_")):
+        yield f"enqueues '{'.'.join(parts)}'"
+
+  for fn, is_queue_fact, label, nodes in _fact_entries():
+    violations.extend(f"{label}: {hit}" for hit in misuse(nodes, is_queue_fact))
+    stack = [(callee, [callee.name]) for callee in resolve_calls(fn, nodes)]
+    seen = {callee for callee, _ in stack}
+    while stack:
+      cur, path = stack.pop()
+      if hits := list(misuse(_own_nodes(cur.node), is_queue_fact)):
+        violations.extend(f"{label} -> {' -> '.join(path)}: {hit}" for hit in hits)
+        continue
+      for callee in resolve_calls(cur):
+        if callee not in seen:
+          seen.add(callee)
+          stack.append((callee, [*path, callee.name]))
   assert not violations, "Fact callback invariant violation:\n" + "\n".join(violations)
 
 
@@ -405,29 +428,20 @@ def test_fact_computations_and_callbacks_reach_no_external_io():
   _, functions, direct_io_calls, resolve_calls, *_ = _codebase()
   io_by_fn = {fn: hits for fn in functions if (hits := direct_io_calls(fn))}
   violations = []
-  for fn in functions:
-    for node in _own_nodes(fn.node):
-      if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Fact"):
+  for fn, _, label, nodes in _fact_entries():
+    if hits := direct_io_calls(fn, nodes):
+      violations.append(f"{label}: {', '.join(sorted(set(hits)))}")
+    stack = [(callee, [callee.name]) for callee in resolve_calls(fn, nodes)]
+    seen = {callee for callee, _ in stack}
+    while stack:
+      cur, path = stack.pop()
+      if cur in io_by_fn:
+        violations.append(f"{label} -> {' -> '.join(path)}: {', '.join(sorted(set(io_by_fn[cur])))}")
         continue
-      # `Fact(compute, source=None, on_change=None)`: the source is a name, not code.
-      entries = [*node.args[:1], *node.args[2:3], *(k.value for k in node.keywords if k.arg in ("compute", "on_change"))]
-      for entry in entries:
-        # A reference is resolved as if it were called; a lambda's body is walked in place.
-        nodes = list(ast.walk(entry.body)) if isinstance(entry, ast.Lambda) else [ast.Call(func=entry, args=[], keywords=[])]
-        label = f"{fn.where} ({fn.name}: Fact {ast.unparse(entry)})"
-        if hits := direct_io_calls(fn, nodes):
-          violations.append(f"{label}: {', '.join(sorted(set(hits)))}")
-        stack = [(callee, [callee.name]) for callee in resolve_calls(fn, nodes)]
-        seen = {callee for callee, _ in stack}
-        while stack:
-          cur, path = stack.pop()
-          if cur in io_by_fn:
-            violations.append(f"{label} -> {' -> '.join(path)}: {', '.join(sorted(set(io_by_fn[cur])))}")
-            continue
-          for callee in resolve_calls(cur):
-            if callee not in seen:
-              seen.add(callee)
-              stack.append((callee, [*path, callee.name]))
+      for callee in resolve_calls(cur):
+        if callee not in seen:
+          seen.add(callee)
+          stack.append((callee, [*path, callee.name]))
   assert not violations, "Fact computations and callbacks run under the Fact's lock, mostly on the event loop, and " \
       "must not reach external I/O:\n" + "\n".join(violations)
 
@@ -537,7 +551,7 @@ def _unit_stops(body: _Function) -> tuple[list[str], set[str], bool]:
   """What a task body reaches, through the manager's calls and `begin_lifecycle`'s `prepare`: its commands on a worker
   that are not listings, the prefixes of the units it stops (`UNIT_OWNERS`' keys: `stop_leftovers` with a container
   stops its placement's, without one the stack's) and whether it reaches `_attach_traefik`."""
-  _, _, _, resolve_calls, _, nested, *_ = _codebase()
+  _, _, _, resolve_calls, nested = _codebase()
   commands, stopped, attaches, seen, stack = [], set(), False, set(), [body]
   while stack:
     fn = stack.pop()
@@ -647,15 +661,36 @@ def test_no_queue_readers_read_identity_from_params():
   assert not violations, "Queue readers must read identity from key/scope/name, never params:\n" + "\n".join(violations)
 
 
+def _topic_loaders() -> list[_Function]:
+  """Each pushed topic's loader (`Topic(<loader>, …)` in `routes/`), as a function of its module."""
+  modules, *_ = _codebase()
+  loaders = []
+  for module in modules:
+    if not module.name.startswith("routes/"):
+      continue
+    for node in ast.walk(module.tree):
+      if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Topic" and node.args:
+        loader = node.args[0]
+        body = loader.body if isinstance(loader, ast.Lambda) else ast.Call(func=loader, args=[], keywords=[])
+        arguments = loader.args if isinstance(loader, ast.Lambda) else ast.arguments(
+            posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[])
+        function = ast.FunctionDef(name=f"<topic {ast.unparse(loader)}>", args=arguments, body=[ast.Return(body)],
+                                   decorator_list=[], lineno=node.lineno)
+        loaders.append(_Function(module, function))
+  return loaders
+
+
 def test_no_sync_external_io_in_routes_middleware_or_info():
   _, functions, direct_io_calls, resolve_calls, *_ = _codebase()
   io_by_fn = {fn: hits for fn in functions if (hits := direct_io_calls(fn))}
+  loaders = _topic_loaders()
+  assert len(loaders) >= 11, f"Expected the TOPICS loaders of routes/updates.py, found {len(loaders)}."
   entries = [
       fn for fn in functions
       if fn.module.name.startswith("routes/")
       or fn.module.name in ("api", "api_ingest", "api_health")
       or (fn.module.name == "services/manager/platform" and fn.node.name == "info")
-  ]
+  ] + loaders
   violations = []
   for entry in entries:
     seen = {entry}
@@ -723,3 +758,235 @@ def test_still_running_guards_cover_a_unit_command():
         violations.append(f"{fn.module.path}:{node.lineno} ({fn.name}): except checks still_running() but try reaches no unit command")
   assert checked > 0, "No try/except blocks checking still_running() were found."
   assert not violations, "Dead still_running() guards (try block reaches no unit-bearing exec_command):\n" + "\n".join(violations)
+
+
+def _served_apps() -> list[tuple[str, object]]:
+  """The apps `main.py` serves (the first argument of each `uvicorn.Config`), each imported as `main.py` imports it."""
+  modules, *_ = _codebase()
+  main = next(module for module in modules if module.name == "main")
+  served = []
+  for node in ast.walk(main.tree):
+    if isinstance(node, ast.Call) and _dotted(node.func) == ["uvicorn", "Config"] and isinstance(node.args[0], ast.Name):
+      module, _, name = main.imports[node.args[0].id].rpartition("/")
+      served.append((f"main.py:{node.lineno} {node.args[0].id}", getattr(importlib.import_module(module.replace("/", ".")), name)))
+  return served
+
+
+def test_every_served_app_refuses_other_sites():
+  """Every server the manager runs is behind `RefuseOtherSites`, the single owner of origin checks: as an ASGI wrapper
+  somewhere along its `.app` chain, or as a middleware of the app."""
+  from utils.api import RefuseOtherSites
+
+  def refuses(app) -> bool:
+    while app is not None:
+      if isinstance(app, RefuseOtherSites) or any(m.cls is RefuseOtherSites for m in getattr(app, "user_middleware", ())):
+        return True
+      app = getattr(app, "app", None)
+    return False
+
+  served = _served_apps()
+  assert len({id(app) for _, app in served}) >= 4, f"Expected the main, redirect, ingest and health apps, found {served}."
+  violations = [where for where, app in served if not refuses(app)]
+  assert not violations, "Served apps must be behind RefuseOtherSites:\n" + "\n".join(violations)
+
+
+# Modules of pure rules and codecs: they decide from explicit facts or check values, so importing or calling them never
+# reaches a client, a singleton's memory, the queue or the pushed updates. `decisions.py` and `values/` don't touch the
+# database either.
+PURE_MODULES = re.compile(r"services/[a-z_]+/decisions|services/db/(models|fields|encryption)|values/[a-z_]+")
+IMPURE_IMPORTS = re.compile(r"(httpx|requests|boto3|botocore|asyncssh|acme|dns|socket|subprocess|scheduler|services/manager"
+                            r"|utils/queue|utils/executor|services/updates)(/|$)")
+NO_DB_IMPORTS = re.compile(r"(peewee|playhouse|services/db/models)(/|$)")
+
+
+def test_pure_modules_reach_no_client_singleton_queue_or_updates():
+  """The pure modules import no client library, the Manager, the queue, the executor or the pushed updates, and import
+  or call no singleton (a `Base` subclass); `decisions.py` and `values/` import no database model or Peewee."""
+  modules, *_ = _codebase()
+  singletons = {node.name for module in modules for node in module.tree.body if isinstance(node, ast.ClassDef)
+                and any(isinstance(base, ast.Name) and base.id == "Base" for base in node.bases)}
+  pure = [module for module in modules if PURE_MODULES.fullmatch(module.name)]
+  assert len(pure) >= 9, f"Expected the decisions, db codec and values modules, found {[m.name for m in pure]}."
+  violations = []
+  for module in pure:
+    no_db = not module.name.startswith("services/db/")
+    for local, target in module.imports.items():
+      if IMPURE_IMPORTS.match(target) or (no_db and NO_DB_IMPORTS.match(target)):
+        violations.append(f"{module.path}: imports {target.replace('/', '.')}")
+      elif local in singletons:
+        violations.append(f"{module.path}: imports the singleton {local}")
+    for node in ast.walk(module.tree):
+      if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in singletons:
+        violations.append(f"{module.path}:{node.lineno}: calls the singleton {node.func.id}()")
+  assert not violations, "Pure modules must stay pure:\n" + "\n".join(violations)
+
+
+def test_only_main_starts_the_scheduler_and_only_the_manager_enqueues():
+  """`main.py` alone imports `scheduler`, whose triggers call the Manager's `request_*`; the queue is the Manager's: no
+  module outside `services/manager/` and `utils/queue.py` makes a `TaskQueue` or adds a task to one."""
+  modules, *_ = _codebase()
+  violations = []
+  for module in modules:
+    if module.name != "main":
+      violations.extend(f"{module.path}: imports {target}" for target in module.imports.values()
+                        if target == "scheduler" or target.startswith("scheduler/"))
+    if module.manager or module.name == "utils/queue":
+      continue
+    for node in ast.walk(module.tree):
+      if isinstance(node, ast.Call) and (_dotted(node.func) or [""])[-1] in (*ENQUEUE_CALLS, "TaskQueue"):
+        violations.append(f"{module.path}:{node.lineno}: {ast.unparse(node.func)}")
+  assert not violations, "The scheduler belongs to main.py and the queue to the Manager:\n" + "\n".join(violations)
+
+
+ROUTE_FORBIDDEN_IMPORTS = re.compile(r"(peewee|playhouse|services/db/models|services/s3|services/cloudflare|services/tailscale"
+                                     r"|services/certs)(/|$)")
+
+
+def test_routes_import_no_models_or_external_clients():
+  """Routes hold no policy: they call a command, a lookup or the Manager, so they import no database model and none of
+  the external clients (S3, Cloudflare, Tailscale, certificates), whose admission and lookups are the services'."""
+  modules, *_ = _codebase()
+  routes = [module for module in modules if module.name.startswith("routes/")]
+  assert routes, "No route module found."
+  violations = [f"{module.path}: imports {target.replace('/', '.')}" for module in routes
+                for target in module.imports.values() if ROUTE_FORBIDDEN_IMPORTS.match(target)]
+  assert not violations, "Routes must not import models or external clients:\n" + "\n".join(violations)
+
+
+PEEWEE_WRITES = {"save", "create", "delete_instance", "execute", "insert_many", "bulk_create", "bulk_update", "get_or_create"}
+
+
+def _in_write(fn: _Function, node: ast.AST) -> bool:
+  """Whether `node` is inside a `with write():` (or `.atomic(…)`) block of `fn`."""
+  for block in ast.walk(fn.node):
+    if isinstance(block, ast.With) and any(ast.unparse(item.context_expr) == "write()" or "atomic(" in ast.unparse(item.context_expr)
+                                           for item in block.items):
+      if any(node is child for stmt in block.body for child in ast.walk(stmt)):
+        return True
+  return False
+
+
+def test_commands_write_in_their_transaction_and_intent_is_recorded_by_the_task():
+  """A resource command writes in its own transaction: a Peewee write in `services/*/commands.py` is inside `with
+  write():`, or in a private helper (`_name`) that is only called inside one. Task-lifetime intent is recorded by the
+  task as its first step: `record_intent` is never called by a `request_*` or beside an enqueue."""
+  _, functions, *_ = _codebase()
+  commands = [fn for fn in functions if re.fullmatch(r"services/[a-z_]+/commands", fn.module.name) and fn.parent is None]
+  helpers = {(fn.module.name, fn.node.name) for fn in commands if fn.node.name.startswith("_") and any(
+      isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in PEEWEE_WRITES
+      for node in _own_nodes(fn.node))}
+  violations = []
+  for fn in commands:
+    for node in _own_nodes(fn.node):
+      if not isinstance(node, ast.Call):
+        continue
+      called = (_dotted(node.func) or [""])[-1]
+      if called in PEEWEE_WRITES and isinstance(node.func, ast.Attribute) and not fn.node.name.startswith("_") \
+              and not _in_write(fn, node):
+        violations.append(f"{fn.where} ({fn.name}): {ast.unparse(node.func)} outside `with write():`")
+      if ((fn.module.name, called) in helpers and isinstance(node.func, ast.Name) and not fn.node.name.startswith("_")
+              and not _in_write(fn, node)):
+        violations.append(f"{fn.where} ({fn.name}): calls the writing helper {called} outside `with write():`")
+  for fn in functions:
+    own = [node for node in _own_nodes(fn.node) if isinstance(node, ast.Call)]
+    if any((_dotted(node.func) or [""])[-1] == "record_intent" for node in own) and (
+            fn.node.name.startswith("request_") or any((_dotted(node.func) or [""])[-1] in ENQUEUE_CALLS for node in own)):
+      violations.append(f"{fn.where} ({fn.name}): records intent where a task is requested")
+  assert helpers, "No writing command helper found."
+  assert not violations, "Commands must write in their transaction, and intent is the task's:\n" + "\n".join(violations)
+
+
+def _reads_config(expr: ast.AST | None) -> bool:
+  return expr is not None and any(isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                                  and node.value.id == "config" for node in ast.walk(expr))
+
+
+def test_settings_are_read_where_they_are_used():
+  """A setting is read as `config.NAME` where it is used, so a test's override takes effect: never imported by name,
+  bound as a default argument or held as a class attribute. A route's `Annotated[…, Query(…)]` bound is FastAPI's
+  validation, which needs a value at definition."""
+  modules, functions, *_ = _codebase()
+  violations = [f"{m.path}: imports {target.replace('/', '.')}" for m in modules if m.name != "config"
+                for target in m.imports.values() if target.startswith("config/")]
+  for fn in functions:
+    arguments = fn.node.args
+    positional = [*arguments.posonlyargs, *arguments.args]
+    pairs = [*zip(positional[len(positional) - len(arguments.defaults):], arguments.defaults),
+             *zip(arguments.kwonlyargs, arguments.kw_defaults)]
+    for arg, default in pairs:
+      query = arg.annotation is not None and any(isinstance(node, ast.Call) and _dotted(node.func)[-1:] == ["Query"]
+                                                 for node in ast.walk(arg.annotation))
+      if _reads_config(default) and not query:
+        violations.append(f"{fn.where} ({fn.name}): {arg.arg}={ast.unparse(default)}")
+  for m in modules:
+    for cls in (node for node in ast.walk(m.tree) if isinstance(node, ast.ClassDef)):
+      for stmt in cls.body:
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and _reads_config(stmt.value):
+          violations.append(f"{m.path}:{stmt.lineno} ({cls.name}): {ast.unparse(stmt)}")
+  assert not violations, "Read settings as config.NAME where they are used:\n" + "\n".join(violations)
+
+
+MIGRATION_MODULES = re.compile(r"services/(db|logs|metrics)/migrations/[a-z0-9_]+")
+MIGRATION_ALLOWED_SERVICES = re.compile(r"services/db/migrator(/|$)|services/(db|logs|metrics)/migrations/")
+
+
+def test_migrations_are_pure_sql_and_side_stores_disposable():
+  """A migration step works on the file's own tables in SQL: it imports no service, model or client (the migrator and
+  its own package aside), so it never depends on the latest models. Only `data.db` can halt the boot: every other
+  store migrates with `disposable=True`, recreated empty when its migration fails."""
+  modules, *_ = _codebase()
+  steps = [m for m in modules if MIGRATION_MODULES.fullmatch(m.name)]
+  assert len(steps) >= 10, f"Expected the migration modules, found {[m.name for m in steps]}."
+  violations = [f"{m.path}: imports {target.replace('/', '.')}" for m in steps for target in m.imports.values()
+                if (target.startswith("services/") and not MIGRATION_ALLOWED_SERVICES.match(target))
+                or target.split("/")[0] in CLIENT_LIBS]
+  stores = 0
+  for m in modules:
+    if m.name.startswith("services/db/"):
+      continue
+    for node in ast.walk(m.tree):
+      if isinstance(node, ast.Call) and _dotted(node.func)[-1:] == ["migrate"]:
+        stores += 1
+        if not any(k.arg == "disposable" and isinstance(k.value, ast.Constant) and k.value.value is True for k in node.keywords):
+          violations.append(f"{m.path}:{node.lineno}: migrate(...) without disposable=True")
+  assert stores >= 4, f"Expected the side stores' migrate calls, found {stores}."
+  assert not violations, "Migrations must be pure SQL and side stores disposable:\n" + "\n".join(violations)
+
+
+def test_manager_temp_files_stay_in_its_temp_dir():
+  """The manager's temp files go under `config.TMP_DIR`, never the system's: every `tempfile` call names it as its
+  `dir`, and no `/tmp` path is written."""
+  modules, *_ = _codebase()
+  violations, made = [], 0
+  for m in modules:
+    names = {local for local, target in m.imports.items() if target == "tempfile" or target.startswith("tempfile/")}
+    for node in ast.walk(m.tree):
+      if isinstance(node, ast.Call) and (_dotted(node.func) or [""])[0] in names:
+        made += 1
+        folder = next((k.value for k in node.keywords if k.arg == "dir"), None)
+        if folder is None or "config.TMP_DIR" not in ast.unparse(folder):
+          violations.append(f"{m.path}:{node.lineno}: {ast.unparse(node.func)} without dir=config.TMP_DIR")
+  assert made, "No tempfile call found."
+  violations += [f"{m.path}:{node.lineno}: {node.value!r}" for m in modules if m.name != "config" for node in ast.walk(m.tree)
+                 if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("/tmp")]
+  assert not violations, "Put manager temp files in config.TMP_DIR:\n" + "\n".join(violations)
+
+
+# Where a server may listen on an address of its own: the health check answers on every interface, as Docker's check
+# reaches it; every other listener's address is `config`'s.
+BIND_LITERAL_ALLOWLIST = {("main.py", "0.0.0.0")}
+
+
+def test_listen_addresses_are_configs_and_the_scheduler_tick_is_async():
+  """Inbound tailnet traffic lands on 127.0.0.1, so a listener's address is chosen in `config.py` (internal ones on
+  127.0.0.2), never written elsewhere; and the scheduler's `dispatch_tick` stays a coroutine, run on the event loop."""
+  modules, *_ = _codebase()
+  violations = [f"{m.path}:{node.lineno}: {node.value!r}" for m in modules if m.name != "config" for node in ast.walk(m.tree)
+                if isinstance(node, ast.Constant) and node.value in ("0.0.0.0", "127.0.0.1")
+                and (m.path, node.value) not in BIND_LITERAL_ALLOWLIST]
+  scheduler = next(m for m in modules if m.name == "scheduler")
+  tick = next(node for node in scheduler.tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+              and node.name == "dispatch_tick")
+  if not isinstance(tick, ast.AsyncFunctionDef):
+    violations.append(f"scheduler.py:{tick.lineno}: dispatch_tick is not async")
+  assert not violations, "Listen addresses belong to config.py and dispatch_tick stays async:\n" + "\n".join(violations)

@@ -938,7 +938,7 @@ class TestAfter:
   async def test_a_waiting_task_holds_back_nothing_and_waits_at_its_own_place_once_released(self, sim):
     first, deploy = sim.add_together(build(sim, "build", "w0", hold=True), deploy_after("deploy", 1, "build"))
     later = sim.add("later", container(1), key=("later", "c1"), hold=True)
-    host = sim.add("host", "worker:w1", key=("host", "w1"))
+    sim.add("host", "worker:w1", key=("host", "w1"))
     await sim.settle()
     assert sim.running() == ["build", "later"] and sim.queued() == ["deploy", "host"]
     first.release()
@@ -1015,7 +1015,7 @@ class TestCancelTask:
   async def test_a_running_coroutine_holds_its_scopes_through_its_cleanup_and_is_recorded_cancelled_once(self, sim):
     first, deploy = sim.add_together(build(sim, "build", "w0", hold=True, cleanup=True),
                                      deploy_after("deploy", 1, "build"))
-    behind = sim.add("behind", "worker:w0:build", key=("discover", "w0"))
+    sim.add("behind", "worker:w0:build", key=("discover", "w0"))
     await sim.settle()
     assert sim.cancel_task("build") == Cancelled.CANCELLING
     await sim.until(lambda: first.cleaning)

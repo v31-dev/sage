@@ -19,7 +19,6 @@ from services.workers.rendering import BUILD_UNIT, LOCAL_REGISTRY, WORKER_UNIT, 
 from services.workers.state import Workers
 from tests.services.manager.test_containers import Lifecycle
 from tests.services.manager.test_containers import Worker as ShellWorker
-from utils.common import utcnow
 
 pytestmark = pytest.mark.usefixtures("thread_connections")
 

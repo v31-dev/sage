@@ -11,7 +11,7 @@ from services.tailscale import Tailscale
 from services.updates import UpdateSource
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from services.workers.decisions import WorkerReport, WorkerView
-from services.workers.state import Workers, WorkerState, worker_payload, worker_state
+from services.workers.state import Workers, WorkerState, is_configured, worker_payload, worker_state
 from tests.services.test_cloudflare import ACCOUNT, TUNNELS, Api, ok
 
 
@@ -211,3 +211,9 @@ def test_a_workers_memory_is_its_total_split_between_the_reserve_and_the_applica
   state = WorkerState(WorkerView("online", None, None), "reachable", "succeeded", WorkerReport("known"), frozenset(),
                       "100.64.0.2", "direct", {}, "healthy")
   assert worker_payload(worker, state, "sage-example.test-w1", metrics)["memory"] == memory
+
+
+def test_a_configured_worker_is_one_with_a_row_and_a_name_no_worker_can_have_is_none(worker):
+  assert is_configured("w1") is True
+  assert is_configured("w9") is False
+  assert is_configured("Not A Name!") is False

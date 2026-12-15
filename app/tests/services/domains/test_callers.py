@@ -1,4 +1,3 @@
-import pytest
 import yaml
 
 from services.db.models import Application, Container, Domain, DomainCaller, Worker

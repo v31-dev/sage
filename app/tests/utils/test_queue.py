@@ -762,8 +762,8 @@ class TestAddTasks:
 
 class TestCancel:
   def test_it_cancels_the_pending_tasks_with_the_key_and_records_them(self, lane):
-    for task_id in ("t1", "t2"):
-      lane.add(done, key=("lifecycle", "c1"), name="deploy", task_id=task_id, on_conflict=OnConflict.QUEUE)
+    for queued_id in ("t1", "t2"):
+      lane.add(done, key=("lifecycle", "c1"), name="deploy", task_id=queued_id, on_conflict=OnConflict.QUEUE)
     lane.add(done, key=("lifecycle", "c2"), name="deploy", task_id="t3", scope="worker:w2")
     assert lane.queue.cancel(("lifecycle", "c1")) == ["t1", "t2"]
     assert [task["task_id"] for task in lane.queue.snapshot()["queued"]] == ["t3"]
