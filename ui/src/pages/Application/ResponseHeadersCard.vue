@@ -254,7 +254,7 @@ async function save() {
             </TableHeader>
             <TableBody>
               <TableRow v-for="row in rows" :key="row.name" :data-row="row.name">
-                <TableCell class="align-top font-medium whitespace-nowrap">
+                <TableCell class="align-top font-medium whitespace-normal wrap-anywhere">
                   {{ row.name }}
                 </TableCell>
                 <TableCell class="font-mono text-xs whitespace-normal break-all">

@@ -43,7 +43,7 @@ const { data: status } = useWatchedState<BackupStatus>({
     />
 
     <div v-else class="space-y-6">
-      <div class="flex flex-wrap justify-end gap-2" data-page-actions>
+      <div class="grid grid-cols-2 gap-2 sm:flex sm:justify-end" data-page-actions>
         <DiscoverBackupsButton :status="status" />
         <CreateBackupButton :status="status" />
       </div>

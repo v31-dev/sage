@@ -278,7 +278,7 @@ watch(isOpen, open => {
 <template>
   <Dialog v-model:open="isOpen">
     <DialogTrigger asChild>
-      <Button size="sm" class="flex-1" variant="outline"><ArchiveRestore />Restore</Button>
+      <Button size="sm" variant="outline"><ArchiveRestore />Restore</Button>
     </DialogTrigger>
     <DialogContent class="flex flex-col sm:max-w-3xl">
       <DialogHeader>

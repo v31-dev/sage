@@ -104,8 +104,8 @@ onMounted(() => {
     />
 
     <template v-else>
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2 max-sm:basis-full">
+      <div class="flex items-center gap-2">
+        <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <InputGroup v-if="projects.length > 0" class="w-full sm:max-w-xs">
             <InputGroupAddon>
               <Search class="size-4 text-muted-foreground" />
@@ -113,7 +113,7 @@ onMounted(() => {
             <InputGroupInput
               v-model="search"
               aria-label="Filter projects and applications"
-              placeholder="Search projects and apps…"
+              placeholder="Search projects, apps…"
             />
             <InputGroupAddon v-if="search" align="inline-end">
               <Button
@@ -141,7 +141,7 @@ onMounted(() => {
           </Badge>
         </div>
 
-        <div class="flex items-center gap-1">
+        <div class="flex shrink-0 items-center gap-1">
           <AddProjectButton @changed="loadProjects" />
           <ProjectsMenu @changed="loadProjects" />
         </div>

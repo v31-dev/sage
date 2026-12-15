@@ -294,7 +294,11 @@ onUnmounted(() => {
         <!-- Places elsewhere on the left; the form's own buttons on the right, saving last. -->
         <CardFooter v-if="editable || $slots.links" class="flex flex-wrap items-center gap-2">
           <slot name="links" />
-          <div v-if="editable" class="ml-auto flex flex-wrap justify-end gap-2" data-form-actions>
+          <div
+            v-if="editable"
+            class="ml-auto flex flex-col-reverse gap-2 max-sm:w-full sm:flex-row sm:flex-wrap sm:justify-end"
+            data-form-actions
+          >
             <Button v-if="dirty" variant="ghost" :disabled="saving" @click="reset()">
               <Undo2 />
               Reset

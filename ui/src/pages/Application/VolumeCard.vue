@@ -180,7 +180,7 @@ async function onClickConfirmDelete() {
         </div>
       </TooltipProvider>
     </CardContent>
-    <CardFooter class="border-t flex gap-2">
+    <CardFooter class="grid grid-cols-2 gap-2 border-t">
       <VolumeBackupButton
         :application="props.application"
         :volume="props.volume"

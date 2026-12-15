@@ -26,11 +26,12 @@ afterEach(() => happyDOM.setWindowSize({ width: 1024 }))
 
 describe('useDesktop', () => {
   it.each([
-    [1024, true],
-    [768, true],
-    [767, false],
+    [1440, true],
+    [1280, true],
+    [1279, false],
+    [768, false],
     [375, false],
-  ])('at %i px wide is %s, from Tailwind md (48rem)', (width, expected) => {
+  ])('at %i px wide is %s, from Tailwind xl (80rem)', (width, expected) => {
     expect(desktopAt(width)).toBe(expected)
   })
 })

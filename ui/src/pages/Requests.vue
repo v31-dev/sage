@@ -153,9 +153,9 @@ const {
                 <TableCell class="pl-4 whitespace-nowrap text-muted-foreground">
                   {{ formatDate(row.ts) }}
                 </TableCell>
-                <TableCell class="whitespace-nowrap">{{ row.worker }}</TableCell>
+                <TableCell class="whitespace-normal">{{ row.worker }}</TableCell>
                 <TableCell>{{ row.method }}</TableCell>
-                <TableCell class="whitespace-nowrap">{{ row.host }}</TableCell>
+                <TableCell class="whitespace-normal wrap-anywhere">{{ row.host }}</TableCell>
                 <TableCell class="break-all whitespace-normal">{{ row.path }}</TableCell>
                 <TableCell :class="statusClass(row.status)">{{ row.status }}</TableCell>
                 <TableCell class="text-right whitespace-nowrap">

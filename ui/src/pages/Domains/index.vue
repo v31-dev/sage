@@ -11,6 +11,7 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import DomainCard from '@/components/DomainCard.vue'
 import PageShell from '@/components/PageShell.vue'
 import PageState from '@/components/PageState.vue'
@@ -20,6 +21,12 @@ import { type DomainsResponse, fetchDomains } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 
 type NamespaceFilter = 'all' | 'public' | 'internal'
+
+const NAMESPACE_OPTIONS: { value: NamespaceFilter; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'public', label: 'Public' },
+  { value: 'internal', label: 'Internal' },
+]
 
 const appStore = useAppStore()
 const search = ref('')
@@ -61,6 +68,13 @@ const filteredDomains = computed(() => {
     ].some(field => (field ?? '').toLowerCase().includes(q))
   })
 })
+
+// Clicking the chosen option again sends no value: the filter stays.
+function chooseNamespace(value: unknown) {
+  if (NAMESPACE_OPTIONS.some(option => option.value === value)) {
+    namespaceFilter.value = value as NamespaceFilter
+  }
+}
 
 function resetFilters() {
   search.value = ''
@@ -145,27 +159,26 @@ const indicators = computed(() =>
           </button>
         </div>
 
-        <div class="flex items-center gap-1 rounded-md border p-1 text-xs" data-namespace-filter>
-          <button
-            v-for="option in [
-              { value: 'all', label: 'All' },
-              { value: 'public', label: 'Public' },
-              { value: 'internal', label: 'Internal' },
-            ] as const"
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          size="sm"
+          aria-label="Namespace"
+          class="max-sm:w-full"
+          :model-value="namespaceFilter"
+          data-namespace-filter
+          @update:model-value="chooseNamespace"
+        >
+          <ToggleGroupItem
+            v-for="option in NAMESPACE_OPTIONS"
             :key="option.value"
-            type="button"
+            :value="option.value"
+            class="max-sm:flex-1"
             :data-namespace="option.value"
-            :class="[
-              'rounded px-2.5 py-1 font-medium transition-colors',
-              namespaceFilter === option.value
-                ? 'bg-primary text-primary-foreground'
-                : 'text-muted-foreground hover:bg-muted hover:text-foreground',
-            ]"
-            @click="namespaceFilter = option.value"
           >
             {{ option.label }}
-          </button>
-        </div>
+          </ToggleGroupItem>
+        </ToggleGroup>
       </div>
 
       <PageState
@@ -178,13 +191,13 @@ const indicators = computed(() =>
       />
 
       <Card v-for="group in groups" v-else :key="group.key" data-group>
-        <CardHeader>
+        <CardHeader class="items-center">
           <CardTitle>
             {{ group.namespace }} ·
             {{ group.service ? `Service ${group.service}` : 'No service' }}
           </CardTitle>
           <CardDescription v-if="!group.service">Not listed at discovery</CardDescription>
-          <CardAction v-if="group.discoveryUrl">
+          <CardAction v-if="group.discoveryUrl" class="row-span-1">
             <Button
               as="a"
               :href="group.discoveryUrl"

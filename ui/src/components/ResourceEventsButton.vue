@@ -94,10 +94,10 @@ async function loadEvents() {
         <div
           v-for="detail in selectedDetails"
           :key="detail.label"
-          class="flex items-baseline gap-1.5"
+          class="flex min-w-0 items-baseline gap-1.5"
         >
-          <dt class="text-muted-foreground">{{ detail.label }}</dt>
-          <dd class="font-medium break-words">{{ detail.value }}</dd>
+          <dt class="shrink-0 text-muted-foreground">{{ detail.label }}</dt>
+          <dd class="min-w-0 font-medium whitespace-pre-line wrap-anywhere">{{ detail.value }}</dd>
         </div>
       </dl>
     </template>

@@ -86,13 +86,7 @@ async function onSubmit() {
 <template>
   <Dialog v-model:open="isOpen">
     <DialogTrigger asChild>
-      <ActionButton
-        class="flex-1"
-        variant="outline"
-        :disabled="disabled"
-        :reason="reason"
-        @click="openDialog"
-      >
+      <ActionButton variant="outline" :disabled="disabled" :reason="reason" @click="openDialog">
         <Spinner v-if="isRequesting" class="animate-spin" />
         <CloudBackup v-else />Backup
       </ActionButton>

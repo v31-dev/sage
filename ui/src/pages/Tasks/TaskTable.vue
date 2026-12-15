@@ -12,7 +12,8 @@ import {
 import StateIndicator from '@/components/StateIndicator.vue'
 import KeyValueLines from './KeyValueLines.vue'
 import TaskLogsButton from './TaskLogsButton.vue'
-import { rowTimes, type TaskSection } from './times'
+import TaskTimes from './TaskTimes.vue'
+import { type TaskSection } from './times'
 import { taskIndicator } from '@/lib/indicators'
 import { type QueueTask, type FinishedTask } from '@/services/api'
 
@@ -53,23 +54,8 @@ const finished = computed(() => props.section === 'finished')
         <TableCell class="max-w-xs text-xs whitespace-normal break-words" data-labels>
           <KeyValueLines :entries="t.labels" />
         </TableCell>
-        <TableCell class="text-xs whitespace-nowrap" data-times>
-          <dl class="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-2">
-            <template v-for="time in rowTimes(t, props.section).dates" :key="time.label">
-              <dt class="text-muted-foreground">{{ time.label }}</dt>
-              <dd>{{ time.value }}</dd>
-            </template>
-            <dd
-              v-if="rowTimes(t, props.section).durations.length"
-              class="col-span-2"
-              data-durations
-            >
-              <span v-for="(time, index) in rowTimes(t, props.section).durations" :key="time.label">
-                {{ index ? ' · ' : '' }}<span class="text-muted-foreground">{{ time.label }}</span>
-                {{ time.value }}
-              </span>
-            </dd>
-          </dl>
+        <TableCell class="text-xs whitespace-nowrap">
+          <TaskTimes :task="t" :section="props.section" />
         </TableCell>
       </TableRow>
     </TableBody>

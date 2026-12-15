@@ -88,7 +88,7 @@ async function copyPath() {
         </p>
       </ItemContent>
 
-      <ItemActions v-if="actionable" class="flex-wrap gap-2">
+      <ItemActions v-if="actionable" class="ml-auto flex-wrap gap-2">
         <slot v-if="taken" name="action" />
         <DropdownMenu>
           <DropdownMenuTrigger as-child>

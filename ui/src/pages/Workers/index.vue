@@ -18,7 +18,7 @@ const isLoading = computed(() => appStore.workers === null && !appStore.workersE
     <PageState v-if="isLoading" kind="loading" title="Loading workers..." />
 
     <div v-else class="space-y-6">
-      <div class="flex justify-end">
+      <div class="grid sm:flex sm:justify-end" data-page-actions>
         <AddWorkerButton />
       </div>
 

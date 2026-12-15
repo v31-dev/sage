@@ -64,7 +64,7 @@ async function handleCreate() {
     <DialogTrigger asChild>
       <Button size="sm" @click="openDialog">
         <Plus />
-        New Project
+        <span class="max-sm:sr-only">New Project</span>
       </Button>
     </DialogTrigger>
     <DialogContent class="sm:max-w-[440px]">
