@@ -73,6 +73,9 @@ async function onConfirm() {
         :icon="Edit"
         label="Edit"
         :disabled="props.worker.view.status === 'removing'"
+        :tooltip="
+          props.worker.view.status === 'removing' ? 'This worker is being removed.' : undefined
+        "
         @click="openDialog"
       />
     </DialogTrigger>

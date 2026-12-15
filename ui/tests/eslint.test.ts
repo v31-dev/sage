@@ -95,6 +95,18 @@ describe('the lint boundaries', () => {
     ])
   })
 
+  it.each([
+    ['ConfirmationButton', '<ConfirmationButton :disabled="true" :onConfirm="go" />'],
+    ['ActionButton', '<ActionButton disabled>Go</ActionButton>'],
+    ['IconButton', '<IconButton :disabled="true" label="Edit" />'],
+    ['a link', '<a href="/x" :disabled="true">Go</a>'],
+    ['a RouterLink', '<RouterLink to="/x" :disabled="true">Go</RouterLink>'],
+    ['a Button rendered as a link', '<Button as="a" href="/x" :disabled="true">Go</Button>'],
+  ])('refuse a disabled %s that does not say why', async (_name, template) => {
+    const code = `<script setup lang="ts">\nconst go = async () => {}\n</script>\n\n<template>${template}</template>`
+    expect(await restricted('src/pages/X/A.vue', code)).toEqual(['vue/no-restricted-syntax'])
+  })
+
   it('refuse Date in the API layer, whose JSON timestamps are strings', async () => {
     expect(
       await restricted('src/services/api/a.ts', 'export interface A {\n  at: Date\n}')
@@ -161,6 +173,11 @@ describe('the lint boundaries', () => {
       'the API client calling fetch',
       'src/lib/api.ts',
       "export const b = () => window.fetch('/api')",
+    ],
+    [
+      'a disabled action saying why',
+      'src/pages/X/A.vue',
+      '<script setup lang="ts">\nimport ActionButton from \'@/components/ActionButton.vue\'\n</script>\n\n<template><ActionButton :disabled="true" reason="Not now.">Go</ActionButton></template>',
     ],
   ])('allow %s', async (_name, file, code) => {
     expect(await restricted(file, code)).toEqual([])

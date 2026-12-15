@@ -54,9 +54,9 @@ class TestApplication:
 
   def test_cancelling_a_missing_build_or_application_is_a_404_and_while_paused_a_503(self, client, application, manager):
     assert client.post(f"{URL}/missing/builds/b1/cancel").status_code == 404
-    manager.answers["cancel_build"] = LookupError("This build is no longer queued or running.")
+    manager.answers["cancel_build"] = LookupError("This build is no longer in progress.")
     response = client.post(f"{URL}/web/builds/b1/cancel")
-    assert (response.status_code, response.json()) == (404, {"detail": "This build is no longer queued or running."})
+    assert (response.status_code, response.json()) == (404, {"detail": "This build is no longer in progress."})
     manager.calls.clear()
     manager.state = "paused"
     assert client.post(f"{URL}/web/builds/b1/cancel").status_code == 503

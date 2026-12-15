@@ -66,7 +66,7 @@ class TestDescribeCheckError:
   def test_a_network_error_reaching_cloudflare_is_transient_and_hides_the_details(self, error):
     assert describe(error) == ("could not reach Cloudflare", True)
 
-  @pytest.mark.parametrize("error", [ValueError("Fill in every S3 field first."), RuntimeError("boom"), KeyError("x")])
+  @pytest.mark.parametrize("error", [ValueError("Every S3 field is required."), RuntimeError("boom"), KeyError("x")])
   def test_anything_else_is_permanent_with_its_own_message(self, error):
     assert describe(error) == (str(error), False)
 

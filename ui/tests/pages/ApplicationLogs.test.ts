@@ -250,6 +250,11 @@ describe('the application logs page', () => {
     expect(rows.map(row => row.find('[data-marker]').exists())).toEqual([false, true])
     expect(rows[1]!.classes()).toContain('bg-primary/5')
     expect(rows[0]!.classes()).not.toContain('bg-primary/5')
+
+    desktop.value = false
+    await flushPromises()
+    const cards = wrapper.findAll('[data-slot="card"]')
+    expect(cards.map(card => card.find('[data-marker]').exists())).toEqual([false, true])
   })
 
   it('stop following when the page goes away', async () => {

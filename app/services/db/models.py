@@ -53,7 +53,7 @@ class Project(BaseModel):
   name = AlphaNumericField(primary_key=True)
   label = CharField()
   description = CharField(null=True)
-  env = EncryptedKeyValueField(null=True)
+  env = EncryptedKeyValueField(null=True, verbose_name="Environment variables")
   application_count = IntegerField(default=0, constraints=[Check("application_count >= 0")])
 
 
@@ -66,9 +66,9 @@ class Application(BaseModel):
   image = CharField(null=True)
   repo = CharField(null=True)
   path = CharField(default="Dockerfile")
-  env = EncryptedKeyValueField(null=True)
-  args = EncryptedKeyValueField(null=True)
-  build_secrets = EncryptedKeyValueField(null=True)
+  env = EncryptedKeyValueField(null=True, verbose_name="Environment variables")
+  args = EncryptedKeyValueField(null=True, verbose_name="Build arguments")
+  build_secrets = EncryptedKeyValueField(null=True, verbose_name="Build secrets")
   command = CharField(null=True)
   container_count = IntegerField(default=0, constraints=[Check("container_count >= 0")])
   response_headers = JSONField(null=True)

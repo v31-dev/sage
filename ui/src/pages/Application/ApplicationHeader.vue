@@ -139,6 +139,7 @@ const repoURL = computed(() => {
             icon-only
             destructive
             :disabled="props.application.container_count > 0"
+            disabledReason="An application with containers can't be deleted."
             :onConfirm="onConfirmDelete"
           />
           <ApplicationMenu :application="props.application" />

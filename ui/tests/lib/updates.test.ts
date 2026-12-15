@@ -304,6 +304,58 @@ describe('loading', () => {
     expect(notifications.onData.mock.calls).toEqual([[['pushed']], [['missed', 'pushed']]])
   })
 
+  it('settles first quietly when its load fails after a newer state was pushed', async () => {
+    const { client, sockets } = setup()
+    const { load, pending } = slowLoad<string>()
+    const info = followingResource(client, 'info', load)
+    sockets[0]!.serverConnects()
+    sockets[0]!.state('info', 'pushed')
+
+    pending[0]!.reject({ status: 404 })
+
+    await expect(info.first).resolves.toBeUndefined()
+    expect(info.onData.mock.calls).toEqual([['pushed']])
+    expect(info.onNotFound).not.toHaveBeenCalled()
+  })
+
+  it('settles first quietly when its load fails after the load that followed it gave the page a state', async () => {
+    const { client, sockets } = setup()
+    const { load, finish, pending } = slowLoad<string>()
+    const info = followingState(client, 'info', load)
+    sockets[0]!.serverConnects()
+    sockets[0]!.acknowledgesSubscriptions()
+    finish('reloaded', 1)
+    await settle()
+
+    pending[0]!.reject(new Error('Network error'))
+
+    await expect(info.first).resolves.toBeUndefined()
+    expect(info.onData.mock.calls).toEqual([['reloaded']])
+  })
+
+  it('still rejects first when its load fails while the load that followed it has given nothing yet', async () => {
+    const { client, sockets } = setup()
+    const { load, pending } = slowLoad<string>()
+    const info = followingState(client, 'info', load)
+    sockets[0]!.serverConnects()
+    sockets[0]!.acknowledgesSubscriptions()
+
+    pending[0]!.reject(new Error('Network error'))
+
+    await expect(info.first).rejects.toThrow('Network error')
+  })
+
+  it('settles first quietly when its load fails after the watcher stopped', async () => {
+    const { client } = setup()
+    const { load, pending } = slowLoad<string>()
+    const info = followingState(client, 'info', load)
+    info.stop()
+
+    pending[0]!.reject(new Error('Network error'))
+
+    await expect(info.first).resolves.toBeUndefined()
+  })
+
   it('does not give a stopped watcher a load that finishes later', async () => {
     const { client } = setup()
     const { load, finish } = slowLoad<string>()

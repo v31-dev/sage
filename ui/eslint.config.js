@@ -66,6 +66,16 @@ const PARKED_TESTS = ['it', 'test', 'describe'].flatMap(object =>
 )
 const TOAST_WORDING = 'Toasts say what happens, never "queued" or "initiated" (ui/AGENTS.md).'
 const NO_FETCH = 'Use a typed helper in @/services/api (backed by src/lib/api.ts) instead of fetch.'
+const DISABLED_REASON =
+  'A disabled action says why, worded from the check that disables it (ui/AGENTS.md › Admission parity).'
+const LINK_DISABLED = 'A link cannot be disabled: render a disabled ActionButton with its reason instead.'
+// An action that can be disabled and the props by which it says why (a component's own template binds them too).
+const REASON_PROPS = {
+  ConfirmationButton: ['disabledReason', 'disabled-reason'],
+  ActionButton: ['reason'],
+  IconButton: ['tooltip'],
+}
+const attribute = name => `VAttribute[key.argument.rawName='${name}'], VAttribute[key.rawName='${name}']`
 
 export default defineConfigWithVueTs(
   {
@@ -172,6 +182,28 @@ export default defineConfigWithVueTs(
           selector:
             "CallExpression[callee.object.name='toast'] TemplateElement[value.raw=/queued|initiat/i]",
           message: TOAST_WORDING,
+        },
+      ],
+    },
+  },
+
+  {
+    name: 'sage/disabled-reasons',
+    files: ['src/**/*.vue'],
+    rules: {
+      'vue/no-restricted-syntax': [
+        'error',
+        ...Object.entries(REASON_PROPS).map(([element, props]) => ({
+          selector: `VElement[rawName='${element}']:has(${attribute('disabled')}):not(:has(${props.map(attribute).join(', ')}))`,
+          message: DISABLED_REASON,
+        })),
+        {
+          selector: `VElement[rawName=/^(a|RouterLink|router-link)$/]:has(${attribute('disabled')})`,
+          message: LINK_DISABLED,
+        },
+        {
+          selector: `VElement[rawName='Button']:has(VAttribute[key.rawName='as'][value.value='a']):has(${attribute('disabled')})`,
+          message: LINK_DISABLED,
         },
       ],
     },

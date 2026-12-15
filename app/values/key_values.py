@@ -62,7 +62,7 @@ def keys_only(config: str | None) -> str | None:
   return "\n".join(lines)
 
 
-def validate_multiline_kv(config: str | None, field_name: str = "config"):
+def validate_multiline_kv(config: str | None, field_name: str = "Value"):
   if config is None:
     return
   if not isinstance(config, str):

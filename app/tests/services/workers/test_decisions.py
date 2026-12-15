@@ -437,9 +437,8 @@ class TestWorkerClaimRefusal:
   def test_a_worker_of_this_sage_may_be_set_up_whatever_its_domain_says(self):
     assert worker_claim_refusal({"owner": "me old.test"}, "me") is None
 
-  def test_a_worker_of_another_sage_is_refused_with_its_domain_and_what_to_do(self):
-    refusal = worker_claim_refusal({"owner": "other other.test"}, "me")
-    assert "managed by another Sage (other.test)" in refusal and "remove it from there first" in refusal
+  def test_a_worker_of_another_sage_is_refused_with_its_domain(self):
+    assert worker_claim_refusal({"owner": "other other.test"}, "me") == "it is managed by another Sage (other.test)"
 
   def test_a_worker_of_another_sage_with_no_domain_is_still_refused(self):
     assert "unknown domain" in worker_claim_refusal({"owner": "other"}, "me")

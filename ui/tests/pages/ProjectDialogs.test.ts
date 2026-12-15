@@ -260,6 +260,27 @@ describe('DeleteProjectButton', () => {
   })
 })
 
+describe('DeleteProjectButton with applications', () => {
+  it('is disabled and says why', () => {
+    const wrapper = mount(DeleteProjectButton, {
+      props: { project: { ...sampleProject, application_count: 2 } },
+      global: {
+        stubs: {
+          ConfirmationButton: {
+            props: ['disabled', 'disabledReason'],
+            template: '<button :disabled="disabled" :data-reason="disabledReason">Delete</button>',
+          },
+        },
+      },
+    })
+
+    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button').attributes('data-reason')).toBe(
+      "A project with applications can't be deleted."
+    )
+  })
+})
+
 describe('ProjectsMenu and ProjectMenu', () => {
   it('imports a project via ProjectsMenu and emits changed', async () => {
     vi.mocked(importProject).mockResolvedValue({} as never)

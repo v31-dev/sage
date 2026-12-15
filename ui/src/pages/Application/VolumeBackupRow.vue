@@ -13,9 +13,10 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
+import ActionButton from '@/components/ActionButton.vue'
 import BackupRow from '@/components/BackupRow.vue'
 import {
-  refuses,
+  refusal,
   restoreRule,
   settledState,
   type Application,
@@ -83,20 +84,23 @@ const rule = computed(() => {
   return target ? restoreRule(target) : null
 })
 
-const containerReady = computed(
-  () =>
-    !!selectedContainer.value &&
-    !!rule.value &&
-    rule.value.some(state => state === settledState(selectedContainer.value!.view)) &&
-    !refuses(selectedContainer.value, 'restore')
-)
-
-const needed = computed(() => {
-  const states = rule.value ?? []
-  return states.length > 1 ? 'running or stopped' : (states[0] ?? 'stopped')
+// Why the backup can't be restored into the chosen container and volume, as the manager would refuse it; empty when it
+// can.
+const restoreReason = computed(() => {
+  const container = selectedContainer.value
+  if (!container) return 'No containers to restore into.'
+  if (!rule.value) return 'No volume is chosen.'
+  const refused = refusal(container, 'restore')
+  if (refused) return `This container is ${refused}.`
+  const settled = settledState(container.view)
+  if (!rule.value.some(state => state === settled)) {
+    const needed = rule.value.length > 1 ? 'running or stopped' : rule.value[0]
+    return `A restore into this volume needs the container ${needed}.`
+  }
+  return ''
 })
 
-const restoreDisabled = computed(() => !containerReady.value || props.isRestoring)
+const restoreDisabled = computed(() => !!restoreReason.value || props.isRestoring)
 </script>
 
 <template>
@@ -168,22 +172,19 @@ const restoreDisabled = computed(() => !containerReady.value || props.isRestorin
             </Select>
           </div>
         </div>
-        <p
-          v-if="selectedContainer && rule && !containerReady"
-          class="text-sm text-muted-foreground"
-        >
-          A restore into this volume needs the container {{ needed }}.
+        <p v-if="restoreReason" class="text-sm text-muted-foreground" data-restore-reason>
+          {{ restoreReason }}
         </p>
         <div class="flex justify-end gap-2">
           <Button size="sm" variant="outline" @click="emit('closeRestore')">Cancel</Button>
-          <Button
-            size="sm"
+          <ActionButton
             :disabled="restoreDisabled"
+            :reason="restoreReason || undefined"
             @click="emit('restore', selectedContainerId, selectedVolume)"
           >
             <Spinner v-if="props.isRestoring" class="animate-spin" />
             <ArchiveRestore v-else />Restore here
-          </Button>
+          </ActionButton>
         </div>
       </ItemFooter>
     </template>

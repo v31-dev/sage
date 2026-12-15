@@ -113,7 +113,11 @@ function toggleCaller(id: number, allowed: boolean | 'indeterminate') {
   callers.value = allowed === true ? [...callers.value, id] : callers.value.filter(c => c !== id)
 }
 
+// Each opening loads the projects again; an answer to an earlier opening is dropped.
+let openings = 0
+
 function openDialog() {
+  const opening = ++openings
   errorMessage.value = ''
   type.value = props.domain?.type ?? ''
   name.value = props.domain?.name ?? ''
@@ -124,8 +128,12 @@ function openDialog() {
   callers.value = props.domain?.callers.map(caller => caller.id) ?? []
   open.value = true
   fetchProjects()
-    .then(list => (projects.value = list))
-    .catch(() => (errorMessage.value = 'Failed to load the applications'))
+    .then(list => {
+      if (opening === openings && open.value) projects.value = list
+    })
+    .catch(() => {
+      if (opening === openings && open.value) errorMessage.value = 'Failed to load the applications'
+    })
 }
 
 async function onConfirm() {

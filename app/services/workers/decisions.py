@@ -344,7 +344,7 @@ def worker_claim_refusal(revisions: dict, instance_id: str) -> str | None:
   Sage's."""
   owner = worker_owner(revisions)
   if owner and owner[0] != instance_id:
-    return f"it is managed by another Sage ({owner[1] or 'unknown domain'}); remove it from there first"
+    return f"it is managed by another Sage ({owner[1] or 'unknown domain'})"
   return None
 
 

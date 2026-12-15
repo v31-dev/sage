@@ -129,7 +129,7 @@ async function onClickAddVolumeConfirm() {
         </Button>
         <Button
           size="sm"
-          :disabled="isClickedAddVolumeConfirm || !volume.name.trim()"
+          :disabled="isClickedAddVolumeConfirm || !volume.name.trim() || !volume.path.trim()"
           @click="onClickAddVolumeConfirm"
         >
           <Spinner v-if="isClickedAddVolumeConfirm" class="animate-spin" />

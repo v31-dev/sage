@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import ActionButton from '@/components/ActionButton.vue'
 import { watchState } from '@/lib/updates'
 import Upgrade from '@/pages/Upgrade'
 import {
@@ -353,6 +354,14 @@ describe('pausing', () => {
     expect(useAppStore().info?.state).toBe('paused')
     expect(pauseButton(wrapper)).toBeUndefined()
     expect(wrapper.findAll('button').some(button => button.text() === 'Resume')).toBe(true)
+  })
+
+  it('is disabled while Sage is stopping, and says so', async () => {
+    const { wrapper } = await mountPage('stopping')
+    const pause = wrapper.findAllComponents(ActionButton).find(button => button.text() === 'Pause')!
+
+    expect(pause.get('button').attributes('disabled')).toBeDefined()
+    expect(pause.props('reason')).toBe('Sage is stopping.')
   })
 
   it('says why Sage could not be paused', async () => {

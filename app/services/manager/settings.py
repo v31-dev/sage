@@ -143,14 +143,14 @@ class SettingsMixin:
 
   def _test_s3(self, value: dict, side_effects: bool) -> str:
     if not Settings().is_valid("s3", value):
-      raise ValueError("Fill in every S3 field first.")
+      raise ValueError("Every S3 field is required.")
     S3().check_config(value, write=side_effects)
     return "Bucket reachable and writable." if side_effects else "Bucket reachable."
 
   def _test_notifications(self, value: dict, side_effects: bool) -> str:
     """Every configured channel is checked; one failing fails the section."""
     if not Settings().is_configured("notifications", value):
-      raise ValueError("Set a webhook first.")
+      raise ValueError("No webhook is set.")
     names = ", ".join(Notifications().check_config(value, send=side_effects))
     return f"Test message sent to {names}." if side_effects else f"Webhook valid: {names}."
 

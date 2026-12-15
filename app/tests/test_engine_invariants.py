@@ -994,6 +994,37 @@ def test_settings_are_read_where_they_are_used():
   assert not violations, "Read settings as config.NAME where they are used:\n" + "\n".join(violations)
 
 
+UI_TEXT_FORBIDDEN = re.compile(r"\b(queued|initiat\w*|worker stack|tasks?|try again|please|first|retry)\b", re.IGNORECASE)
+UI_ERRORS = {"ValueError", "LookupError", "Conflict"}
+
+
+def test_errors_and_refusals_are_plain_ui_text():
+  """A `ValueError`, `LookupError` or `Conflict` and a refusal a `decisions.py` returns reach the UI as they are: they
+  say plainly what isn't allowed, in people's terms, without Sage internals (the queue's tasks, a worker stack), a
+  remedy or a database `table.column`. `utils/queue.py`'s errors are a caller's programming errors."""
+  modules, *_ = _codebase()
+  violations = []
+  for m in modules:
+    if m.path == "utils/queue.py":
+      continue
+    docstrings = {id(node.body[0].value) for node in ast.walk(m.tree)
+                  if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                  and node.body and isinstance(node.body[0], ast.Expr)}
+    for node in ast.walk(m.tree):
+      texts = []
+      if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and (_dotted(node.exc.func) or [""])[-1] in UI_ERRORS:
+        texts = node.exc.args
+      elif (m.path.endswith("/decisions.py") and id(node) not in docstrings
+            and (isinstance(node, ast.JoinedStr) or (isinstance(node, ast.Constant) and isinstance(node.value, str)))):
+        texts = [node]
+      for text in texts:
+        if found := UI_TEXT_FORBIDDEN.search(ast.unparse(text)):
+          violations.append(f"{m.path}:{node.lineno}: '{found[0]}' in {ast.unparse(text)}")
+    if m.path == "services/db/fields.py" and "_meta.table_name" in m.source:
+      violations.append(f"{m.path}: a field's error names its table")
+  assert not violations, "Errors and refusals the UI shows must be plain text:\n" + "\n".join(violations)
+
+
 MIGRATION_MODULES = re.compile(r"services/(db|logs|metrics)/migrations/[a-z0-9_]+")
 MIGRATION_ALLOWED_SERVICES = re.compile(r"services/db/migrator(/|$)|services/(db|logs|metrics)/migrations/")
 

@@ -58,5 +58,5 @@ def delete_backup(backup: str):
 async def restore_backup(backup: str):
   # On the event loop with no await before `add_restore`, so no other change can slip in between the check and restoring.
   if CHANGES.count > 1:
-    raise Conflict("Another change is in progress; try again.")
+    raise Conflict("Another change is in progress.")
   return {"task_id": Manager().request_platform_restore(backup)}

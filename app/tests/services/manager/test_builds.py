@@ -605,7 +605,7 @@ class TestCancel:
     deploy = manager.request_deploy(container.id)
     build_id = manager.task_queue.snapshot()["queued"][0]["task_id"]
     for app_id, asked in ((git.id, "nobody"), (git.id, deploy), (git.id + 1, build_id)):
-      with pytest.raises(LookupError, match="This build is no longer queued or running."):
+      with pytest.raises(LookupError, match="This build is no longer in progress."):
         manager.cancel_build(app_id, asked)
     await drain(manager)
     with pytest.raises(LookupError):

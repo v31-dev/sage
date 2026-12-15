@@ -243,7 +243,7 @@ async function onClickConfirmDelete() {
         </Button>
         <Button
           size="sm"
-          :disabled="isClickedEditVolumeConfirm || !editForm.name.trim()"
+          :disabled="isClickedEditVolumeConfirm || !editForm.name.trim() || !editForm.path.trim()"
           @click="onClickEditVolumeConfirm"
         >
           <Spinner v-if="isClickedEditVolumeConfirm" class="animate-spin" />

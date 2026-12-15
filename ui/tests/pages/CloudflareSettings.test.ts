@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, expect, it, vi } from 'vitest'
+import ActionButton from '@/components/ActionButton.vue'
 import CloudflareSettings from '@/pages/Settings/CloudflareSettings.vue'
 import type { AppInfo } from '@/services/api'
 import { useAppStore } from '@/stores/app'
@@ -93,3 +94,47 @@ it('shows independent certificate names, expiries and maintenance errors', () =>
   expect(tile('shared').names).toEqual([])
   expect(tile('worker:gone').error.text()).toBe('Revocation failed')
 })
+
+it.each([
+  [
+    { account_id: 'acc', tunnel_id: 'tun' },
+    [],
+    ['tunnels/tun/overview', 'example.test/dns/records'],
+  ],
+  [
+    { account_id: 'acc', tunnel_id: null },
+    [['Tunnel in Cloudflare', 'The tunnel is not known yet.']],
+    ['example.test/dns/records'],
+  ],
+  [
+    { account_id: null, tunnel_id: null },
+    [
+      ['Tunnel in Cloudflare', 'The Cloudflare account is not known yet.'],
+      ['DNS records in Cloudflare', 'The Cloudflare account is not known yet.'],
+    ],
+    [],
+  ],
+])(
+  'links to the dashboard where its ids are known, else says why not: %j',
+  (ids, disabled, links) => {
+    useAppStore().info = {
+      domain: 'example.test',
+      name: 'manager',
+      settings: {
+        cloudflare: { state: 'ok', details: { tunnel_name: 'platform', certificates: [], ...ids } },
+      },
+    } as unknown as AppInfo
+    const wrapper = mount(CloudflareSettings, {})
+
+    expect(
+      wrapper.findAllComponents(ActionButton).map(button => [button.text(), button.props('reason')])
+    ).toEqual(disabled)
+    expect(wrapper.findAllComponents(ActionButton).every(button => button.props('disabled'))).toBe(
+      true
+    )
+    expect(
+      wrapper.findAll('a[href^="https://dash.cloudflare.com/acc/"]').map(a => a.attributes('href'))
+    ).toEqual(links.map(path => `https://dash.cloudflare.com/acc/${path}`))
+    expect(wrapper.findAll('a[disabled]')).toEqual([])
+  }
+)

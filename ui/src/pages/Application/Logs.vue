@@ -199,10 +199,17 @@ watch(
                   <Filter class="w-3 h-3 shrink-0" />{{ entry.hostname }}
                 </button>
               </div>
-              <pre
-                class="font-mono break-all whitespace-pre-wrap leading-relaxed"
-                :class="{ 'font-medium text-primary': entry.stream === MARKER_STREAM }"
-                >{{ entry.message }}</pre>
+              <div class="flex items-start gap-1.5">
+                <Flag
+                  v-if="entry.stream === MARKER_STREAM"
+                  class="w-3 h-3 mt-0.5 shrink-0 text-primary"
+                  data-marker
+                />
+                <pre
+                  class="font-mono break-all whitespace-pre-wrap leading-relaxed"
+                  :class="{ 'font-medium text-primary': entry.stream === MARKER_STREAM }"
+                  >{{ entry.message }}</pre>
+              </div>
             </CardContent>
           </Card>
         </template>

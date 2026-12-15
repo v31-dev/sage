@@ -142,10 +142,10 @@ class BuildsMixin:
     snapshot = self.task_snapshot()
     if not any(task["task_id"] == task_id and task["name"] == "build" and tuple(task["key"]) == key
                for task in (*snapshot["running"], *snapshot["queued"])):
-      raise LookupError("This build is no longer queued or running.")
+      raise LookupError("This build is no longer in progress.")
     cancelled = self.cancel_task(task_id)
     if cancelled == Cancelled.UNKNOWN:
-      raise LookupError("This build is no longer queued or running.")
+      raise LookupError("This build is no longer in progress.")
     return cancelled
 
   def cancel_builds(self, application_id: int):

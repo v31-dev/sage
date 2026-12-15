@@ -142,7 +142,7 @@ class TestChangesInFlight:
       refused = await async_client.post("/api/backups/7/restore")
       release.set()
       completed = await change
-    assert (refused.status_code, refused.json()) == (409, {"detail": "Another change is in progress; try again."})
+    assert (refused.status_code, refused.json()) == (409, {"detail": "Another change is in progress."})
     assert manager.called("request_platform_restore") == []
     assert (completed.status_code, completed.json()) == (200, {"task_id": "task-1"})
     assert (manager.state, CHANGES.count) == ("running", 0)

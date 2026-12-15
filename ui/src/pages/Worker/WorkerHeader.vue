@@ -29,6 +29,7 @@ import {
   rebootWorker,
   resyncWorker,
   type Worker,
+  type WorkerStatus,
 } from '@/services/api'
 import EditWorkerButton from './EditWorkerButton.vue'
 
@@ -42,7 +43,20 @@ const router = useRouter()
 const loadEvents = () => fetchWorkerEvents(props.worker.hostname)
 
 const status = computed(() => props.worker.view.status)
-const restartable = computed(() => status.value === 'online' || status.value === 'not ready')
+// Why the worker can't take an action in its status: being added or removed refuses every action, and a restart
+// needs it online or not ready.
+const NOT_NOW: Partial<Record<WorkerStatus, string>> = {
+  offline: 'This worker is offline.',
+  checking: 'This worker is being checked.',
+  adding: 'This worker is being added.',
+  rebooting: 'This worker is restarting.',
+  removing: 'This worker is being removed.',
+}
+const busyReason = computed(() =>
+  status.value === 'adding' || status.value === 'removing' ? NOT_NOW[status.value]! : ''
+)
+const deleteReason = computed(() => busyReason.value || props.worker.removal_refusal || '')
+const restartReason = computed(() => NOT_NOW[status.value] ?? '')
 const deleteBody = computed(() =>
   status.value === 'offline'
     ? 'This worker is offline, so Sage cannot clean it up: it is removed from Sage only, and its VM has to be cleaned up by hand.'
@@ -111,9 +125,8 @@ async function onConfirmResync() {
             :icon="Trash"
             icon-only
             destructive
-            :disabled="
-              status === 'removing' || status === 'adding' || props.worker.removal_refusal !== null
-            "
+            :disabled="!!deleteReason"
+            :disabledReason="deleteReason"
             :onConfirm="onConfirmDelete"
           />
         </div>
@@ -237,7 +250,8 @@ async function onConfirmResync() {
           body="Sets this worker up again. Its applications may be briefly unreachable."
           :description="props.worker.hostname"
           :icon="RefreshCw"
-          :disabled="status === 'removing' || status === 'adding'"
+          :disabled="!!busyReason"
+          :disabledReason="busyReason"
           triggerClass="flex-1 md:flex-initial"
           :onConfirm="onConfirmResync"
         />
@@ -247,7 +261,8 @@ async function onConfirmResync() {
           body="Are you sure you want to restart this worker? It will reboot and briefly go offline."
           :description="props.worker.hostname"
           :icon="RotateCw"
-          :disabled="!restartable"
+          :disabled="!!restartReason"
+          :disabledReason="restartReason"
           triggerClass="flex-1 md:flex-initial"
           :onConfirm="onConfirmRestart"
         />

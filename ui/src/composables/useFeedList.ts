@@ -78,6 +78,9 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
     try {
       const page = await options.load(currentQuery(), newest())
       if (asked !== generation) return []
+      // Whichever load answers for the current filters, the list is loaded: a failure of another one is behind it.
+      error.value = ''
+      loading.value = false
       merge(page.rows)
       more.value ||= page.more ?? false
       if (page.total !== undefined) {

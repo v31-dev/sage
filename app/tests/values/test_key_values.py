@@ -148,8 +148,8 @@ class TestValidateMultilineKv:
       validate_multiline_kv(config)
 
   def test_the_error_names_the_field(self):
-    with pytest.raises(ValueError, match="application.env must contain"):
-      validate_multiline_kv("oops", "application.env")
+    with pytest.raises(ValueError, match="^Environment variables must contain"):
+      validate_multiline_kv("oops", "Environment variables")
 
 
 class TestKeysOnly:

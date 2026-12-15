@@ -521,7 +521,7 @@ describe('Delete', () => {
       'waiting, forced',
       { queued: [{ operation: 'force_delete' as const, task_id: 't1', after: null }] },
     ],
-  ])('is disabled while a Delete is %s', (_name, overrides) => {
+  ])('is disabled while a Delete is %s, and says so', (_name, overrides) => {
     const one = container(overrides)
     const { wrapper } = mountButton(DeleteContainerButton, {
       application: application([one]),
@@ -529,6 +529,7 @@ describe('Delete', () => {
     })
 
     expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button').attributes('data-reason')).toBe('This container is being deleted.')
   })
 
   it('is enabled for a failed Delete waiting to be asked again, to ask it now', () => {

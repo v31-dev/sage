@@ -42,6 +42,13 @@ describe('IconButton', () => {
     expect(onClick).not.toHaveBeenCalled()
   })
 
+  it('lets the keyboard reach the tooltip of a disabled button only', () => {
+    expect(
+      mountButton({ disabled: true }).wrapper.get('[data-icon-button]').attributes('tabindex')
+    ).toBe('0')
+    expect(mountButton().wrapper.get('[data-icon-button]').attributes('tabindex')).toBeUndefined()
+  })
+
   it('tints a destructive icon and shows a spinner while loading', () => {
     expect(mountButton({ destructive: true }).wrapper.get('button').classes()).toContain(
       'text-destructive'

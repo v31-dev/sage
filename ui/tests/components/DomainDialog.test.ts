@@ -105,6 +105,24 @@ describe('the domain dialog', () => {
     await flushPromises()
   }
 
+  it('drops a failed load of the applications from an earlier opening', async () => {
+    let failFirst!: (error: unknown) => void
+    vi.mocked(fetchProjects).mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (failFirst = reject))
+    )
+    const wrapper = await open({ container: { id: '2', worker: 'w2' } })
+    await wrapper
+      .findAll('button')
+      .find(button => button.attributes('aria-label') === 'Add domain')!
+      .trigger('click')
+    await flushPromises()
+
+    failFirst(new Error('Network error'))
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('Failed to load the applications')
+  })
+
   it("shows the name's shape for its type under its container's worker", async () => {
     const dialog = vm(await open({ container: { id: '2', worker: 'w2' } }))
 
