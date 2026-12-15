@@ -29,6 +29,14 @@ following, by design:
 - **A highly available manager.** Workers keep serving their applications while the manager is down; only changes
   wait for it.
 - **Kubernetes.** Applications run as Docker containers, with volumes and their S3 backups.
+- **Compose stacks or workloads that need the host.** An application is one image, run as containers of its own: no
+  Compose projects or sidecars, no volume shared between containers, and no host network, devices, privileged mode,
+  added capabilities or Docker socket. It serves HTTP, or TCP behind TLS with SNI, and nothing over UDP. It reaches the
+  Internet and the internal and TCP names it is allowed to call, never the worker's LAN or the tailnet
+  ([Application Networks](#application-networks)), so a database or cache that another application uses is an
+  application of its own, called by its TCP name over TLS ([Calls Between Applications](#calls-between-applications)).
+  Tools that need the host, such as home automation, DNS or VPN servers, Docker dashboards or hardware transcoding,
+  belong on a machine of their own.
 - **Automatic scaling.** The number of containers of an application is set by hand.
 - **Automatic deploys.** A deploy runs when someone asks for it, with the image tag or git ref they chose: Sage doesn't
   watch registries or repositories for new versions, and the manager, reachable only on the tailnet, takes no inbound

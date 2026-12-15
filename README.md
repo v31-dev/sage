@@ -24,7 +24,10 @@ Sage is built around a manager node that coordinates one or more worker nodes ov
 - Metrics and logs are collected centrally for visibility and troubleshooting.
 - Backups can be stored with S3-compatible object storage.
 
-Sage is designed for small, practical self-hosted deployments rather than large-cluster orchestration.
+Sage is designed for small, practical self-hosted deployments rather than large-cluster orchestration. It runs web
+services and the databases and caches they use, each application one image in an isolated network; it does not run
+Compose stacks or tools that need the host's network, devices or Docker socket (see
+[Scope](docs/architecture.md#scope)).
 
 ## Architecture
 
