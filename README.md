@@ -85,7 +85,8 @@ It needs:
   first boot: Sage refuses to start with a different key. To use another key, wipe the
   volume and start again. Restoring a backup needs the key it was made with, so recovering
   onto a new volume means starting with the original key.
-- A persistent volume at `/app/data`.
+- A persistent volume at `/app/data` on a local disk, not a network filesystem (NFS, SMB or object storage mounted
+  through FUSE): its SQLite database can't run safely over one.
 - Exactly one running instance.
 - A stop grace period of a few minutes. On a stop signal Sage starts no new work and lets
   running tasks (a deploy, a backup) finish before it exits. Docker's default is 10 seconds
@@ -245,8 +246,8 @@ deleted from that Sage first. Give each Sage its own tags in the tailnet policy 
 reach the other's workers.
 
 Workers are meant to be dedicated to Sage: a hardened, bare VM with Docker and nothing else
-running on it. The manager has no such requirement; it needs only Docker and runs anywhere, on
-a laptop, a PaaS or a VM.
+running on it. The manager has no such requirement: it runs on a laptop, a VM or a PaaS that
+gives it what [Manager](#manager) lists.
 
 ### Sizing
 
