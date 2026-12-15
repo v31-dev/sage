@@ -9,7 +9,7 @@ import StateIndicator from '@/components/StateIndicator.vue'
 import { buildIndicator } from '@/lib/indicators'
 import { ENTITY_LINK_CLASS, TONES } from '@/lib/tone'
 import { formatDate } from '@/lib/utils'
-import { buildCommitLabel, isBuildActive, type Build } from '@/services/api'
+import { buildHeading, isBuildActive, type Build } from '@/services/api'
 import { duration } from '@/lib/tasks'
 
 const props = defineProps<{
@@ -28,11 +28,7 @@ const indicator = computed(() =>
   buildIndicator(props.cancelling ? 'cancelling' : props.build.status)
 )
 const cancellable = computed(() => isBuildActive(props.build) && !props.cancelling)
-const heading = computed(
-  () =>
-    buildCommitLabel(props.build) ||
-    (props.build.status === 'queued' ? 'Queued build' : props.build.task_id)
-)
+const heading = computed(() => buildHeading(props.build))
 
 const times = computed(() => {
   const shown: { label: string; value: string }[] = []

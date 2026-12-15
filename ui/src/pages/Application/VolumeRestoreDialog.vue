@@ -242,8 +242,8 @@ async function onClickRestore(backup: Backup, containerId: string, targetVolume:
       )
     }
     toast.success(`Restoring volume ${targetVolume}`)
-    isOpen.value = false
     await props.loadApplication()
+    isOpen.value = false
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Failed to restore volume')
   } finally {

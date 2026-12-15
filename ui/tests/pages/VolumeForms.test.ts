@@ -85,6 +85,37 @@ describe('adding a volume', () => {
     })
   })
 
+  it('stays open and busy until the page has loaded the new volume', async () => {
+    vi.mocked(createVolume).mockResolvedValue(volume())
+    let loaded!: () => void
+    const loadApplication = vi.fn(() => new Promise<void>(resolve => (loaded = resolve)))
+    const wrapper = mount(AddVolumeButton, {
+      props: { application, loadApplication },
+      global: {
+        stubs: {
+          ...stubs,
+          Dialog: { props: ['open'], template: '<div :data-open="open"><slot /></div>' },
+        },
+      },
+    })
+    await click(wrapper, 'Add Volume')
+    await wrapper.find('#volume-name').setValue('dump')
+    await wrapper.find('#volume-path').setValue('/dump')
+
+    await click(wrapper, 'Add')
+    expect(wrapper.get('[data-open]').attributes('data-open')).toBe('true')
+    expect(
+      wrapper
+        .findAll('button')
+        .find(b => b.text().trim() === 'Add')!
+        .attributes('disabled')
+    ).toBeDefined()
+
+    loaded()
+    await flushPromises()
+    expect(wrapper.get('[data-open]').attributes('data-open')).toBe('false')
+  })
+
   it("shows the manager's refusal of a restore command without a backup command", async () => {
     vi.mocked(createVolume).mockRejectedValue(
       new Error('A restore command needs a backup command.')

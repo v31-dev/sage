@@ -66,6 +66,38 @@ const PARKED_TESTS = ['it', 'test', 'describe'].flatMap(object =>
 )
 const TOAST_WORDING = 'Toasts say what happens, never "queued" or "initiated" (ui/AGENTS.md).'
 const NO_FETCH = 'Use a typed helper in @/services/api (backed by src/lib/api.ts) instead of fetch.'
+// `no-restricted-syntax` is set per file by the last block that matches it, so each block spreads every set of
+// selectors that applies to its files.
+const TOAST_SYNTAX = [
+  {
+    selector: "CallExpression[callee.object.name='toast'] Literal[value=/queued|initiat/i]",
+    message: TOAST_WORDING,
+  },
+  {
+    selector: "CallExpression[callee.object.name='toast'] TemplateElement[value.raw=/queued|initiat/i]",
+    message: TOAST_WORDING,
+  },
+]
+const LOCAL_DATES = [
+  {
+    selector: "CallExpression[callee.property.name=/^toLocale(Date|Time)String$/]",
+    message: 'Show a date through formatDate, formatDateStringAgo or formatTime (src/lib/utils.ts).',
+  },
+  {
+    selector: "NewExpression[callee.object.name='Intl'][callee.property.name='DateTimeFormat']",
+    message: 'Show a date through formatDate, formatDateStringAgo or formatTime (src/lib/utils.ts).',
+  },
+]
+const API_DATES = [
+  {
+    selector: "NewExpression[callee.name='Date'][arguments.length>0]",
+    message: 'Read a timestamp with parseDate, which takes one without a zone as UTC.',
+  },
+  {
+    selector: "CallExpression[callee.object.name='Date'][callee.property.name='parse']",
+    message: 'Read a timestamp with parseDate, which takes one without a zone as UTC.',
+  },
+]
 const DISABLED_REASON =
   'A disabled action says why, worded from the check that disables it (ui/AGENTS.md › Admission parity).'
 const LINK_DISABLED = 'A link cannot be disabled: render a disabled ActionButton with its reason instead.'
@@ -169,22 +201,21 @@ export default defineConfigWithVueTs(
   },
 
   {
-    name: 'sage/toast-wording',
+    name: 'sage/toast-wording-and-dates',
     files: ['src/**/*.{ts,vue}'],
-    rules: {
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector: "CallExpression[callee.object.name='toast'] Literal[value=/queued|initiat/i]",
-          message: TOAST_WORDING,
-        },
-        {
-          selector:
-            "CallExpression[callee.object.name='toast'] TemplateElement[value.raw=/queued|initiat/i]",
-          message: TOAST_WORDING,
-        },
-      ],
-    },
+    rules: { 'no-restricted-syntax': ['error', ...TOAST_SYNTAX, ...LOCAL_DATES] },
+  },
+
+  {
+    name: 'sage/api-dates',
+    files: ['src/services/api/**/*.ts'],
+    rules: { 'no-restricted-syntax': ['error', ...TOAST_SYNTAX, ...LOCAL_DATES, ...API_DATES] },
+  },
+
+  {
+    name: 'sage/date-formatters',
+    files: ['src/lib/utils.ts'],
+    rules: { 'no-restricted-syntax': ['error', ...TOAST_SYNTAX] },
   },
 
   {

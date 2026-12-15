@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { Filter, Flag } from '@lucide/vue'
 import { Card, CardContent } from '@/components/ui/card'
@@ -10,6 +10,7 @@ import PageShell from '@/components/PageShell.vue'
 import PageState from '@/components/PageState.vue'
 import { useDesktop } from '@/composables/useDesktop'
 import { useFeedList } from '@/composables/useFeedList'
+import { useFollowTail } from '@/composables/useFollowTail'
 import { LINK_CLASS } from '@/lib/tone'
 import { formatDate, localTimeToUTC, toLocalTime } from '@/lib/utils'
 import {
@@ -100,20 +101,7 @@ function filterByWorker(hostname: string) {
   filters.value = { ...filters.value, worker: hostname }
 }
 
-function atBottom() {
-  const view = viewport.value
-  return !view || view.scrollHeight - (view.scrollTop + view.clientHeight) <= 50
-}
-
-// The view follows new lines while it is at the bottom (measured before they are shown).
-watch(
-  () => logs.value[logs.value.length - 1]?.id,
-  async () => {
-    if (!atBottom() || !viewport.value) return
-    await nextTick()
-    if (viewport.value) viewport.value.scrollTop = viewport.value.scrollHeight
-  }
-)
+useFollowTail(viewport, () => logs.value[logs.value.length - 1]?.id)
 </script>
 
 <template>

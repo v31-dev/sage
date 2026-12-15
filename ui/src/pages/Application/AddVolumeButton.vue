@@ -70,8 +70,8 @@ async function onClickAddVolumeConfirm() {
       backup_command: volume.value.backup_command || null,
       restore_command: volume.value.restore_command || null,
     })
-    isAddVolumeDialogOpen.value = false
     await props.loadApplication()
+    isAddVolumeDialogOpen.value = false
     toast.success('Volume added successfully')
   } catch (err) {
     addVolumeErrorMessage.value = err instanceof Error ? err.message : 'Failed to add volume'

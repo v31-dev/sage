@@ -46,7 +46,7 @@ async function onSubmit() {
           autofocus
         />
       </div>
-      <div class="flex justify-end gap-2">
+      <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
         <Button
           size="sm"
           type="button"

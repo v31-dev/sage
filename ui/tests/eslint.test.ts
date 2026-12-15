@@ -107,6 +107,46 @@ describe('the lint boundaries', () => {
     expect(await restricted('src/pages/X/A.vue', code)).toEqual(['vue/no-restricted-syntax'])
   })
 
+  it.each([
+    [
+      'a timestamp read with new Date in the API layer',
+      'src/services/api/a.ts',
+      'export const at = (value: string) => new Date(value)',
+    ],
+    [
+      'a timestamp read with Date.parse in the API layer',
+      'src/services/api/a.ts',
+      'export const at = (value: string) => Date.parse(value)',
+    ],
+    [
+      'a date shown with toLocaleDateString',
+      'src/pages/X/a.ts',
+      'export const at = (value: Date) => value.toLocaleDateString()',
+    ],
+    [
+      'a date shown with Intl.DateTimeFormat',
+      'src/pages/X/a.ts',
+      'export const at = new Intl.DateTimeFormat()',
+    ],
+    [
+      'a date shown with toLocaleTimeString in the API layer',
+      'src/services/api/a.ts',
+      'export const at = (value: { toLocaleTimeString(): string }) => value.toLocaleTimeString()',
+    ],
+    [
+      'a toast saying queued in the API layer',
+      'src/services/api/a.ts',
+      "import { toast } from 'vue-sonner'\nexport const b = () => toast.success('Backup queued')",
+    ],
+    [
+      'a toast saying queued beside the date formatters',
+      'src/lib/utils.ts',
+      "import { toast } from 'vue-sonner'\nexport const b = () => toast.success('Backup queued')",
+    ],
+  ])('refuse %s', async (_name, file, code) => {
+    expect(await restricted(file, code)).toEqual(['no-restricted-syntax'])
+  })
+
   it('refuse Date in the API layer, whose JSON timestamps are strings', async () => {
     expect(
       await restricted('src/services/api/a.ts', 'export interface A {\n  at: Date\n}')
@@ -173,6 +213,21 @@ describe('the lint boundaries', () => {
       'the API client calling fetch',
       'src/lib/api.ts',
       "export const b = () => window.fetch('/api')",
+    ],
+    [
+      'the date formatters formatting dates',
+      'src/lib/utils.ts',
+      'export const at = (value: Date) => value.toLocaleDateString()',
+    ],
+    [
+      'the time now in the API layer',
+      'src/services/api/a.ts',
+      'export const now = () => new Date()',
+    ],
+    [
+      'the time zone read from Intl',
+      'src/pages/X/a.ts',
+      'export const zone = Intl.DateTimeFormat().resolvedOptions().timeZone',
     ],
     [
       'a disabled action saying why',

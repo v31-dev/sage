@@ -55,6 +55,11 @@ export function buildCommitLabel(build: { ref: string | null; sha: string | null
   return build.sha ? `${refName} · ${shortSha(build.sha)}` : refName
 }
 
+// What a build is headed by: its ref and commit, else "Queued build" before it starts, else its id.
+export function buildHeading(build: Pick<Build, 'ref' | 'sha' | 'status' | 'task_id'>): string {
+  return buildCommitLabel(build) || (build.status === 'queued' ? 'Queued build' : build.task_id)
+}
+
 export interface ApplicationBuildsResponse {
   application: BuildApplication
   // The builds running and queued, in their turn.

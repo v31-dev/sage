@@ -55,8 +55,8 @@ async function onConfirm() {
       subdomain: subdomain.value.trim(),
       builds: builds.value,
     })
-    isOpen.value = false
     await props.loadWorkerStatus()
+    isOpen.value = false
     toast.success(`Worker ${props.worker.hostname} updated`)
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : 'Failed to update worker'

@@ -650,10 +650,22 @@ describe('every call', () => {
             'shortSha',
             'isBuildActive',
             'buildCommitLabel',
+            'buildHeading',
           ].includes(name)
       )
       .filter(name => !name.startsWith('matches'))
     expect(calls.filter(name => !named.has(name))).toEqual([])
+  })
+})
+
+describe('a build heading', () => {
+  it.each([
+    [{ ref: 'main', sha: 'a1b2c3d4e5', status: 'succeeded' as const }, 'main · a1b2c3d'],
+    [{ ref: '', sha: null, status: 'running' as const }, 'Default branch'],
+    [{ ref: null, sha: null, status: 'queued' as const }, 'Queued build'],
+    [{ ref: null, sha: null, status: 'failed' as const }, 't1'],
+  ])('of %j is %s', (fields, heading) => {
+    expect(api.buildHeading({ task_id: 't1', ...fields })).toBe(heading)
   })
 })
 

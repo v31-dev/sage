@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { ref } from 'vue'
 import { Card, CardContent } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useDesktop } from '@/composables/useDesktop'
 import { useFeedList } from '@/composables/useFeedList'
+import { useFollowTail } from '@/composables/useFollowTail'
 import { formatDate, levelClass } from '@/lib/utils'
 import { fetchTaskLogs, type TaskLogLine } from '@/services/api'
 
@@ -45,20 +46,7 @@ const {
   }),
 })
 
-function atBottom() {
-  const view = viewport.value
-  return !view || view.scrollHeight - (view.scrollTop + view.clientHeight) <= 50
-}
-
-// The view follows new lines while it is at the bottom (measured before they are shown).
-watch(
-  () => lines.value[lines.value.length - 1]?.id,
-  async () => {
-    if (!atBottom() || !viewport.value) return
-    await nextTick()
-    if (viewport.value) viewport.value.scrollTop = viewport.value.scrollHeight
-  }
-)
+useFollowTail(viewport, () => lines.value[lines.value.length - 1]?.id)
 </script>
 
 <template>

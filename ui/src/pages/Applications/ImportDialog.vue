@@ -117,6 +117,15 @@ async function onClickImport() {
         </FieldGroup>
       </FieldSet>
       <DialogFooter>
+        <Button
+          size="sm"
+          type="button"
+          variant="outline"
+          :disabled="importing"
+          @click="open = false"
+        >
+          Cancel
+        </Button>
         <Button size="sm" :disabled="importing || !file || !label.trim()" @click="onClickImport">
           <Spinner v-if="importing" class="animate-spin" />
           Import

@@ -109,3 +109,15 @@ describe('the export dialog', () => {
     expect(wrapper.emitted('update:open')).toBeUndefined()
   })
 })
+
+it('closes on Cancel without exporting', async () => {
+  const onExport = vi.fn(async () => {})
+  const wrapper = await open({ onExport })
+  await wrapper
+    .findAll('button')
+    .find(item => item.text() === 'Cancel')!
+    .trigger('click')
+
+  expect(wrapper.emitted('update:open')).toEqual([[false]])
+  expect(onExport).not.toHaveBeenCalled()
+})

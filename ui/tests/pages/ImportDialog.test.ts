@@ -122,3 +122,15 @@ describe('the import dialog', () => {
     )
   })
 })
+
+it('closes on Cancel without importing', async () => {
+  const onImport = vi.fn(async () => {})
+  const wrapper = await open(onImport)
+  await wrapper
+    .findAll('button')
+    .find(item => item.text() === 'Cancel')!
+    .trigger('click')
+
+  expect(wrapper.emitted('update:open')).toEqual([[false]])
+  expect(onImport).not.toHaveBeenCalled()
+})

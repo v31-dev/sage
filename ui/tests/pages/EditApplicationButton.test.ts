@@ -71,6 +71,11 @@ async function saved(wrapper: Awaited<ReturnType<typeof open>>) {
 
 beforeEach(() => vi.mocked(updateApplication).mockClear())
 
+it('names its label field Label, as the other forms do', async () => {
+  const wrapper = await open(null)
+  expect(wrapper.get('label[for="label"]').text()).toBe('Label')
+})
+
 it("keeps the image's own check and shows no custom fields", async () => {
   const wrapper = await open(null)
   expect(wrapper.find('#health-command').exists()).toBe(false)

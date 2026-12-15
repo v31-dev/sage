@@ -55,7 +55,7 @@ export function matchesRequestQuery(query: RequestQuery, row: ServedRequest) {
     (!host || row.host.toLowerCase().includes(host.toLowerCase())) &&
     (!path || row.path.toLowerCase().includes(path.toLowerCase())) &&
     (!routed || row.router !== '') &&
-    (!from_ts || parseDate(row.ts) >= new Date(from_ts)) &&
-    (!to_ts || parseDate(row.ts) < new Date(to_ts))
+    (!from_ts || parseDate(row.ts) >= parseDate(from_ts)) &&
+    (!to_ts || parseDate(row.ts) < parseDate(to_ts))
   )
 }

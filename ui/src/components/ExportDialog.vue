@@ -76,6 +76,15 @@ async function onClickExport() {
       <DialogFooter>
         <Button
           size="sm"
+          type="button"
+          variant="outline"
+          :disabled="exporting"
+          @click="open = false"
+        >
+          Cancel
+        </Button>
+        <Button
+          size="sm"
           :disabled="exporting || (!!props.applications?.length && !chosen.length)"
           @click="onClickExport"
         >

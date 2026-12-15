@@ -19,6 +19,7 @@ import { buildIndicator } from '@/lib/indicators'
 import { formatDate } from '@/lib/utils'
 import {
   buildCommitLabel,
+  buildHeading,
   fetchApplicationBuilds,
   type ApplicationBuildsResponse,
   type Build,
@@ -53,10 +54,6 @@ const missingRequested = computed(
 const isCancelling = (build: Build) => cancelling.value.has(build.task_id)
 const indicator = (build: Build) =>
   buildIndicator(isCancelling(build) ? 'cancelling' : build.status)
-
-function buildHeading(build: Build) {
-  return buildCommitLabel(build) || (build.status === 'queued' ? 'Queued build' : build.task_id)
-}
 
 function buildWhen(build: Build) {
   const ts = build.started_at ?? build.queued_at

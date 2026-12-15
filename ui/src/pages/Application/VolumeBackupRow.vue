@@ -175,7 +175,7 @@ const restoreDisabled = computed(() => !!restoreReason.value || props.isRestorin
         <p v-if="restoreReason" class="text-sm text-muted-foreground" data-restore-reason>
           {{ restoreReason }}
         </p>
-        <div class="flex justify-end gap-2">
+        <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <Button size="sm" variant="outline" @click="emit('closeRestore')">Cancel</Button>
           <ActionButton
             :disabled="restoreDisabled"

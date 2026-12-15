@@ -117,7 +117,7 @@ async function handleUpdateApplication() {
       <FieldSet>
         <FieldGroup>
           <Field>
-            <FieldLabel for="label"> Name </FieldLabel>
+            <FieldLabel for="label"> Label </FieldLabel>
             <Input id="label" v-model="editFormData.label" />
           </Field>
           <Field>

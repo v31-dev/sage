@@ -157,8 +157,8 @@ async function onConfirm() {
     }
     if (props.domain) await updateDomain(props.domain.id, data)
     else await createDomain({ ...data, container: props.container.id })
-    open.value = false
     await props.reload()
+    open.value = false
     toast.success(props.domain ? 'Domain updated' : 'Domain added')
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : 'Failed to save the domain'
