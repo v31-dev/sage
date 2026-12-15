@@ -113,7 +113,8 @@ The edge: Traefik answers on the worker's tailnet address on `:443` (internal na
 two tunnels reach its `web` entry point over the edge network (`sage_edge`), which only they and Traefik join and the
 worker's setup creates; Traefik takes forwarded headers (the client's address) from that network's subnet alone, read
 at each setup, so an application or a tailnet device can't set them. Traefik reads its routes from files and has no
-Docker socket, and each tunnel's metrics server listens on its own loopback. Every image is pinned to an exact release.
+Docker socket, and each tunnel's metrics server listens on its own loopback. Every image is pinned to an exact release
+and updated only through Sage releases, which change the infrastructure stamp and converge every worker.
 
 Every service of the stack runs with all its capabilities dropped (Traefik keeps `NET_BIND_SERVICE` for its ports),
 `no-new-privileges` and a read-only root filesystem; Telegraf and the tunnels run as non-root users. Traefik and Vector
