@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
-import { Plus } from 'lucide-vue-next'
+import { Plus } from '@lucide/vue'
 import {
   Dialog,
   DialogContent,
@@ -79,9 +79,9 @@ async function onClickAddContainerConfirm() {
 <template>
   <Dialog v-model:open="isAddContainerDialogOpen">
     <DialogTrigger asChild>
-      <Button size="sm" @click="openAddContainerDialog" class="gap-2">
+      <Button size="sm" class="gap-2" @click="openAddContainerDialog">
         <Plus :size="20" />
-        New Container
+        Add Container
       </Button>
     </DialogTrigger>
     <DialogContent class="sm:max-w-[400px]">
@@ -93,7 +93,6 @@ async function onClickAddContainerConfirm() {
       </DialogHeader>
       <FieldSet>
         <FieldGroup>
-          <Field />
           <Field>
             <FieldLabel for="worker-select"> Select Worker </FieldLabel>
             <Select v-model="selectedWorker" :disabled="availableWorkers.length === 0">
@@ -125,17 +124,17 @@ async function onClickAddContainerConfirm() {
           size="sm"
           type="button"
           variant="outline"
-          @click="isAddContainerDialogOpen = false"
           :disabled="isClickedAddContainerConfirm"
+          @click="isAddContainerDialogOpen = false"
         >
           Cancel
         </Button>
         <Button
           size="sm"
-          @click="onClickAddContainerConfirm"
           :disabled="isClickedAddContainerConfirm || !selectedWorker"
+          @click="onClickAddContainerConfirm"
         >
-          <Spinner class="animate-spin" v-if="isClickedAddContainerConfirm" />
+          <Spinner v-if="isClickedAddContainerConfirm" class="animate-spin" />
           Add
         </Button>
       </DialogFooter>

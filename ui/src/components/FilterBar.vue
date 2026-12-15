@@ -16,6 +16,7 @@ export interface FilterField {
 </script>
 
 <script setup lang="ts" generic="Filters extends Record<string, string>">
+import { computed } from 'vue'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -34,6 +35,12 @@ const filters = defineModel<Filters>({ required: true })
 // A dropdown's choice for no filter, since a select item cannot have an empty value.
 const ANY = 'any'
 
+// An odd last dropdown takes the whole row where nothing pairs with it: on a phone a field takes its own row, and
+// without fields nothing follows it until four columns from `xl`.
+const loneDropdownSpan = computed(() =>
+  props.fields?.length ? 'max-sm:col-span-2' : 'col-span-2 xl:col-span-1'
+)
+
 // A new value only: committing a field again (Enter, then leaving it) changes nothing.
 function set(key: string, value: string) {
   if (filters.value[key] === value) return
@@ -42,8 +49,15 @@ function set(key: string, value: string) {
 </script>
 
 <template>
-  <div class="grid gap-3 grid-cols-2 sm:grid-cols-4">
-    <div v-for="dropdown in props.dropdowns" :key="dropdown.key" class="space-y-1">
+  <div class="grid gap-3 grid-cols-2 xl:grid-cols-4">
+    <div
+      v-for="(dropdown, index) in props.dropdowns"
+      :key="dropdown.key"
+      :class="[
+        'space-y-1',
+        index === props.dropdowns!.length - 1 && index % 2 === 0 && loneDropdownSpan,
+      ]"
+    >
       <Label :for="`${props.id}-${dropdown.key}`" class="text-xs">{{ dropdown.label }}</Label>
       <Select
         :model-value="filters[dropdown.key] || ANY"
@@ -60,7 +74,7 @@ function set(key: string, value: string) {
         </SelectContent>
       </Select>
     </div>
-    <div v-for="field in props.fields" :key="field.key" class="space-y-1">
+    <div v-for="field in props.fields" :key="field.key" class="col-span-2 space-y-1 sm:col-span-1">
       <Label :for="`${props.id}-${field.key}`" class="text-xs">{{ field.label }}</Label>
       <Input
         :id="`${props.id}-${field.key}`"

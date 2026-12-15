@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'vue-sonner'
 import type { Component } from 'vue'
+import ActionButton from '@/components/ActionButton.vue'
 import DeleteContainerButton from '@/pages/Application/DeleteContainerButton.vue'
 import DeployApplicationButton from '@/pages/Application/DeployApplicationButton.vue'
 import StopApplicationButton from '@/pages/Application/StopApplicationButton.vue'
@@ -21,7 +22,8 @@ import {
   type Volume,
 } from '@/services/api'
 import { useAppStore } from '@/stores/app'
-import { container } from '../helpers/containers'
+import { setS3State } from '../helpers/app'
+import { container, deployedTarget } from '../helpers/containers'
 import { worker } from '../helpers/workers'
 
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -37,21 +39,37 @@ vi.mock('@/services/api', async importOriginal => ({
 }))
 
 // The confirmation dialog, confirmed at a click on its trigger.
+// Confirmed as soon as it is clicked; its disabled reason is what its tooltip would say.
 const confirmation = {
-  props: ['triggerText', 'body', 'disabled', 'onConfirm'],
+  props: ['triggerText', 'body', 'disabled', 'disabledReason', 'onConfirm'],
   template:
-    '<button :disabled="disabled" :data-body="body" @click="onConfirm()">{{ triggerText }}</button>',
+    '<button :disabled="disabled" :data-body="body" :data-reason="disabled ? disabledReason : undefined" @click="onConfirm()">{{ triggerText }}</button>',
 }
 
 const stopped = (id: string, overrides: Partial<Container> = {}) =>
   container({
     id,
     view: { headline: 'inactive', config: 'current', reason: null, detail: null },
+    target: deployedTarget('stopped'),
     ...overrides,
   })
 
 const application = (containers: Container[]) =>
-  ({ name: 'web', project: { name: 'demo', label: 'Demo' }, containers }) as unknown as Application
+  ({
+    name: 'web',
+    project: { name: 'demo', label: 'Demo' },
+    type: 'docker',
+    image: 'nginx:latest',
+    containers,
+  }) as unknown as Application
+const gitApplication = (containers: Container[]) =>
+  ({
+    ...application(containers),
+    type: 'git',
+    image: null,
+    repo: 'https://git.example.test/web.git',
+    path: 'Dockerfile',
+  }) as Application
 
 function mountButton(component: unknown, props: Record<string, unknown>) {
   const loadApplication = vi.fn(async () => {})
@@ -176,10 +194,33 @@ describe('Deploy', () => {
   ])('of a Git application with %s is disabled: %s', (_name, workers, disabled) => {
     useAppStore().workers = workers
     const { wrapper } = mountButton(DeployApplicationButton, {
-      application: { ...application([stopped('c1')]), type: 'git' },
+      application: gitApplication([stopped('c1')]),
     })
 
     expect(wrapper.get('button').attributes('disabled') !== undefined).toBe(disabled)
+  })
+
+  it.each([
+    ['a Docker application without an image', { image: null }, true],
+    ['a Docker application with a blank image', { image: '   ' }, true],
+    ['a Docker application with an image', {}, false],
+    ['a Git application without a repository', { type: 'git', repo: null }, true],
+    ['a Git application with a blank repository', { type: 'git', repo: ' ' }, true],
+    ['a Git application without a Dockerfile path', { type: 'git', path: null }, true],
+    ['a Git application with a blank Dockerfile path', { type: 'git', path: '  ' }, true],
+    ['a Git application with a repository and a Dockerfile path', { type: 'git' }, false],
+  ] as const)('of %s is disabled: %s', (_name, overrides, disabled) => {
+    useAppStore().workers = [worker('w1', 'online', { builds: true })]
+    const one = stopped('c1')
+    const base = 'type' in overrides ? gitApplication([one]) : application([one])
+    const props = { ...base, ...overrides } as Application
+    const single = mountButton(DeployApplicationButton, { application: props, container: one })
+    const all = mountButton(DeployApplicationButton, { application: props })
+
+    expect([
+      single.wrapper.get('button').attributes('disabled') !== undefined,
+      all.wrapper.get('button').attributes('disabled') !== undefined,
+    ]).toEqual([disabled, disabled])
   })
 
   it.each([
@@ -216,6 +257,77 @@ describe('Deploy', () => {
     expect(toast.error).toHaveBeenCalledWith('This container is being deleted.')
     expect(loadApplication).not.toHaveBeenCalled()
     expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+  })
+})
+
+describe('why Deploy is disabled', () => {
+  const reason = (wrapper: ReturnType<typeof mountButton>['wrapper']) =>
+    wrapper.getComponent(ActionButton).props('reason')
+
+  it.each([
+    ['no containers', application([]), undefined, 'No containers to deploy.'],
+    [
+      'no image',
+      { ...application([stopped('c1')]), image: null } as Application,
+      undefined,
+      'The application has no image.',
+    ],
+    [
+      'a container being deleted, for Deploy all',
+      application([stopped('c1'), stopped('c2', { live: 'delete' })]),
+      undefined,
+      'A container is being deleted.',
+    ],
+    [
+      'its container busy, for its own Deploy',
+      application([stopped('c1', { live: 'backup' })]),
+      0,
+      'This container is busy with another action.',
+    ],
+    ['nothing in the way', application([stopped('c1')]), undefined, ''],
+  ] as const)('says so with %s', (_name, app, own, said) => {
+    const { wrapper } = mountButton(DeployApplicationButton, {
+      application: app,
+      ...(own === undefined ? {} : { container: app.containers[own] }),
+    })
+
+    expect(reason(wrapper)).toBe(said)
+    expect(wrapper.get('button').attributes('disabled') !== undefined).toBe(said !== '')
+  })
+
+  it('says so for a Git application with no worker that builds online', () => {
+    useAppStore().workers = [worker('w1')]
+    const { wrapper } = mountButton(DeployApplicationButton, {
+      application: gitApplication([stopped('c1')]),
+    })
+
+    expect(reason(wrapper)).toBe('No worker that builds is online.')
+  })
+})
+
+describe('why Stop is disabled', () => {
+  it.each([
+    ['no containers', [], false, 'No containers to stop.'],
+    [
+      'a container being deleted',
+      [container({ live: 'delete' })],
+      false,
+      'A container is being deleted.',
+    ],
+    ['its container stopped with nothing on it', [stopped('c1')], true, 'It is already stopped.'],
+    [
+      'its Stop already asked',
+      [container({ queued: [{ operation: 'stop', task_id: 't1', after: null }] })],
+      true,
+      'Its Stop is already asked.',
+    ],
+  ])('says so with %s', (_name, containers, own, said) => {
+    const { wrapper } = mountButton(StopApplicationButton, {
+      application: application(containers),
+      ...(own ? { container: containers[0] } : {}),
+    })
+
+    expect(wrapper.get('button').attributes('data-reason')).toBe(said)
   })
 })
 
@@ -433,6 +545,8 @@ describe('Delete', () => {
 })
 
 describe('a volume backup', () => {
+  beforeEach(() => setS3State('ok'))
+
   const volume = { id: 'v1', name: 'data' } as Volume
   const inline = { template: '<div><slot /></div>' }
   const dialogStubs = {
@@ -517,9 +631,9 @@ describe('a volume delete', () => {
     ['no containers', []],
     ['every container stopped', [stopped('c1'), stopped('c2')]],
   ])('with %s asks for the delete, then loads the page again', async (_name, containers) => {
-    const { wrapper, button, loadApplication } = mountCard(containers)
+    const { button, loadApplication } = mountCard(containers)
 
-    expect(wrapper.text()).not.toContain('Deleting a volume needs every container stopped.')
+    expect(button.attributes('data-reason')).toBeUndefined()
     await button.trigger('click')
     await flushPromises()
 
@@ -542,10 +656,12 @@ describe('a volume delete', () => {
       'a stopped container with a Deploy waiting',
       [stopped('c1', { queued: [{ operation: 'deploy', task_id: 't1', after: null }] })],
     ],
-  ])('is disabled with %s, and says why', (_name, containers) => {
-    const { wrapper, button } = mountCard(containers)
+  ])('is disabled with %s, and says why in its tooltip', (_name, containers) => {
+    const { button } = mountCard(containers)
 
     expect(button.attributes('disabled')).toBeDefined()
-    expect(wrapper.text()).toContain('Deleting a volume needs every container stopped.')
+    expect(button.attributes('data-reason')).toBe(
+      'Deleting a volume needs every container stopped.'
+    )
   })
 })

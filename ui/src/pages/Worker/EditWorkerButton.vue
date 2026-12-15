@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { toast } from 'vue-sonner'
-import { Edit } from 'lucide-vue-next'
+import { Edit } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -121,7 +121,7 @@ async function onConfirm() {
           Cancel
         </Button>
         <Button size="sm" :disabled="isSubmitting" @click="onConfirm">
-          <Spinner class="animate-spin" v-if="isSubmitting" />
+          <Spinner v-if="isSubmitting" class="animate-spin" />
           Save
         </Button>
       </DialogFooter>

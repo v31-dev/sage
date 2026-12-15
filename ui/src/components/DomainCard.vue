@@ -2,12 +2,19 @@
 import { computed } from 'vue'
 import { toast } from 'vue-sonner'
 import { RouterLink } from 'vue-router'
-import { Trash } from 'lucide-vue-next'
+import { Trash } from '@lucide/vue'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import DomainAddress from '@/components/DomainAddress.vue'
 import DomainDialog from '@/components/DomainDialog.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
+import {
+  certificateIndicator as toCertificateIndicator,
+  domainIndicator,
+  domainReason,
+  workerIndicator as toWorkerIndicator,
+} from '@/lib/indicators'
+import { ENTITY_LINK_CLASS } from '@/lib/tone'
 import { type Domain, type Indicator, deleteDomain } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 
@@ -29,18 +36,17 @@ const TYPES: Record<Domain['type'], string> = { public: 'Public', internal: 'Int
 // None before the list of workers has loaded.
 const workerIndicator = computed(() => {
   const status = appStore.workerStatus(props.domain.container.worker)
-  return status ? appStore.workerIndicator(status) : undefined
+  return status ? toWorkerIndicator(status) : undefined
 })
 
 // The worker's wildcard certificate, which serves an internal or TCP name.
 const certificateIndicator = computed(() => {
   if (props.domain.type === 'public') return undefined
   const certificate = appStore.workerCertificate(props.domain.container.worker)
-  return certificate ? appStore.certificateIndicator(certificate) : undefined
+  return certificate ? toCertificateIndicator(certificate) : undefined
 })
 
-const link =
-  'underline decoration-muted-foreground/50 underline-offset-4 hover:decoration-foreground'
+const link = ENTITY_LINK_CLASS
 
 async function onConfirmDelete() {
   await deleteDomain(props.domain.id)
@@ -55,7 +61,7 @@ async function onConfirmDelete() {
       <CardTitle class="min-w-0 flex-1 truncate leading-normal" data-host>
         {{ props.domain.host ?? props.domain.name }}
       </CardTitle>
-      <StateIndicator v-bind="appStore.domainIndicator(props.domain.view.status)" show-label />
+      <StateIndicator v-bind="domainIndicator(props.domain.view.status)" show-label />
     </CardHeader>
     <CardContent class="flex-1 space-y-3 py-4">
       <dl class="grid grid-cols-[max-content_minmax(0,1fr)] items-center gap-x-4 gap-y-2 text-sm">
@@ -125,12 +131,8 @@ async function onConfirmDelete() {
           </dd>
         </template>
       </dl>
-      <p
-        v-if="appStore.domainReason(props.domain.view)"
-        class="text-sm text-muted-foreground"
-        data-reason
-      >
-        {{ appStore.domainReason(props.domain.view) }}
+      <p v-if="domainReason(props.domain.view)" class="text-sm text-muted-foreground" data-reason>
+        {{ domainReason(props.domain.view) }}
       </p>
     </CardContent>
     <CardFooter class="gap-1 border-t py-2 pr-3 [.border-t]:pt-2">

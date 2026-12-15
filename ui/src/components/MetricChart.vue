@@ -11,6 +11,8 @@ import {
   componentToString,
 } from '@/components/ui/chart'
 import { computed } from 'vue'
+import { axisLabel, countTicks } from '@/lib/metrics'
+import { formatDate, formatTime } from '@/lib/utils'
 
 interface Series {
   key: string
@@ -32,7 +34,7 @@ interface Props {
   unit: string
   yMax?: number
   height?: string
-  type: 'area' | 'line' | 'bar'
+  type?: 'area' | 'line' | 'bar'
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -59,40 +61,15 @@ const barColors = computed(() => props.series.map(s => s.color))
 
 const yAccessors = computed(() => props.series.map(s => (d: ChartDataPoint) => d[s.key] as number))
 
-// Counts read badly on fractional ticks, so bars get integer ticks derived from yMax
-const yTickValues = computed(() => {
-  if (props.type !== 'bar' || !props.yMax) return undefined
-  const max = Math.ceil(props.yMax)
-  return [...new Set([0, Math.ceil(max / 2), max])]
-})
+// Bars count things, so their axis gets whole-number ticks up to yMax.
+const yTickValues = computed(() =>
+  props.type === 'bar' && props.yMax ? countTicks(props.yMax) : undefined
+)
 
-const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const tooltipTime = (d: number | Date) => formatDate(d instanceof Date ? d : new Date(d))
+const yAxisLabel = (d: number) => axisLabel(d, props.unit)
 
-// Format date to DD MMM HH:mm AM?PM
-function formatDateForTooltip(d: number | Date) {
-  const date = d instanceof Date ? d : new Date(d)
-  const hours = date.getHours()
-  const minutes = date.getMinutes().toString().padStart(2, '0')
-  const ampm = hours >= 12 ? 'PM' : 'AM'
-  const hour12 = hours % 12 || 12
-  return `${date.getDate()} ${months[date.getMonth()]} ${hour12}:${minutes} ${ampm}`
-}
-
-// Format date to HH:mm AM/PM
-function formatDateForXAxis(d: number) {
-  const date = new Date(d)
-  const hours = date.getHours()
-  const minutes = date.getMinutes().toString().padStart(2, '0')
-  const ampm = hours >= 12 ? 'PM' : 'AM'
-  const hour12 = hours % 12 || 12
-  return `${hour12}:${minutes} ${ampm}`
-}
-
-function formatYAxis(d: number) {
-  return props.unit ? `${d.toFixed(0)} ${props.unit}` : d.toFixed(0)
-}
-
-function tooltipColor(_: any, i: number) {
+function tooltipColor(_: unknown, i: number) {
   return props.series[i]?.color
 }
 </script>
@@ -145,10 +122,10 @@ function tooltipColor(_: any, i: number) {
             type="x"
             :x="(d: ChartDataPoint) => d.date"
             :num-ticks="5"
-            :tick-format="formatDateForXAxis"
+            :tick-format="formatTime"
           />
 
-          <VisAxis type="y" :num-ticks="3" :tick-values="yTickValues" :tick-format="formatYAxis" />
+          <VisAxis type="y" :num-ticks="3" :tick-values="yTickValues" :tick-format="yAxisLabel" />
 
           <ChartTooltip />
           <ChartCrosshair
@@ -157,7 +134,7 @@ function tooltipColor(_: any, i: number) {
             :yStacked="props.type === 'bar' ? yAccessors : undefined"
             :template="
               componentToString(chartConfig, ChartTooltipContent, {
-                labelFormatter: formatDateForTooltip,
+                labelFormatter: tooltipTime,
               })
             "
             :color="tooltipColor"

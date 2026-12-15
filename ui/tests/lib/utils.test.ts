@@ -5,9 +5,11 @@ import {
   colors,
   formatDate,
   formatDateStringAgo,
+  formatTime,
   levelClass,
   localTimeToUTC,
   parseDate,
+  plural,
   saveJson,
   startDownload,
   toLocalTime,
@@ -85,6 +87,18 @@ describe('parseDate', () => {
 
   it('gives an invalid Date for text that is not a date', () => {
     expect(Number.isNaN(parseDate('garbage').getTime())).toBe(true)
+  })
+})
+
+describe('formatTime', () => {
+  it.each([
+    ['2026-10-24T10:05:07Z', '10:05 AM'],
+    ['2026-10-24T15:04:05Z', '03:04 PM'],
+    ['2026-01-02T00:00:00Z', '12:00 AM'],
+    ['2026-01-02T12:30:00Z', '12:30 PM'],
+  ])('shows the time of %s as %s, from a Date or its milliseconds', (value, shown) => {
+    expect(formatTime(new Date(value))).toBe(shown)
+    expect(formatTime(Date.parse(value))).toBe(shown)
   })
 })
 
@@ -252,5 +266,14 @@ describe('parseDate on a machine that is not on UTC', () => {
   it('reads a string with a timezone as given', () => {
     expect(parseDate('2027-01-13T09:10:59Z').toISOString()).toBe('2027-01-13T09:10:59.000Z')
     expect(parseDate('2027-01-13T09:10:59+05:30').toISOString()).toBe('2027-01-13T03:40:59.000Z')
+  })
+})
+
+describe('plural', () => {
+  it('names one in the singular and any other count in the plural', () => {
+    expect(plural(1, 'image')).toBe('1 image')
+    expect(plural(0, 'image')).toBe('0 images')
+    expect(plural(3, 'running action')).toBe('3 running actions')
+    expect(plural(2, 'entry', 'entries')).toBe('2 entries')
   })
 })

@@ -14,8 +14,10 @@ import {
   type QueueTask,
   type TaskHistoryPage,
 } from '@/services/api'
+import { desktop } from '../helpers/desktop'
 import { followTopics } from '../helpers/topics'
 
+vi.mock('@/composables/useDesktop', () => import('../helpers/desktop'))
 vi.mock('@/lib/updates', () => ({ watchState: vi.fn(), watchFeed: vi.fn() }))
 vi.mock('vue-sonner', () => ({ toast: { error: vi.fn() } }))
 vi.mock('@/services/api', async importOriginal => ({
@@ -98,7 +100,10 @@ type Page = Awaited<ReturnType<typeof mountPage>>['wrapper']
 
 // The three tables, in the order of the page: running, queued, finished.
 const tables = (wrapper: Page) => wrapper.findAll('[data-table]').map(found => found.text())
-const shown = (wrapper: Page) => tables(wrapper)[2]
+// The finished tasks' table, the last on the page.
+const shown = (wrapper: Page) => tables(wrapper)[tables(wrapper).length - 1]
+const emptyQueues = (wrapper: Page) =>
+  wrapper.findAll('[data-queue-empty]').map(found => found.text())
 
 const lastQuery = () => vi.mocked(fetchTaskHistory).mock.lastCall![0]
 
@@ -116,6 +121,7 @@ async function commit(wrapper: Page, id: string, value: string) {
 }
 
 beforeEach(() => {
+  desktop.value = true
   vi.mocked(toast.error).mockReset()
   vi.mocked(fetchTaskHistory).mockReset()
   vi.mocked(fetchTaskHistory).mockResolvedValue(page([]))
@@ -171,15 +177,37 @@ describe('loading', () => {
     expect(wrapper.text()).not.toContain('Loading tasks...')
   })
 
-  it('says so when they cannot be loaded, and stops the spinner', async () => {
+  it('says why the queue could not be loaded, in place of its lists, until a queue is pushed', async () => {
     const topics = followTopics({ pending: true })
     const wrapper = mount(Tasks, { global: { stubs } })
-
-    topics.topic('tasks').failed(new Error('down'))
+    topics.topic('tasks').failed(new Error('Manager unavailable'))
+    topics.topic('task-history').loaded()
     await flushPromises()
 
-    expect(toast.error).toHaveBeenCalledWith('Failed to load tasks')
     expect(wrapper.text()).not.toContain('Loading tasks...')
+    expect(wrapper.get('[data-queue-error]').text()).toBe('Manager unavailable')
+    expect(tables(wrapper)).toHaveLength(1)
+
+    topics.topic('tasks').push({ running: [], queued: [] })
+    await flushPromises()
+
+    expect(wrapper.find('[data-queue-error]').exists()).toBe(false)
+    expect(emptyQueues(wrapper)).toEqual(['No running tasks', 'No queued tasks'])
+  })
+
+  it('says why the finished tasks could not be loaded, in place of their list, keeping the filters', async () => {
+    const topics = followTopics({ pending: true })
+    const wrapper = mount(Tasks, { global: { stubs } })
+    topics.topic('tasks').loaded()
+    topics.topic('task-history').failed(new Error('History unavailable'))
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('Loading tasks...')
+    expect(wrapper.get('[data-finished-error]').text()).toBe('History unavailable')
+    expect(wrapper.text()).not.toContain('No finished tasks')
+    expect(tables(wrapper)).toHaveLength(0)
+    expect(emptyQueues(wrapper)).toEqual(['No running tasks', 'No queued tasks'])
+    expect(wrapper.find('#task-scope').exists()).toBe(true)
   })
 
   it('offers the statuses, names and executors stored, after a choice of any', async () => {
@@ -198,6 +226,19 @@ describe('loading', () => {
 })
 
 describe('the queue', () => {
+  it('and the finished tasks render as tables on a wide window and only as cards on a narrow one', async () => {
+    const { wrapper, topics } = await mountPage(page([finished('f1')]))
+    topics.topic('tasks').push({ running: [running('a')], queued: [running('b'), running('c')] })
+    await flushPromises()
+    const cards = () => wrapper.findAll('[data-card]').map(found => found.text())
+    expect([tables(wrapper), cards()]).toEqual([['a', 'b,c', 'f1'], []])
+
+    desktop.value = false
+    await flushPromises()
+
+    expect([tables(wrapper), cards()]).toEqual([[], ['a', 'b', 'c', 'f1']])
+  })
+
   it('shows the running and the queued tasks as they are', async () => {
     const { wrapper, topics } = await mountPage()
 
@@ -216,7 +257,8 @@ describe('the queue', () => {
     topics.topic('tasks').push({ running: [], queued: [running('b')] })
     await flushPromises()
 
-    expect(tables(wrapper).slice(0, 2)).toEqual(['', 'b'])
+    expect(emptyQueues(wrapper)).toEqual(['No running tasks'])
+    expect(tables(wrapper).slice(0, 1)).toEqual(['b'])
   })
 
   it('leaves out the quiet tasks, running or queued, from the lists and their counts', async () => {

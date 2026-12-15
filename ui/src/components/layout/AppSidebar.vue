@@ -1,26 +1,30 @@
 <script setup lang="ts">
 import type { SidebarProps } from '@/components/ui/sidebar'
 import { useRoute } from 'vue-router'
-import { computed, watch } from 'vue'
+import { computed, watch, type Component } from 'vue'
 import {
-  Activity,
+  ArrowLeftRight,
   Bell,
-  Briefcase,
+  Boxes,
   Building,
   CircleArrowUp,
   Cloud,
+  CloudBackup,
   ExternalLink,
+  Gauge,
+  GitBranch,
   Globe,
   HardDrive,
   Home,
   ListTodo,
   Network,
   Server,
-  CloudBackup,
-} from 'lucide-vue-next'
+} from '@lucide/vue'
+import { Badge } from '@/components/ui/badge'
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuButton,
@@ -34,19 +38,18 @@ import SocketStatus from '@/components/layout/SocketStatus.vue'
 import type { Indicator } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 
-const route = useRoute()
-const appStore = useAppStore()
-const { isMobile, setOpenMobile, state: sidebarState } = useSidebar()
-
 const props = withDefaults(defineProps<SidebarProps>(), {
   collapsible: 'icon',
 })
+const route = useRoute()
+const appStore = useAppStore()
+const { isMobile, setOpenMobile, state: sidebarState } = useSidebar()
 
 interface MenuInterface {
   name: string
   path?: string
   url?: string
-  icon?: any
+  icon?: Component
   indicator?: Indicator
 }
 
@@ -66,7 +69,7 @@ const menu = computed<MenuGroup[]>(() => [
       {
         name: 'Applications',
         path: '/applications',
-        icon: Briefcase,
+        icon: Boxes,
       },
       {
         name: 'Domains',
@@ -76,7 +79,7 @@ const menu = computed<MenuGroup[]>(() => [
       {
         name: 'Requests',
         path: '/requests',
-        icon: Activity,
+        icon: ArrowLeftRight,
       },
     ],
   },
@@ -92,7 +95,7 @@ const menu = computed<MenuGroup[]>(() => [
       {
         name: 'System',
         path: '/system',
-        icon: Activity,
+        icon: Gauge,
       },
       {
         name: 'Tasks',
@@ -128,7 +131,6 @@ const menu = computed<MenuGroup[]>(() => [
         icon: Bell,
         indicator: appStore.sectionIndicator('notifications'),
       },
-      { name: 'Upgrade', path: '/upgrade', icon: CircleArrowUp },
     ],
   },
 ])
@@ -150,63 +152,112 @@ watch(
 
 <template>
   <Sidebar v-bind="props">
-    <SidebarHeader>
-      <div class="flex items-center gap-2 px-2 py-1.5">
-        <span class="relative shrink-0">
-          <Building class="size-5" />
-          <span class="absolute -right-1 -top-1">
-            <SocketStatus />
+    <nav aria-label="Main" class="flex min-h-0 flex-1 flex-col">
+      <SidebarHeader>
+        <RouterLink
+          to="/"
+          class="flex items-center gap-2 rounded-md px-2 py-1.5 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+        >
+          <span class="relative shrink-0">
+            <Building class="size-5" />
+            <span class="absolute -right-1 -top-1">
+              <SocketStatus />
+            </span>
           </span>
-        </span>
-        <div class="grid flex-1 text-left text-sm leading-tight">
-          <span class="truncate font-semibold">
-            {{ appStore.info?.name }}
-          </span>
-        </div>
-      </div>
-    </SidebarHeader>
-    <SidebarContent>
-      <SidebarGroup v-for="group in menu" :key="group.label ?? ''">
-        <SidebarGroupLabel v-if="group.label">{{ group.label }}</SidebarGroupLabel>
-        <SidebarMenu>
-          <SidebarMenuItem v-for="child in group.items" :key="child.name">
-            <SidebarMenuButton
-              v-if="'path' in child"
-              as-child
-              :tooltip="tooltip(child)"
-              :isActive="
-                route.path === child.path ||
-                (child.path !== '/' && route.path.startsWith(child.path + '/'))
-              "
-            >
-              <RouterLink :to="child.path!">
-                <span class="relative flex">
-                  <component :is="child.icon" class="size-4" />
-                  <StateIndicator
-                    v-if="sidebarState === 'collapsed' && child.indicator"
-                    v-bind="child.indicator"
-                    dot
-                    class="absolute -top-0.5 -right-0.5 size-1.5"
-                  />
-                </span>
-                <span>{{ child.name }}</span>
-                <StateIndicator v-if="child.indicator" v-bind="child.indicator" class="ml-auto" />
-              </RouterLink>
-            </SidebarMenuButton>
-            <SidebarMenuButton v-else-if="'url' in child" as-child :tooltip="child.name">
-              <a
-                :href="child.url"
-                :target="child.url?.startsWith('http') ? '_blank' : undefined"
-                :rel="child.url?.startsWith('http') ? 'noopener noreferrer' : undefined"
+          <div class="grid flex-1 text-left text-sm leading-tight">
+            <span class="truncate font-semibold">
+              {{ appStore.info?.name }}
+            </span>
+          </div>
+        </RouterLink>
+      </SidebarHeader>
+      <SidebarContent>
+        <SidebarGroup v-for="group in menu" :key="group.label ?? ''">
+          <SidebarGroupLabel v-if="group.label">{{ group.label }}</SidebarGroupLabel>
+          <SidebarMenu>
+            <SidebarMenuItem v-for="child in group.items" :key="child.name">
+              <SidebarMenuButton
+                v-if="'path' in child"
+                as-child
+                :tooltip="tooltip(child)"
+                :isActive="
+                  route.path === child.path ||
+                  (child.path !== '/' && route.path.startsWith(child.path + '/'))
+                "
               >
-                <component :is="child.icon" />
-                <span>{{ child.name }}</span>
-                <ExternalLink v-if="child.url?.startsWith('http')" class="size-4 ml-auto" />
-              </a>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarGroup>
-    </SidebarContent>
+                <RouterLink :to="child.path!">
+                  <span class="relative flex">
+                    <component :is="child.icon" class="size-4" />
+                    <StateIndicator
+                      v-if="sidebarState === 'collapsed' && child.indicator"
+                      v-bind="child.indicator"
+                      dot
+                      class="absolute -top-0.5 -right-0.5 size-1.5"
+                    />
+                  </span>
+                  <span>{{ child.name }}</span>
+                  <StateIndicator v-if="child.indicator" v-bind="child.indicator" class="ml-auto" />
+                </RouterLink>
+              </SidebarMenuButton>
+              <SidebarMenuButton v-else-if="'url' in child" as-child :tooltip="child.name">
+                <a
+                  :href="child.url"
+                  :target="child.url?.startsWith('http') ? '_blank' : undefined"
+                  :rel="child.url?.startsWith('http') ? 'noopener noreferrer' : undefined"
+                >
+                  <component :is="child.icon" />
+                  <span>{{ child.name }}</span>
+                  <ExternalLink v-if="child.url?.startsWith('http')" class="size-4 ml-auto" />
+                </a>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarGroup>
+      </SidebarContent>
+      <SidebarFooter>
+        <!-- The version opens the Upgrade page; collapsed to icons, it shows as the upgrade icon. -->
+        <div
+          class="flex items-center justify-between gap-2 px-2 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:px-0"
+          data-sidebar-about
+        >
+          <RouterLink
+            to="/upgrade"
+            :title="
+              appStore.updateAvailable
+                ? `Update available: v${appStore.info?.latest_version}`
+                : `Sage v${appStore.info?.version}`
+            "
+            class="inline-flex items-center"
+            data-version
+          >
+            <Badge v-if="appStore.updateAvailable">
+              <CircleArrowUp />
+              <span class="group-data-[collapsible=icon]:hidden">
+                v{{ appStore.info?.latest_version }}
+              </span>
+            </Badge>
+            <span
+              v-else
+              class="inline-flex items-center text-xs text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <CircleArrowUp class="hidden size-4 group-data-[collapsible=icon]:block" />
+              <span class="group-data-[collapsible=icon]:hidden"
+                >v{{ appStore.info?.version }}</span
+              >
+            </span>
+          </RouterLink>
+          <a
+            href="https://github.com/v31-dev/sage"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Sage on GitHub"
+            title="Sage on GitHub"
+            class="text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <GitBranch class="size-4" />
+          </a>
+        </div>
+      </SidebarFooter>
+    </nav>
   </Sidebar>
 </template>

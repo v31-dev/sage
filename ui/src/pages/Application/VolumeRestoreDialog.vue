@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
-import { ArchiveRestore, Download, Pencil, Trash } from 'lucide-vue-next'
-
+import { ArchiveRestore } from '@lucide/vue'
+import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -12,17 +12,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog'
-import { Button } from '@/components/ui/button'
-import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
-import {
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemDescription,
-  ItemFooter,
-  ItemGroup,
-  ItemTitle,
-} from '@/components/ui/item'
+import { ItemGroup } from '@/components/ui/item'
 import { Label } from '@/components/ui/label'
 import {
   Select,
@@ -32,33 +22,24 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
-import BackupNoteEditor from '@/components/BackupNoteEditor.vue'
-import BackupState from '@/components/BackupState.vue'
-import ConfirmationButton from '@/components/ConfirmationButton.vue'
+import { useWatchedState } from '@/composables/useWatchedState'
 import {
-  type Application,
-  type Backup,
-  type ProjectPage,
   deleteVolumeBackup,
   downloadVolumeBackup,
   fetchApplication,
   fetchProjects,
   fetchVolumeBackups,
-  refuses,
-  restoreRule,
-  settledState,
   restoreVolumeBackup,
   updateVolumeBackupNote,
+  type Application,
+  type Backup,
+  type ProjectPage,
   type Volume,
 } from '@/services/api'
-import { watchState } from '@/lib/updates'
-import { formatDate } from '@/lib/utils'
+import VolumeBackupRow from './VolumeBackupRow.vue'
 
 // Lists a volume's backups, newest first, defaulting to this volume and switching when another project, application
-// or volume is picked at the top: each taken one can be downloaded, deleted or restored into a container and volume
-// of this application, the container as a restore into that target volume needs it (`restoreRule`), and another
-// finished one deleted; one being deleted has no action. One row's restore is open at a time; the page is loaded
-// again once a restore is queued.
+// or volume is picked at the top. One row's restore or note editor is open at a time.
 const props = defineProps<{
   application: Application
   volume: Volume
@@ -66,20 +47,16 @@ const props = defineProps<{
 }>()
 
 const isOpen = ref(false)
-const isLoading = ref(false)
+const volumesLoading = ref(false)
+const volumesError = ref('')
 const isRestoring = ref(false)
-const loadError = ref('')
-const backups = ref<Backup[]>([])
 const restoringId = ref('')
 const editingNoteId = ref('')
-const selectedContainerId = ref('')
-const selectedVolume = ref('')
 const projects = ref<ProjectPage[]>([])
 const sourceProject = ref('')
 const sourceApplication = ref('')
 const sourceVolume = ref('')
 const sourceVolumes = ref<Volume[]>([])
-let stop: (() => void) | undefined
 let openGen = 0
 let sourceGen = 0
 
@@ -110,79 +87,30 @@ const isOwnVolume = computed(
     sourceVolume.value === props.volume.name
 )
 
-const selectedContainer = computed(
-  () =>
-    props.application.containers.find(container => container.id === selectedContainerId.value) ??
-    null
+// The chosen volume's backups, followed while the dialog is open.
+const backupsTopic = computed(() =>
+  isOpen.value && activeSourceVolume.value ? `volume-backups:${activeSourceVolume.value.id}` : null
 )
-const rule = computed(() => {
-  const volume = props.application.volumes.find(volume => volume.name === selectedVolume.value)
-  return volume ? restoreRule(volume) : null
+const followed = useWatchedState<Backup[]>({
+  topic: backupsTopic,
+  load: () => fetchVolumeBackups(sourceProject.value, sourceApplication.value, sourceVolume.value),
+  errorMessage: 'Failed to load backups',
+  onState: showBackups,
 })
-const containerReady = computed(
-  () =>
-    !!selectedContainer.value &&
-    !!rule.value &&
-    rule.value.some(state => state === settledState(selectedContainer.value!.view)) &&
-    !refuses(selectedContainer.value, 'restore')
-)
-const needed = computed(() => {
-  const states = rule.value ?? []
-  return states.length > 1 ? 'running or stopped' : (states[0] ?? 'stopped')
-})
-const restoreDisabled = computed(() => !containerReady.value || isRestoring.value)
-
-const actionable = (backup: Backup) => backup.status !== 'running' && !backup.deleting
-
-const details = (backup: Backup) =>
-  [
-    `Volume ${backup.source_volume_name}`,
-    backup.automatic ? 'scheduled' : 'on request',
-    backup.worker_hostname && `from ${backup.worker_hostname}`,
-  ]
-    .filter(Boolean)
-    .join(' · ')
+const backups = computed(() => followed.data.value ?? [])
+const isLoading = computed(() => volumesLoading.value || followed.loading.value)
+const loadError = computed(() => volumesError.value || followed.error.value)
 
 function showBackups(next: Backup[]) {
-  backups.value = next
   const stillActionable = (id: string) =>
     next.some(backup => backup.id === id && backup.status === 'succeeded' && !backup.deleting)
   if (!stillActionable(restoringId.value)) restoringId.value = ''
   if (!stillActionable(editingNoteId.value)) editingNoteId.value = ''
 }
 
-async function followSourceVolume(gen: number) {
-  stop?.()
-  stop = undefined
+function closeRows() {
   restoringId.value = ''
   editingNoteId.value = ''
-  backups.value = []
-  loadError.value = ''
-  const chosen = activeSourceVolume.value
-  if (!chosen) {
-    isLoading.value = false
-    return
-  }
-  const project = sourceProject.value
-  const application = sourceApplication.value
-  const volumeName = chosen.name
-  isLoading.value = true
-  const followed = watchState(
-    `volume-backups:${chosen.id}`,
-    () => fetchVolumeBackups(project, application, volumeName),
-    next => {
-      if (gen === sourceGen) showBackups(next)
-    }
-  )
-  stop = followed.stop
-  try {
-    await followed.first
-  } catch (err) {
-    if (gen === sourceGen)
-      loadError.value = err instanceof Error ? err.message : 'Failed to load backups'
-  } finally {
-    if (gen === sourceGen) isLoading.value = false
-  }
 }
 
 async function onSelectProject(projectName: string) {
@@ -196,17 +124,13 @@ async function onSelectProject(projectName: string) {
 
 async function onSelectApplication(appName: string) {
   sourceApplication.value = appName
-  stop?.()
-  stop = undefined
-  restoringId.value = ''
-  editingNoteId.value = ''
-  backups.value = []
-  loadError.value = ''
+  closeRows()
+  volumesError.value = ''
+  volumesLoading.value = false
   const gen = ++sourceGen
   if (!appName) {
     sourceVolumes.value = []
     sourceVolume.value = ''
-    isLoading.value = false
     return
   }
   if (
@@ -215,39 +139,36 @@ async function onSelectApplication(appName: string) {
   ) {
     sourceVolumes.value = props.application.volumes
     sourceVolume.value = props.volume.name
-    await followSourceVolume(gen)
     return
   }
   sourceVolumes.value = []
   sourceVolume.value = ''
-  isLoading.value = true
+  volumesLoading.value = true
   try {
     const loaded = await fetchApplication(sourceProject.value, appName)
     if (gen !== sourceGen || !isOpen.value) return
     sourceVolumes.value = loaded.volumes
     sourceVolume.value = loaded.volumes[0]?.name ?? ''
-    await followSourceVolume(gen)
   } catch (err) {
     if (gen === sourceGen && isOpen.value) {
-      loadError.value = err instanceof Error ? err.message : 'Failed to load volumes'
-      isLoading.value = false
+      volumesError.value = err instanceof Error ? err.message : 'Failed to load volumes'
     }
+  } finally {
+    if (gen === sourceGen) volumesLoading.value = false
   }
 }
 
-async function onSelectVolume(volumeName: string) {
+function onSelectVolume(volumeName: string) {
   sourceVolume.value = volumeName
-  await followSourceVolume(++sourceGen)
+  closeRows()
 }
 
-function openRestore(backup: Backup) {
+function toggleRestore(backup: Backup) {
   editingNoteId.value = ''
   restoringId.value = restoringId.value === backup.id ? '' : backup.id
-  selectedContainerId.value = props.application.containers[0]?.id ?? ''
-  selectedVolume.value = props.volume.name
 }
 
-function openNote(backup: Backup) {
+function toggleNote(backup: Backup) {
   restoringId.value = ''
   editingNoteId.value = editingNoteId.value === backup.id ? '' : backup.id
 }
@@ -260,6 +181,7 @@ async function onSaveNote(backup: Backup, note: string | null) {
     backup.id,
     note
   )
+  await followed.refresh()
 }
 
 async function onClickDownload(backup: Backup) {
@@ -284,13 +206,14 @@ async function onConfirmDelete(backup: Backup) {
       backup.id
     )
     toast.success(task_id ? 'Deleting the backup' : 'Backup deleted')
+    await followed.refresh()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Failed to delete backup')
   }
 }
 
-async function onClickRestore(backup: Backup) {
-  if (!selectedContainer.value) return
+async function onClickRestore(backup: Backup, containerId: string, targetVolume: string) {
+  if (!containerId) return
 
   isRestoring.value = true
   try {
@@ -300,8 +223,8 @@ async function onClickRestore(backup: Backup) {
         props.application.name,
         props.volume.name,
         backup.id,
-        selectedContainer.value.id,
-        selectedVolume.value
+        containerId,
+        targetVolume
       )
     } else {
       await restoreVolumeBackup(
@@ -309,8 +232,8 @@ async function onClickRestore(backup: Backup) {
         props.application.name,
         props.volume.name,
         backup.id,
-        selectedContainer.value.id,
-        selectedVolume.value,
+        containerId,
+        targetVolume,
         {
           project: sourceProject.value,
           application: sourceApplication.value,
@@ -318,7 +241,7 @@ async function onClickRestore(backup: Backup) {
         }
       )
     }
-    toast.success(`Restoring volume ${selectedVolume.value}`)
+    toast.success(`Restoring volume ${targetVolume}`)
     isOpen.value = false
     await props.loadApplication()
   } catch (err) {
@@ -328,12 +251,17 @@ async function onClickRestore(backup: Backup) {
   }
 }
 
-watch(isOpen, async open => {
-  stop?.()
-  stop = undefined
+watch(isOpen, open => {
   const session = ++openGen
-  const gen = ++sourceGen
-  if (!open) return
+  ++sourceGen
+  closeRows()
+  volumesError.value = ''
+  volumesLoading.value = false
+  if (!open) {
+    sourceVolumes.value = []
+    sourceVolume.value = ''
+    return
+  }
 
   sourceProject.value = props.application.project.name
   sourceApplication.value = props.application.name
@@ -344,15 +272,13 @@ watch(isOpen, async open => {
       if (isOpen.value && session === openGen) projects.value = list
     })
     .catch(() => {})
-  await followSourceVolume(gen)
 })
-onUnmounted(() => stop?.())
 </script>
 
 <template>
   <Dialog v-model:open="isOpen">
     <DialogTrigger asChild>
-      <Button size="sm" class="flex-1" variant="outline"> <ArchiveRestore />Restore </Button>
+      <Button size="sm" variant="outline"><ArchiveRestore />Restore</Button>
     </DialogTrigger>
     <DialogContent class="flex flex-col sm:max-w-3xl">
       <DialogHeader>
@@ -365,13 +291,13 @@ onUnmounted(() => stop?.())
 
       <div class="grid gap-3 sm:grid-cols-3" data-source-picker>
         <div class="space-y-2">
-          <Label>Project</Label>
+          <Label for="restore-source-project">Project</Label>
           <Select
             :model-value="sourceProject"
             data-source-project
             @update:model-value="value => onSelectProject(String(value))"
           >
-            <SelectTrigger class="w-full">
+            <SelectTrigger id="restore-source-project" class="w-full">
               <SelectValue placeholder="Select a project" />
             </SelectTrigger>
             <SelectContent>
@@ -386,36 +312,36 @@ onUnmounted(() => stop?.())
           </Select>
         </div>
         <div class="space-y-2">
-          <Label>Application</Label>
+          <Label for="restore-source-application">Application</Label>
           <Select
             :model-value="sourceApplication"
             :disabled="applicationOptions.length === 0"
             data-source-application
             @update:model-value="value => onSelectApplication(String(value))"
           >
-            <SelectTrigger class="w-full">
+            <SelectTrigger id="restore-source-application" class="w-full">
               <SelectValue placeholder="Select an application" />
             </SelectTrigger>
             <SelectContent>
               <SelectItem
-                v-for="application in applicationOptions"
-                :key="application.name"
-                :value="application.name"
+                v-for="appOption in applicationOptions"
+                :key="appOption.name"
+                :value="appOption.name"
               >
-                {{ application.label }}
+                {{ appOption.label }}
               </SelectItem>
             </SelectContent>
           </Select>
         </div>
         <div class="space-y-2">
-          <Label>Volume</Label>
+          <Label for="restore-source-volume">Volume</Label>
           <Select
             :model-value="sourceVolume"
             :disabled="sourceVolumes.length === 0"
             data-source-volume
             @update:model-value="value => onSelectVolume(String(value))"
           >
-            <SelectTrigger class="w-full">
+            <SelectTrigger id="restore-source-volume" class="w-full">
               <SelectValue
                 :placeholder="
                   sourceVolumes.length === 0 && !isLoading ? 'No volumes' : 'Select a volume'
@@ -423,138 +349,51 @@ onUnmounted(() => stop?.())
               />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem v-for="volume in sourceVolumes" :key="volume.id" :value="volume.name">
-                {{ volume.name }}
+              <SelectItem
+                v-for="volOption in sourceVolumes"
+                :key="volOption.id"
+                :value="volOption.name"
+              >
+                {{ volOption.name }}
               </SelectItem>
             </SelectContent>
           </Select>
         </div>
       </div>
 
-      <div v-if="isLoading" class="flex items-center justify-center py-8 rounded-md border">
+      <div v-if="isLoading" class="flex items-center justify-center rounded-md border py-8">
         <Spinner class="animate-spin" />
       </div>
       <div v-else-if="loadError" class="text-sm text-destructive">
         {{ loadError }}
       </div>
-      <div v-else-if="sourceVolumes.length === 0" class="text-sm text-muted-foreground py-4">
+      <div v-else-if="sourceVolumes.length === 0" class="py-4 text-sm text-muted-foreground">
         This application has no volumes.
       </div>
-      <div v-else-if="backups.length === 0" class="text-sm text-muted-foreground py-4">
+      <div v-else-if="backups.length === 0" class="py-4 text-sm text-muted-foreground">
         No backups of this volume yet.
       </div>
-      <ItemGroup v-else class="min-h-0 flex-1 overflow-y-auto gap-2">
-        <Collapsible
-          v-for="backup in backups"
-          :key="backup.id"
-          :open="restoringId === backup.id || editingNoteId === backup.id"
-          asChild
-        >
-          <Item variant="outline" class="flex-wrap" :data-backup="backup.id">
-            <ItemContent class="min-w-60">
-              <ItemTitle>{{ formatDate(backup.created_at) }}</ItemTitle>
-              <ItemDescription>{{ details(backup) }}</ItemDescription>
-              <p v-if="backup.note" class="text-sm break-words" data-note>{{ backup.note }}</p>
-              <BackupState :backup="backup" />
-            </ItemContent>
-            <ItemActions v-if="actionable(backup)" class="gap-2">
-              <template v-if="backup.status === 'succeeded'">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  :disabled="backup.saving_note"
-                  :aria-expanded="editingNoteId === backup.id"
-                  @click="openNote(backup)"
-                >
-                  <Pencil />Note
-                </Button>
-                <Button size="sm" variant="outline" @click="onClickDownload(backup)">
-                  <Download />Download
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  :aria-expanded="restoringId === backup.id"
-                  @click="openRestore(backup)"
-                >
-                  <ArchiveRestore />Restore
-                </Button>
-              </template>
-              <ConfirmationButton
-                triggerText="Delete"
-                :title="'Delete backup ' + formatDate(backup.created_at)"
-                body="This backup is deleted from the store. This can't be undone."
-                :description="`Backup of ${backup.source_volume_name}`"
-                :icon="Trash"
-                destructive
-                :onConfirm="() => onConfirmDelete(backup)"
-              />
-            </ItemActions>
-            <CollapsibleContent asChild>
-              <ItemFooter
-                v-if="restoringId === backup.id"
-                class="basis-full flex-col items-stretch gap-3"
-                data-restore
-              >
-                <div class="grid gap-3 sm:grid-cols-2">
-                  <div class="space-y-2">
-                    <Label>Into the container on</Label>
-                    <Select v-model="selectedContainerId">
-                      <SelectTrigger class="w-full">
-                        <SelectValue placeholder="Select a container" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem
-                          v-for="container in props.application.containers"
-                          :key="container.id"
-                          :value="container.id"
-                        >
-                          {{ container.worker.hostname }} ({{ container.view.headline }})
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div class="space-y-2">
-                    <Label>Into the volume</Label>
-                    <Select v-model="selectedVolume">
-                      <SelectTrigger class="w-full">
-                        <SelectValue placeholder="Select a volume" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem
-                          v-for="volume in props.application.volumes"
-                          :key="volume.id"
-                          :value="volume.name"
-                        >
-                          {{ volume.name }}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-                <p
-                  v-if="selectedContainer && rule && !containerReady"
-                  class="text-sm text-muted-foreground"
-                >
-                  A restore into this volume needs the container {{ needed }}.
-                </p>
-                <div class="flex justify-end gap-2">
-                  <Button size="sm" variant="outline" @click="restoringId = ''">Cancel</Button>
-                  <Button size="sm" :disabled="restoreDisabled" @click="onClickRestore(backup)">
-                    <Spinner class="animate-spin" v-if="isRestoring" />
-                    <ArchiveRestore v-else />Restore here
-                  </Button>
-                </div>
-              </ItemFooter>
-              <BackupNoteEditor
-                v-else-if="editingNoteId === backup.id"
-                :note="backup.note"
-                :save="note => onSaveNote(backup, note)"
-                @close="editingNoteId = ''"
-              />
-            </CollapsibleContent>
-          </Item>
-        </Collapsible>
+      <ItemGroup v-else class="min-h-0 flex-1 gap-2 overflow-y-auto">
+        <div v-for="backup in backups" :key="backup.id" role="listitem">
+          <VolumeBackupRow
+            :application="props.application"
+            :volume="props.volume"
+            :backup="backup"
+            :restoring="restoringId === backup.id"
+            :editing-note="editingNoteId === backup.id"
+            :is-restoring="isRestoring"
+            :on-delete="() => onConfirmDelete(backup)"
+            :on-save-note="note => onSaveNote(backup, note)"
+            @toggle-restore="toggleRestore(backup)"
+            @toggle-note="toggleNote(backup)"
+            @close-restore="restoringId = ''"
+            @close-note="editingNoteId = ''"
+            @download="onClickDownload(backup)"
+            @restore="
+              (containerId, targetVolume) => onClickRestore(backup, containerId, targetVolume)
+            "
+          />
+        </div>
       </ItemGroup>
 
       <DialogFooter>

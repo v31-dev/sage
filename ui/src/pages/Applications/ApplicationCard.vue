@@ -1,44 +1,49 @@
 <script setup lang="ts">
-import { useRouter } from 'vue-router'
-import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card'
-
-import { type ApplicationSummary, type Project } from '@/services/api'
+import { computed } from 'vue'
+import { RouterLink } from 'vue-router'
+import { Container, GitBranch } from '@lucide/vue'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import SectionTitle from '@/components/SectionTitle.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
-import { useAppStore } from '@/stores/app'
+import { applicationIndicator } from '@/lib/indicators'
+import type { ApplicationSummary, Project } from '@/services/api'
 
-const router = useRouter()
-
-interface Props {
+const props = defineProps<{
   project: Project
   application: ApplicationSummary
-}
+}>()
 
-const appStore = useAppStore()
-
-const props = withDefaults(defineProps<Props>(), {})
-
-function goToApplication(application: ApplicationSummary) {
-  router.push(`/applications/${props.project.name}/${application.name}`)
-}
+const source = computed(() =>
+  props.application.type === 'git' ? props.application.repo : props.application.image
+)
 </script>
 
 <template>
-  <Card
-    class="cursor-pointer hover:shadow-lg transition-shadow flex flex-col"
-    @click="goToApplication(props.application)"
+  <RouterLink
+    :to="`/applications/${props.project.name}/${props.application.name}`"
+    class="block h-full"
   >
-    <CardHeader>
-      <CardTitle class="line-clamp-2">
-        <SectionTitle :title="props.application.label">
-          <StateIndicator v-bind="appStore.applicationIndicator(props.application)" show-label />
-        </SectionTitle>
-      </CardTitle>
-    </CardHeader>
-    <CardContent class="overflow-hidden">
-      <h3 class="text-sm font-medium text-muted-foreground mb-2">
-        {{ props.application.description }}
-      </h3>
-    </CardContent>
-  </Card>
+    <Card class="flex h-full flex-col transition-colors hover:border-primary/40">
+      <CardHeader>
+        <CardTitle class="line-clamp-2">
+          <SectionTitle :title="props.application.label">
+            <StateIndicator v-bind="applicationIndicator(props.application)" show-label />
+          </SectionTitle>
+        </CardTitle>
+      </CardHeader>
+      <CardContent v-if="props.application.description || source" class="space-y-2 overflow-hidden">
+        <p v-if="props.application.description" class="line-clamp-2 text-sm text-muted-foreground">
+          {{ props.application.description }}
+        </p>
+        <p
+          v-if="source"
+          class="flex items-center gap-1.5 truncate font-mono text-xs text-muted-foreground"
+        >
+          <GitBranch v-if="props.application.type === 'git'" class="size-3.5 shrink-0" />
+          <Container v-else class="size-3.5 shrink-0" />
+          <span class="truncate">{{ source }}</span>
+        </p>
+      </CardContent>
+    </Card>
+  </RouterLink>
 </template>

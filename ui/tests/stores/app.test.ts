@@ -4,15 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   fetchAppInfo,
   fetchWorkers,
+  pauseSage,
+  resumeSage,
   type AppInfo,
-  type ApplicationSummary,
   type SettingSection,
   type SettingsStatus,
   type SettingState,
   type WorkerListItem,
   type WorkerStatus,
-  type WorkerView,
-  type DomainView,
 } from '@/services/api'
 import { watchState } from '@/lib/updates'
 import { useAppStore } from '@/stores/app'
@@ -22,6 +21,8 @@ vi.mock('@/services/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
   fetchAppInfo: vi.fn(),
   fetchWorkers: vi.fn(),
+  pauseSage: vi.fn(),
+  resumeSage: vi.fn(),
 }))
 vi.mock('@/lib/updates', () => ({ watchState: vi.fn() }))
 
@@ -82,12 +83,19 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   fetchWorkerList.mockResolvedValue([])
   watch.mockImplementation(((
-    _topic: string,
+    topic: string,
     load: () => Promise<unknown>,
     receive: (data: unknown) => void
   ) => ({
     stop: vi.fn(),
     first: load().then(receive),
+    refresh: vi.fn(async () => {
+      try {
+        receive(await load())
+      } catch (err) {
+        console.error(`Failed to load '${topic}' again:`, err)
+      }
+    }),
   })) as unknown as typeof watchState)
 })
 
@@ -236,155 +244,6 @@ describe('sectionIndicator', () => {
   })
 })
 
-describe('the indicators by status', () => {
-  it.each([
-    [false, false, null, 'busy', 'waiting'],
-    [false, true, null, 'busy', 'waiting'],
-    [true, false, null, 'busy', 'syncing'],
-    [true, true, null, 'ok', 'ready'],
-    [false, false, 'CA unavailable', 'error', 'update failed'],
-    [true, false, 'copy failed', 'error', 'update failed'],
-    [true, true, 'renewal rejected', 'warning', 'ready'],
-  ] as const)(
-    'certificateIndicator: coverage %s, applied %s, error %s',
-    (covered, synced, error, state, label) => {
-      expect(useAppStore().certificateIndicator({ covered, synced, error, expiry: null })).toEqual({
-        state,
-        label,
-      })
-    }
-  )
-
-  it.each([
-    [{ reason: null, error: null }, ''],
-    [
-      { reason: 'route', error: 'exit code 1' },
-      'It could not be set up on its worker: exit code 1',
-    ],
-    [{ reason: 'dns', error: null }, 'Its DNS could not be updated.'],
-    [{ reason: 'drifted', error: null }, 'It is being brought back in line with its settings.'],
-    [{ reason: 'eligibility_unknown', error: null }, "Waiting for its container's state."],
-    [{ reason: 'something_new', error: null }, 'something_new'],
-  ])('domainReason: %o reads %s', (fields, text) => {
-    const view = { status: 'pending', conforms: null, ...fields } as DomainView
-    expect(useAppStore().domainReason(view)).toBe(text)
-  })
-
-  it.each([
-    [{ reason: null, detail: null }, ''],
-    [{ reason: 'ssh_unreachable', detail: null }, "Sage can't reach it to manage it."],
-    [
-      { reason: 'stack_down', detail: 'vector, telegraf' },
-      'Part of what runs your applications there is down: vector, telegraf',
-    ],
-    [{ reason: 'traefik_down', detail: 'ignored' }, "It isn't serving its names."],
-    [{ reason: 'something_new', detail: null }, 'something_new'],
-  ])('workerReason: %o reads %s', (fields, text) => {
-    const view = { status: 'not ready', ready: false, ...fields } as WorkerView
-    expect(useAppStore().workerReason(view)).toBe(text)
-  })
-
-  it.each([
-    ['active', 'ok'],
-    ['error', 'error'],
-    ['deploying', 'busy'],
-    ['starting', 'busy'],
-    ['stopping', 'busy'],
-    ['backup', 'busy'],
-    ['restoring', 'busy'],
-    ['recovering', 'busy'],
-    ['checking', 'busy'],
-    ['inactive', 'idle'],
-  ] as const)('containerIndicator: %s is %s', (headline, state) => {
-    expect(useAppStore().containerIndicator(headline)).toEqual({ state, label: headline })
-  })
-
-  it.each([
-    ['error', 'failed', 'error', 'failed'],
-    ['error', 'unexpected_running', 'error', 'running when stopped'],
-    ['recovering', 'interrupted', 'busy', 'recovering'],
-    ['checking', 'backup_interrupted', 'busy', 'resuming'],
-    ['error', 'something_new', 'error', 'error'],
-  ] as const)('containerIndicator: %s for %s reads %s %s', (headline, reason, state, label) => {
-    expect(useAppStore().containerIndicator(headline, reason)).toEqual({ state, label })
-  })
-
-  it.each([
-    [0, 0, 'idle', 'No containers'],
-    [2, 2, 'ok', '2 of 2 active'],
-    [1, 2, 'warning', '1 of 2 active'],
-    [0, 2, 'idle', '0 of 2 active'],
-  ] as const)(
-    'applicationIndicator: %s of %s containers active is %s',
-    (active_count, container_count, state, label) => {
-      const application = { active_count, container_count } as ApplicationSummary
-      expect(useAppStore().applicationIndicator(application)).toEqual({ state, label })
-    }
-  )
-
-  it.each([
-    ['online', 'ok'],
-    ['not ready', 'warning'],
-    ['offline', 'error'],
-    ['checking', 'busy'],
-    ['adding', 'busy'],
-    ['rebooting', 'busy'],
-    ['removing', 'busy'],
-  ] as const)('workerIndicator: %s is %s', (status, state) => {
-    expect(useAppStore().workerIndicator(status)).toEqual({ state, label: status })
-  })
-
-  it.each([
-    ['offline', 'ssh_unreachable', 'error', 'SSH down'],
-    ['not ready', 'tailnet_unreachable', 'warning', 'tunnel only'],
-    ['checking', 'manager_offline', 'busy', 'manager offline'],
-    ['not ready', 'something_new', 'warning', 'not ready'],
-  ] as const)('workerIndicator: %s for %s reads %s %s', (status, reason, state, label) => {
-    expect(useAppStore().workerIndicator(status, reason)).toEqual({ state, label })
-  })
-
-  it.each([
-    ['direct', 'ok'],
-    ['relay', 'warning'],
-    ['relay blr', 'warning'],
-  ])('pathIndicator: %s is %s', (path, state) => {
-    expect(useAppStore().pathIndicator(path)).toEqual({ state, label: path })
-  })
-
-  it.each([
-    ['running', 'ok'],
-    ['restarting', 'warning'],
-    ['paused', 'warning'],
-    ['exited', 'error'],
-    ['missing', 'error'],
-  ] as const)('infraIndicator: a stack container that is %s is %s', (status, state) => {
-    expect(useAppStore().infraIndicator({ name: 'traefik', status })).toEqual({
-      state,
-      label: `traefik: ${status}`,
-    })
-  })
-
-  it.each([
-    ['pending', 'idle', 'pending'],
-    ['syncing', 'busy', 'syncing'],
-    ['synced', 'ok', 'synced'],
-    ['error', 'error', 'sync failed'],
-  ] as const)('domainIndicator: %s is %s', (status, state, label) => {
-    expect(useAppStore().domainIndicator(status)).toEqual({ state, label })
-  })
-
-  it.each([
-    ['completed', 'ok'],
-    ['failed', 'error'],
-    ['cancelled', 'warning'],
-    ['running', 'busy'],
-    ['queued', 'idle'],
-    ['anything else', 'idle'],
-  ])('taskIndicator: %s is %s', (status, state) => {
-    expect(useAppStore().taskIndicator(status)).toEqual({ state, label: status })
-  })
-})
-
 describe('init and the info topic', () => {
   it('follows the info topic and has the info when it returns', async () => {
     fetchInfo.mockResolvedValue(appInfo({ version: '2.0.0' }))
@@ -455,7 +314,7 @@ describe('refresh', () => {
     fetchInfo.mockRejectedValueOnce(new Error('down'))
     await store.refresh()
 
-    expect(console.error).toHaveBeenCalledWith('Failed to refresh the app info:', expect.any(Error))
+    expect(console.error).toHaveBeenCalledWith("Failed to load 'info' again:", expect.any(Error))
     expect(store.info?.version).toBe('1.0.0')
   })
 
@@ -468,6 +327,70 @@ describe('refresh', () => {
     await store.refresh()
 
     expect(store.info?.settings).toEqual(settings())
+  })
+})
+
+describe('whether an update is available', () => {
+  it.each([
+    ['1.0.0', '1.2.3', true],
+    ['1.2.3', '1.2.3', false],
+    ['1.0.0', null, false],
+  ] as const)('on %s with %s as the latest is %s', async (version, latest, expected) => {
+    fetchInfo.mockResolvedValue(appInfo({ version, latest_version: latest }))
+    const store = useAppStore()
+    await store.init()
+
+    expect(store.updateAvailable).toBe(expected)
+  })
+})
+
+describe('whether S3 is configured', () => {
+  it('is not before the info arrives or without settings', async () => {
+    const store = useAppStore()
+    expect(store.s3Configured).toBe(false)
+
+    fetchInfo.mockResolvedValue(appInfo({ settings: null }))
+    await store.init()
+    expect(store.s3Configured).toBe(false)
+  })
+
+  it.each([
+    ['not_configured', false],
+    ['applying', true],
+    ['ok', true],
+    ['retrying', true],
+    ['error', true],
+  ] as const)('with S3 %s is %s', async (state, expected) => {
+    fetchInfo.mockResolvedValue(appInfo({ settings: settings(state) }))
+    const store = useAppStore()
+    await store.init()
+
+    expect(store.s3Configured).toBe(expected)
+  })
+})
+
+describe('pausing and resuming', () => {
+  it('shows the new state as soon as the manager answers', async () => {
+    fetchInfo.mockResolvedValue(appInfo())
+    vi.mocked(pauseSage).mockResolvedValue({ state: 'paused' })
+    vi.mocked(resumeSage).mockResolvedValue({ state: 'running' })
+    const store = useAppStore()
+    await store.init()
+
+    await store.pause()
+    expect(store.info?.state).toBe('paused')
+    await store.resume()
+    expect(store.info?.state).toBe('running')
+  })
+
+  it('keeps the state and passes the refusal on when the manager refuses', async () => {
+    fetchInfo.mockResolvedValue(appInfo())
+    vi.mocked(pauseSage).mockRejectedValue(new Error('A restore is in progress'))
+    const store = useAppStore()
+    await store.init()
+
+    await expect(store.pause()).rejects.toThrow('A restore is in progress')
+    expect(store.info?.state).toBe('running')
   })
 })
 

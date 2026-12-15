@@ -14,6 +14,8 @@ const props = defineProps<{
   destructive?: boolean
   disabled?: boolean
   loading?: boolean
+  // The tooltip, when it should say more than `label` (why the action is disabled).
+  tooltip?: string
 }>()
 </script>
 
@@ -35,7 +37,7 @@ const props = defineProps<{
           </Button>
         </span>
       </TooltipTrigger>
-      <TooltipContent>{{ props.label }}</TooltipContent>
+      <TooltipContent>{{ props.tooltip ?? props.label }}</TooltipContent>
     </Tooltip>
   </TooltipProvider>
 </template>

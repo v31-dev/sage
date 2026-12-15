@@ -1,8 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip'
-import { InputGroupButton } from '@/components/ui/input-group'
-import { InfoIcon } from 'lucide-vue-next'
+import { computed } from 'vue'
+import FieldHelp from '@/components/FieldHelp.vue'
 
 // A heading with an optional info tip. The default slot is for the state shown beside it.
 interface Props {
@@ -16,8 +14,6 @@ const props = withDefaults(defineProps<Props>(), {
   tooltip: '',
   size: 6,
 })
-
-const isTooltipOpen = ref(false)
 
 const headingSize = computed(() => {
   const sizes: Record<number, string> = {
@@ -33,30 +29,20 @@ const headingSize = computed(() => {
 </script>
 
 <template>
-  <div class="flex w-fit items-center" :class="headingSize">
-    <div v-if="props.title" class="font-semibold inline-flex items-center">
+  <!-- The badges wrap below the title when the line is too narrow for both (a phone), never pushing the card's actions out. -->
+  <div class="flex min-w-0 w-fit flex-wrap items-center gap-y-1" :class="headingSize">
+    <div v-if="props.title" class="font-semibold inline-flex min-w-0 items-center break-words">
       {{ props.title }}
     </div>
     <!-- A badge is centred on the lowercase body of the title, which sits below its cap-height centre; an icon or dot stays on the middle of the line. -->
     <div
       v-if="$slots.default"
-      class="ml-2 flex items-center has-data-[slot=badge]:translate-y-[0.09em]"
+      class="ml-2 flex flex-wrap items-center gap-y-1 has-data-[slot=badge]:translate-y-[0.09em]"
     >
       <slot />
     </div>
-    <TooltipProvider v-if="props.tooltip">
-      <Tooltip :open="isTooltipOpen" @update:open="isTooltipOpen = $event">
-        <TooltipTrigger as-child>
-          <InputGroupButton
-            class="rounded-full"
-            size="icon-xs"
-            @click="isTooltipOpen = !isTooltipOpen"
-          >
-            <InfoIcon class="size-3" />
-          </InputGroupButton>
-        </TooltipTrigger>
-        <TooltipContent>{{ props.tooltip }}</TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
+    <span v-if="props.tooltip" class="ml-1.5 inline-flex">
+      <FieldHelp :text="props.tooltip" />
+    </span>
   </div>
 </template>

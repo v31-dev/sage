@@ -41,6 +41,49 @@ def record_worker_event(hostname: str, action: str, transition: str, operation_i
   ).on_conflict_ignore().as_rowcount().execute())
 
 
+def _event_payload(event: ContainerEvent | WorkerEvent) -> dict:
+  return {
+      "id": event.id,
+      "action": event.action,
+      "transition": event.transition,
+      "operation_id": event.operation_id,
+      "reason": event.reason,
+      "task_id": event.task_id,
+      "created_at": event.created_at,
+  }
+
+
+def _with_task_times(events: list[ContainerEvent] | list[WorkerEvent], live_tasks: Iterable[dict]) -> list[dict]:
+  """The events' payloads, each with its task's times: from `live_tasks` (the queue's running and queued tasks) while
+  it has not finished, from the Task table once it has, and none for an event without a task or once it is purged."""
+  task_ids = {event.task_id for event in events if event.task_id}
+  times = {task["task_id"]: {"queued_at": task["queued_at"], "started_at": task["started_at"], "finished_at": None}
+           for task in live_tasks if task["task_id"] in task_ids}
+  finished = task_ids - times.keys()
+  if finished:
+    rows = (Task.select(Task.task_id, Task.created_at, Task.started_at, Task.finished_at)
+            .where(Task.task_id.in_(finished)))
+    times.update({row.task_id: {"queued_at": row.created_at, "started_at": row.started_at,
+                                "finished_at": row.finished_at} for row in rows})
+  return [{**_event_payload(event), "task": times.get(event.task_id)} for event in events]
+
+
+def container_events(container_id: str, live_tasks: Iterable[dict] = (),
+                     limit: int = config.LIST_MAX_ROWS) -> list[dict]:
+  """The newest `limit` recorded events of `container_id`, newest first, each with its task's times."""
+  rows = (ContainerEvent.select().where(ContainerEvent.container == container_id)
+          .order_by(ContainerEvent.id.desc()).limit(limit))
+  return _with_task_times(list(rows), live_tasks)
+
+
+def worker_events(hostname: str, live_tasks: Iterable[dict] = (), limit: int = config.LIST_MAX_ROWS) -> list[dict]:
+  """The newest `limit` recorded events of `hostname` (including before/after its row existed), newest first, each
+  with its task's times."""
+  rows = (WorkerEvent.select().where(WorkerEvent.subject_id == hostname)
+          .order_by(WorkerEvent.id.desc()).limit(limit))
+  return _with_task_times(list(rows), live_tasks)
+
+
 def purge_history(days: int = config.RETENTION_DAYS) -> int:
   """Deletes the history (container and worker events, notifications, tasks, and the builds that ended without an
   image) older than `days`, and returns how many rows."""

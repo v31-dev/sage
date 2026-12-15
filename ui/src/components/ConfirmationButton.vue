@@ -1,20 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from '@/components/ui/dialog'
-import { Button, type ButtonVariants } from '@/components/ui/button'
-import { Field, FieldGroup, FieldSet, FieldError, FieldLabel } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
+import { computed } from 'vue'
+import { type ButtonVariants } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
+import ActionButton from '@/components/ActionButton.vue'
+import ConfirmationDialog from '@/components/ConfirmationDialog.vue'
 import IconButton from '@/components/IconButton.vue'
-import { type LucideIcon } from 'lucide-vue-next'
+import { type LucideIcon } from '@lucide/vue'
 
 interface Props {
   triggerText: string
@@ -31,6 +22,8 @@ interface Props {
   // Shows only the icon, with `triggerText` as its name and tooltip.
   iconOnly?: boolean
   disabled?: boolean
+  // Why it is disabled, in the trigger's tooltip.
+  disabledReason?: string
   loading?: boolean
   triggerClass?: string
   onConfirm: () => Promise<void>
@@ -44,94 +37,39 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const confirmLabel = computed(() => props.confirmText ?? props.triggerText)
-
-const isDialogOpen = ref(false)
-const typedPhrase = ref('')
-const isClickedConfirm = ref(false)
-const dialogErrorMessage = ref('')
-
-function openDialog() {
-  isDialogOpen.value = true
-  isClickedConfirm.value = false
-  dialogErrorMessage.value = ''
-  typedPhrase.value = ''
-}
-
-async function onClickConfirm() {
-  isClickedConfirm.value = true
-
-  await new Promise(resolve => setTimeout(resolve, 1000))
-
-  try {
-    await props.onConfirm()
-    isDialogOpen.value = false
-  } catch (err) {
-    dialogErrorMessage.value = err instanceof Error ? err.message : `${confirmLabel.value} failed`
-  } finally {
-    isClickedConfirm.value = false
-  }
-}
 </script>
 
 <template>
-  <Dialog v-model:open="isDialogOpen">
-    <DialogTrigger v-if="iconOnly && icon" asChild>
+  <ConfirmationDialog
+    :title="title"
+    :body="body"
+    :description="description"
+    :confirm-text="confirmLabel"
+    :confirm-phrase="confirmPhrase"
+    :destructive="destructive"
+    :on-confirm="onConfirm"
+  >
+    <template #trigger>
       <IconButton
+        v-if="iconOnly && icon"
         :icon="icon"
         :label="triggerText"
         :destructive="destructive"
         :disabled="disabled"
         :loading="loading"
+        :tooltip="disabled ? disabledReason : undefined"
         :class="triggerClass"
-        @click="openDialog"
       />
-    </DialogTrigger>
-    <DialogTrigger v-else asChild>
-      <Button
-        @click="openDialog"
+      <ActionButton
+        v-else
         :variant="triggerVariant ?? (destructive ? 'destructive' : 'outline')"
-        size="sm"
         :disabled="disabled"
+        :reason="disabled ? disabledReason : undefined"
         :class="triggerClass"
       >
-        <Spinner class="animate-spin" v-if="loading" />
+        <Spinner v-if="loading" class="animate-spin" />
         <component :is="icon" v-if="icon" />{{ triggerText }}
-      </Button>
-    </DialogTrigger>
-    <DialogContent class="sm:max-w-[600px]">
-      <DialogHeader>
-        <DialogTitle>{{ title }}</DialogTitle>
-        <DialogDescription v-if="description">
-          {{ description }}
-        </DialogDescription>
-      </DialogHeader>
-      <FieldSet>
-        <FieldGroup>
-          <Field>
-            <p class="text-sm text-muted-foreground">{{ body }}</p>
-          </Field>
-          <Field v-if="confirmPhrase">
-            <FieldLabel for="confirm-phrase">Type {{ confirmPhrase }} to confirm</FieldLabel>
-            <Input id="confirm-phrase" v-model="typedPhrase" autocomplete="off" />
-          </Field>
-          <Field>
-            <FieldError v-if="dialogErrorMessage">{{ dialogErrorMessage }} </FieldError>
-          </Field>
-        </FieldGroup>
-      </FieldSet>
-      <DialogFooter>
-        <Button
-          size="sm"
-          :variant="destructive ? 'destructive' : 'default'"
-          @click="onClickConfirm"
-          :disabled="
-            isClickedConfirm || (confirmPhrase !== undefined && typedPhrase !== confirmPhrase)
-          "
-        >
-          <Spinner class="animate-spin" v-if="isClickedConfirm" />
-          {{ confirmLabel }}
-        </Button>
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>
+      </ActionButton>
+    </template>
+  </ConfirmationDialog>
 </template>

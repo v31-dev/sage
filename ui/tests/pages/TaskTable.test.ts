@@ -3,7 +3,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { formatDate } from '@/lib/utils'
 import TaskTable from '@/pages/Tasks/TaskTable.vue'
-import { rowTimes, taskTimes } from '@/pages/Tasks/times'
+import { taskTimeline } from '@/lib/tasks'
+import { rowTimes, taskRunTimes, taskTimes } from '@/pages/Tasks/times'
 import type { FinishedTask, QueueTask } from '@/services/api'
 
 const at = (minute: number) => `2026-01-01T12:${String(minute).padStart(2, '0')}:00`
@@ -112,6 +113,16 @@ describe('the task table', () => {
     const labels = taskTimes({ ...finished, started_at: null }, 'finished').map(time => time.label)
     expect(labels).toEqual(['Queued', 'Started', 'Finished'])
     expect(rowTimes({ ...finished, started_at: null }, 'finished').durations).toEqual([])
+  })
+
+  it('lines up the times in the order they happened, leaving out those a task does not have', () => {
+    expect(taskTimeline(taskRunTimes(queued))).toBe(`Queued ${formatDate(at(0))}`)
+    expect(taskTimeline(taskRunTimes(finished))).toBe(
+      `Queued ${formatDate(at(0))} · waited 1:00 min · started ${formatDate(at(1))} · ran 1:00 min · finished ${formatDate(at(2))}`
+    )
+    expect(taskTimeline(taskRunTimes({ ...finished, started_at: null }))).toBe(
+      `Queued ${formatDate(at(0))} · finished ${formatDate(at(2))}`
+    )
   })
 
   it('shows a queued task only when it was queued, with no status', () => {

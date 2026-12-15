@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Plus } from 'lucide-vue-next'
+import { Plus } from '@lucide/vue'
+import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -12,87 +13,157 @@ import {
 } from '@/components/ui/dialog'
 import { Field, FieldError, FieldGroup, FieldLabel, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Textarea } from '@/components/ui/textarea'
-import { toast } from 'vue-sonner'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
-import { createApplication, type Project } from '@/services/api'
+import { Textarea } from '@/components/ui/textarea'
+import FieldLabelHelp from '@/components/FieldLabelHelp.vue'
 import IconButton from '@/components/IconButton.vue'
+import { createApplication, type Project } from '@/services/api'
 
-interface Props {
+const props = defineProps<{
   project: Project
-  loadProjects: () => Promise<void>
-}
+}>()
 
-const props = withDefaults(defineProps<Props>(), {})
+const emit = defineEmits<{
+  changed: []
+}>()
 
-const isCreateAppDialogOpen = ref(false)
-const createAppFormData = ref({
+// What it runs comes with it, so it can be deployed as soon as it has a container.
+const blank = () => ({
   label: '',
   description: '',
+  type: 'docker' as 'docker' | 'git',
+  image: '',
+  repo: '',
+  path: 'Dockerfile',
 })
-const createAppDialogErrorMessage = ref('')
-const isClickedCreateAppConfirm = ref(false)
 
-function openCreateAppDialog() {
-  createAppFormData.value = { label: '', description: '' }
-  createAppDialogErrorMessage.value = ''
-  isCreateAppDialogOpen.value = true
+const isOpen = ref(false)
+const formData = ref(blank())
+const errorMessage = ref('')
+const isSubmitting = ref(false)
+
+function openDialog() {
+  formData.value = blank()
+  errorMessage.value = ''
+  isOpen.value = true
 }
 
-async function onClickCreateAppConfirm() {
-  createAppDialogErrorMessage.value = ''
+async function handleCreate() {
+  errorMessage.value = ''
 
-  if (!createAppFormData.value.label.trim()) {
-    createAppDialogErrorMessage.value = 'Application name is required'
+  const { label, description, type, image, repo, path } = formData.value
+  if (!label.trim()) {
+    errorMessage.value = 'Application label is required'
+    return
+  }
+  if (type === 'docker' && !image.trim()) {
+    errorMessage.value = 'Image is required'
+    return
+  }
+  if (type === 'git' && !(repo.trim() && path.trim())) {
+    errorMessage.value = 'Repository and path are required'
     return
   }
 
   try {
-    isClickedCreateAppConfirm.value = true
+    isSubmitting.value = true
     await createApplication(props.project.name, {
-      label: createAppFormData.value.label,
-      description: createAppFormData.value.description || null,
+      label: label.trim(),
+      description: description.trim() || null,
+      type,
+      ...(type === 'docker' ? { image: image.trim() } : { repo: repo.trim(), path: path.trim() }),
     })
-    isCreateAppDialogOpen.value = false
-    toast.success(`Application ${createAppFormData.value.label} created successfully`)
-    await props.loadProjects()
+    isOpen.value = false
+    toast.success(`Application ${formData.value.label.trim()} created`)
+    emit('changed')
   } catch (err) {
-    createAppDialogErrorMessage.value =
-      err instanceof Error ? err.message : 'Failed to create application'
+    errorMessage.value = err instanceof Error ? err.message : 'Failed to create application'
   } finally {
-    isClickedCreateAppConfirm.value = false
+    isSubmitting.value = false
   }
 }
 </script>
 
 <template>
-  <Dialog v-model:open="isCreateAppDialogOpen">
+  <Dialog v-model:open="isOpen">
     <DialogTrigger asChild>
-      <IconButton :icon="Plus" label="New Application" @click="openCreateAppDialog" />
+      <IconButton :icon="Plus" label="New Application" @click="openDialog" />
     </DialogTrigger>
-    <DialogContent class="sm:max-w-[600px]">
+    <DialogContent class="sm:max-w-[500px]">
       <DialogHeader>
-        <DialogTitle>Create New Application</DialogTitle>
+        <DialogTitle>New Application</DialogTitle>
       </DialogHeader>
       <FieldSet>
         <FieldGroup>
-          <Field />
           <Field>
-            <FieldLabel for="app-name"> Name </FieldLabel>
-            <Input id="app-name" v-model="createAppFormData.label" />
+            <FieldLabel :for="`add-app-label-${props.project.name}`">Label</FieldLabel>
+            <Input
+              :id="`add-app-label-${props.project.name}`"
+              v-model="formData.label"
+              placeholder="e.g. Web API"
+            />
           </Field>
           <Field>
-            <FieldLabel for="app-description"> Description (optional) </FieldLabel>
+            <FieldLabel :for="`add-app-description-${props.project.name}`">
+              Description (optional)
+            </FieldLabel>
             <Textarea
-              id="app-description"
-              v-model="createAppFormData.description"
+              :id="`add-app-description-${props.project.name}`"
+              v-model="formData.description"
+              placeholder="e.g. Main HTTP backend"
               class="resize-none"
             />
           </Field>
           <Field>
-            <FieldError v-if="createAppDialogErrorMessage">{{
-              createAppDialogErrorMessage
-            }}</FieldError>
+            <FieldLabel :for="`add-app-type-${props.project.name}`">Type</FieldLabel>
+            <Select v-model="formData.type">
+              <SelectTrigger :id="`add-app-type-${props.project.name}`">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="docker">Docker</SelectItem>
+                <SelectItem value="git">Git</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+          <Field v-if="formData.type === 'docker'">
+            <FieldLabel :for="`add-app-image-${props.project.name}`">Image</FieldLabel>
+            <Input
+              :id="`add-app-image-${props.project.name}`"
+              v-model="formData.image"
+              placeholder="e.g. nginx:alpine"
+            />
+          </Field>
+          <template v-else>
+            <Field>
+              <FieldLabelHelp
+                :for="`add-app-repo-${props.project.name}`"
+                help="https://github.com/user/repo.git<?#branch><?:sub-directory>"
+              >
+                Repository
+              </FieldLabelHelp>
+              <Input
+                :id="`add-app-repo-${props.project.name}`"
+                v-model="formData.repo"
+                placeholder="e.g. https://github.com/user/repo.git"
+              />
+            </Field>
+            <Field>
+              <FieldLabelHelp :for="`add-app-path-${props.project.name}`" help="Dockerfile">
+                Path
+              </FieldLabelHelp>
+              <Input :id="`add-app-path-${props.project.name}`" v-model="formData.path" />
+            </Field>
+          </template>
+          <Field v-if="errorMessage">
+            <FieldError>{{ errorMessage }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -101,13 +172,13 @@ async function onClickCreateAppConfirm() {
           size="sm"
           type="button"
           variant="outline"
-          @click="isCreateAppDialogOpen = false"
-          :disabled="isClickedCreateAppConfirm"
+          :disabled="isSubmitting"
+          @click="isOpen = false"
         >
           Cancel
         </Button>
-        <Button size="sm" @click="onClickCreateAppConfirm" :disabled="isClickedCreateAppConfirm">
-          <Spinner class="animate-spin" v-if="isClickedCreateAppConfirm" />
+        <Button size="sm" :disabled="isSubmitting" @click="handleCreate">
+          <Spinner v-if="isSubmitting" class="animate-spin" />
           Create
         </Button>
       </DialogFooter>

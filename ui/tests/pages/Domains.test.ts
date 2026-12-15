@@ -275,4 +275,44 @@ describe('the Domains page', () => {
     expect(wrapper.findComponent({ name: 'DomainDialog' }).exists()).toBe(false)
     expect(wrapper.text()).toContain("Add one on a container's card")
   })
+
+  it('filters domains by search query and namespace, and resets when none match', async () => {
+    const wrapper = shown({
+      domains: [
+        domain(1, { name: 'shop', host: 'shop.example.test', type: 'public', worker: 'w1' }),
+        domain(2, {
+          name: 'db',
+          host: 'db.red.int.example.test',
+          address: 'db.red.int.example.test:8443',
+          type: 'tcp',
+          worker: 'w2',
+        }),
+      ],
+      containers: [],
+    })
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-domain]')).toHaveLength(2)
+
+    await wrapper.get('[data-namespace="internal"]').trigger('click')
+    expect(wrapper.findAll('[data-domain]').map(card => card.get('[data-host]').text())).toEqual([
+      'db.red.int.example.test',
+    ])
+
+    await wrapper.get('[data-namespace="all"]').trigger('click')
+    await wrapper.get('[data-domains-search]').setValue('w2')
+    expect(wrapper.findAll('[data-domain]').map(card => card.get('[data-host]').text())).toEqual([
+      'db.red.int.example.test',
+    ])
+
+    await wrapper.get('[data-domains-search]').setValue('nonexistent')
+    expect(wrapper.findAll('[data-domain]')).toHaveLength(0)
+    expect(wrapper.text()).toContain('No matching domains')
+
+    await wrapper
+      .findAll('button')
+      .find(button => button.text().includes('Clear filters'))!
+      .trigger('click')
+    expect(wrapper.findAll('[data-domain]')).toHaveLength(2)
+  })
 })

@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { PauseCircle } from 'lucide-vue-next'
+import { toast } from 'vue-sonner'
+import { PauseCircle } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-import { resumeSage } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 
 const appStore = useAppStore()
@@ -14,10 +14,9 @@ const resuming = ref(false)
 async function onResume() {
   resuming.value = true
   try {
-    await resumeSage()
-    appStore.setState('running')
+    await appStore.resume()
   } catch (err) {
-    console.error('Failed to resume:', err)
+    toast.error(err instanceof Error ? err.message : 'Failed to resume')
   } finally {
     resuming.value = false
   }
@@ -27,7 +26,7 @@ async function onResume() {
 <template>
   <Alert
     v-if="state === 'paused' || state === 'stopping'"
-    variant="destructive"
+    variant="warning"
     class="rounded-none border-x-0 border-t-0"
   >
     <PauseCircle />

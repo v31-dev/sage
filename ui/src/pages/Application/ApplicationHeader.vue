@@ -2,39 +2,37 @@
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import { Logs, Activity, Trash, Github, Hammer } from 'lucide-vue-next'
+import { Activity, GitBranch, Hammer, Logs, Trash } from '@lucide/vue'
 import {
   Card,
   CardAction,
   CardContent,
+  CardFooter,
   CardHeader,
   CardTitle,
-  CardFooter,
 } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
-
-import DeployApplicationButton from './DeployApplicationButton.vue'
-import StopApplicationButton from './StopApplicationButton.vue'
-import EditApplicationButton, { EMERGENCY_MODE_DESCRIPTION } from './EditApplicationButton.vue'
-import ApplicationMenu from './ApplicationMenu.vue'
-import LatestBuildBanner from './LatestBuildBanner.vue'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import FieldHelp from '@/components/FieldHelp.vue'
-import { type Application, deleteApplication, isBuildActive } from '@/services/api'
 import SectionTitle from '@/components/SectionTitle.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
-import { useAppStore } from '@/stores/app'
+import { applicationIndicator, buildIndicator } from '@/lib/indicators'
+import { type Application, deleteApplication, isBuildActive } from '@/services/api'
+import ApplicationMenu from './ApplicationMenu.vue'
+import DeployApplicationButton from './DeployApplicationButton.vue'
+import EditApplicationButton, { EMERGENCY_MODE_DESCRIPTION } from './EditApplicationButton.vue'
+import LatestBuildBanner from './LatestBuildBanner.vue'
+import StopApplicationButton from './StopApplicationButton.vue'
 
 interface Props {
   application: Application
   loadApplication: () => Promise<void>
 }
 
-const appStore = useAppStore()
-const router = useRouter()
-
 const props = withDefaults(defineProps<Props>(), {})
+
+const router = useRouter()
 
 function onClickLogs() {
   router.push(`/applications/${props.application.project.name}/${props.application.name}/logs`)
@@ -64,9 +62,9 @@ const showLatestBuild = computed(
 )
 const buildsButtonIndicator = computed(() => {
   if (!latestBuild.value) return undefined
-  if (isCancellingLatest.value) return appStore.buildIndicator('cancelling')
+  if (isCancellingLatest.value) return buildIndicator('cancelling')
   if (isBuildActive(latestBuild.value) || latestBuild.value.status === 'failed') {
-    return appStore.buildIndicator(latestBuild.value.status)
+    return buildIndicator(latestBuild.value.status)
   }
   return undefined
 })
@@ -107,18 +105,13 @@ const repoURL = computed(() => {
   const repo = props.application.repo
   if (!repo) return ''
 
-  let [base, gitref] = repo.split('#')
-  base = base?.replace(/\.git$/, '') // Remove .git suffix if present
+  const [rawBase, gitref] = repo.split('#')
+  const base = rawBase?.replace(/\.git$/, '')
 
-  // No branch/path specified
   if (!gitref) return base
 
   const [branch, path] = gitref.split(':')
-
-  // Branch only
   if (!path) return `${base}/tree/${branch}`
-
-  // Branch + path
   return `${base}/tree/${branch}/${path}`
 })
 </script>
@@ -128,7 +121,7 @@ const repoURL = computed(() => {
     <CardHeader class="border-b">
       <CardTitle>
         <SectionTitle :title="props.application.label" :size="3">
-          <StateIndicator v-bind="appStore.applicationIndicator(props.application)" show-label />
+          <StateIndicator v-bind="applicationIndicator(props.application)" show-label />
         </SectionTitle>
       </CardTitle>
       <CardAction>
@@ -153,55 +146,63 @@ const repoURL = computed(() => {
       </CardAction>
     </CardHeader>
     <CardContent class="space-y-4">
-      <div>
+      <div v-if="props.application.description">
         <Label>Description</Label>
-        <p class="text-sm text-muted-foreground whitespace-pre-wrap">
-          {{ props.application.description ? props.application.description : '-' }}
+        <p class="whitespace-pre-wrap text-sm text-muted-foreground">
+          {{ props.application.description }}
         </p>
       </div>
-      <div>
-        <Label>Type</Label>
-        <p class="text-sm text-muted-foreground">
-          {{ props.application.type ? props.application.type : '-' }}
-        </p>
-      </div>
-      <div v-if="props.application.type === 'docker'">
-        <Label>Image</Label>
-        <p class="text-sm text-muted-foreground">
-          {{ props.application.image ? props.application.image : '-' }}
-        </p>
-      </div>
-      <div v-if="props.application.type === 'git'">
-        <div class="flex items-center gap-2">
-          <Label>Repository</Label>
-          <a
-            v-if="props.application.repo"
-            :href="repoURL"
-            target="_blank"
-            class="text-muted-foreground hover:text-foreground transition-colors"
-          >
-            <Github class="w-4 h-4" />
-          </a>
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div>
+          <Label>Type</Label>
+          <p class="text-sm text-muted-foreground">
+            {{ props.application.type || '-' }}
+          </p>
         </div>
-        <p class="text-sm text-muted-foreground">
-          {{ props.application.repo ? props.application.repo : '-' }}
-        </p>
-      </div>
-      <div v-if="props.application.type === 'git'">
-        <Label>Path</Label>
-        <p class="text-sm text-muted-foreground">
-          {{ props.application.path ? props.application.path : '-' }}
-        </p>
+        <div v-if="props.application.type === 'docker'" class="sm:col-span-2">
+          <Label>Image</Label>
+          <p class="font-mono text-sm text-muted-foreground break-all">
+            {{ props.application.image || '-' }}
+          </p>
+        </div>
+        <div v-if="props.application.type === 'git'">
+          <div class="flex items-center gap-2">
+            <Label>Repository</Label>
+            <a
+              v-if="props.application.repo"
+              :href="repoURL"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Open repository"
+              class="text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <GitBranch class="h-4 w-4" />
+            </a>
+          </div>
+          <p class="font-mono text-sm text-muted-foreground break-all">
+            {{ props.application.repo || '-' }}
+          </p>
+        </div>
+        <div v-if="props.application.type === 'git'">
+          <Label>Path</Label>
+          <p class="font-mono text-sm text-muted-foreground">
+            {{ props.application.path || '-' }}
+          </p>
+        </div>
+        <div v-if="limits">
+          <Label>Limits</Label>
+          <p class="text-sm text-muted-foreground">{{ limits }}</p>
+        </div>
       </div>
       <div v-if="props.application.command">
         <Label>Command</Label>
-        <p class="text-sm text-muted-foreground whitespace-pre-wrap">
+        <p class="whitespace-pre-wrap font-mono text-sm text-muted-foreground">
           {{ props.application.command }}
         </p>
       </div>
       <div v-if="props.application.health_check?.mode === 'custom'">
         <Label>Health Check</Label>
-        <p class="text-sm text-muted-foreground whitespace-pre-wrap">
+        <p class="whitespace-pre-wrap font-mono text-sm text-muted-foreground">
           {{ props.application.health_check.command }}
         </p>
         <p class="text-sm text-muted-foreground">
@@ -211,10 +212,6 @@ const repoURL = computed(() => {
           {{ props.application.health_check.retries === 1 ? 'retry' : 'retries' }} · start period
           {{ props.application.health_check.start_period }} s
         </p>
-      </div>
-      <div v-if="limits">
-        <Label>Limits</Label>
-        <p class="text-sm text-muted-foreground">{{ limits }}</p>
       </div>
       <div v-if="props.application.emergency_mode" data-emergency-mode>
         <div class="flex items-center gap-1.5">

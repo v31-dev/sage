@@ -1,9 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-
-import { Card, CardContent } from '@/components/ui/card'
-import { Spinner } from '@/components/ui/spinner'
-
+import PageShell from '@/components/PageShell.vue'
+import PageState from '@/components/PageState.vue'
 import { useAppStore } from '@/stores/app'
 import AddWorkerButton from './AddWorkerButton.vue'
 import WorkerCard from './WorkerCard.vue'
@@ -16,44 +14,31 @@ const isLoading = computed(() => appStore.workers === null && !appStore.workersE
 </script>
 
 <template>
-  <main class="flex-1 px-2 sm:px-4 py-4 sm:py-4 relative">
-    <div class="max-w-7xl mx-auto">
-      <!-- Loading State -->
-      <div v-if="isLoading" class="absolute inset-0 z-50 flex items-center justify-center">
-        <div class="flex flex-col items-center gap-4">
-          <Spinner />
-          <p class="text-sm text-muted-foreground">Loading workers...</p>
-        </div>
+  <PageShell>
+    <PageState v-if="isLoading" kind="loading" title="Loading workers..." />
+
+    <div v-else class="space-y-6">
+      <div class="grid sm:flex sm:justify-end" data-page-actions>
+        <AddWorkerButton />
       </div>
 
-      <!-- Content -->
-      <div v-else class="space-y-6">
-        <div class="flex justify-end">
-          <AddWorkerButton />
-        </div>
+      <PageState
+        v-if="appStore.workersError"
+        kind="error"
+        title="Failed to load workers"
+        :description="appStore.workersError"
+      />
 
-        <Card v-if="appStore.workersError">
-          <CardContent class="flex flex-col items-center justify-center py-12">
-            <p class="text-muted-foreground text-lg">Failed to load workers</p>
-            <p class="text-sm text-muted-foreground">{{ appStore.workersError }}</p>
-          </CardContent>
-        </Card>
+      <PageState
+        v-else-if="workers.length === 0"
+        kind="empty"
+        title="No workers found"
+        description="Add a machine of your tailnet to get started."
+      />
 
-        <!-- Empty State -->
-        <Card v-else-if="workers.length === 0">
-          <CardContent class="flex flex-col items-center justify-center py-12">
-            <p class="text-muted-foreground text-lg">No workers found</p>
-            <p class="text-sm text-muted-foreground">
-              Add a machine of your tailnet to get started.
-            </p>
-          </CardContent>
-        </Card>
-
-        <!-- Workers Grid -->
-        <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-          <WorkerCard v-for="worker in workers" :key="worker.hostname" :worker="worker" />
-        </div>
+      <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+        <WorkerCard v-for="worker in workers" :key="worker.hostname" :worker="worker" />
       </div>
     </div>
-  </main>
+  </PageShell>
 </template>

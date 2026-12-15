@@ -18,6 +18,7 @@ import {
   type Volume,
 } from '@/services/api'
 import { container } from '../helpers/containers'
+import { menuStubs } from '../helpers/menus'
 import { followTopics } from '../helpers/topics'
 
 vi.mock('@/lib/updates', () => ({ watchState: vi.fn(), watchFeed: vi.fn() }))
@@ -43,11 +44,6 @@ const dialog = {
   },
   template: '<div><slot /></div>',
 }
-// Confirmed as soon as it is clicked.
-const confirmation = {
-  props: ['triggerText', 'onConfirm'],
-  template: '<button data-confirm @click="onConfirm()">{{ triggerText }}</button>',
-}
 // Chooses its value as it is told to.
 const select = {
   props: ['modelValue'],
@@ -67,7 +63,7 @@ const stubs = {
   SelectContent: inline,
   SelectValue: inline,
   SelectItem: inline,
-  ConfirmationButton: confirmation,
+  ...menuStubs,
 }
 
 const stopped = container({
@@ -146,10 +142,26 @@ async function mountDialog(
 type Wrapper = Awaited<ReturnType<typeof mountDialog>>['wrapper']
 
 const row = (wrapper: Wrapper, id: string) => wrapper.find(`[data-backup="${id}"]`)
+// The row's buttons at hand, then its menu's items.
 const buttons = (wrapper: Wrapper, id: string) =>
   row(wrapper, id)
-    .findAll('button')
+    .findAll('button:not([data-menu-item]):not([data-confirm])')
     .map(button => button.text())
+    .filter(Boolean)
+const menu = (wrapper: Wrapper, id: string) =>
+  row(wrapper, id)
+    .findAll('[data-menu-item]')
+    .map(item => item.text())
+const menuItem = (wrapper: Wrapper, id: string, text: string) =>
+  row(wrapper, id)
+    .findAll('[data-menu-item]')
+    .find(item => item.text() === text)!
+
+async function confirmDelete(wrapper: Wrapper, id: string) {
+  await menuItem(wrapper, id, 'Delete').trigger('click')
+  await wrapper.get('[data-confirm]').trigger('click')
+  await flushPromises()
+}
 const button = (wrapper: Wrapper, id: string, text: string) =>
   row(wrapper, id)
     .findAll('button')
@@ -198,7 +210,50 @@ describe('what the dialog follows', () => {
     await flushPromises()
 
     expect(row(wrapper, 'b8').text()).not.toContain('In progress')
-    expect(buttons(wrapper, 'b8')).toEqual(['Note', 'Download', 'Restore', 'Delete'])
+    expect(buttons(wrapper, 'b8')).toEqual(['Restore'])
+  })
+
+  it('shows the list pushed after a first load that failed', async () => {
+    const topics = followTopics({ pending: true })
+    vi.mocked(fetchProjects).mockResolvedValue(defaultProjects)
+    const wrapper = mount(VolumeRestoreDialog, {
+      props: { application: application(), volume: data, loadApplication: vi.fn(async () => {}) },
+      global: { stubs },
+    })
+    await flushPromises()
+    const followed = topics.topic('volume-backups:v1')
+    followed.failed(new Error('S3 could not be reached.'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('S3 could not be reached.')
+
+    followed.push([backup('b7')])
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('S3 could not be reached.')
+    expect(row(wrapper, 'b7').exists()).toBe(true)
+  })
+
+  it.each([
+    ['a deletion', [backup('b8')], 'removed'],
+    ['a deletion that runs on', [backup('b7', { deleting: true }), backup('b8')], 'Deleting'],
+    ['a note saved', [backup('b7', { saving_note: true }), backup('b8')], 'Saving note'],
+  ])('loads the list again after %s, without waiting for a push', async (_name, after, shown) => {
+    vi.mocked(deleteVolumeBackup).mockResolvedValue({ task_id: shown === 'removed' ? null : 't1' })
+    vi.mocked(updateVolumeBackupNote).mockResolvedValue({ task_id: 't9' })
+    const { wrapper } = await mountDialog([stopped], [backup('b7'), backup('b8')])
+    vi.mocked(fetchVolumeBackups).mockResolvedValue(after)
+
+    if (shown === 'Saving note') {
+      await menuItem(wrapper, 'b7', 'Add note').trigger('click')
+      await row(wrapper, 'b7').get('[data-note-editor] input').setValue('Fixed')
+      await row(wrapper, 'b7').get('[data-note-editor] form').trigger('submit')
+      await flushPromises()
+    } else {
+      await confirmDelete(wrapper, 'b7')
+    }
+
+    if (shown === 'removed') expect(row(wrapper, 'b7').exists()).toBe(false)
+    else expect(row(wrapper, 'b7').text()).toContain(shown)
   })
 })
 
@@ -209,22 +264,24 @@ describe('each backup', () => {
     expect(row(wrapper, 'b7').text()).toContain('Volume data · on request · from w1')
   })
 
-  it('that was taken can have its note edited, be downloaded, restored and deleted', async () => {
+  it('that was taken keeps Restore at hand, with its note, Download and Delete in its menu', async () => {
     const { wrapper } = await mountDialog()
 
-    expect(buttons(wrapper, 'b7')).toEqual(['Note', 'Download', 'Restore', 'Delete'])
+    expect(buttons(wrapper, 'b7')).toEqual(['Restore'])
+    expect(menu(wrapper, 'b7')).toEqual(expect.arrayContaining(['Add note', 'Download', 'Delete']))
+    expect(menu(wrapper, 'b7').slice(-1)).toEqual(['Delete'])
   })
 
   it('shows its note, edits it inline, and closes Restore when Note opens', async () => {
     vi.mocked(updateVolumeBackupNote).mockReset()
     vi.mocked(updateVolumeBackupNote).mockResolvedValue({ task_id: 't9' })
     const { wrapper } = await mountDialog([stopped], [backup('b7', { note: 'Before fix' })])
-    expect(row(wrapper, 'b7').find('[data-note]').text()).toBe('Before fix')
+    expect(row(wrapper, 'b7').find('[data-note]').text()).toBe('“Before fix”')
 
     await button(wrapper, 'b7', 'Restore').trigger('click')
     expect(row(wrapper, 'b7').find('[data-restore]').exists()).toBe(true)
 
-    await button(wrapper, 'b7', 'Note').trigger('click')
+    await menuItem(wrapper, 'b7', 'Edit note').trigger('click')
     expect(row(wrapper, 'b7').find('[data-restore]').exists()).toBe(false)
     expect(row(wrapper, 'b7').find('[data-note-editor]').exists()).toBe(true)
 
@@ -239,7 +296,7 @@ describe('each backup', () => {
   it('shows Saving note and disables Note while saving', async () => {
     const { wrapper } = await mountDialog([stopped], [backup('b7', { saving_note: true })])
     expect(row(wrapper, 'b7').text()).toContain('Saving note')
-    expect(button(wrapper, 'b7', 'Note').attributes('disabled')).toBeDefined()
+    expect(row(wrapper, 'b7').get('[data-edit-note]').attributes('disabled')).toBeDefined()
   })
 
   it('that was not taken says why and can only be deleted, at once', async () => {
@@ -249,10 +306,10 @@ describe('each backup', () => {
 
     expect(row(wrapper, 'b6').text()).toContain('Failed')
     expect(row(wrapper, 'b6').find('[data-reason]').text()).toBe("its worker can't be reached")
-    expect(buttons(wrapper, 'b6')).toEqual(['Delete'])
+    expect(buttons(wrapper, 'b6')).toEqual([])
+    expect(menu(wrapper, 'b6')).toEqual(['Delete'])
 
-    await button(wrapper, 'b6', 'Delete').trigger('click')
-    await flushPromises()
+    await confirmDelete(wrapper, 'b6')
 
     expect(deleteVolumeBackup).toHaveBeenCalledWith('demo', 'web', 'data', 'b6')
     expect(toast.success).toHaveBeenCalledWith('Backup deleted')
@@ -279,8 +336,7 @@ describe('a backup being deleted', () => {
     const { wrapper, followed } = await mountDialog()
     await openRestore(wrapper, 'b7')
 
-    await button(wrapper, 'b7', 'Delete').trigger('click')
-    await flushPromises()
+    await confirmDelete(wrapper, 'b7')
     expect(toast.success).toHaveBeenCalledWith('Deleting the backup')
     followed.push([backup('b7', { deleting: true })])
     await flushPromises()
@@ -466,10 +522,10 @@ describe('picking another volume', () => {
     expect(followed.stop).toHaveBeenCalledOnce()
     expect(fetchVolumeBackups).toHaveBeenLastCalledWith('demo', 'web', 'logs')
 
-    await button(wrapper, 'b8', 'Download').trigger('click')
+    await menuItem(wrapper, 'b8', 'Download').trigger('click')
     expect(downloadVolumeBackup).toHaveBeenCalledWith('demo', 'web', 'logs', 'b8')
 
-    await button(wrapper, 'b8', 'Delete').trigger('click')
+    await confirmDelete(wrapper, 'b8')
     expect(deleteVolumeBackup).toHaveBeenCalledWith('demo', 'web', 'logs', 'b8')
 
     await openRestore(wrapper, 'b8')
@@ -533,7 +589,7 @@ describe('picking another volume', () => {
     topics.topic('volume-backups:v9').push([backup('b9', { source_volume_name: 'pgdata' })])
     await flushPromises()
 
-    await button(wrapper, 'b9', 'Note').trigger('click')
+    await menuItem(wrapper, 'b9', 'Add note').trigger('click')
     await row(wrapper, 'b9').get('[data-note-editor] input').setValue('From postgres')
     await row(wrapper, 'b9').get('[data-note-editor] form').trigger('submit')
     await flushPromises()

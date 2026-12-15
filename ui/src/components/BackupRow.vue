@@ -1,0 +1,141 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { useClipboard } from '@vueuse/core'
+import { toast } from 'vue-sonner'
+import { Copy, Ellipsis, Pencil, Trash } from '@lucide/vue'
+import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from '@/components/ui/item'
+import BackupNoteEditor from '@/components/BackupNoteEditor.vue'
+import ConfirmationDialog from '@/components/ConfirmationDialog.vue'
+import IconButton from '@/components/IconButton.vue'
+import StateIndicator from '@/components/StateIndicator.vue'
+import { backupIndicator } from '@/lib/indicators'
+import { TONES } from '@/lib/tone'
+import { formatDate } from '@/lib/utils'
+import type { Backup } from '@/services/api'
+
+// One backup in a list: when it was taken and its state, one line of `details` (or why it was not taken), its note,
+// the list's own visible `action`, and a ⋯ menu with the note, the list's `menu` items, the S3 path, then the list's
+// `danger` items and Delete. `expanded` shows the list's `expanded` content below the row, as the note editor shows.
+const props = defineProps<{
+  backup: Backup
+  details: string
+  deleteDescription: string
+  expanded?: boolean
+  onDelete: () => Promise<void>
+  onSaveNote: (note: string | null) => Promise<void>
+}>()
+
+defineSlots<{
+  action(): unknown
+  menu(): unknown
+  danger(): unknown
+  notice(): unknown
+  expanded(): unknown
+}>()
+
+const editingNote = defineModel<boolean>('editingNote', { default: false })
+
+const taken = computed(() => props.backup.status === 'succeeded')
+const actionable = computed(() => props.backup.status !== 'running' && !props.backup.deleting)
+const reasonClass = computed(() =>
+  props.backup.status === 'failed' ? TONES.error.text : TONES.neutral.text
+)
+const deleteOpen = ref(false)
+
+// A note can only be edited on a taken backup that is not being deleted.
+watch(
+  () => [props.backup.status, props.backup.deleting],
+  () => {
+    if (!taken.value || props.backup.deleting) editingNote.value = false
+  }
+)
+
+const { copy, isSupported: canCopy } = useClipboard()
+
+async function copyPath() {
+  await copy(props.backup.s3_path)
+  toast.success('S3 path copied')
+}
+</script>
+
+<template>
+  <Collapsible :open="editingNote || props.expanded" as-child>
+    <Item variant="outline" size="sm" class="flex-wrap" :data-backup="props.backup.id">
+      <ItemContent class="min-w-60">
+        <ItemTitle class="flex flex-wrap items-center gap-2">
+          {{ formatDate(props.backup.created_at) }}
+          <StateIndicator v-bind="backupIndicator(props.backup)" show-label />
+        </ItemTitle>
+        <ItemDescription v-if="props.backup.reason" :class="reasonClass" data-reason>
+          {{ props.backup.reason }}
+        </ItemDescription>
+        <ItemDescription v-else data-details>{{ props.details }}</ItemDescription>
+        <slot name="notice" />
+        <p
+          v-if="props.backup.note"
+          class="break-words text-sm italic text-muted-foreground"
+          data-note
+        >
+          “{{ props.backup.note }}”
+        </p>
+      </ItemContent>
+
+      <ItemActions v-if="actionable" class="ml-auto flex-wrap gap-2">
+        <slot v-if="taken" name="action" />
+        <DropdownMenu>
+          <DropdownMenuTrigger as-child>
+            <IconButton :icon="Ellipsis" label="More actions" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <template v-if="taken">
+              <DropdownMenuItem
+                :disabled="props.backup.saving_note"
+                data-edit-note
+                @select="editingNote = true"
+              >
+                <Pencil />{{ props.backup.note ? 'Edit note' : 'Add note' }}
+              </DropdownMenuItem>
+              <slot name="menu" />
+              <DropdownMenuItem v-if="canCopy" data-copy-path @select="copyPath">
+                <Copy />Copy S3 path
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <slot name="danger" />
+            </template>
+            <DropdownMenuItem variant="destructive" data-delete @select="deleteOpen = true">
+              <Trash />Delete
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </ItemActions>
+
+      <CollapsibleContent as-child>
+        <BackupNoteEditor
+          v-if="editingNote"
+          :note="props.backup.note"
+          :save="props.onSaveNote"
+          @close="editingNote = false"
+        />
+        <slot v-else name="expanded" />
+      </CollapsibleContent>
+    </Item>
+  </Collapsible>
+
+  <ConfirmationDialog
+    v-model:open="deleteOpen"
+    :title="`Delete backup ${formatDate(props.backup.created_at)}`"
+    :description="props.deleteDescription"
+    body="This backup is deleted from S3. This can't be undone."
+    confirm-text="Delete"
+    destructive
+    :on-confirm="props.onDelete"
+  />
+</template>

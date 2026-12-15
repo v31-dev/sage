@@ -83,7 +83,8 @@ class WorkersMixin:
                   .switch(Container).join(Worker).where(Container.worker == hostname).order_by(Project.name, Application.name))
     return {**worker_payload(worker, self.worker_states([hostname])[hostname], Cloudflare().worker_tunnel_name(hostname),
                              Metrics().newest(hostname)),
-            "containers": self.container_payloads(containers), "removal_refusal": commands.removal_refusal(worker)}
+            "containers": self.container_payloads(containers), "removal_refusal": commands.removal_refusal(worker),
+            "registry": self.worker_registry(worker)}
 
   def worker_graphs(self, hostname: str, period: str) -> dict:
     """The graphs of a worker, or of the manager itself, over `period`: the host's series, each container's series with
@@ -491,9 +492,14 @@ class WorkersMixin:
     if not is_workable(hostname):
       logger.info(f"Worker {hostname} is not there to clean up; nothing to do.")
       return
-    await Tailscale().exec_command(
-        hostname, tmp_cleanup_command(config.WORKER_TMP_DIR, leftovers_stop_command()),
-        timeout=120, unit=WORKER_UNIT)
+    try:
+      await Tailscale().exec_command(
+          hostname, tmp_cleanup_command(config.WORKER_TMP_DIR, leftovers_stop_command()),
+          timeout=120, unit=WORKER_UNIT)
+    except Exception as error:
+      record_worker_event(hostname, "tmp_cleanup", "failed", reason={"error": str(error)})
+      raise
+    record_worker_event(hostname, "tmp_cleanup", "succeeded")
     logger.info("Temp folder cleaned.")
 
   def request_worker_prune(self):
@@ -510,10 +516,16 @@ class WorkersMixin:
     if not is_workable(hostname):
       logger.info(f"Worker {hostname} is not there to prune; nothing to do.")
       return
-    _, lines = await Tailscale().exec_command(hostname, prune_command(leftovers_stop_command(), config.WORKER_PRUNE_AFTER_HOURS),
-                                              timeout=config.WORKER_PRUNE_TIMEOUT_SECONDS, unit=WORKER_UNIT, listing=True)
+    try:
+      _, lines = await Tailscale().exec_command(hostname, prune_command(leftovers_stop_command(), config.WORKER_PRUNE_AFTER_HOURS),
+                                                timeout=config.WORKER_PRUNE_TIMEOUT_SECONDS, unit=WORKER_UNIT, listing=True)
+    except Exception as error:
+      record_worker_event(hostname, "prune", "failed", reason={"error": str(error)})
+      raise
     reclaimed = [" ".join(line.split()) for line in lines if line.strip().startswith("Total")]
-    logger.info(f"Images and build cache pruned: {'; '.join(reclaimed) or 'nothing reclaimed'}.")
+    summary = "; ".join(reclaimed) or "nothing reclaimed"
+    record_worker_event(hostname, "prune", "succeeded", reason={"reclaimed": summary})
+    logger.info(f"Images and build cache pruned: {summary}.")
 
   def request_add_worker(self, host: str | None, subdomain: str | None) -> tuple[str, str]:
     """Adds the machine the tailnet listed at the last observation (`Tailscale.listed_peers`) with that hostname (any

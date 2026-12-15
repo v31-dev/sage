@@ -1,16 +1,21 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowRight, Trash } from 'lucide-vue-next'
-import { RouterLink } from 'vue-router'
+import { ArrowRight, Trash } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { toast } from 'vue-sonner'
-import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
 
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import ContainerStatus from '@/components/ContainerStatus.vue'
 import { type Container, type Worker, deleteContainer } from '@/services/api'
 import SectionTitle from '@/components/SectionTitle.vue'
-import CardFooter from '@/components/ui/card/CardFooter.vue'
 
 interface Props {
   worker: Worker

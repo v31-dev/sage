@@ -1,0 +1,198 @@
+import js from '@eslint/js'
+import pluginVue from 'eslint-plugin-vue'
+import { defineConfigWithVueTs, vueTsConfigs } from '@vue/eslint-config-typescript'
+import eslintConfigPrettier from 'eslint-config-prettier'
+import globals from 'globals'
+
+// Flat config replaces a rule's options per file instead of merging them, so every block that sets
+// `no-restricted-imports` lists all that apply to its files, from these.
+const API_SUBMODULES = {
+  group: ['@/services/api/*'],
+  message: "Import API functions and types from '@/services/api'.",
+}
+const SRC_PATTERNS = [
+  API_SUBMODULES,
+  { regex: '^\\.\\./', message: "Import from another folder by its '@/' path." },
+]
+const SRC_PATHS = [
+  {
+    name: '@/lib/api',
+    importNames: ['request'],
+    message: "Call the manager through a typed function in '@/services/api'.",
+  },
+]
+const VUE_PATHS = [
+  {
+    name: '@/lib/updates',
+    importNames: ['watchState'],
+    message: 'Follow a state topic with useWatchedState from @/composables/useWatchedState.',
+  },
+]
+const LIB_PURE =
+  'src/lib/ stays pure: no stores, components, pages, composables, routing or lifecycle hooks.'
+const LIB_PATTERNS = [
+  {
+    group: ['@/stores/*', '@/components/*', '@/pages/*', '@/composables/*'],
+    message: LIB_PURE,
+  },
+]
+const LIB_PATHS = [
+  { name: 'vue-router', message: LIB_PURE },
+  {
+    name: 'vue',
+    importNames: [
+      'onBeforeMount',
+      'onMounted',
+      'onBeforeUpdate',
+      'onUpdated',
+      'onBeforeUnmount',
+      'onUnmounted',
+      'onActivated',
+      'onDeactivated',
+      'onErrorCaptured',
+      'provide',
+      'inject',
+      'getCurrentInstance',
+    ],
+    message: LIB_PURE,
+  },
+]
+const PARKED_TESTS = ['it', 'test', 'describe'].flatMap(object =>
+  ['skip', 'only', 'todo', 'skipIf', 'runIf'].map(property => ({
+    object,
+    property,
+    message: 'Fix the test or leave it failing; never park or focus one.',
+  }))
+)
+const TOAST_WORDING = 'Toasts say what happens, never "queued" or "initiated" (ui/AGENTS.md).'
+const NO_FETCH = 'Use a typed helper in @/services/api (backed by src/lib/api.ts) instead of fetch.'
+
+export default defineConfigWithVueTs(
+  {
+    name: 'sage/ignores',
+    ignores: ['dist/**', 'coverage/**', 'src/components/ui/**'],
+  },
+
+  {
+    name: 'sage/language-options',
+    languageOptions: {
+      globals: {
+        ...globals.browser,
+        ...globals.node,
+      },
+    },
+  },
+
+  js.configs.recommended,
+  ...pluginVue.configs['flat/recommended'],
+  vueTsConfigs.recommended,
+
+  {
+    name: 'sage/vue-and-ts-rules',
+    rules: {
+      'vue/block-order': ['error', { order: ['script', 'template', 'style'] }],
+      'vue/define-macros-order': [
+        'error',
+        { order: ['defineOptions', 'defineProps', 'defineEmits', 'defineSlots'] },
+      ],
+      'vue/define-props-declaration': ['error', 'type-based'],
+      'vue/define-emits-declaration': ['error', 'type-based'],
+      'vue/multi-word-component-names': 'off',
+      'vue/require-default-prop': 'off',
+      'vue/attribute-hyphenation': 'off',
+      '@typescript-eslint/no-explicit-any': 'error',
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
+      ],
+      'no-console': ['error', { allow: ['warn', 'error'] }],
+    },
+  },
+
+  {
+    name: 'sage/import-boundaries',
+    files: ['src/**/*.{ts,vue}'],
+    ignores: ['src/services/api/**', 'src/lib/**'],
+    rules: { 'no-restricted-imports': ['error', { patterns: SRC_PATTERNS, paths: SRC_PATHS }] },
+  },
+
+  {
+    name: 'sage/component-imports',
+    files: ['src/**/*.vue'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        { patterns: SRC_PATTERNS, paths: [...SRC_PATHS, ...VUE_PATHS] },
+      ],
+    },
+  },
+
+  {
+    name: 'sage/lib-purity',
+    files: ['src/lib/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        { patterns: [...SRC_PATTERNS, ...LIB_PATTERNS], paths: [...SRC_PATHS, ...LIB_PATHS] },
+      ],
+    },
+  },
+
+  {
+    name: 'sage/tests-import-boundary',
+    files: ['tests/**/*.ts'],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [API_SUBMODULES] }],
+      'no-restricted-properties': ['error', ...PARKED_TESTS],
+    },
+  },
+
+  {
+    name: 'sage/api-timestamps',
+    files: ['src/services/api/**/*.ts'],
+    rules: {
+      '@typescript-eslint/no-restricted-types': [
+        'error',
+        { types: { Date: 'Type JSON timestamps as string and read them with parseDate.' } },
+      ],
+    },
+  },
+
+  {
+    name: 'sage/toast-wording',
+    files: ['src/**/*.{ts,vue}'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "CallExpression[callee.object.name='toast'] Literal[value=/queued|initiat/i]",
+          message: TOAST_WORDING,
+        },
+        {
+          selector:
+            "CallExpression[callee.object.name='toast'] TemplateElement[value.raw=/queued|initiat/i]",
+          message: TOAST_WORDING,
+        },
+      ],
+    },
+  },
+
+  {
+    name: 'sage/no-direct-fetch',
+    files: ['src/**/*.{ts,vue}'],
+    ignores: ['src/lib/api.ts'],
+    rules: {
+      'no-restricted-globals': ['error', { name: 'fetch', message: NO_FETCH }],
+      'no-restricted-properties': [
+        'error',
+        ...['window', 'globalThis', 'self'].map(object => ({
+          object,
+          property: 'fetch',
+          message: NO_FETCH,
+        })),
+      ],
+    },
+  },
+
+  eslintConfigPrettier
+)

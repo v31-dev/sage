@@ -39,6 +39,12 @@ const _tsFormatter = new Intl.DateTimeFormat(undefined, {
   hour12: true,
 })
 
+const _timeFormatter = new Intl.DateTimeFormat(undefined, {
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: true,
+})
+
 // Backend timestamps without a timezone are UTC; ones with `Z` or an offset
 // ('2027-01-13T09:10:59+00:00') are read as given.
 // A time a datetime-local field holds (`2026-01-01T12:00`, local time), as UTC in ISO form; '' for none.
@@ -64,6 +70,16 @@ export function formatDate(dateObj: string | Date): string {
   } catch {
     return typeof dateObj === 'string' ? dateObj : String(dateObj)
   }
+}
+
+// The time of day alone, as a chart's time axis labels it: `04:05 PM`.
+export function formatTime(date: Date | number): string {
+  return _timeFormatter.format(date)
+}
+
+// A count with its noun, singular for one: `plural(2, 'image')` is "2 images".
+export function plural(count: number, singular: string, pluralWord = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : pluralWord}`
 }
 
 export function levelClass(level: string): string {

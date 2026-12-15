@@ -1,14 +1,26 @@
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ContainerCard from '@/pages/Application/ContainerCard.vue'
 import CopyButton from '@/components/CopyButton.vue'
 import DomainCard from '@/components/DomainCard.vue'
 import DomainDialog from '@/components/DomainDialog.vue'
-import type { Application, Domain, DomainStatus, WorkerStatus } from '@/services/api'
+import ResourceEventsButton from '@/components/ResourceEventsButton.vue'
+import {
+  fetchContainerEvents,
+  type Application,
+  type Domain,
+  type DomainStatus,
+  type WorkerStatus,
+} from '@/services/api'
 import { container } from '../helpers/containers'
 import { worker } from '../helpers/workers'
 import { useAppStore } from '@/stores/app'
+
+vi.mock('@/services/api', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/services/api')>()),
+  fetchContainerEvents: vi.fn(async () => []),
+}))
 
 const listed = (hostname: string, status: WorkerStatus) => worker(hostname, status)
 
@@ -54,7 +66,7 @@ function mountCard(hostname = 'w1', domains: Domain[] = []) {
         DeleteContainerButton: true,
         DeployApplicationButton: true,
         StopApplicationButton: true,
-        EventLogsButton: true,
+        ResourceEventsButton: true,
         DomainDialog: true,
         ConfirmationButton: true,
         CopyButton: true,
@@ -67,6 +79,9 @@ function mountCard(hostname = 'w1', domains: Domain[] = []) {
 // The Worker row's value: the worker's link and its status.
 const workerRow = (wrapper: ReturnType<typeof mountCard>) =>
   wrapper.get('[data-worker]').element.parentElement!
+
+// The shared events button is generic, so its props are read by their shape.
+type EventsProps = { title: string; load: () => Promise<unknown> }
 
 beforeEach(() => {
   setActivePinia(createPinia())
@@ -186,7 +201,7 @@ describe('the domains of the container', () => {
         stubs: {
           DeployApplicationButton: true,
           StopApplicationButton: true,
-          EventLogsButton: true,
+          ResourceEventsButton: true,
           DomainDialog: true,
           RouterLink: RouterLinkStub,
         },
@@ -292,7 +307,7 @@ describe('the deployed build of a Git container', () => {
           ContainerMenu: true,
           DeployApplicationButton: true,
           StopApplicationButton: true,
-          EventLogsButton: true,
+          ResourceEventsButton: true,
           DomainDialog: true,
           CopyButton: true,
           RouterLink: RouterLinkStub,
@@ -334,5 +349,15 @@ describe('the deployed build of a Git container', () => {
     expect(wrapper.find('[data-deployed-build]').exists()).toBe(false)
     expect(wrapper.get('[data-deployed-build-removed]').text()).toBe('History pruned')
     expect(wrapper.find('[data-deployed-commit]').exists()).toBe(false)
+  })
+})
+
+describe('the event logs of the container', () => {
+  it('are titled by its application and worker and load its own events', async () => {
+    const events = mountCard('w2').findComponent(ResourceEventsButton).props() as EventsProps
+
+    expect(events.title).toBe('Event Logs · Web · w2')
+    await events.load()
+    expect(fetchContainerEvents).toHaveBeenCalledWith('demo', 'web', 'c1')
   })
 })

@@ -9,6 +9,7 @@ import config
 from services.certs import TEMPLATE_DIGEST, Certs, certificate_files_scope, certificate_scope
 from services.cloudflare import Cloudflare, cloudflare_scope
 from services.db.models import Worker
+from services.history import record_worker_event
 from services.notification import Notifications
 from services.tailscale import Tailscale
 from services.workers.state import Workers, is_workable
@@ -147,7 +148,9 @@ class CertificatesMixin:
         await Tailscale().exec_command(hostname, "rm -rf -- " + " ".join(f"{managed}/{name}" for name in stale), timeout=30)
       await Workers().write_revision(hostname, "certs", json.dumps(proofs, sort_keys=True))
       Workers().record_certificates(hostname, proofs)
+      record_worker_event(hostname, "certificates", "succeeded", reason={"certificates": sorted(proofs)})
     except Exception as error:
+      record_worker_event(hostname, "certificates", "failed", reason={"error": str(error)})
       Notifications().notify(f"Worker {hostname}'s certificates could not be updated: {error}", "error", f"/workers/{hostname}",
                              ("distribute_certificates", hostname))
       raise TaskFailed()

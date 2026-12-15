@@ -1,5 +1,6 @@
-import { formatDate, parseDate } from '@/lib/utils'
-import type { FinishedTask, QueueTask } from '@/services/api'
+import { duration } from '@/lib/tasks'
+import { formatDate } from '@/lib/utils'
+import type { FinishedTask, QueueTask, TaskRunTimes } from '@/services/api'
 
 export type TaskSection = 'running' | 'queued' | 'finished'
 
@@ -8,15 +9,6 @@ const TIME_LABELS: Record<TaskSection, string[]> = {
   queued: ['Queued'],
   running: ['Queued', 'Started'],
   finished: ['Queued', 'Started', 'Finished'],
-}
-
-// Seconds under a minute, minutes and seconds from one.
-export function duration(from: string, to: string) {
-  const seconds = Math.round((parseDate(to).getTime() - parseDate(from).getTime()) / 1000)
-  const minutes = Math.floor(seconds / 60)
-  return seconds < 60
-    ? `${seconds} ${seconds === 1 ? 'sec' : 'secs'}`
-    : `${minutes}:${String(seconds % 60).padStart(2, '0')} ${minutes === 1 ? 'min' : 'mins'}`
 }
 
 // Each time of the section, formatted; '—' for one the task does not have. A task that started also shows how long
@@ -47,5 +39,14 @@ export function rowTimes(task: QueueTask | FinishedTask, section: TaskSection) {
   return {
     dates: times.filter(time => time.label === 'Finished'),
     durations: times.filter(time => time.duration),
+  }
+}
+
+// When the task was queued, started and finished, as far as it has got.
+export function taskRunTimes(task: QueueTask | FinishedTask): TaskRunTimes {
+  return {
+    queued_at: 'queued_at' in task ? task.queued_at : task.created_at,
+    started_at: task.started_at,
+    finished_at: 'finished_at' in task ? task.finished_at : null,
   }
 }

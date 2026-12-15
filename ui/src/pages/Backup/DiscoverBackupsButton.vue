@@ -1,18 +1,23 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
-import { watchState } from '@/lib/updates'
-import { discoverBackups, fetchBackupStatus, type BackupStatus } from '@/services/api'
-import { Button } from '@/components/ui/button'
+import { ref, watch } from 'vue'
+import { discoverBackups, type BackupStatus } from '@/services/api'
+import ActionButton from '@/components/ActionButton.vue'
 import { Spinner } from '@/components/ui/spinner'
 import { toast } from 'vue-sonner'
-import { ScanSearch } from 'lucide-vue-next'
+import { ScanSearch } from '@lucide/vue'
+import { useAppStore } from '@/stores/app'
 
+// `status` is the page's backup status; a search shows as running from the click until the next status says otherwise.
+const props = defineProps<{ status: BackupStatus | null }>()
+
+const appStore = useAppStore()
 const isDiscovering = ref(false)
-let stop: (() => void) | undefined
 
-function showStatus(status: BackupStatus) {
-  isDiscovering.value = status.discovery_in_progress
-}
+watch(
+  () => props.status,
+  status => (isDiscovering.value = status?.discovery_in_progress ?? false),
+  { immediate: true }
+)
 
 async function onClickDiscover() {
   isDiscovering.value = true
@@ -24,20 +29,18 @@ async function onClickDiscover() {
     isDiscovering.value = false
   }
 }
-
-onMounted(() => {
-  const status = watchState('backup-status', fetchBackupStatus, showStatus)
-  stop = status.stop
-  status.first.catch(error => console.error('Error checking discovery status:', error))
-})
-
-onUnmounted(() => stop?.())
 </script>
 
 <template>
-  <Button variant="outline" @click="onClickDiscover" :disabled="isDiscovering">
+  <ActionButton
+    variant="outline"
+    size="default"
+    :disabled="isDiscovering || !appStore.s3Configured"
+    :reason="appStore.s3Configured ? undefined : 'S3 is not set up.'"
+    @click="onClickDiscover"
+  >
     <Spinner v-if="isDiscovering" class="animate-spin" />
     <ScanSearch v-else />
     Discover Backups
-  </Button>
+  </ActionButton>
 </template>

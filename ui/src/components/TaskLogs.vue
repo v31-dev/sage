@@ -3,7 +3,8 @@ import { nextTick, ref, watch } from 'vue'
 import { Card, CardContent } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { useFeedList } from '@/lib/feedList'
+import { useDesktop } from '@/composables/useDesktop'
+import { useFeedList } from '@/composables/useFeedList'
 import { formatDate, levelClass } from '@/lib/utils'
 import { fetchTaskLogs, type TaskLogLine } from '@/services/api'
 
@@ -27,6 +28,7 @@ function showCompactLevel(level: string): boolean {
   return upper.startsWith('ERROR') || upper.startsWith('CRIT') || upper.startsWith('WARN')
 }
 
+const desktop = useDesktop()
 const viewport = ref<HTMLElement | null>(null)
 
 const {
@@ -34,7 +36,7 @@ const {
   loading,
   error,
 } = useFeedList<TaskLogLine>({
-  topic: `task-logs:${props.taskId}`,
+  topic: () => `task-logs:${props.taskId}`,
   order: (a, b) => a.id - b.id,
   newestFirst: false,
   key: line => line.id,
@@ -70,9 +72,14 @@ watch(
         <p class="text-muted-foreground">No logs found</p>
       </CardContent>
     </Card>
-    <div v-else ref="viewport" class="min-h-0 overflow-y-auto md:border md:rounded-lg md:bg-card">
-      <!-- Desktop table (md+) -->
-      <table class="hidden md:table w-full caption-bottom text-sm table-fixed">
+    <div
+      v-else
+      ref="viewport"
+      tabindex="0"
+      aria-label="Task logs"
+      class="min-h-0 overflow-y-auto md:border md:rounded-lg md:bg-card"
+    >
+      <table v-if="desktop" class="w-full caption-bottom text-sm table-fixed">
         <TableHeader class="sticky top-0 z-10 bg-muted">
           <TableRow class="hover:bg-muted">
             <TableHead class="pl-4 text-xs w-40">Timestamp</TableHead>
@@ -102,16 +109,14 @@ watch(
                   'font-mono break-all whitespace-pre-wrap',
                   props.compact && showCompactLevel(line.level) ? levelClass(line.level) : '',
                 ]"
-                >{{ line.message }}</pre
-              >
+                >{{ line.message }}</pre>
             </TableCell>
           </TableRow>
         </TableBody>
       </table>
 
-      <!-- Mobile cards (< md) -->
-      <div class="md:hidden space-y-2">
-        <Card v-for="line in lines" :key="line.id">
+      <div v-else class="space-y-2">
+        <Card v-for="line in lines" :key="line.id" class="py-0">
           <CardContent class="px-3 py-2 space-y-1 text-xs">
             <div class="flex flex-wrap gap-x-3 font-mono text-muted-foreground">
               <span>{{ formatDate(line.ts) }}</span>

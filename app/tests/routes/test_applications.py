@@ -21,7 +21,16 @@ class TestApplication:
     response = client.post(f"{URL}/", json={"label": "My App", "description": "Notes", "image": "nginx"})
     assert response.json() == {"page": "demo/myapp"}
     application = Application.get(Application.name == "myapp")
-    assert (application.label, application.description, application.image) == ("My App", "Notes", None)
+    assert (application.label, application.description, application.type, application.image) == (
+        "My App", "Notes", "docker", "nginx")
+
+  def test_a_new_git_application_takes_its_repository_and_dockerfile(self, client, project, manager):
+    manager.answers["application_page"] = lambda project, name: {"page": f"{project}/{name}"}
+    client.post(f"{URL}/", json={"label": "Api", "type": "git", "repo": "https://github.com/o/api.git",
+                                 "path": "docker/Dockerfile", "env": "ignored=1"})
+    application = Application.get(Application.name == "api")
+    assert (application.type, application.repo, application.path, application.env) == (
+        "git", "https://github.com/o/api.git", "docker/Dockerfile", None)
 
   def test_a_new_one_in_an_unknown_project_is_a_404_and_one_of_a_name_taken_a_409(self, client, application):
     assert client.post("/api/projects/missing/applications/", json={"label": "Web"}).status_code == 404
@@ -171,7 +180,7 @@ class TestContainers:
     assert client.delete(f"{URL}/web/containers/{container.id}", params=query).json() == {"task_id": "task-1"}
     assert manager.called("request_delete") == [((container.id, force), {})]
 
-  @pytest.mark.parametrize("method, path", [("post", "deploy"), ("post", "stop"), ("post", "cancel/deploy"), ("delete", "")])
+  @pytest.mark.parametrize("method, path", [("post", "deploy"), ("post", "stop"), ("post", "cancel/deploy"), ("delete", ""), ("get", "events")])
   def test_a_container_of_another_application_or_none_is_a_404_and_asks_for_nothing(
           self, client, application, worker, manager, method, path):
     other = Application.create(project=application.project, name="api", label="Api")
@@ -180,3 +189,14 @@ class TestContainers:
       response = client.request(method.upper(), f"{URL}/web/containers/{container}/{path}".rstrip("/"))
       assert response.status_code == 404
     assert manager.calls == []
+
+  def test_container_events_are_the_managers_reading_and_validate_limit(self, client, manager, application, worker):
+    container = Container.create(application=application, worker=worker)
+    manager.answers["container_events"] = [{"action": "deploy", "transition": "succeeded", "task": None}]
+    response = client.get(f"{URL}/web/containers/{container.id}/events", params={"limit": 1})
+    assert response.status_code == 200
+    assert response.json() == [{"action": "deploy", "transition": "succeeded", "task": None}]
+    assert manager.called("container_events") == [((container.id, 1), {})]
+    assert client.get(f"{URL}/web/containers/{container.id}/events", params={"limit": 0}).status_code == 422
+    assert client.get(f"{URL}/web/containers/{container.id}/events",
+                      params={"limit": config.LIST_MAX_ROWS + 1}).status_code == 422

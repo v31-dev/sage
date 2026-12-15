@@ -9,6 +9,9 @@ http:
         - tailscale-only
       service: registry
       tls: {}
+      # Builds and Deploys pull and push through it constantly; the Requests page is for the applications' traffic.
+      observability:
+        accessLogs: false
 
   services:
     registry:

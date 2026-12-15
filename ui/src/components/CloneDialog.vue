@@ -37,7 +37,7 @@ interface Props {
 const props = defineProps<Props>()
 const open = defineModel<boolean>('open', { required: true })
 
-const label = ref('')
+const labelInput = ref('')
 const chosen = ref<string[]>([])
 const target = ref('')
 const cloning = ref(false)
@@ -45,7 +45,7 @@ const error = ref('')
 
 watch(open, value => {
   if (!value) return
-  label.value = props.label
+  labelInput.value = props.label
   chosen.value = (props.applications ?? []).map(application => application.name)
   target.value = props.project ?? ''
   error.value = ''
@@ -55,7 +55,11 @@ async function onClickClone() {
   cloning.value = true
   error.value = ''
   try {
-    await props.onClone({ label: label.value, applications: chosen.value, project: target.value })
+    await props.onClone({
+      label: labelInput.value,
+      applications: chosen.value,
+      project: target.value,
+    })
     open.value = false
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Clone failed'
@@ -76,7 +80,7 @@ async function onClickClone() {
         <FieldGroup>
           <Field>
             <FieldLabel for="clone-label">Label</FieldLabel>
-            <Input id="clone-label" v-model="label" />
+            <Input id="clone-label" v-model="labelInput" />
           </Field>
           <Field v-if="props.projects">
             <FieldLabel for="clone-project">Project</FieldLabel>
@@ -112,7 +116,7 @@ async function onClickClone() {
           size="sm"
           :disabled="
             cloning ||
-            !label.trim() ||
+            !labelInput.trim() ||
             (!!props.applications?.length && !chosen.length) ||
             (!!props.projects && !target)
           "

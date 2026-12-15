@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
-import { ArrowRight, ExternalLink } from 'lucide-vue-next'
+import { ArrowRight, ExternalLink } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
-import CancelBuildButton from '@/components/CancelBuildButton.vue'
+import CancelBuildButton from './CancelBuildButton.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
+import { buildIndicator } from '@/lib/indicators'
 import { TONES } from '@/lib/tone'
 import { formatDateStringAgo } from '@/lib/utils'
 import { type Build, buildCommitLabel, isBuildActive } from '@/services/api'
-import { useAppStore } from '@/stores/app'
 
 const props = defineProps<{
   project: string
@@ -21,8 +21,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   cancelled: [outcome: 'removed' | 'cancelling']
 }>()
-
-const appStore = useAppStore()
 
 const commit = computed(() => buildCommitLabel(props.build))
 const when = computed(() => {
@@ -45,7 +43,7 @@ const active = computed(() => isBuildActive(props.build))
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
         <StateIndicator
-          v-bind="appStore.buildIndicator(props.cancelling ? 'cancelling' : props.build.status)"
+          v-bind="buildIndicator(props.cancelling ? 'cancelling' : props.build.status)"
           show-label
         />
         <span v-if="commit" class="font-mono font-medium">{{ commit }}</span>

@@ -1,13 +1,8 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
-import { watchState } from '@/lib/updates'
-import {
-  BACKUP_NOTE_MAX_LENGTH,
-  createBackup,
-  fetchBackupStatus,
-  type BackupStatus,
-} from '@/services/api'
+import { ref, watch } from 'vue'
+import { BACKUP_NOTE_MAX_LENGTH, createBackup, type BackupStatus } from '@/services/api'
 import { Button } from '@/components/ui/button'
+import ActionButton from '@/components/ActionButton.vue'
 import {
   Dialog,
   DialogContent,
@@ -21,17 +16,23 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Spinner } from '@/components/ui/spinner'
 import { toast } from 'vue-sonner'
-import { CloudBackup } from 'lucide-vue-next'
+import { CloudBackup } from '@lucide/vue'
+import { useAppStore } from '@/stores/app'
 
+// `status` is the page's backup status; a backup shows as running from the click until the next status says otherwise.
+const props = defineProps<{ status: BackupStatus | null }>()
+
+const appStore = useAppStore()
 const isOpen = ref(false)
 const note = ref('')
 const isSubmitting = ref(false)
 const isBackupInProgress = ref(false)
-let stop: (() => void) | undefined
 
-function showStatus(status: BackupStatus) {
-  isBackupInProgress.value = status.platform_backup_in_progress
-}
+watch(
+  () => props.status,
+  status => (isBackupInProgress.value = status?.platform_backup_in_progress ?? false),
+  { immediate: true }
+)
 
 function openDialog() {
   note.value = ''
@@ -47,30 +48,27 @@ async function onSubmit() {
     note.value = ''
     toast.success('Creating a backup')
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : 'Failed to initiate backup')
+    toast.error(err instanceof Error ? err.message : 'Failed to create the backup')
     isBackupInProgress.value = false
   } finally {
     isSubmitting.value = false
   }
 }
-
-onMounted(() => {
-  const status = watchState('backup-status', fetchBackupStatus, showStatus)
-  stop = status.stop
-  status.first.catch(error => console.error('Error checking backup status:', error))
-})
-
-onUnmounted(() => stop?.())
 </script>
 
 <template>
   <Dialog v-model:open="isOpen">
     <DialogTrigger asChild>
-      <Button :disabled="isBackupInProgress" @click="openDialog">
+      <ActionButton
+        size="default"
+        :disabled="isBackupInProgress || !appStore.s3Configured"
+        :reason="appStore.s3Configured ? undefined : 'S3 is not set up.'"
+        @click="openDialog"
+      >
         <CloudBackup />
         <Spinner v-if="isBackupInProgress" class="animate-spin" />
         Create Backup
-      </Button>
+      </ActionButton>
     </DialogTrigger>
     <DialogContent class="sm:max-w-md">
       <DialogHeader>
@@ -101,7 +99,11 @@ onUnmounted(() => stop?.())
           >
             Cancel
           </Button>
-          <Button size="sm" type="submit" :disabled="isSubmitting || isBackupInProgress">
+          <Button
+            size="sm"
+            type="submit"
+            :disabled="isSubmitting || isBackupInProgress || !appStore.s3Configured"
+          >
             <Spinner v-if="isSubmitting" class="animate-spin" />
             <CloudBackup v-else />
             Create Backup

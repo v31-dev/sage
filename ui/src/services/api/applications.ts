@@ -2,6 +2,7 @@ import { request } from '@/lib/api'
 import { saveJson } from '@/lib/utils'
 import { applicationPath, type Fields } from './_common'
 import type { Build, DeployedBuild } from './builds'
+import type { TaskRunTimes } from './tasks'
 import type { Domain } from './domains'
 
 // What an application runs, and how many of its containers are active; an application has no state of its own.
@@ -155,6 +156,8 @@ export interface ContainerEvent {
   operation_id: string | null
   reason: Record<string, unknown> | null
   task_id: string | null
+  // Its task's times; none for an event without a task or once the task has left the history.
+  task: TaskRunTimes | null
   created_at: string
 }
 
@@ -172,11 +175,13 @@ export interface ContainerReference {
   view: ContainerView
 }
 
-// The record of the container's last successful deployment, as last read from its worker.
+// The container's record as last read from its worker: its last successful deployment, and the outcome of its last
+// intentional action (none for a container never deployed).
 export interface ContainerTarget {
   kind: string
   record: {
     applied: { deployment_id: string; config_hash: string; committed_at: string } | null
+    settled: { runtime_goal: string; result: string; committed_at: string } | null
   } | null
 }
 
@@ -191,7 +196,6 @@ export interface Container extends ContainerReference {
   shell_command: string
   // The build a Git container's last deployment ran; null for Docker apps or containers never deployed.
   build?: DeployedBuild | null
-  events: ContainerEvent[]
   created_at: string
   updated_at: string
 }
@@ -213,23 +217,30 @@ function pending(container: Container, operation: 'stop' | 'delete'): boolean {
   )
 }
 
-// Whether the container refuses its `request` now, as the manager does: a Stop while it is being deleted; a Deploy,
-// backup or restore while it is being stopped or deleted, while one of its own operations other than an automatic
-// backup or start after reboot runs, or while Sage recovers it.
-export function refuses(
+// Why the container refuses its `request` now, as the manager does, or null when it takes it: a Stop while it is being
+// deleted; a Deploy, backup or restore while it is being stopped or deleted, while one of its own operations other than
+// an automatic backup or start after reboot runs, or while Sage recovers it. Worded to follow "This container is" or
+// "A container is".
+export function refusal(
   container: Container,
   request: 'deploy' | 'stop' | 'backup' | 'restore'
-): boolean {
-  if (pending(container, 'delete')) return true
-  if (request === 'stop') return false
-  return (
-    pending(container, 'stop') ||
-    (container.live !== null &&
-      container.live !== 'backup_automatic' &&
-      container.live !== 'reboot_start') ||
-    container.view.headline === 'recovering'
+): string | null {
+  if (pending(container, 'delete')) return 'being deleted'
+  if (request === 'stop') return null
+  if (pending(container, 'stop')) return 'being stopped'
+  if (container.view.headline === 'recovering') return 'being recovered'
+  if (
+    container.live !== null &&
+    container.live !== 'backup_automatic' &&
+    container.live !== 'reboot_start'
   )
+    return 'busy with another action'
+  return null
 }
+
+// Whether the container refuses its `request` now (`refusal` says why).
+export const refuses = (container: Container, request: Parameters<typeof refusal>[1]) =>
+  refusal(container, request) !== null
 
 // Whether the volume is backed up while its containers run, by its backup command, as the manager decides it.
 export const backsUpLive = (volume: Volume): boolean => !!volume.backup_command
@@ -353,6 +364,16 @@ export const stopContainer = (project: string, application: string, id: string) 
 export const deleteContainer = (project: string, application: string, id: string, force = false) =>
   request<{ task_id: string }>('DELETE', containerPath(project, application, id), {
     query: { force: force || null },
+  })
+
+export const fetchContainerEvents = (
+  project: string,
+  application: string,
+  id: string,
+  limit?: number
+) =>
+  request<ContainerEvent[]>('GET', `${containerPath(project, application, id)}/events`, {
+    query: { limit: limit ?? null },
   })
 
 export const createVolume = (project: string, application: string, data: Fields) =>

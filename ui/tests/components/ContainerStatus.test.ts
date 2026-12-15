@@ -1,9 +1,9 @@
-import { mount, RouterLinkStub } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it } from 'vitest'
 import ContainerStatus from '@/components/ContainerStatus.vue'
 import { type Container, type RuntimeReading } from '@/services/api'
-import { container } from '../helpers/containers'
+import { container, deployedTarget } from '../helpers/containers'
 
 function mountStatus(overrides: Partial<Container> = {}) {
   return mount(ContainerStatus, {
@@ -80,7 +80,7 @@ describe('the state', () => {
 
       expect(trigger.text()).toBe(label)
       await trigger.trigger('focus')
-      await wrapper.vm.$nextTick()
+      await flushPromises()
       expect(document.body.querySelector('[role="tooltip"]')?.textContent?.trim()).toBe(tooltip)
       wrapper.unmount()
       document.body.innerHTML = ''
@@ -135,14 +135,7 @@ describe('the runtime', () => {
   })
 
   it('says when it was deployed, from its record', () => {
-    const recorded = mountStatus({
-      target: {
-        kind: 'present',
-        record: {
-          applied: { deployment_id: 'd1', config_hash: 'h', committed_at: '2026-01-01T00:00:00' },
-        },
-      },
-    })
+    const recorded = mountStatus({ target: deployedTarget('running') })
 
     expect(recorded.text()).toContain('Deployed')
     expect(mountStatus().text()).not.toContain('Deployed')

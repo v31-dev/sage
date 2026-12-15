@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Edit } from 'lucide-vue-next'
+import { Edit } from '@lucide/vue'
+import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -12,67 +13,71 @@ import {
 } from '@/components/ui/dialog'
 import { Field, FieldError, FieldGroup, FieldLabel, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Textarea } from '@/components/ui/textarea'
-import { toast } from 'vue-sonner'
 import { Spinner } from '@/components/ui/spinner'
-
-import { type Project, updateProject } from '@/services/api'
+import { Textarea } from '@/components/ui/textarea'
 import CustomInput from '@/components/CustomInput.vue'
 import FieldLabelHelp from '@/components/FieldLabelHelp.vue'
 import IconButton from '@/components/IconButton.vue'
+import { type Project, updateProject } from '@/services/api'
 
-interface Props {
+const props = defineProps<{
   project: Project
-  loadProjects: () => Promise<void>
-}
+}>()
 
-const props = withDefaults(defineProps<Props>(), {})
+const emit = defineEmits<{
+  changed: []
+}>()
 
-const isEditDialogOpen = ref(false)
-
+const isOpen = ref(false)
 const envHelp =
   'KEY=VALUE pairs, one per line\nComments with # are allowed\nVALUE can be string quoted'
-const editFormData = ref({
+const editForm = ref({
   label: '',
   description: '',
   env: '',
 })
-const editDialogErrorMessage = ref('')
-const isClickedEditConfirm = ref(false)
+const errorMessage = ref('')
+const isSubmitting = ref(false)
 
-function openEditDialog() {
-  editFormData.value.label = props.project.label || ''
-  editFormData.value.description = props.project.description || ''
-  editFormData.value.env = props.project.env || ''
-  editDialogErrorMessage.value = ''
-  isEditDialogOpen.value = true
+function openDialog() {
+  editForm.value = {
+    label: props.project.label || '',
+    description: props.project.description || '',
+    env: props.project.env || '',
+  }
+  errorMessage.value = ''
+  isOpen.value = true
 }
 
-async function handleUpdateProject() {
-  editDialogErrorMessage.value = ''
+async function handleUpdate() {
+  errorMessage.value = ''
+  if (!editForm.value.label.trim()) {
+    errorMessage.value = 'Project label is required'
+    return
+  }
 
   try {
-    isClickedEditConfirm.value = true
+    isSubmitting.value = true
     await updateProject(props.project.name, {
-      label: editFormData.value.label || null,
-      description: editFormData.value.description || null,
-      env: editFormData.value.env || null,
+      label: editForm.value.label.trim(),
+      description: editForm.value.description || null,
+      env: editForm.value.env || null,
     })
-    isEditDialogOpen.value = false
-    toast.success('Project updated successfully')
-    await props.loadProjects()
+    isOpen.value = false
+    toast.success('Project updated')
+    emit('changed')
   } catch (err) {
-    editDialogErrorMessage.value = err instanceof Error ? err.message : 'Failed to update project'
+    errorMessage.value = err instanceof Error ? err.message : 'Failed to update project'
   } finally {
-    isClickedEditConfirm.value = false
+    isSubmitting.value = false
   }
 }
 </script>
 
 <template>
-  <Dialog v-model:open="isEditDialogOpen">
+  <Dialog v-model:open="isOpen">
     <DialogTrigger asChild>
-      <IconButton :icon="Edit" label="Edit" @click="openEditDialog" />
+      <IconButton :icon="Edit" label="Edit" @click="openDialog" />
     </DialogTrigger>
     <DialogContent class="sm:max-w-[600px]">
       <DialogHeader>
@@ -81,29 +86,39 @@ async function handleUpdateProject() {
       <FieldSet>
         <FieldGroup>
           <Field>
-            <FieldLabel for="label"> Name (optional) </FieldLabel>
-            <Input id="label" v-model="editFormData.label" />
+            <FieldLabel :for="`edit-project-label-${props.project.name}`">Label</FieldLabel>
+            <Input
+              :id="`edit-project-label-${props.project.name}`"
+              v-model="editForm.label"
+              placeholder="e.g. Storefront"
+            />
           </Field>
           <Field>
-            <FieldLabel for="description"> Description (optional) </FieldLabel>
-            <Textarea id="description" v-model="editFormData.description" class="resize-none" />
-          </Field>
-          <Field>
-            <FieldLabelHelp for="env" :help="envHelp"
-              >Environment Variables (optional)</FieldLabelHelp
-            >
-            <CustomInput
-              id="env"
-              type="textarea"
-              secret
-              v-model="editFormData.env"
+            <FieldLabel :for="`edit-project-description-${props.project.name}`">
+              Description (optional)
+            </FieldLabel>
+            <Textarea
+              :id="`edit-project-description-${props.project.name}`"
+              v-model="editForm.description"
+              placeholder="e.g. Customer-facing web apps and APIs"
               class="resize-none"
             />
           </Field>
           <Field>
-            <FieldError v-if="editDialogErrorMessage">
-              {{ editDialogErrorMessage }}
-            </FieldError>
+            <FieldLabelHelp :for="`edit-project-env-${props.project.name}`" :help="envHelp">
+              Environment Variables (optional)
+            </FieldLabelHelp>
+            <CustomInput
+              :id="`edit-project-env-${props.project.name}`"
+              v-model="editForm.env"
+              type="textarea"
+              secret
+              placeholder="e.g. LOG_LEVEL=info"
+              class="resize-none"
+            />
+          </Field>
+          <Field v-if="errorMessage">
+            <FieldError>{{ errorMessage }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -112,13 +127,13 @@ async function handleUpdateProject() {
           size="sm"
           type="button"
           variant="outline"
-          @click="isEditDialogOpen = false"
-          :disabled="isClickedEditConfirm"
+          :disabled="isSubmitting"
+          @click="isOpen = false"
         >
           Cancel
         </Button>
-        <Button size="sm" @click="handleUpdateProject" :disabled="isClickedEditConfirm">
-          <Spinner class="animate-spin" v-if="isClickedEditConfirm" />
+        <Button size="sm" :disabled="isSubmitting" @click="handleUpdate">
+          <Spinner v-if="isSubmitting" class="animate-spin" />
           Save
         </Button>
       </DialogFooter>

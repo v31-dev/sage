@@ -1,39 +1,58 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
-import { Plus } from 'lucide-vue-next'
+import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { Boxes, Search, X } from '@lucide/vue'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from '@/components/ui/dialog'
-import { Field, FieldError, FieldGroup, FieldLabel, FieldSet } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
-import { Textarea } from '@/components/ui/textarea'
-import { Spinner } from '@/components/ui/spinner'
-
-import { createProject, fetchProjects, type ProjectPage } from '@/services/api'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
+import PageShell from '@/components/PageShell.vue'
+import PageState from '@/components/PageState.vue'
+import { fetchProjects, type ProjectPage } from '@/services/api'
+import AddProjectButton from './AddProjectButton.vue'
 import ProjectCard from './ProjectCard.vue'
 import ProjectsMenu from './ProjectsMenu.vue'
 
+const route = useRoute()
+const router = useRouter()
+
 const projects = ref<ProjectPage[]>([])
 const isLoading = ref(true)
-const isDialogOpen = ref(false)
-const isSubmitting = ref(false)
+const loadError = ref('')
+const search = ref('')
 
-const formData = ref({
-  label: '',
-  description: '',
+const projectFilter = computed(() =>
+  typeof route.query.project === 'string' ? route.query.project.trim() : ''
+)
+
+const filteredProjects = computed<ProjectPage[]>(() => {
+  const byProject = projectFilter.value
+    ? projects.value.filter(project => project.name === projectFilter.value)
+    : projects.value
+
+  const term = search.value.trim().toLowerCase()
+  if (!term) return byProject
+
+  return byProject.flatMap(project => {
+    const projectMatches =
+      project.name.toLowerCase().includes(term) ||
+      project.label.toLowerCase().includes(term) ||
+      (project.description?.toLowerCase().includes(term) ?? false)
+
+    if (projectMatches) return [project]
+
+    const matchingApps = project.applications.filter(
+      app =>
+        app.name.toLowerCase().includes(term) ||
+        app.label.toLowerCase().includes(term) ||
+        (app.description?.toLowerCase().includes(term) ?? false) ||
+        (app.image?.toLowerCase().includes(term) ?? false) ||
+        (app.repo?.toLowerCase().includes(term) ?? false)
+    )
+    return matchingApps.length > 0 ? [{ ...project, applications: matchingApps }] : []
+  })
 })
 
-const errorMessage = ref('')
-
-onMounted(async () => {
-  await loadProjects()
-})
+const hasActiveFilter = computed(() => Boolean(search.value.trim() || projectFilter.value))
 
 let lastLoad = 0
 
@@ -41,110 +60,119 @@ async function loadProjects() {
   const load = ++lastLoad
   try {
     const next = await fetchProjects()
-    if (load === lastLoad) projects.value = next
+    if (load === lastLoad) {
+      projects.value = next
+      loadError.value = ''
+    }
   } catch (err) {
     console.error('Failed to load projects:', err)
+    if (load === lastLoad && projects.value.length === 0) {
+      loadError.value = err instanceof Error ? err.message : 'Failed to load applications'
+    }
   } finally {
-    isLoading.value = false
+    if (load === lastLoad) isLoading.value = false
   }
 }
 
-function openDialog() {
-  formData.value = { label: '', description: '' }
-  errorMessage.value = ''
-  isDialogOpen.value = true
+function clearProjectFilter() {
+  const nextQuery = { ...route.query }
+  delete nextQuery.project
+  router.replace({ query: nextQuery })
 }
 
-async function handleCreateProject() {
-  errorMessage.value = ''
-
-  if (!formData.value.label.trim()) {
-    errorMessage.value = 'Project name is required'
-    return
-  }
-
-  try {
-    isSubmitting.value = true
-    await createProject({
-      label: formData.value.label,
-      description: formData.value.description || null,
-    })
-    isDialogOpen.value = false
-    await loadProjects()
-  } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : 'Failed to create project'
-  } finally {
-    isSubmitting.value = false
-  }
+function clearAllFilters() {
+  search.value = ''
+  if (projectFilter.value) clearProjectFilter()
 }
+
+onMounted(() => {
+  void loadProjects()
+})
 </script>
 
 <template>
-  <main class="flex-1 px-4 py-6 relative">
-    <div class="max-w-7xl mx-auto">
-      <!-- Loading State -->
-      <div v-if="isLoading" class="absolute inset-0 z-50 flex items-center justify-center">
-        <div class="flex flex-col items-center gap-4">
-          <Spinner />
-          <p class="text-sm text-muted-foreground">Loading applications...</p>
-        </div>
-      </div>
+  <PageShell>
+    <PageState v-if="isLoading" kind="loading" title="Loading applications..." />
 
-      <!-- Content -->
-      <div v-else class="space-y-6">
-        <div class="flex items-center justify-end gap-1">
-          <Dialog v-model:open="isDialogOpen">
-            <DialogTrigger asChild>
-              <Button size="sm" @click="openDialog" class="gap-2">
-                <Plus :size="20" />
-                New Project
+    <PageState
+      v-else-if="loadError"
+      kind="error"
+      title="Failed to load applications"
+      :description="loadError"
+      action-label="Retry"
+      @action="loadProjects"
+    />
+
+    <template v-else>
+      <div class="flex items-center gap-2">
+        <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <InputGroup v-if="projects.length > 0" class="w-full sm:max-w-xs">
+            <InputGroupAddon>
+              <Search class="size-4 text-muted-foreground" />
+            </InputGroupAddon>
+            <InputGroupInput
+              v-model="search"
+              aria-label="Filter projects and applications"
+              placeholder="Search projects, apps…"
+            />
+            <InputGroupAddon v-if="search" align="inline-end">
+              <Button
+                variant="ghost"
+                size="icon"
+                class="size-6"
+                aria-label="Clear search"
+                @click="search = ''"
+              >
+                <X class="size-3.5" />
               </Button>
-            </DialogTrigger>
-            <DialogContent class="sm:max-w-[425px]">
-              <DialogHeader class="pb-6">
-                <DialogTitle>Create New Project</DialogTitle>
-              </DialogHeader>
-              <FieldSet>
-                <FieldGroup>
-                  <Field>
-                    <FieldLabel for="label"> Project Label </FieldLabel>
-                    <Input id="label" v-model="formData.label" />
-                  </Field>
-                  <Field>
-                    <FieldLabel for="description"> Description (optional) </FieldLabel>
-                    <Textarea id="description" v-model="formData.description" class="resize-none" />
-                  </Field>
-                  <Field>
-                    <FieldError v-if="errorMessage">{{ errorMessage }}</FieldError>
-                  </Field>
-                </FieldGroup>
-              </FieldSet>
-              <DialogFooter>
-                <Button
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                  @click="isDialogOpen = false"
-                  :disabled="isSubmitting"
-                >
-                  Cancel
-                </Button>
-                <Button size="sm" @click="handleCreateProject" :disabled="isSubmitting">
-                  {{ isSubmitting ? 'Creating...' : 'Create Project' }}
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
-          <ProjectsMenu :loadProjects="loadProjects" />
+            </InputGroupAddon>
+          </InputGroup>
+
+          <Badge v-if="projectFilter" variant="secondary" class="gap-1 py-1" data-project-filter>
+            Project: {{ projectFilter }}
+            <button
+              type="button"
+              class="rounded-full p-0.5 hover:bg-muted-foreground/20"
+              aria-label="Clear project filter"
+              @click="clearProjectFilter"
+            >
+              <X class="size-3" />
+            </button>
+          </Badge>
         </div>
 
-        <ProjectCard
-          v-for="project in projects"
-          :key="project.name"
-          :project="project"
-          :loadProjects="loadProjects"
-        />
+        <div class="flex shrink-0 items-center gap-1">
+          <AddProjectButton @changed="loadProjects" />
+          <ProjectsMenu @changed="loadProjects" />
+        </div>
       </div>
-    </div>
-  </main>
+
+      <PageState
+        v-if="projects.length === 0"
+        kind="empty"
+        :icon="Boxes"
+        title="No projects yet"
+        description="Create a project to organize and deploy your applications."
+      />
+
+      <PageState
+        v-else-if="filteredProjects.length === 0"
+        kind="empty"
+        title="No matching projects or applications"
+        :description="
+          hasActiveFilter ? 'Try a different search term or clear the active filter.' : undefined
+        "
+        action-label="Clear filters"
+        @action="clearAllFilters"
+      />
+
+      <ProjectCard
+        v-for="project in filteredProjects"
+        v-else
+        :key="project.name"
+        :project="project"
+        @changed="loadProjects"
+      />
+    </template>
+  </PageShell>
 </template>

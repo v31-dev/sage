@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useClipboard } from '@vueuse/core'
-import { Check, Copy } from 'lucide-vue-next'
+import { Check, Copy } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { InputGroupButton } from '@/components/ui/input-group'
 

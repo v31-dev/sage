@@ -1,13 +1,15 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { Trash } from 'lucide-vue-next'
+import { Trash } from '@lucide/vue'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
+import IconButton from '@/components/IconButton.vue'
 
 function mountButton(
   props: {
     iconOnly?: boolean
     destructive?: boolean
     disabled?: boolean
+    disabledReason?: string
     confirmPhrase?: string
   } = {}
 ) {
@@ -32,6 +34,17 @@ describe('ConfirmationButton', () => {
     expect(button.attributes('aria-label')).toBe('Delete')
     expect(button.find('svg').exists()).toBe(true)
     wrapper.unmount()
+  })
+
+  it('gives the icon the reason it is disabled as its tooltip, and its name otherwise', () => {
+    const reason = 'Deleting a volume needs every container stopped.'
+    const disabled = mountButton({ iconOnly: true, disabled: true, disabledReason: reason })
+    expect(disabled.findComponent(IconButton).props('tooltip')).toBe(reason)
+    disabled.unmount()
+
+    const enabled = mountButton({ iconOnly: true, disabledReason: reason })
+    expect(enabled.findComponent(IconButton).props('tooltip')).toBeUndefined()
+    enabled.unmount()
   })
 
   it('tints a destructive icon instead of filling the button', () => {
@@ -92,7 +105,7 @@ describe('ConfirmationButton', () => {
       await wrapper.get('button').trigger('click')
       await flushPromises()
 
-      expect(document.body.textContent).toContain('Type DELETE S3 to confirm')
+      expect(document.body.textContent).toContain('Type “DELETE S3” to confirm')
       expect(confirm().disabled).toBe(true)
       await type('delete s3')
       expect(confirm().disabled).toBe(true)

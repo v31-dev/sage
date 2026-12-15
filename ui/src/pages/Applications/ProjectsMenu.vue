@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Ellipsis, Upload } from 'lucide-vue-next'
+import { Ellipsis, Upload } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import {
   DropdownMenu,
@@ -9,17 +9,19 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import IconButton from '@/components/IconButton.vue'
-import ImportDialog from '@/components/ImportDialog.vue'
+import ImportDialog from './ImportDialog.vue'
 import { importProject } from '@/services/api'
 
-const props = defineProps<{ loadProjects: () => Promise<void> }>()
+const emit = defineEmits<{
+  changed: []
+}>()
 
 const importOpen = ref(false)
 
 async function onImport(fields: { label: string; file: unknown }) {
   await importProject(fields)
   toast.success('Project imported')
-  await props.loadProjects()
+  emit('changed')
 }
 </script>
 

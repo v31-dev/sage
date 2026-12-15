@@ -46,6 +46,7 @@ export interface WorkerMetricsResponse {
   meta: WorkerMeta
 }
 
+// A worker's newest minute as its pages show it (`workerMetricSummary`): memory and disk in GB, network in Mbps.
 export interface WorkerMetricSummary {
   cpu: number | null
   mem: number | null

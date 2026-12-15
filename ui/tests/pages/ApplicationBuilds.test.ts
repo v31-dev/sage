@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import ApplicationBuilds from '@/pages/ApplicationBuilds.vue'
+import ApplicationBuilds from '@/pages/Application/Builds.vue'
 import type { ApplicationBuildsResponse, Build } from '@/services/api'
 
 const route = { params: { projectId: 'demo', appId: 'web' }, query: {} as Record<string, string> }
@@ -116,7 +116,7 @@ describe('ApplicationBuilds', () => {
     const wrapper = mountPage()
     await flushPromises()
 
-    expect(updatesMocks.watchState.mock.calls[0]?.[0]).toBe('builds:demo/web')
+    expect(updatesMocks.watchState.mock.calls.map(call => call[0])).toContain('builds:demo/web')
     expect(wrapper.findAll('[data-build-item]')).toHaveLength(2)
     expect(wrapper.get('[data-build-item="b2"]').find('[data-deployed-badge]').exists()).toBe(true)
     expect(wrapper.get('[data-deployed-on]').text()).toBe('Deployed on w1')

@@ -11,6 +11,18 @@
 - Reka UI
 - Unovis
 
+## Source Layout
+
+- `ui/src/components/ui/` — shadcn-vue primitives
+- `ui/src/components/layout/` — app shell (`AppSidebar`, `Header`, `NotificationsList`, banners and overlays)
+- `ui/src/components/` — cross-page shared primitives and widgets
+- `ui/src/pages/` — route views and feature-local sub-components
+- `ui/src/composables/` — reusable Vue reactive hooks (`use*`)
+- `ui/src/lib/` — pure TypeScript helpers (`api.ts`, `updates.ts`, `indicators.ts`, `tone.ts`, `metrics.ts`, `utils.ts`)
+- `ui/src/stores/` — Pinia global state (`app.ts`)
+- `ui/src/services/api/` — named, typed API calls and response types
+- `ui/src/router/` — Vue Router route definitions
+
 ## App Shape
 
 The frontend is a SPA under `ui/` that talks to the backend under `/api`.
@@ -19,48 +31,50 @@ In the production image, the backend serves the built SPA at `/` and keeps API t
 The shell is assembled in `ui/src/App.vue`:
 
 - sidebar layout
-- header and footer
+- header (the version and GitHub link sit at the foot of the sidebar)
 - loading overlay during boot
 - reload dialog on initialization failure
 - toast notifications
 
-Initial app boot fetches `GET /api` through the Pinia store in `ui/src/stores/app.ts`. That store owns the manager's status and follows its `info` topic: the version, the queue state (the pause banner and the restore overlay) and the settings status (the sidebar indicators and the settings pages). It also follows the `workers` topic (`workers`, null until loaded, and `workersError` if the first load fails) without holding the app back: the sidebar count (`workersIndicator`), the Workers page, the worker dot of an application's container cards (`workerStatus(hostname)`) and the Add Container dialog (the workers without a container of the application) all read that one list. The manager pushes each change (see Pushed Updates below). After an action the page updates shared manager state at once (`setState` for pause and resume,
-`setSettingApplying` after a settings save, or `refresh()` after emptying a section); the next push confirms it.
+Initial app boot fetches `GET /api` through the Pinia store in `ui/src/stores/app.ts`. That store owns the manager's status and follows its `info` topic: the version and whether a newer one is out (`updateAvailable`, for the sidebar and the Upgrade page), the queue state (the pause banner and the restore overlay) and the settings status (the sidebar indicators and the settings pages). It also follows the `workers` topic (`workers`, null until loaded, and `workersError` if the first load fails) without holding the app back: the sidebar count (`workersIndicator`), the Workers page, the worker dot of an application's container cards (`workerStatus(hostname)`) and the Add Container dialog (the workers without a container of the application) all read that one list. The manager pushes each change (see Pushed Updates below). After an action the page updates shared manager state at once (`pause()` and `resume()`, which set the state when the
+manager answers and pass a refusal on to show, `setState` after starting a restore, `setSettingApplying` after a
+settings save, or `refresh()` after emptying a section); the next push confirms it.
 Resource actions spin while the request runs, then reload their own page's resource. Applications show active/total
 container counts, and each container owns its headline, runtime details and queued requests. A part the manager couldn't build comes as `null` and the store keeps the last value. The metrics views poll while they are open; the log views follow feeds (below).
 
 ## Pushed Updates
 
-`ui/src/lib/updates.ts` holds the one Socket.IO connection (`/api/socket.io`) and the topics followed over it. A page or store follows a state topic with `watchState(topic, load, onState, onNotFound?)` or a feed with `watchFeed(topic, load, onRows)`, where `load` is the page's own REST call, and calls the returned `stop()` when it goes away; `first` settles with the first load, or rejects if it fails, so a page has its data without the socket. `onNotFound` is called when the manager answers 404 instead of a state, pushed or to a load after the first: the resource is gone. The manager sends nothing when a topic is followed, only each change after that, so the library loads again every time the socket connects (the first time and after every reconnect), once the manager has acknowledged the subscription: what changed before that is in the load. A state loaded before a newer one was pushed is dropped; a feed's rows are not, since they are merged. Reconnecting, and the fall back from WebSocket to long-polling, are Socket.IO's, and the UI has no polling of its own. The connection opens with the first watcher and closes when the last one stops. Topics so far, with what follows them:
-- `info`: the app store (loading `GET /api`). A settings section's Test button is busy while its `testing` is true, set at once when its request is answered (`setSettingTesting`) and confirmed by the next push. Its `migration` is read by `MigrationNotice` (in `App.vue`), which opens Settings → Upgrade on a run that left steps to do by hand once per browser (local storage); the Upgrade page opens its Migration logs on the run its `migration` query names.
+`ui/src/lib/updates.ts` holds the one Socket.IO connection (`/api/socket.io`) and the topics followed over it. A store or composable follows a state topic with `watchState(topic, load, onState, onNotFound?)`, and a component through `useWatchedState` in `ui/src/composables/useWatchedState.ts` (whose topic may change or be null to follow nothing) or a feed with `watchFeed(topic, load, onRows)`, where `load` is the page's own REST call, and calls the returned `stop()` when it goes away; `first` settles with the first load, or rejects if it fails, so a page has its data without the socket, and `refresh()` triggers an ordered reload that keeps the current state on transient errors. `onNotFound` is called when the manager answers 404 instead of a state, pushed or to a load after the first: the resource is gone. The manager sends nothing when a topic is followed, only each change after that: when the socket is already connected at watch time, the first load runs once after the manager acknowledges the subscription (falling back to an immediate load if the socket disconnects before the acknowledgement); when disconnected, it loads immediately and reloads again once connected and after every reconnect. A state loaded before a newer push or newer load is dropped (along with stale errors); a feed's rows are not, since they are merged. Reconnecting, and the fall back from WebSocket to long-polling, are Socket.IO's, and the UI has no polling of its own for pushed topics (Home and metrics pages poll through `usePolling` in `ui/src/composables/usePolling.ts`, a single-chain timer that drops stale answers across parameter changes). The connection opens with the first watcher and closes when the last one stops. Topics so far, with what follows them:
+- `info`: the app store (loading `GET /api`). A settings section's Test button is busy while its `testing` is true, set at once when its request is answered (`setSettingTesting`) and confirmed by the next push. Its `migration` is read by `MigrationNotice` (in `App.vue`), which opens the Upgrade page on a run that left steps to do by hand once per browser (local storage); the Upgrade page opens its Migration Logs on the run its `migration` query names.
 - `workers`: the app store (loading `GET /workers`): for each worker its status, address, path, certificates, newest report and newest minute of metrics. The Workers page, the sidebar, the container cards and the Add Container dialog read the store; each card on the Workers page shows the worker's minute from it, so the page asks for no metrics of its own. The graph pages (a worker's and an application's metrics, the Home page) still poll every 60 s.
 - `worker:<hostname>`: the Worker page (loading `GET /workers/{hostname}`): the worker with its containers, its stack and its status, and why the manager would refuse to remove it now (`removal_refusal`), which disables Delete and is shown on the page. The page has no timer; an action on a container reloads it at once through `loadWorkerStatus`. A worker removed while the page is open shows as not found.
 - `domains`: the Domains page (loading `GET /domains/`): every domain with its container, and every container with its state. The manager pushes it when a domain, a container (its state too) or a worker's subdomain is written, and when per-record sync results or their queued/running tasks change. The page groups the domains by namespace and service, a card each, and a named service's card links to its public or internal discovery URL in a new tab. Each domain's card (`DomainCard`) shows its sync state apart from its container's state, and links to its application and worker, with the worker's status. Domains are added on the Application page; the cards here edit and delete them.
 - `application:<project>/<name>`: the Application page (loading the application route). Each push replaces the whole application, including its counts, containers, volumes, variables and `latest_build` (active or newest finished build for Git apps); an edit dialog keeps the values it copied when it opened. An action on the page reloads it at once through `loadApplication`. An application deleted while the page is open shows as not found.
 - `tasks`: the Tasks page (whose Running and Queued lists leave out quiet tasks, which show only once they fail, in the finished list), the Upgrade page (which tasks it waits for before a stop) and the restore overlay, which follows it only while restoring (loading `GET /tasks`). The overlay counts both running and queued tasks ahead of `restore_platform`; it reloads the page when the restore ends.
-- `builds:<project>/<name>`: an application's Builds page (`pages/ApplicationBuilds.vue`, loading `GET /projects/{project}/applications/{application}/builds`, opened from the Application page's Builds button, its active/failed latest-build banner, a waiting container's build link, or a Git container card's deployed build link): desktop master-detail split list (and mobile dropdown) of active then finished builds newest first up to 1000 with deployed-on badges, a summary card leading with status and Git commit (`commit_url`), worker, times, digest, build ID, end reason, waiting deploys and Cancel (for queued/running builds), and compact inline task logs (`components/TaskLogs.vue`).
+- `builds:<project>/<name>`: an application's Builds page (`pages/Application/Builds.vue`, loading `GET /projects/{project}/applications/{application}/builds`, opened from the Application page's Builds button, its active/failed latest-build banner, a waiting container's build link, or a Git container card's deployed build link): desktop master-detail split list (and mobile dropdown) of active then finished builds newest first up to 1000 with deployed-on badges, a summary card leading with status and Git commit (`commit_url`), worker, times, digest, build ID, end reason, waiting deploys and Cancel (for queued/running builds), and compact inline task logs (`components/TaskLogs.vue`).
 - `task-history`, a feed: the Tasks page's finished tasks (`GET /tasks/history`), a list (below).
   - Filtered by name, executor and status (dropdowns from `GET /tasks/history/filters`), a scope (its children too, `*` for any characters), a literal case-insensitive substring of any resource label value, and a From/To window the task was active in.
   - The newest 100 that match at first, newest finished first, and the list grows with the tasks pushed, up to 1000; the title counts all that match, and a note says when not all are shown. There is no paging.
   - The desktop tables and mobile cards show resource labels alongside task details and when each task was queued, started and finished.
-- `backup-status`: the Create Backup and Discover Backups buttons and Settings → S3's Clear S3, each mirroring its own flag (loading `GET /backups/platform_backup_status`).
+- `backup-status`: the Backups page, which hands it to its Create Backup and Discover Backups buttons, and Settings → S3's Delete all backups, each button mirroring its own flag (loading `GET /backups/platform_backup_status`).
 - `backups`: the Backups page (loading `GET /backups`), newest first; each pushed list replaces the shown one. A delete on the page loads the list again at once.
 - `volume-backups:<volume id>`: a volume's restore dialog while it is open (loading `GET …/volumes/{volume}/backups/`), newest first, so a backup shows in progress, and then taken or why it was not; each pushed list replaces the shown one, and a row's open restore closes when its backup can no longer be restored.
 - `release`: the Upgrade page (loading `GET /release`). A check for updates is over when a release with a new `fetched_at` is pushed, or after 60 s with an error.
-- `task-logs:<task>`, a feed: the task log views (`components/TaskLogs.vue`), a task's on the Tasks page, a build's inline on an application's Builds page and an operation's from a container's Event Logs; a list (below), of every line, oldest first, with no ceiling (a dialog has no filters).
+- `task-logs:<task>`, a feed: the task log views (`components/TaskLogs.vue`), a task's on the Tasks page, a build's inline on an application's Builds page and an operation's from a container's or worker's Event Logs; a list (below), of every line, oldest first, with no ceiling (a dialog has no filters).
 - `setting-tests:<section>`, a feed: a settings section's Test outcome as the Test ends, a success toast or the error under the form; stored nowhere, so it has no route and a page that was not open misses it (the task's log keeps its line).
-- `application-logs:<project>-<app>`, a feed: the application logs page (`pages/ApplicationLogs.vue`); a list (below), of the newest 1000 lines that match, oldest first, up to 1000, in one scroll container that follows new lines while it is at the bottom.
+- `application-logs:<project>-<app>`, a feed: the application logs page (`pages/Application/Logs.vue`); a list (below), of the newest 1000 lines that match, oldest first, up to 1000, in one scroll container that follows new lines while it is at the bottom.
   - Filtered by the worker (a dropdown, or a click on a line's worker), the search and the From/To window (From starts five minutes back).
   - A marker of what Sage did (`MARKER_STREAM`, `sage`: deployed, stopped, stopped for a backup, …, with its task's id) is drawn apart from the container's lines, with a flag.
 - `requests`, a feed: the Requests page; a list (below), of the newest 1000 requests that match, newest first, up to 1000.
 - `notifications`, a feed: the header's list, whose `load` asks for the newest 20 while it has none and for the rows after its newest `created_at` otherwise, so it also recovers what it missed; it merges rows by id, newest first, so a row it has is not shown twice and one that arrives out of order lands in place. It shows each run of consecutive rows with the same type, text and key as one entry, its newest row with how many it has. The bell's marker is on while the newest id is above the last one seen, which is kept in `localStorage` when the bell is opened.
 
-The four lists follow one contract, `useFeedList` (`lib/feedList.ts`):
+The four lists follow one contract, `useFeedList` (`composables/useFeedList.ts`):
 - The first load is what the route returns for the filters (the newest that match, as many as the list asks).
 - A pushed row is kept when the filters let it through, by the `matches` beside the list's query type in `services/api/` (the dialogs keep every line), merged by key in the list's order, each once.
 - Each time the socket connects, what the route returns given the newest row held is merged in: the rows after it (`after_id`), or for the finished tasks the newest again.
 - A change of filter starts the list again with a fresh load, and a load asked for filters since changed is dropped.
 - A list with a ceiling keeps its newest rows; a note says when the route had more or the oldest were dropped, and its tooltip that only the latest are shown and how to see older ones.
+- A list renders as a table from Tailwind's `xl` breakpoint up (where the content beside the open sidebar fits every table) and as cards below it, only one of them at a time (`useDesktop` in `composables/useDesktop.ts`), so a 1,000-row list mounts 1,000 rows, not 2,000.
 
 The Requests page, the Tasks page and the application logs share one filter bar (`components/FilterBar.vue`): a dropdown with a choice for any applies when chosen, a field once it is committed (Enter, or leaving it) and only when its value changed; the page holds the filters, `''` for none. The From/To fields hold local times, which `localTimeToUTC` (`lib/utils`) turns into the UTC the routes take, and `toLocalTime` back.
 
@@ -123,19 +137,52 @@ newest-first order supplied by the backend.
   trailing icons are actions on the value: at most two (copy, reveal, clear), reveal
   outermost.
 
-## Status Colours
+## Button Placement
+
+- A form's own buttons (submit, test, reset, cancel) sit at its bottom right with the primary one last,
+  in dialogs (`DialogFooter`), confirmations (Cancel, then the confirm button) and settings forms alike.
+- Links to places elsewhere (a dashboard, another page) sit at the bottom left.
+- Actions on the thing a card shows sit at its header's top right: common ones (Edit) as icon buttons,
+  Delete as a red trash icon after them, always confirmed, and rarer ones in a ⋯ "More actions" menu
+  (`DropdownMenu` with an `IconButton` trigger). A row with several actions of its own (a backup) keeps
+  Delete in its ⋯ menu with them. A menu item that needs confirming opens `ConfirmationDialog` through
+  its `open` model; elsewhere `ConfirmationButton` wraps the same dialog around its own trigger.
+- An entity's everyday actions (Deploy, Stop, Resync, Restart) sit along its card's bottom left.
+- On a phone (below `sm`), a form's buttons stack full-width with the primary on top, a card's bottom actions
+  fill the footer in equal columns (a narrow card in a grid, such as a container or a volume, at every width),
+  a page's own row of actions (Add Worker, Create Backup) fills the width in equal columns, and a row's or
+  section's actions stay at the right, also when they wrap below its content.
+- A disabled action says why in a tooltip, reachable by hover and keyboard: `ActionButton`'s `reason`,
+  `ConfirmationButton`'s `disabledReason`, `IconButton`'s `tooltip`. The reason comes from the same check that
+  disables it; for a container, `refusal(container, request)` in `services/api/applications.ts` (`refuses` is
+  whether it has one).
+
+## Status Colours & Primitives
 
 A state's look is chosen by its meaning, never by a palette colour. The theme tokens
-`--success`, `--warning`, `--info` and `--destructive` are in `src/style.css` (light and dark,
-next to the shadcn tokens, and available as `text-success`, `bg-warning/10`,
-`border-info/30`…). `lib/tone.ts` maps a meaning (`success`, `warning`, `error`, `info`,
-`neutral`) to the class sets the UI needs: `text`, `chip`, `soft`, `dot` and `bar`. A place that
-shows a state maps its own value to a tone: log levels
-(`levelClass`), notification types, and health bars and chips on the home page. In progress is
-`info` (blue) everywhere, including containers in transition; `warning` (amber) is for
-warnings. A solid green or red button is a button variant (`success`, `destructive`), not a
-class of its own. New states and new places use a tone; no `text-green-600`, `bg-red-500`,
-`text-gray-500` and the like.
+`--success`, `--warning`, `--info`, `--destructive`, `--link` and `--chart-1`..`--chart-5` are in
+`src/style.css` (light and dark, next to the shadcn tokens, and available as `text-success`,
+`bg-warning/10`, `border-info/30`, `text-link`, `text-chart-1`…). `lib/tone.ts` maps a meaning
+(`success`, `warning`, `error`, `info`, `neutral`) to the class sets the UI needs (`text`, `chip`,
+`soft`, `dot` and `bar`), exports `LINK_CLASS` for interactive task/filter links, and exports
+`CHART_COLORS` (`var(--...)` references) for semantic chart series so dark mode and tones stay in
+step (the 20-colour palette in `lib/utils.ts` is reserved for arbitrary N-container series). A place
+that shows a state maps its own value to a tone: log levels (`levelClass`), notification types, and
+health bars and chips on the home page. In progress is `info` (blue) everywhere, including
+containers in transition; `warning` (amber) is for warnings. `Alert` supports `default`,
+`destructive`, `warning`, and `info` variants. A solid green or red button is a button variant
+(`success`, `destructive`), not a class of its own. New states and new places use a tone; no
+`text-green-600`, `bg-red-500`, `text-violet-600`, `text-gray-500` and the like.
+
+Shared page primitives live in `components/`:
+- `PageShell.vue`: standard `<main>` wrapper and centered container (`width`: `'default'` or `'narrow'`, `fullHeight` for flex-scroll views).
+- `PageState.vue`: unified `loading`, `error`, `notFound`, and `empty` state display.
+- `LogDialog.vue`: unified wide inspection/log dialog (header with what is shown and its status; a subtitle with the run's ID, `Task` or `Run`, and its times → `Controls` → `Info` card describing the selection → scrollable logs body).
+- `ResourceEventsButton.vue`: the Event Logs button and dialog for a container or a worker; the caller passes the title, the events fetch, and how an event is named and detailed (`lib/events.ts`). Each operation is listed once by its newest event, headed by its outcome, with its task ID and times beneath (each event carries its task's times: the running queue's while it runs, the Task history's once it has finished), and its task logs.
+
+Routes in `ui/src/router/index.ts` declare `meta.title` and `meta.breadcrumbs` consumed by `Header.vue` (`resolveBreadcrumbs`) and `App.vue` (`resolvePageTitle`, setting `document.title`); on a phone (below `md`) the header keeps only the parent and the page, and the last crumb is also the page's visually hidden `<h1>`.
+
+Each route loads its page lazily, in a chunk of its own (`vite.config.ts` keeps Vue, the UI primitives and the charts in chunks of their own; Rolldown splits the rest by importer, so markdown-it loads with Upgrade). A page that fails to load, most often a chunk an open tab asks for after an upgrade, makes `router.onError` load the page it was going to afresh, once (`sage:reloaded-at` in `sessionStorage`); failing again within 10 s shows a "reload for the latest version" toast instead of looping. The manager serves built files under `assets/` with `Cache-Control: public, max-age=31536000, immutable` and a missing one as a 404 (never the page), and `index.html` with `no-cache` (`SpaStaticFiles` in `app/api.py`).
 
 ## State Indicators
 
@@ -146,11 +193,12 @@ that is also its accessible name. It is an icon, an icon with the label in a bad
 focused and says more there: a container's and a worker's badge is labelled by the reason the
 manager gave in a word or two (`containerIndicator(headline, reason)`,
 `workerIndicator(status, reason)`), with the reason in full in its tooltip; where only counts or a
-dot show the state (Home, the sidebar), the label is the plain state. A place that has its
-own states maps them to one of these in the app store (`sectionIndicator` for a settings
-section, `workersIndicator` for the Workers menu item, `applicationIndicator` for an
-application's counts, `containerIndicator`, `workerIndicator`, `certificateIndicator`, `tunnelIndicator`,
-`pathIndicator`, `infraIndicator`, `domainIndicator`, `buildIndicator`, `taskIndicator`). Used by the
+dot show the state (Home, the sidebar), the label is the plain state. Pure status-to-indicator and
+reason mappers live in `lib/indicators.ts` (`settingIndicator`, `applicationIndicator`,
+`containerIndicator`, `workerIndicator`, `workerReason`, `certificateIndicator`, `tunnelIndicator`,
+`pathIndicator`, `infraIndicator`, `domainIndicator`, `domainReason`, `buildIndicator`,
+`taskIndicator`); store-backed selectors (`sectionIndicator`, `workersIndicator`) live in
+`stores/app.ts`. Used by the
 settings badge and sidebar, the Workers menu item, the application, container, worker and
 task statuses, a domain's sync state and a worker's status beside its name. A title with a
 state beside it is a `SectionTitle` with the indicator in its slot. Both Domain views read the same record status:
@@ -172,14 +220,14 @@ certificate is ready only when valid and applied; its expiry is shown only with 
 Missing status stays unknown, and pending or stale material has no displayed expiry. Settings inventory expiry
 is not used for a worker's applied certificate.
 
-The app store's `certificateIndicator` maps both roles to waiting, syncing or ready. An unusable certificate
+`certificateIndicator` (`lib/indicators.ts`) maps both roles to waiting, syncing or ready. An unusable certificate
 with an update error is failed. A ready certificate whose update failed keeps its applied expiry, with a warning
 and the error shown alongside it. Connectivity and stack health keep their own states. Ordinary worker pushes
 update the fields without page polling.
 
 ## Settings Pages
 
-Every settings page is a `SettingsSection.vue` given a `fields` list (`key`, `label`, and optionally `description`, `placeholder`, `type`, `secret`, `readonly`, `value`). A `readonly` field shows its `value` and is never loaded or saved. Tailscale and Cloudflare are env vars, so all their fields are read-only: the section then shows no Save / Test / Reset, and the page adds its dashboard links (`links` slot: the manager's machine in the Tailscale console; the tunnel and DNS records in Cloudflare) and its resync actions (`after` slot). S3 and notifications have editable fields: for those the section draws the inputs, loads, saves, tests and resets the values, shows a failing field's reason from the status under it, and handles the unsaved-changes dialog and the route-leave guard. Errors show inline; successes as toasts. The sidebar
+Every settings page is a `SettingsSection.vue` given a `fields` list (`key`, `label`, and optionally `description`, `placeholder`, `type`, `secret`, `readonly`, `value`). A `readonly` field shows its `value` and is never loaded or saved. Tailscale and Cloudflare are env vars, so all their fields are read-only: the section then shows no Save / Test / Reset, and the page adds its dashboard links (`links` slot, at the foot's left: the manager's machine in the Tailscale console; the tunnel and DNS records in Cloudflare) and its certificates (`after` slot). S3 adds a ⋯ menu beside its status (`actions` slot, given the saved values) with Delete all backups, which names the `s3://<bucket>/<path>/backups/` it empties and asks for “delete all backups” typed, and a "Deleting all backups…" line while one runs (`status` slot). S3 and notifications have editable fields: for those the section draws the inputs, loads, saves, tests and resets the values, shows a failing field's reason from the status under it, and handles the unsaved-changes dialog and the route-leave guard. Errors show inline; successes as toasts. The sidebar
 and the pages read each section's status from the app store (`info.settings`). States are
 drawn by `components/StateIndicator.vue` (see State Indicators).
 
@@ -203,8 +251,3 @@ The service typings mirror the backend models closely, including:
 - volumes
 - settings
 - metrics payloads
-
-## Notes
-
-- The current frontend README is still the default Vite template and should be treated as stale.
-- The real source of truth for frontend structure is the code under `ui/src/`.

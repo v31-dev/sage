@@ -6,8 +6,10 @@ import { formatDate } from '@/lib/utils'
 import { TONES } from '@/lib/tone'
 import { fetchRequests, type ServedRequest, type WorkerListItem } from '@/services/api'
 import { useAppStore } from '@/stores/app'
+import { desktop } from '../helpers/desktop'
 import { followTopics, type Followed } from '../helpers/topics'
 
+vi.mock('@/composables/useDesktop', () => import('../helpers/desktop'))
 vi.mock('@/lib/updates', () => ({ watchState: vi.fn(), watchFeed: vi.fn() }))
 vi.mock('@/services/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
@@ -57,6 +59,12 @@ async function connect(feed: Followed) {
   await flushPromises()
 }
 
+// The list's two renderings: tables, and cards (each card a shadcn Card).
+const views = (wrapper: { findAll: (selector: string) => unknown[] }) => [
+  wrapper.findAll('table').length,
+  wrapper.findAll('[data-slot="card"]').length,
+]
+
 async function mountPage(first: ServedRequest[] = [], more = false) {
   useAppStore().workers = [{ hostname: 'w1' }, { hostname: 'w2' }] as WorkerListItem[]
   const topics = followTopics()
@@ -91,12 +99,23 @@ async function commit(wrapper: Page, id: string, value: string) {
 }
 
 beforeEach(() => {
+  desktop.value = true
   setActivePinia(createPinia())
   vi.mocked(fetchRequests).mockReset()
   vi.mocked(fetchRequests).mockResolvedValue(answer([]))
 })
 
 describe('the requests', () => {
+  it('render as one table on a wide window and only as cards on a narrow one', async () => {
+    const { wrapper } = await mountPage([served(1), served(2)])
+    expect(views(wrapper)).toEqual([1, 0])
+
+    desktop.value = false
+    await flushPromises()
+
+    expect(views(wrapper)).toEqual([0, 2])
+  })
+
   it('show each in its columns, newest first as the manager sends them', async () => {
     const { wrapper } = await mountPage([
       served(2, { status: 503, duration_ms: 1250, size: 512 }),

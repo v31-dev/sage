@@ -12,6 +12,7 @@ from values.names import derive_name
 PROJECT_FIELDS = ("label", "description", "env")
 APPLICATION_FIELDS = ("label", "description", "type", "image", "repo", "path", "env", "args", "build_secrets", "command",
                       "response_headers", "health_check", "memory_limit_mb", "cpu_limit", "emergency_mode")
+SOURCE_FIELDS = ("type", "image", "repo", "path")
 TYPE_FIELDS = {"type", "image", "repo", "path", "args", "build_secrets"}
 VOLUME_FIELDS = ("name", "path", "backup_schedule", "backup_command", "restore_command")
 # What an application in an export file sets besides its name, label, description, response headers and volumes.
@@ -73,14 +74,21 @@ def delete_project(name: str):
     project.delete_instance()
 
 
-def create_application(project_name: str, label: str, description: str | None = None) -> Application:
+def create_application(project_name: str, label: str, description: str | None = None,
+                       source: dict | None = None) -> Application:
+  """A new application named from `label`; `source`, any of `SOURCE_FIELDS`, says what it runs (a Docker image, or a
+  Git repository and its Dockerfile path), checked as an edit checks it."""
   label, description = trim(label), trim(description)
   name = derive_name(label)
+  source = source or {}
+  config = {"type": trim(source.get("type")) or "docker", "image": trim(source.get("image")),
+            "repo": trim(source.get("repo")), "path": trim(source.get("path")) or "Dockerfile"}
+  _checked_type(config)
   with write():
     project = get(Project, Project.name == project_name)
     if project.applications.where(Application.name == name).exists():
       raise Conflict(f"An application named '{name}' already exists in this project.")
-    application = Application.create(project=project, name=name, label=label, description=description)
+    application = Application.create(project=project, name=name, label=label, description=description, **config)
     _count_applications(project_name)
   application_changed(application)
   return application

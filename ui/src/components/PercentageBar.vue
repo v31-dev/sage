@@ -5,9 +5,11 @@ import { TONES } from '@/lib/tone'
 
 interface Props {
   value: number
+  // Without its percentage above it, for a row that gives its own reading.
+  bare?: boolean
 }
 
-const props = withDefaults(defineProps<Props>(), {})
+const props = withDefaults(defineProps<Props>(), { bare: false })
 
 // The label keeps the raw reading; the bar needs a usable 0-100 track position
 const barValue = computed(() =>
@@ -28,7 +30,7 @@ function getStatusTextColor(percent: number) {
 </script>
 
 <template>
-  <div class="flex justify-between items-center mb-1">
+  <div v-if="!props.bare" class="flex justify-between items-center mb-1">
     <span class="text-xs font-semibold" :class="getStatusTextColor(props.value)">
       {{ Math.round(props.value * 10) / 10 }}%
     </span>

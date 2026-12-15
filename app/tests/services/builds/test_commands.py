@@ -69,20 +69,21 @@ def test_builds_go_with_their_application_and_their_worker(application, worker):
   assert Build.select().count() == 0
 
 
-def test_each_write_of_a_row_tells_the_builds_page_and_a_write_that_changes_none_says_nothing(application, worker, signals):
+def test_each_write_of_a_row_tells_the_builds_and_worker_pages_and_a_write_that_changes_none_says_nothing(application, worker, signals):
   Worker.update(builds=True).execute()
   builds = (UpdateSource.APPLICATION, "demo/web")
+  worker_entry = (UpdateSource.WORKER_ENTRY, "w1")
   assert begin_build("t1", application.id + 1, "w1", "", "h") == "application" and signals == []
   begin_build("t1", application.id, "w1", "", "h")
   resolve_build("t1", "a" * 40)
   settle_build("t1", "succeeded", digest="sha256:x")
-  assert signals == [builds] * 3
+  assert signals == [builds, worker_entry] * 3
   signals.clear()
   resolve_build("t1", "b" * 40)
   settle_build("t1", "failed", "x")
   assert interrupt_builds() == 0 and forget_builds("w1", {"gone"}) == 0 and signals == []
   begin_build("t2", application.id, "w1", "", "h")
-  assert interrupt_builds() == 1 and forget_builds("w1", {"t1"}) == 1 and signals == [builds] * 3
+  assert interrupt_builds() == 1 and forget_builds("w1", {"t1"}) == 1 and signals == [builds, worker_entry] * 3
 
 
 def test_the_cleanup_forgets_the_workers_builds_of_the_digests_it_deleted(application, worker):

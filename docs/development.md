@@ -205,7 +205,9 @@ docker run --rm -e IP=127.0.0.1 -e INGEST_PORT=9001 -e HOSTNAME=w1 -v "$PWD":/et
 
 The UI's tests are in `ui/tests/`, in the layout of `ui/src/`; run `npm test` from `ui/`. They use
 Vitest with happy-dom as the DOM and Vue Test Utils for mounting, and the config is in
-`ui/vitest.config.ts`, apart from `vite.config.ts` so the production build never reads it.
+`ui/vitest.config.ts`, apart from `vite.config.ts` so the production build never reads it. A test
+that needs a DOM happy-dom gets wrong (DOMPurify's sanitizing) opts into jsdom with a
+`// @vitest-environment jsdom` first line.
 `npm test` measures coverage by default (V8) and prints a summary; `npm run test:watch` runs
 without it and reruns on a change. Every file in `src/` counts, also the ones no test imports; the
 per-file report is in `ui/coverage/lcov-report/index.html`. CI reports it in the job summary and
@@ -215,7 +217,8 @@ The tests run in UTC and `en-US` whatever the machine is set to, and `request` d
 before a call (`VITE_LOAD_DELAY=0`). `fetch` is replaced in each test, and a store test mocks
 `fetchAppInfo`. `npm run typecheck:tests` type-checks the tests, which `npm run build` does not.
 The tests cover the pure logic (`src/lib/`, `src/services/api/`, the Pinia store, the route table) and
-the pages and components.
+the pages and components. `tests/setup.ts` unmounts every component a test mounted after it, so its watchers and
+topics can't answer the next test.
 
 Without the pinned Node on the machine, `dev/test-ui.sh` runs the same tests in a Docker container
 and passes its arguments to vitest (`dev/test-ui.sh tests/lib --coverage.enabled=false`). It keeps
@@ -230,6 +233,8 @@ Run from `ui/`:
 ```bash
 npm run format:check
 npm run format
+npm run lint
+npm run lint:fix
 npm run build
 npm run dev
 npm test
@@ -332,12 +337,12 @@ names in `[]`. A step can also return the manual actions its change leaves, each
 Cloudflare, the store, Sage), the exact command when there is one and why; the step builds them while it has both the
 old rows and the new ids, and they go in the log as CRITICAL lines, its command between `###` lines. `GET
 /api/migrations` gives the runs, newest first, each with whether a file was refused, how many actions it left and its
-`lines`, the actions last. Settings → Upgrade shows them in its Migration logs dialog, a log like a task's, with a note
+`lines`, the actions last. The Upgrade page shows them in its Migration Logs dialog, a log like a task's, with a note
 above it when a run left steps to do by hand, so a refused upgrade is visible once the previous release runs again. The manager also keeps the
 latest run of its own start in memory (`MigrationRuns`), a boot's or a platform restore's, and `GET /api` carries it as
 `migration`: a run that left steps to do by hand opens the Upgrade page on it once in each browser. Each such run is
 also a notification, sent once the Manager is set up or the restore is done, saying what it brought the data up to and
-how many steps it left, with a link to `/upgrade?migration=<run>`, which opens the Migration logs on that run.
+how many steps it left, with a link to `/upgrade?migration=<run>`, which opens the Migration Logs on that run.
 
 **Release notes.** A manual upgrade step goes in the release notes only in an emergency the automatic migration can't
 solve; the boot's refusal links the release page, so its notes can be corrected without a new release.
@@ -355,7 +360,7 @@ Current GitHub workflows:
     same ref cancels the older one
   - two independent jobs that run in parallel
   - backend: `ruff check`, `isort --check-only .`, `autopep8 --diff --recursive --exit-code .` and `pytest` with coverage on Python 3.14
-  - UI: `npm ci`, `npm run format:check`, `npm run build`, `npm run typecheck:tests` and `npm test` with
+  - UI: `npm ci`, `npm run format:check`, `npm run lint`, `npm run build`, `npm run typecheck:tests` and `npm test` with
     a coverage summary and artifact, on the Node version in `ui/.nvmrc`
 - `release-pr.yml`
   - runs manually through `workflow_dispatch`

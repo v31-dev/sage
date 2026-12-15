@@ -1,8 +1,11 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import MigrationLogsButton from '@/pages/Settings/MigrationLogsButton.vue'
+import LogDialog from '@/components/LogDialog.vue'
+import MigrationLogsButton from '@/pages/Upgrade/MigrationLogsButton.vue'
 import { fetchMigrations, type MigrationRun } from '@/services/api'
+import { desktop } from '../helpers/desktop'
 
+vi.mock('@/composables/useDesktop', () => import('../helpers/desktop'))
 vi.mock('@/services/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
   fetchMigrations: vi.fn(),
@@ -17,6 +20,7 @@ const stubs = {
   DialogTitle: inline,
   DialogDescription: inline,
   DialogFooter: inline,
+  StateIndicator: { props: ['label'], template: '<span data-indicator>{{ label }}</span>' },
   SelectTrigger: inline,
   SelectContent: inline,
   SelectValue: inline,
@@ -56,27 +60,46 @@ const runs = [
   migration('a', { trigger: 'restore', at: '2026-01-01T00:00:00' }),
 ]
 
+// The list's two renderings: tables, and cards (each card a shadcn Card).
+const views = (wrapper: { findAll: (selector: string) => unknown[] }) => [
+  wrapper.findAll('table').length,
+  wrapper.findAll('[data-slot="card"]').length,
+]
+
 async function opened() {
   const wrapper = mount(MigrationLogsButton, { global: { stubs } })
   await wrapper
     .findAll('button')
-    .find(button => button.text().includes('Migration logs'))!
+    .find(button => button.text().includes('Migration Logs'))!
     .trigger('click')
   await flushPromises()
   return wrapper
 }
 
 beforeEach(() => {
+  desktop.value = true
   vi.mocked(fetchMigrations).mockReset()
 })
 
 describe('the migration logs', () => {
+  it("render a run's lines as one table on a wide window and only as cards on a narrow one", async () => {
+    vi.mocked(fetchMigrations).mockResolvedValue(runs)
+    const wrapper = await opened()
+    expect(views(wrapper)).toEqual([1, 0])
+
+    desktop.value = false
+    await flushPromises()
+
+    expect(views(wrapper)).toEqual([0, 2])
+  })
+
   it('load when opened and show the newest run as a log, its actions last and highlighted', async () => {
     vi.mocked(fetchMigrations).mockResolvedValue(runs)
     const wrapper = await opened()
 
     expect(fetchMigrations).toHaveBeenCalledTimes(1)
     expect(wrapper.find('[data-select]').attributes('data-selected')).toBe('b')
+    expect(wrapper.get('[data-log-dialog-run]').text().replace(/\s+/g, ' ')).toBe('Run b')
     const lines = wrapper.findAll('[data-line]')
     expect(lines.map(line => line.findAll('td')[1]!.text())).toEqual(['INFO', 'CRITICAL'])
     expect(lines[0]!.text()).toContain('Kept [2] applications with their ids.')
@@ -91,12 +114,13 @@ describe('the migration logs', () => {
     const items = wrapper.findAll('[data-item]').map(item => item.text())
     expect(items[0]).toContain('Sage 0.3.0 · At start · Refused')
     expect(items[1]).toMatch(/Sage 0\.2\.0 · Platform restore$/)
+    expect(wrapper.get('[data-indicator]').text()).toBe('refused')
   })
 
   it('open on the run they are given, loading at once', async () => {
     vi.mocked(fetchMigrations).mockResolvedValue(runs)
     const wrapper = mount(MigrationLogsButton, {
-      props: { run: 'a', open: true },
+      props: { run: 'a' },
       global: { stubs },
     })
     await flushPromises()
@@ -104,10 +128,35 @@ describe('the migration logs', () => {
     expect(wrapper.find('[data-select]').attributes('data-selected')).toBe('a')
   })
 
+  it('open again on another run they are given, whether still open or closed', async () => {
+    vi.mocked(fetchMigrations).mockResolvedValue(runs)
+    const wrapper = mount(MigrationLogsButton, { props: { run: 'a' }, global: { stubs } })
+    await flushPromises()
+    const dialog = wrapper.findComponent(LogDialog)
+
+    await wrapper.setProps({ run: 'b' })
+    await flushPromises()
+    expect([
+      dialog.props('open'),
+      wrapper.get('[data-select]').attributes('data-selected'),
+    ]).toEqual([true, 'b'])
+
+    dialog.vm.$emit('update:open', false)
+    await flushPromises()
+    expect(dialog.props('open')).toBe(false)
+    await wrapper.setProps({ run: 'a' })
+    await flushPromises()
+    expect([
+      dialog.props('open'),
+      wrapper.get('[data-select]').attributes('data-selected'),
+    ]).toEqual([true, 'a'])
+    expect(fetchMigrations).toHaveBeenCalledTimes(3)
+  })
+
   it('open on the newest when the run they are given is not listed', async () => {
     vi.mocked(fetchMigrations).mockResolvedValue(runs)
     const wrapper = mount(MigrationLogsButton, {
-      props: { run: 'gone', open: true },
+      props: { run: 'gone' },
       global: { stubs },
     })
     await flushPromises()
@@ -147,7 +196,7 @@ describe('the migration logs', () => {
       .mockImplementationOnce(() => new Promise(resolve => (first = resolve)))
       .mockResolvedValueOnce([runs[1]!])
     const wrapper = mount(MigrationLogsButton, { global: { stubs } })
-    const button = wrapper.findAll('button').find(b => b.text().includes('Migration logs'))!
+    const button = wrapper.findAll('button').find(b => b.text().includes('Migration Logs'))!
     await button.trigger('click')
     await button.trigger('click')
     await flushPromises()

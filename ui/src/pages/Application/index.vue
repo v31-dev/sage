@@ -1,196 +1,117 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
-import { Card, CardContent } from '@/components/ui/card'
-import { Button } from '@/components/ui/button'
-import { Spinner } from '@/components/ui/spinner'
-import type { APIError } from '@/lib/api'
-import { watchState } from '@/lib/updates'
-
-import { fetchApplication, type Application } from '@/services/api'
-import ApplicationHeader from './ApplicationHeader.vue'
-import AddContainerButton from './AddContainerButton.vue'
-import ContainerCard from './ContainerCard.vue'
-import AddVolumeButton from './AddVolumeButton.vue'
-import VolumeCard from './VolumeCard.vue'
-import ResponseHeadersCard from './ResponseHeadersCard.vue'
+import { computed } from 'vue'
+import { useRoute } from 'vue-router'
+import PageShell from '@/components/PageShell.vue'
+import PageState from '@/components/PageState.vue'
 import SectionTitle from '@/components/SectionTitle.vue'
+import { useWatchedState } from '@/composables/useWatchedState'
+import { fetchApplication, type Application } from '@/services/api'
+import AddContainerButton from './AddContainerButton.vue'
+import AddVolumeButton from './AddVolumeButton.vue'
+import ApplicationHeader from './ApplicationHeader.vue'
+import ContainerCard from './ContainerCard.vue'
+import ResponseHeadersCard from './ResponseHeadersCard.vue'
+import VolumeCard from './VolumeCard.vue'
 
 const route = useRoute()
-const router = useRouter()
-const projectName = route.params.projectId as string
-const appName = route.params.appId as string
+const projectName = computed(() => String(route.params.projectId))
+const appName = computed(() => String(route.params.appId))
 
-const application = ref<Application | null>(null)
-const isLoading = ref(true)
-const loadError = ref('')
-const isNotFound = ref(false)
-let stop: (() => void) | undefined
-
-function showLoadError(err: unknown) {
-  console.error('Failed to load application:', err)
-  const status = (err as APIError).status
-  if (status === 404) {
-    showNotFound()
-  } else {
-    application.value = null
-    loadError.value = err instanceof Error ? err.message : 'Failed to load application'
-  }
-}
-
-// Also when the application is deleted while the page is open.
-function showNotFound() {
-  application.value = null
-  isNotFound.value = true
-}
-
-// The application, loaded from its route and then pushed by the manager each time it changes.
-onMounted(async () => {
-  const watch = watchState(
-    `application:${projectName}/${appName}`,
-    () => fetchApplication(projectName, appName),
-    showApplication,
-    showNotFound
-  )
-  stop = watch.stop
-  try {
-    await watch.first
-  } catch (err) {
-    showLoadError(err)
-  } finally {
-    isLoading.value = false
-  }
+const {
+  data: application,
+  loading: isLoading,
+  error: loadError,
+  notFound: isNotFound,
+  refresh: loadApplication,
+} = useWatchedState<Application>({
+  topic: () => `application:${projectName.value}/${appName.value}`,
+  load: () => fetchApplication(projectName.value, appName.value),
+  trackNotFound: true,
+  errorMessage: 'Failed to load application',
+  onError: err => console.error('Failed to load application:', err),
 })
-onUnmounted(() => stop?.())
-
-// Each state replaces the one shown; a dialog being edited keeps the values it copied when it opened.
-function showApplication(next: Application) {
-  loadError.value = ''
-  isNotFound.value = false
-  application.value = next
-}
-
-// The whole application again after an action on it, shown in place: what the action queued or started is in it.
-async function loadApplication() {
-  try {
-    showApplication(await fetchApplication(projectName, appName))
-  } catch (err) {
-    showLoadError(err)
-  }
-}
-
-function goBack() {
-  router.push('/applications')
-}
 </script>
 
 <template>
-  <main class="flex-1 px-4 py-8 relative">
-    <div class="mx-auto space-y-6 max-w-7xl">
-      <!-- Loading State -->
-      <div v-if="isLoading" class="absolute inset-0 z-50 flex items-center justify-center">
-        <div class="flex flex-col items-center gap-4">
-          <Spinner />
-          <p class="text-sm text-muted-foreground">Loading application...</p>
-        </div>
-      </div>
+  <PageShell>
+    <PageState v-if="isLoading" kind="loading" title="Loading application..." />
 
-      <!-- Content -->
-      <Card v-else-if="loadError">
-        <CardContent class="flex flex-col items-center justify-center py-12">
-          <p class="text-muted-foreground text-lg mb-4">Failed to load application</p>
-          <p class="text-sm text-muted-foreground">{{ loadError }}</p>
-        </CardContent>
-      </Card>
+    <PageState
+      v-else-if="loadError"
+      kind="error"
+      title="Failed to load application"
+      :description="loadError"
+    />
 
-      <div v-else-if="application" class="space-y-6">
-        <!-- Application Header -->
-        <ApplicationHeader :application="application" :loadApplication="loadApplication" />
+    <PageState
+      v-else-if="isNotFound"
+      kind="notFound"
+      :title="`Application ${appName} not found`"
+      action-label="Back to Applications"
+      action-to="/applications"
+    />
 
-        <!-- Volumes -->
-        <div class="space-y-4">
-          <div class="flex justify-between items-center">
-            <SectionTitle
-              title="Volumes"
-              :size="4"
-              tooltip="Application needs to be deployed again if Volume configuration is modified."
-            />
-            <!-- Add Volume Button -->
-            <AddVolumeButton :application="application" :loadApplication="loadApplication" />
-          </div>
+    <div v-else-if="application" class="space-y-6">
+      <ApplicationHeader :application="application" :loadApplication="loadApplication" />
 
-          <!-- Empty Volumes State -->
-          <div
-            v-if="application.volumes.length === 0"
-            class="flex items-center justify-center py-8"
-          >
-            <Card class="w-full">
-              <CardContent class="flex flex-col items-center justify-center py-12">
-                <p class="text-muted-foreground text-lg">No volumes</p>
-              </CardContent>
-            </Card>
-          </div>
-
-          <!-- Volumes Grid -->
-          <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            <VolumeCard
-              v-for="volume in application.volumes"
-              :key="volume.name"
-              :application="application"
-              :volume="volume"
-              :loadApplication="loadApplication"
-            />
-          </div>
+      <!-- Containers -->
+      <section class="space-y-4">
+        <div class="flex items-center justify-between">
+          <SectionTitle
+            title="Containers"
+            :size="4"
+            tooltip="Application needs to be deployed again if configuration is modified."
+          />
+          <AddContainerButton :application="application" :loadApplication="loadApplication" />
         </div>
 
-        <!-- Containers -->
-        <div class="space-y-4">
-          <div class="flex justify-between items-center">
-            <SectionTitle
-              title="Containers"
-              :size="4"
-              tooltip="Application needs to be deployed again if configuration is modified."
-            />
-            <!-- Add Container Button -->
-            <AddContainerButton :application="application" :loadApplication="loadApplication" />
-          </div>
+        <PageState
+          v-if="application.containers.length === 0"
+          kind="empty"
+          title="No containers"
+          description="Add a container on a worker to deploy this application."
+        />
 
-          <!-- Empty Containers State -->
-          <div
-            v-if="application.containers.length === 0"
-            class="flex items-center justify-center py-8"
-          >
-            <Card class="w-full">
-              <CardContent class="flex flex-col items-center justify-center py-12">
-                <p class="text-muted-foreground text-lg">No containers</p>
-              </CardContent>
-            </Card>
-          </div>
+        <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+          <ContainerCard
+            v-for="container in application.containers"
+            :key="container.id"
+            :application="application"
+            :container="container"
+            :loadApplication="loadApplication"
+            class="flex flex-col"
+          />
+        </div>
+      </section>
 
-          <!-- Containers Grid -->
-          <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            <ContainerCard
-              v-for="container in application.containers"
-              :key="container.id"
-              :application="application"
-              :container="container"
-              :loadApplication="loadApplication"
-              class="flex flex-col"
-            />
-          </div>
+      <!-- Volumes -->
+      <section class="space-y-4">
+        <div class="flex items-center justify-between">
+          <SectionTitle
+            title="Volumes"
+            :size="4"
+            tooltip="Application needs to be deployed again if Volume configuration is modified."
+          />
+          <AddVolumeButton :application="application" :loadApplication="loadApplication" />
         </div>
 
-        <!-- Response Headers -->
-        <ResponseHeadersCard :application="application" :loadApplication="loadApplication" />
-      </div>
+        <p v-if="application.volumes.length === 0" class="text-sm text-muted-foreground">
+          No volumes configured.
+        </p>
 
-      <!-- Error/Not Found State -->
-      <Card v-else-if="isNotFound">
-        <CardContent class="flex flex-col items-center justify-center py-12">
-          <p class="text-muted-foreground text-lg mb-4">Application {{ appName }} not found</p>
-          <Button size="sm" @click="goBack" variant="outline"> Back to Applications </Button>
-        </CardContent>
-      </Card>
+        <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+          <VolumeCard
+            v-for="volume in application.volumes"
+            :key="volume.name"
+            :application="application"
+            :volume="volume"
+            :loadApplication="loadApplication"
+          />
+        </div>
+      </section>
+
+      <!-- Response Headers -->
+      <ResponseHeadersCard :application="application" :loadApplication="loadApplication" />
     </div>
-  </main>
+  </PageShell>
 </template>

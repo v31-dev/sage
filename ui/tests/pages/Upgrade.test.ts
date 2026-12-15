@@ -2,11 +2,12 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { watchState } from '@/lib/updates'
-import Upgrade from '@/pages/Settings/Upgrade.vue'
+import Upgrade from '@/pages/Upgrade'
 import {
   fetchMigrations,
   fetchRelease,
   fetchTasks,
+  pauseSage,
   refreshRelease,
   type AppInfo,
   type QueueTask,
@@ -25,6 +26,7 @@ vi.mock('@/services/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
   refreshRelease: vi.fn(),
   fetchMigrations: vi.fn(),
+  pauseSage: vi.fn(),
 }))
 
 const refresh = vi.mocked(refreshRelease)
@@ -132,6 +134,18 @@ describe('the release notes', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('No release known yet')
+  })
+
+  it('show the release that the manager pushes after a first load that failed', async () => {
+    const { wrapper, topics } = await mountPage('running', { pending: true })
+    topics.topic('release').failed(new Error('No release known yet'))
+    await flushPromises()
+
+    topics.topic('release').push(release('t1', { name: 'Sage 1.2.4' }))
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('No release known yet')
+    expect(wrapper.text()).toContain('Sage 1.2.4')
   })
 })
 
@@ -270,20 +284,26 @@ describe('preparing to stop', () => {
   it('does not say it is safe until the queue is known', async () => {
     const { wrapper } = await mountPage('paused', { pending: true })
     expect(wrapper.text()).not.toContain('Safe to stop.')
-    expect(wrapper.text()).toContain('Loading tasks')
+    expect(wrapper.text()).toContain('Checking what is running')
   })
 
-  it('waits for the running tasks, naming them', async () => {
+  it('waits for the running tasks, naming them for people', async () => {
     const { wrapper, topics } = await mountPage('paused')
 
-    topics
-      .topic('tasks')
-      .push({ running: [running('a', 'deploy'), running('b', 'backup')], queued: [] })
+    topics.topic('tasks').push({
+      running: [
+        { ...running('a', 'deploy_container'), labels: { Application: 'shop / web' } },
+        running('b', 'backup'),
+      ],
+      queued: [],
+    })
     await flushPromises()
 
-    expect(wrapper.text()).toContain('Waiting for 2 action(s) under way to finish')
-    expect(wrapper.text()).toContain('deploy')
-    expect(wrapper.text()).toContain('backup')
+    expect(wrapper.text()).toContain('Waiting for 2 running actions to finish')
+    expect(wrapper.findAll('[data-running] li').map(item => item.text())).toEqual([
+      'Deploy container · shop / web',
+      'Backup',
+    ])
     expect(wrapper.text()).not.toContain('Safe to stop.')
   })
 
@@ -295,7 +315,17 @@ describe('preparing to stop', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('Safe to stop.')
-    expect(wrapper.text()).toContain('2 action(s) not started yet are dropped when Sage stops.')
+    expect(wrapper.text()).toContain('2 waiting actions will be dropped.')
+  })
+
+  it('says why the tasks could not be loaded instead of loading forever', async () => {
+    const { wrapper, topics } = await mountPage('paused', { pending: true })
+
+    topics.topic('tasks').failed(new Error('Network error'))
+    await flushPromises()
+
+    expect(wrapper.get('[data-tasks-error]').text()).toContain('Network error')
+    expect(wrapper.text()).not.toContain('Checking what is running')
   })
 
   it('says nothing about tasks while Sage is running', async () => {
@@ -306,6 +336,34 @@ describe('preparing to stop', () => {
 
     expect(wrapper.text()).not.toContain('Waiting for')
     expect(wrapper.text()).not.toContain('Safe to stop.')
+  })
+})
+
+describe('pausing', () => {
+  const pauseButton = (wrapper: Awaited<ReturnType<typeof mountPage>>['wrapper']) =>
+    wrapper.findAll('button').find(button => button.text() === 'Pause')
+
+  it('pauses Sage and offers to resume it', async () => {
+    vi.mocked(pauseSage).mockResolvedValue({ state: 'paused' })
+    const { wrapper } = await mountPage('running')
+
+    await pauseButton(wrapper)!.trigger('click')
+    await flushPromises()
+
+    expect(useAppStore().info?.state).toBe('paused')
+    expect(pauseButton(wrapper)).toBeUndefined()
+    expect(wrapper.findAll('button').some(button => button.text() === 'Resume')).toBe(true)
+  })
+
+  it('says why Sage could not be paused', async () => {
+    vi.mocked(pauseSage).mockRejectedValue(new Error('A restore is in progress'))
+    const { wrapper } = await mountPage('running')
+
+    await pauseButton(wrapper)!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('A restore is in progress')
+    expect(useAppStore().info?.state).toBe('running')
   })
 })
 

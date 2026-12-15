@@ -17,7 +17,7 @@ vi.mock('@/services/api', async importOriginal => ({
 }))
 
 const header = {
-  props: ['worker', 'workerMetrics', 'loadWorkerStatus'],
+  props: ['worker', 'loadWorkerStatus'],
   template:
     '<button data-header @click="loadWorkerStatus()">{{ worker.hostname }}:{{ worker.status }}</button>',
 }
@@ -29,12 +29,12 @@ const containerCard = {
 
 const worker = (overrides: Record<string, unknown> = {}) => ({
   hostname: 'w1',
-  ip: '100.64.0.2',
-  online: true,
+  address: '100.64.0.2',
+  builds: false,
+  registry: null,
   status: 'online',
   path: 'direct',
-  infra: null,
-  containers: [{ application: { name: 'web', project: { name: 'demo' } } }],
+  containers: [{ id: 'c1', application: { name: 'web', project: { name: 'demo' } } }],
   ...overrides,
 })
 
@@ -42,7 +42,14 @@ async function mountPage(options: { pending?: boolean } = {}) {
   const topics = followTopics({ pending: true, ...options })
   const wrapper = mount(Worker, {
     global: {
-      stubs: { WorkerHeader: header, WorkerContainerCard: containerCard, SectionTitle: true },
+      stubs: {
+        RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+        WorkerHeader: header,
+        WorkerStackCard: { template: '<div data-stack-card />' },
+        WorkerRegistryCard: { template: '<div data-registry-card />' },
+        WorkerContainerCard: containerCard,
+        SectionTitle: true,
+      },
     },
   })
   await flushPromises()
@@ -58,7 +65,7 @@ async function loaded(topics: Awaited<ReturnType<typeof mountPage>>['topics'], s
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
-  vi.mocked(fetchWorkerMetrics).mockResolvedValue({ host: [] } as never)
+  vi.mocked(fetchWorkerMetrics).mockReset()
   vi.mocked(fetchWorker).mockResolvedValue(worker() as never)
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
@@ -84,15 +91,17 @@ describe('what the page follows', () => {
     expect(topics.topic('worker:w1').stop).toHaveBeenCalledOnce()
   })
 
-  it('has no timer of its own', async () => {
+  it('has no timer of its own and does not fetch separate 1m metrics', async () => {
     const set = vi.spyOn(globalThis, 'setInterval')
-    await mountPage()
+    const { topics } = await mountPage()
+    await loaded(topics)
     expect(set).not.toHaveBeenCalled()
+    expect(fetchWorkerMetrics).not.toHaveBeenCalled()
   })
 })
 
 describe('loading', () => {
-  it('shows a spinner until the worker has loaded, then the worker and its containers', async () => {
+  it('shows a spinner until the worker has loaded, then the worker, stack, and containers', async () => {
     const { wrapper, topics } = await mountPage()
     expect(wrapper.text()).toContain('Loading worker...')
 
@@ -100,19 +109,27 @@ describe('loading', () => {
 
     expect(wrapper.text()).not.toContain('Loading worker...')
     expect(wrapper.find('[data-header]').text()).toBe('w1:online')
+    expect(wrapper.find('[data-stack-card]').exists()).toBe(true)
+    expect(wrapper.find('[data-registry-card]').exists()).toBe(false)
     expect(wrapper.findAll('[data-container]').map(found => found.text())).toEqual(['web'])
   })
 
-  it('asks for the metrics once the worker has loaded, and not again for what is pushed', async () => {
-    const { topics } = await mountPage()
-    expect(fetchWorkerMetrics).not.toHaveBeenCalled()
+  it('shows the registry card only when builds are enabled and registry info is present', async () => {
+    const { wrapper, topics } = await mountPage()
+    await loaded(
+      topics,
+      worker({
+        builds: true,
+        registry: {
+          host: 'registry.red.int.example.test',
+          cleaning: false,
+          active_builds: [],
+          images: [],
+        },
+      })
+    )
 
-    await loaded(topics)
-    topics.topic('worker:w1').push(worker({ status: 'rebooting' }))
-    await flushPromises()
-
-    expect(fetchWorkerMetrics).toHaveBeenCalledTimes(1)
-    expect(fetchWorkerMetrics).toHaveBeenCalledWith('w1', '1m')
+    expect(wrapper.find('[data-registry-card]').exists()).toBe(true)
   })
 
   it('says a worker that is not there is not found', async () => {
@@ -155,8 +172,8 @@ describe('what the manager pushes', () => {
       worker({
         status: 'rebooting',
         containers: [
-          { application: { name: 'web', project: { name: 'demo' } } },
-          { application: { name: 'api', project: { name: 'demo' } } },
+          { id: 'c1', application: { name: 'web', project: { name: 'demo' } } },
+          { id: 'c2', application: { name: 'api', project: { name: 'demo' } } },
         ],
       })
     )

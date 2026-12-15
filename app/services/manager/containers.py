@@ -25,7 +25,7 @@ from services.containers.record import Applied, Authority, Operation, Recovery, 
 from services.containers.rendering import deployment_hash, pinned_image, render_placement
 from services.containers.state import ContainerState, QueuedRequest, container_payload, container_state
 from services.containers.targets import Containers
-from services.db.models import Application, Build, Container, ContainerEvent, Domain, Instance, Project, Volume, Worker
+from services.db.models import Application, Build, Container, Domain, Instance, Project, Volume, Worker
 from services.domains.callers import allowing
 from services.history import record_container_event
 from services.metrics import Metrics
@@ -69,7 +69,7 @@ class ContainersMixin:
     return states
 
   def container_payloads(self, containers) -> list[dict]:
-    """The payload of each of `containers`, in their order, with its domains' payloads and its events."""
+    """The payload of each of `containers`, in their order, with its domains' payloads and its deployed build."""
     containers = list(containers)
     states = self.container_states(containers)
     ids = [container.id for container in containers]
@@ -77,14 +77,11 @@ class ContainersMixin:
     linked = {}
     for domain, payload in zip(domains, self.domain_payloads(domains)):
       linked.setdefault(domain.container_id, []).append(payload)
-    events = {}
-    for event in ContainerEvent.select().where(ContainerEvent.container.in_(ids)).order_by(ContainerEvent.id.desc()):
-      events.setdefault(event.container_id, []).append(event)
     build_ids = {state.target.record.applied.build for state in states.values()
                  if state.target.record and state.target.record.applied and state.target.record.applied.build}
     builds = {row.task_id: row for row in Build.select().where(Build.task_id.in_(build_ids))} if build_ids else {}
     return [container_payload(
-        container, states[container.id], linked.get(container.id, []), events.get(container.id, []),
+        container, states[container.id], linked.get(container.id, []),
         deployed_build(
             build_id := (states[container.id].target.record.applied.build
                          if states[container.id].target.record and states[container.id].target.record.applied else None),

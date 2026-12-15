@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { StopCircle } from 'lucide-vue-next'
+import { StopCircle } from '@lucide/vue'
 
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import {
   type Application,
   type Container,
-  refuses,
+  refusal,
   stopApplication,
   stopContainer,
 } from '@/services/api'
@@ -26,19 +26,21 @@ const containers = computed(() =>
 const busy = computed(
   () => !!props.container && (props.container.live !== null || props.container.queued.length > 0)
 )
-const idle = computed(() => {
+// Why it can't be asked now; empty when it can.
+const reason = computed(() => {
+  if (containers.value.length === 0) return 'No containers to stop.'
+  for (const container of containers.value) {
+    const refused = refusal(container, 'stop')
+    if (refused) return `${props.container ? 'This' : 'A'} container is ${refused}.`
+  }
   const container = props.container
-  if (!container) return false
-  const asked =
-    container.live === 'stop' || container.queued.some(request => request.operation === 'stop')
-  return asked || (!busy.value && container.view.headline === 'inactive')
+  if (!container) return ''
+  if (container.live === 'stop' || container.queued.some(request => request.operation === 'stop'))
+    return 'Its Stop is already asked.'
+  if (!busy.value && container.view.headline === 'inactive') return 'It is already stopped.'
+  return ''
 })
-const disabled = computed(
-  () =>
-    containers.value.length === 0 ||
-    containers.value.some(container => refuses(container, 'stop')) ||
-    idle.value
-)
+const disabled = computed(() => !!reason.value)
 
 async function onConfirmStop() {
   const { project, name } = props.application
@@ -66,6 +68,7 @@ async function onConfirmStop() {
     :icon="StopCircle"
     destructive
     :disabled="disabled"
+    :disabledReason="reason"
     triggerClass="flex-1 md:flex-initial"
     :onConfirm="onConfirmStop"
   />

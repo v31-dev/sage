@@ -703,14 +703,64 @@ class TestApplicationBuilds:
 
   def test_the_queue_tells_the_page_when_a_build_is_queued_starts_or_ends_and_nothing_else(
           self, manager, container, git, builder, signals):
-    [fact] = manager.builds_queue_facts()
-    fact.check()
+    [active_fact, cleanup_fact] = manager.builds_queue_facts()
+    active_fact.check()
+    cleanup_fact.check()
     signals.clear()
     manager.request_build_discovery("w1")
-    fact.check()
+    active_fact.check()
+    cleanup_fact.check()
     assert (UpdateSource.APPLICATION, "demo/web") not in signals
+    assert (UpdateSource.WORKER_ENTRY, "w1") not in signals
     manager.request_deploy(container.id)
-    fact.check()
+    active_fact.check()
     assert signals.count((UpdateSource.APPLICATION, "demo/web")) == 1
-    fact.check()
+    assert signals.count((UpdateSource.WORKER_ENTRY, "w1")) == 1
+    active_fact.check()
     assert signals.count((UpdateSource.APPLICATION, "demo/web")) == 1
+    manager.request_worker_registry_cleanup("w1")
+    cleanup_fact.check()
+    assert signals.count((UpdateSource.WORKER_ENTRY, "w1")) == 2
+
+  async def test_worker_registry_lists_host_active_builds_stored_images_and_cleaning_state(
+          self, manager, worker_host, container, git, builder):
+    plain = Worker.create(hostname="w2", subdomain="blue", builds=False)
+    assert manager.worker_registry(plain) is None
+
+    manager.request_deploy(container.id)
+    await drain(manager)
+    first = Build.get()
+    # A second deploy of the same commit produces another succeeded Build row with the same digest; the registry holds
+    # one image, keeping the newest build and preserving deployed_on across rows sharing that digest.
+    manager.request_deploy(container.id)
+    await drain(manager)
+    newest = Build.select().order_by(Build.finished_at.desc(), Build.task_id.desc()).first()
+    assert newest.task_id != first.task_id and newest.digest == first.digest
+    manager.request_deploy(container.id)
+    queued_id = manager.task_queue.snapshot()["queued"][0]["task_id"]
+
+    registry = manager.worker_registry(Worker.get_by_id("w1"))
+    assert registry is not None
+    assert registry["host"] == "registry.red.int.example.test"
+    assert registry["cleaning"] is False
+    assert [(item["task_id"], item["status"], item["application"]["name"]) for item in registry["active_builds"]] == [
+        (queued_id, "queued", "web")]
+    assert [(item["task_id"], item["digest"], item["deployed_on"], item["application"]["name"])
+            for item in registry["images"]] == [(newest.task_id, BUILT, ["w1"], "web")]
+
+    manager.request_worker_registry_cleanup("w1")
+    assert manager.worker_registry(Worker.get_by_id("w1"))["cleaning"] is True
+
+  def test_manual_registry_cleanup_validates_worker_builds_and_online_state(self, manager, worker, builder):
+    with pytest.raises(LookupError):
+      manager.request_worker_registry_cleanup("missing")
+    Worker.create(hostname="w2", subdomain="blue", builds=False)
+    with pytest.raises(Conflict):
+      manager.request_worker_registry_cleanup("w2")
+    Workers().record_setup("w1", None)
+    with pytest.raises(Conflict):
+      manager.request_worker_registry_cleanup("w1")
+    Workers().record_setup("w1", "succeeded")
+    task_id = manager.request_worker_registry_cleanup("w1")
+    assert task_id
+    assert any(name == "clean_registry" and tuple(key) == ("clean_registry", "w1") for name, key, _, _ in queued(manager))

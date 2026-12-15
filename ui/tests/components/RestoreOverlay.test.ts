@@ -90,13 +90,13 @@ describe('while Sage is restoring', () => {
       queued: [],
     })
     await flushPromises()
-    expect(wrapper.text()).toContain('Waiting for 2 tasks to finish first.')
+    expect(wrapper.text()).toContain('Waiting for 2 running actions to finish first.')
 
     topics
       .topic('tasks')
       .push({ running: [task('r', 'restore_platform'), task('a', 'deploy')], queued: [] })
     await flushPromises()
-    expect(wrapper.text()).toContain('Waiting for 1 task to finish first.')
+    expect(wrapper.text()).toContain('Waiting for 1 running action to finish first.')
 
     topics.topic('tasks').push({ running: [task('r', 'restore_platform')], queued: [] })
     await flushPromises()
@@ -110,7 +110,7 @@ describe('while Sage is restoring', () => {
       queued: [task('b', 'backup'), task('r', 'restore_platform')],
     })
     await flushPromises()
-    expect(wrapper.text()).toContain('Waiting for 2 tasks to finish first.')
+    expect(wrapper.text()).toContain('Waiting for 2 running actions to finish first.')
   })
 
   it('follows the running tasks when a restore starts, and stops when it is over', async () => {

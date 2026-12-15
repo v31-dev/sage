@@ -1,11 +1,13 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import ApplicationLogs from '@/pages/ApplicationLogs.vue'
+import ApplicationLogs from '@/pages/Application/Logs.vue'
 import { fetchApplicationLogs, type LogEntry, type WorkerListItem } from '@/services/api'
 import { useAppStore } from '@/stores/app'
+import { desktop } from '../helpers/desktop'
 import { followTopics, type Followed } from '../helpers/topics'
 
+vi.mock('@/composables/useDesktop', () => import('../helpers/desktop'))
 vi.mock('@/lib/updates', () => ({ watchState: vi.fn(), watchFeed: vi.fn() }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ params: { projectId: 'demo', appId: 'web' } }) }))
 vi.mock('@/services/api', async importOriginal => ({
@@ -31,6 +33,7 @@ const select = {
 }
 const option = { props: ['value'], template: '<div data-option>{{ value }}</div>' }
 const stubs = {
+  RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
   Select: select,
   SelectTrigger: inline,
   SelectValue: inline,
@@ -51,6 +54,12 @@ async function connect(feed: Followed) {
   await flushPromises()
 }
 
+// The list's two renderings: tables, and cards (each card a shadcn Card).
+const views = (wrapper: { findAll: (selector: string) => unknown[] }) => [
+  wrapper.findAll('table').length,
+  wrapper.findAll('[data-slot="card"]').length,
+]
+
 async function open(first: LogEntry[] = [], more = false, errorHandler?: () => void) {
   useAppStore().workers = [{ hostname: 'w1' }, { hostname: 'w2' }] as WorkerListItem[]
   const topics = followTopics()
@@ -70,6 +79,7 @@ async function search(wrapper: Viewer, text: string) {
 }
 
 beforeEach(() => {
+  desktop.value = true
   setActivePinia(createPinia())
   vi.mocked(fetchApplicationLogs).mockReset()
   vi.mocked(fetchApplicationLogs).mockResolvedValue(answer([]))
@@ -82,6 +92,16 @@ afterEach(() => {
 })
 
 describe('the application logs page', () => {
+  it('renders the lines as one table on a wide window and only as cards on a narrow one', async () => {
+    const { wrapper } = await open([line(1, 'w1', 'started'), line(2, 'w2', 'ready')])
+    expect(views(wrapper)).toEqual([1, 0])
+
+    desktop.value = false
+    await flushPromises()
+
+    expect(views(wrapper)).toEqual([0, 2])
+  })
+
   it("follow the application's feed, from the newest that match since five minutes ago", async () => {
     const { wrapper, topics } = await open([
       line(1, 'w1', 'started'),

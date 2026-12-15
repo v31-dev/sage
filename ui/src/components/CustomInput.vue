@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Eye, EyeOff } from 'lucide-vue-next'
+import { Eye, EyeOff } from '@lucide/vue'
 import {
   InputGroup,
   InputGroupAddon,
@@ -44,7 +44,13 @@ const revealed = ref<boolean>(!props.secret || false)
     <InputGroupAddon align="inline-end">
       <!-- The masking is only painted, so selecting the text and copying it takes the bullets. -->
       <CopyButton v-if="props.secret && modelValue" compact :text="String(modelValue)" />
-      <InputGroupButton v-if="props.secret" size="icon-xs" @click="revealed = !revealed">
+      <InputGroupButton
+        v-if="props.secret"
+        size="icon-xs"
+        :aria-label="revealed ? 'Hide' : 'Show'"
+        :aria-pressed="revealed"
+        @click="revealed = !revealed"
+      >
         <Eye v-if="!revealed" />
         <EyeOff v-else />
       </InputGroupButton>

@@ -9,18 +9,27 @@ import {
   CardFooter,
 } from '@/components/ui/card'
 import { RouterLink } from 'vue-router'
-import { ExternalLink } from 'lucide-vue-next'
+import { ExternalLink } from '@lucide/vue'
 
+import { containerEventDetails, formatContainerEventOption } from '@/lib/events'
+import { workerIndicator as toWorkerIndicator } from '@/lib/indicators'
+import { ENTITY_LINK_CLASS } from '@/lib/tone'
 import { useAppStore } from '@/stores/app'
-import EventLogsButton from './EventLogsButton.vue'
 import DeleteContainerButton from './DeleteContainerButton.vue'
 import ContainerMenu from './ContainerMenu.vue'
 import DeployApplicationButton from './DeployApplicationButton.vue'
 import StopApplicationButton from './StopApplicationButton.vue'
-import { type Application, buildCommitLabel, type Container, type Domain } from '@/services/api'
+import {
+  type Application,
+  buildCommitLabel,
+  type Container,
+  type Domain,
+  fetchContainerEvents,
+} from '@/services/api'
 import ContainerStatus from '@/components/ContainerStatus.vue'
 import DomainCard from '@/components/DomainCard.vue'
 import DomainDialog from '@/components/DomainDialog.vue'
+import ResourceEventsButton from '@/components/ResourceEventsButton.vue'
 import SectionTitle from '@/components/SectionTitle.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
 
@@ -30,9 +39,16 @@ interface Props {
   loadApplication: () => Promise<void>
 }
 
-const appStore = useAppStore()
-
 const props = withDefaults(defineProps<Props>(), {})
+
+const loadEvents = () =>
+  fetchContainerEvents(
+    props.container.application.project.name,
+    props.container.application.name,
+    props.container.id
+  )
+
+const appStore = useAppStore()
 
 const TYPE_ORDER: Record<Domain['type'], number> = { public: 0, internal: 1, tcp: 2 }
 
@@ -44,7 +60,7 @@ const domains = computed(() =>
 // The status of the container's worker in the list of workers; none before the list has loaded.
 const workerIndicator = computed(() => {
   const status = appStore.workerStatus(props.container.worker.hostname)
-  return status ? appStore.workerIndicator(status) : undefined
+  return status ? toWorkerIndicator(status) : undefined
 })
 
 const buildCommit = computed(() =>
@@ -55,7 +71,7 @@ const buildCommit = computed(() =>
 <template>
   <Card data-container>
     <CardHeader class="flex items-start justify-between border-b">
-      <div class="min-w-0 space-y-3">
+      <div class="min-w-0 flex-1 space-y-3">
         <CardTitle class="min-w-0">
           <ContainerStatus :container="props.container" />
         </CardTitle>
@@ -64,7 +80,7 @@ const buildCommit = computed(() =>
           <dd class="flex min-w-0 flex-wrap items-center gap-2">
             <RouterLink
               :to="`/workers/${props.container.worker.hostname}`"
-              class="min-w-0 truncate underline decoration-muted-foreground/50 underline-offset-4 hover:decoration-foreground"
+              :class="['min-w-0 truncate', ENTITY_LINK_CLASS]"
               data-worker
             >
               {{ props.container.worker.hostname }}
@@ -80,7 +96,7 @@ const buildCommit = computed(() =>
                   path: `/applications/${props.application.project.name}/${props.application.name}/builds`,
                   query: { build: props.container.build.task_id },
                 }"
-                class="font-mono underline decoration-muted-foreground/50 underline-offset-4 hover:decoration-foreground"
+                :class="['font-mono', ENTITY_LINK_CLASS]"
                 data-deployed-build
               >
                 {{ buildCommit || props.container.build.task_id }}
@@ -100,7 +116,7 @@ const buildCommit = computed(() =>
                 rel="noopener noreferrer"
                 title="View commit"
                 aria-label="View commit"
-                class="inline-flex items-center text-muted-foreground hover:text-foreground transition-colors"
+                class="-my-1 inline-flex size-6 items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
                 data-deployed-commit
               >
                 <ExternalLink class="w-3 h-3 shrink-0" />
@@ -109,7 +125,7 @@ const buildCommit = computed(() =>
           </template>
         </dl>
       </div>
-      <CardAction>
+      <CardAction class="shrink-0">
         <div class="flex items-center gap-1">
           <DeleteContainerButton
             :application="props.application"
@@ -133,7 +149,14 @@ const buildCommit = computed(() =>
           :loadApplication="props.loadApplication"
         />
       </div>
-      <EventLogsButton :container="props.container" class="w-full min-w-0" />
+      <ResourceEventsButton
+        :key="props.container.id"
+        :title="`Event Logs · ${props.container.application.label} · ${props.container.worker.hostname}`"
+        :load="loadEvents"
+        :format-option="formatContainerEventOption"
+        :details="containerEventDetails"
+        class="w-full min-w-0"
+      />
     </CardFooter>
     <CardContent class="space-y-4 border-t pt-6" data-domains>
       <div class="flex items-center justify-between gap-2">

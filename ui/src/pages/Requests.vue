@@ -1,19 +1,20 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Card, CardContent } from '@/components/ui/card'
-import { Spinner } from '@/components/ui/spinner'
 import {
   Table,
   TableBody,
   TableCell,
-  TableEmpty,
   TableHead,
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
 import FieldHelp from '@/components/FieldHelp.vue'
 import FilterBar, { type FilterDropdown, type FilterField } from '@/components/FilterBar.vue'
-import { useFeedList } from '@/lib/feedList'
+import PageShell from '@/components/PageShell.vue'
+import PageState from '@/components/PageState.vue'
+import { useDesktop } from '@/composables/useDesktop'
+import { useFeedList } from '@/composables/useFeedList'
 import { formatDate, localTimeToUTC } from '@/lib/utils'
 import { TONES, type Tone } from '@/lib/tone'
 import {
@@ -36,6 +37,7 @@ const STATUS_TONES: Record<string, Tone> = {
 }
 
 const appStore = useAppStore()
+const desktop = useDesktop()
 // From and To are local times, as their fields hold them.
 const filters = ref({
   worker: '',
@@ -116,10 +118,10 @@ const {
 </script>
 
 <template>
-  <main class="flex-1 px-2 sm:px-4 py-4">
-    <div class="max-w-7xl mx-auto space-y-4">
-      <FilterBar id="requests" v-model="filters" :dropdowns="dropdowns" :fields="fields" />
+  <PageShell>
+    <FilterBar id="requests" v-model="filters" :dropdowns="dropdowns" :fields="fields" />
 
+    <div class="space-y-2">
       <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
       <p v-if="more" class="flex items-center gap-1 text-xs text-muted-foreground">
         Showing the latest {{ requests.length }} requests that match.
@@ -128,13 +130,11 @@ const {
         />
       </p>
 
-      <div v-if="loading" class="flex justify-center py-12">
-        <Spinner class="animate-spin" />
-      </div>
+      <PageState v-if="loading" kind="loading" title="Loading requests..." />
+      <PageState v-else-if="!requests.length" kind="empty" title="No requests found" />
       <template v-else>
-        <!-- Desktop table (md+) -->
-        <div class="hidden md:block border rounded-lg bg-card">
-          <Table>
+        <div v-if="desktop" class="border rounded-lg bg-card">
+          <Table tabindex="0" aria-label="Requests">
             <TableHeader class="bg-muted/50">
               <TableRow>
                 <TableHead class="pl-4 text-xs">Time</TableHead>
@@ -149,14 +149,13 @@ const {
               </TableRow>
             </TableHeader>
             <TableBody>
-              <TableEmpty v-if="!requests.length" :colspan="9">No requests found</TableEmpty>
               <TableRow v-for="row in requests" :key="row.id" class="align-top text-xs font-mono">
                 <TableCell class="pl-4 whitespace-nowrap text-muted-foreground">
                   {{ formatDate(row.ts) }}
                 </TableCell>
-                <TableCell class="whitespace-nowrap">{{ row.worker }}</TableCell>
+                <TableCell class="whitespace-normal">{{ row.worker }}</TableCell>
                 <TableCell>{{ row.method }}</TableCell>
-                <TableCell class="break-all whitespace-normal">{{ row.host }}</TableCell>
+                <TableCell class="whitespace-normal wrap-anywhere">{{ row.host }}</TableCell>
                 <TableCell class="break-all whitespace-normal">{{ row.path }}</TableCell>
                 <TableCell :class="statusClass(row.status)">{{ row.status }}</TableCell>
                 <TableCell class="text-right whitespace-nowrap">
@@ -171,12 +170,8 @@ const {
           </Table>
         </div>
 
-        <!-- Mobile cards (< md) -->
-        <div class="md:hidden space-y-2">
-          <p v-if="!requests.length" class="py-4 text-center text-sm text-muted-foreground">
-            No requests found
-          </p>
-          <Card v-for="row in requests" :key="row.id">
+        <div v-else class="space-y-2">
+          <Card v-for="row in requests" :key="row.id" class="py-0">
             <CardContent class="px-3 py-2 space-y-1 text-xs font-mono">
               <div class="flex flex-wrap gap-x-3 text-muted-foreground">
                 <span>{{ formatDate(row.ts) }}</span>
@@ -195,5 +190,5 @@ const {
         </div>
       </template>
     </div>
-  </main>
+  </PageShell>
 </template>
