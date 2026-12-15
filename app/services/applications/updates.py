@@ -34,12 +34,13 @@ def container_changed(container: Container):
   Updates().changed(UpdateSource.DOMAINS)
 
 
-def hosts_changed(application: Application):
+def hosts_changed(application: Application, build_workers: set[str] | None = None):
   """What the pages of the workers and the Builds page show of an application (its label, its project's) was
-  written, besides the application itself: the workers it is on and those holding builds of it."""
+  written, besides the application itself: the workers it is on and those holding builds of it (`build_workers`
+  when given, for an application deleted with its builds)."""
   application_changed(application)
   hostnames = {container.worker_id for container in application.containers}
-  for hostname in sorted(hostnames | build_hosts(application.id)):
+  for hostname in sorted(hostnames | (build_hosts(application.id) if build_workers is None else build_workers)):
     Updates().changed(UpdateSource.WORKER_CONTAINERS, hostname)
   if hostnames:
     Updates().changed(UpdateSource.DOMAINS)

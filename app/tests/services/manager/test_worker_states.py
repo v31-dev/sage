@@ -15,6 +15,7 @@ from services.history import record_worker_event
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.manager.workers import WorkersMixin
 from services.metrics import Metrics
+from services.notification import Notifications
 from services.tailscale import Tailscale
 from services.updates import UpdateSource
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
@@ -380,6 +381,25 @@ class TestEvents:
     assert {transition for _, _, transition, _ in events()} == {"observed"}
     assert notices() == [("error", "Worker w1 is offline.", "https://manager.core.example.test/workers/w1"),
                          ("success", "Worker w1 is back online.", "https://manager.core.example.test/workers/w1")]
+
+  async def test_a_notice_that_fails_is_retried_without_recording_the_change_twice(
+          self, manager, tailnet, workers, notices, monkeypatch):
+    notify, failures = Notifications.notify, [OSError("database is locked")]
+
+    def flaky(self, *args, **kwargs):
+      if failures:
+        raise failures.pop()
+      return notify(self, *args, **kwargs)
+
+    tailnet.answers = {"w1": "reachable"}
+    ready("w1")
+    await manager.observe_workers()
+    monkeypatch.setattr(Notifications, "notify", flaky)
+    tailnet.answers = {"w1": "unreachable"}
+    for _ in range(3):
+      await manager.observe_workers()
+    assert [(action, reason["status"]) for _, action, _, reason in events()] == [("connectivity", "offline")]
+    assert notices() == [("error", "Worker w1 is offline.", "https://manager.core.example.test/workers/w1")]
 
   @pytest.mark.parametrize("found", ["unreachable", "unknown"], ids=["not over the tailnet", "manager cut off"])
   async def test_a_worker_whose_tunnel_still_answers_is_not_offline_until_its_tunnel_is_down_too(

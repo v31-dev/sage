@@ -140,13 +140,14 @@ class WorkersMixin:
           continue
         event, notice, seen = status_change(observed.get(hostname), after.view.status, after.ssh,
                                             prior.ssh if prior is not None else None)
-        if event is not None:
-          record_worker_event(hostname, event, "observed", reason={"status": after.view.status, "reason": after.view.reason})
+        # The notice first: a repeat within its window is only logged, so a call that raises after it can run again.
         if notice == "offline":
           Notifications().notify(f"Worker {hostname} is offline.", "error", f"/workers/{hostname}", ("connectivity", hostname))
         elif notice == "back":
           Notifications().notify(f"Worker {hostname} is back online.", "success", f"/workers/{hostname}",
                                  ("connectivity", hostname))
+        if event is not None:
+          record_worker_event(hostname, event, "observed", reason={"status": after.view.status, "reason": after.view.reason})
         if seen is not None:
           observed[hostname] = seen
       readiness = {hostname for hostname in affected if hostname in previous and hostname in current

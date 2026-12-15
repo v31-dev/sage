@@ -28,6 +28,13 @@ SYNC_IO_ALLOWLIST = {
     # GET .../download intentionally checks archive existence and signs a presigned S3 URL inline.
     ("services/backups/download.py", "download_link"),
 }
+# Settings read at import because what they build is built there: the Socket.IO server's pings, whether the UI is
+# served, and the digests and path of templates shipped with the code.
+IMPORT_CONFIG_ALLOWLIST = {
+    ("routes/updates.py", "UPDATES_PING_INTERVAL_SECONDS"), ("routes/updates.py", "UPDATES_PING_TIMEOUT_SECONDS"),
+    ("api.py", "STATIC_DIR"), ("services/certs.py", "TEMPLATES_DIR"), ("services/containers/rendering.py", "TEMPLATES_DIR"),
+    ("services/domains/config.py", "TEMPLATES_DIR"), ("services/domains/discovery.py", "TEMPLATES_DIR"),
+}
 
 
 class _Module:
@@ -145,7 +152,7 @@ def _codebase():
     names |= {
         alias.asname or alias.name
         for node in ast.walk(m.tree) if isinstance(node, ast.ImportFrom)
-        if node.module and node.module.split(".")[0] in CLIENT_LIBS
+        if not node.level and node.module and node.module.split(".")[0] in CLIENT_LIBS
         for alias in node.names if alias.name != "*"
     }
     for node in m.tree.body:
@@ -166,17 +173,31 @@ def _codebase():
 
   by_method: dict[tuple[str, str], list[_Function]] = defaultdict(list)
   by_module_fn: dict[tuple[str, str], list[_Function]] = defaultdict(list)
-  manager_methods: dict[str, list[_Function]] = defaultdict(list)
   nested: dict[tuple[_Function, str], _Function] = {}
   for fn in functions:
     if fn.parent is not None:
       nested[(fn.parent, fn.node.name)] = fn
     elif fn.owner:
       by_method[(fn.owner, fn.node.name)].append(fn)
-      if fn.module.manager:
-        manager_methods[fn.node.name].append(fn)
     else:
       by_module_fn[(fn.module.name, fn.node.name)].append(fn)
+
+  bases = {node.name: [base.id for base in node.bases if isinstance(base, ast.Name) and base.id in classes]
+           for m in modules for node in m.tree.body if isinstance(node, ast.ClassDef)}
+
+  def ancestors(cls: str) -> set[str]:
+    found, stack = set(), [cls]
+    while stack:
+      if (current := stack.pop()) not in found:
+        found.add(current)
+        stack.extend(bases.get(current, ()))
+    return found
+
+  # A mixin's `self` is any class composed from it, so its methods resolve across all of their ancestors.
+  family = {cls: set().union(*(ancestors(sub) for sub in bases if cls in ancestors(sub))) for cls in bases}
+
+  def methods(owners: set[str], name: str) -> list[_Function]:
+    return [method for owner in sorted(owners) for method in by_method.get((owner, name), [])]
 
   def direct_io_calls(fn: _Function, nodes=None) -> list[str]:
     hits = []
@@ -250,13 +271,11 @@ def _codebase():
           continue
         val = func.value
         if isinstance(val, ast.Name) and val.id == "self":
-          callees.extend(manager_methods.get(func.attr, []) if fn.module.manager else by_method.get((fn.owner, func.attr), []))
+          callees.extend(methods(family.get(fn.owner, set()), func.attr))
         elif isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id in classes:
-          owner = val.func.id
-          callees.extend(manager_methods.get(func.attr, []) if owner == "Manager" else by_method.get((owner, func.attr), []))
+          callees.extend(methods(ancestors(val.func.id), func.attr))
         elif isinstance(val, ast.Name) and val.id in inferred:
-          for owner in sorted(inferred[val.id]):
-            callees.extend(by_method.get((owner, func.attr), []))
+          callees.extend(methods(set().union(*(ancestors(owner) for owner in inferred[val.id])), func.attr))
         elif isinstance(val, ast.Name) and fn.module.imports.get(val.id) in local_modules:
           callees.extend(by_module_fn.get((local_modules[fn.module.imports[val.id]], func.attr), []))
     return callees
@@ -376,19 +395,41 @@ def test_locks_and_transactions_stay_pure():
 
 def _fact_entries():
   """Each Fact's computation and callback, where it is made: `Fact(compute, source=None, on_change=None)`, by position or
-  keyword (the source is a name, not code). Each entry as the nodes a call of it runs: a lambda's body walked in place,
-  a reference as a call of it."""
+  keyword (the source is a name, not code). Each entry as the function it resolves from and the nodes a call of it
+  runs: a lambda's body walked in place, a reference as a call of it, and a parameter of a nested factory as a call of
+  each argument its enclosing function passes it."""
   _, functions, *_ = _codebase()
   for fn in functions:
     top = fn
     while top.parent is not None:
       top = top.parent
+    queue_fact = top.node.name.endswith("_queue_facts")
+    parameters = [arg.arg for arg in fn.node.args.args]
     for node in _own_nodes(fn.node):
       if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Fact"):
         continue
       for entry in [*node.args[:1], *node.args[2:3], *(k.value for k in node.keywords if k.arg in ("compute", "on_change"))]:
+        if isinstance(entry, ast.Name) and entry.id in parameters and fn.parent is not None:
+          position = parameters.index(entry.id)
+          arguments = [call.args[position] for call in _own_nodes(fn.parent.node)
+                       if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                       and call.func.id == fn.node.name and len(call.args) > position]
+          for argument in arguments:
+            yield (fn.parent, queue_fact, f"{fn.where} ({fn.name}: Fact {entry.id}={ast.unparse(argument)})",
+                   [ast.Call(func=argument, args=[], keywords=[])])
+          if arguments:
+            continue
         nodes = list(ast.walk(entry.body)) if isinstance(entry, ast.Lambda) else [ast.Call(func=entry, args=[], keywords=[])]
-        yield fn, top.node.name.endswith("_queue_facts"), f"{fn.where} ({fn.name}: Fact {ast.unparse(entry)})", nodes
+        yield fn, queue_fact, f"{fn.where} ({fn.name}: Fact {ast.unparse(entry)})", nodes
+
+
+def test_fact_entries_resolve():
+  """The Fact tests follow each computation and callback from where it is made; one they cannot resolve to a function
+  would pass them unchecked."""
+  _, _, _, resolve_calls, *_ = _codebase()
+  unresolved = [label for fn, _, label, nodes in _fact_entries()
+                if len(nodes) == 1 and isinstance(nodes[0], ast.Call) and not resolve_calls(fn, nodes)]
+  assert not unresolved, "Fact computations or callbacks the Fact tests cannot follow:\n" + "\n".join(unresolved)
 
 
 def test_fact_callbacks_respect_lock_order_and_queue_facts_publish_only():
@@ -477,13 +518,23 @@ def _scope_builders(expr: ast.AST | None) -> frozenset[str]:
                    and (name := (_dotted(node.func) or [""])[-1]) in SCOPE_BUILDERS)
 
 
+def _assigned(fn: _Function, expr: ast.AST | None) -> ast.AST | None:
+  """A name's value when `fn` assigns it once, else the expression itself."""
+  if not isinstance(expr, ast.Name):
+    return expr
+  values = [node.value for node in _own_nodes(fn.node) if isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id == expr.id for target in node.targets)]
+  return values[0] if len(values) == 1 else expr
+
+
 @cache
-def _task_sites() -> list[tuple[str, frozenset[str], ast.AST | None, frozenset[str]]]:
-  """Each enqueue site in the manager: where it is, the task names it can queue, its task expression and which of
-  `SCOPE_BUILDERS` its scopes hold. A request builder (a manager method returning `dict(task=<param>, key=...,
-  name=<param>)`) is read at its callers, bound to its parameters, and holds the scopes its own body builds; a request
-  made as `dict(task=self.<method>, key=...)` elsewhere, for `add_tasks`, is a site of its own."""
-  _, functions, *_ = _codebase()
+def _task_sites() -> list[tuple[str, frozenset[str], ast.AST | None, frozenset[str], list[_Function]]]:
+  """Each enqueue site in the manager: where it is, the task names it can queue, its task expression, which of
+  `SCOPE_BUILDERS` its scopes hold, and the functions its task runs. A request builder (a manager method returning
+  `dict(task=<param>, key=..., name=<param>)`) is read at its callers, bound to its parameters, and holds the scopes its
+  own body builds; a request made as `dict(task=self.<method>, key=...)` elsewhere, for `add_tasks`, is a site of its
+  own."""
+  _, functions, _, resolve_calls, _ = _codebase()
   builders = {}
   for fn in functions:
     if not fn.module.manager:
@@ -498,6 +549,9 @@ def _task_sites() -> list[tuple[str, frozenset[str], ast.AST | None, frozenset[s
                 and name.id in parameters and "key" in keywords):
           builders[fn.node.name] = (parameters, task.id, name.id, _scope_builders(fn.node))
 
+  def bodies(fn: _Function, task: ast.AST | None) -> list[_Function]:
+    return resolve_calls(fn, [ast.Call(func=task, args=[], keywords=[])]) if task is not None else []
+
   sites = []
   for fn in functions:
     if not fn.module.manager:
@@ -509,21 +563,14 @@ def _task_sites() -> list[tuple[str, frozenset[str], ast.AST | None, frozenset[s
       keywords = {k.arg: k.value for k in node.keywords if k.arg}
       if (called in ENQUEUE_CALLS or (called == "dict" and fn.node.name not in builders and "key" in keywords)) and "task" in keywords:
         sites.append((f"{fn.module.path}:{node.lineno}", frozenset(_task_name(keywords)), keywords["task"],
-                      _scope_builders(keywords.get("scopes"))))
+                      _scope_builders(_assigned(fn, keywords.get("scopes"))), bodies(fn, keywords["task"])))
       elif called in builders:
         parameters, task_parameter, name_parameter, scopes = builders[called]
         bound = {**dict(zip(parameters, node.args)), **keywords}
+        task = bound.get(task_parameter)
         sites.append((f"{fn.module.path}:{node.lineno}", frozenset(_constant_names(bound.get(name_parameter))),
-                      bound.get(task_parameter), scopes))
+                      task, scopes, bodies(fn, task)))
   return sites
-
-
-def _task_bodies(task: ast.AST | None) -> list[_Function]:
-  """The manager methods a site's task expression (`self.<method>`) names."""
-  if not (isinstance(task, ast.Attribute) and isinstance(task.value, ast.Name) and task.value.id == "self"):
-    return []
-  _, functions, *_ = _codebase()
-  return [fn for fn in functions if fn.module.manager and fn.owner and fn.parent is None and fn.node.name == task.attr]
 
 
 def test_tasks_a_request_cancels_are_coroutines():
@@ -531,12 +578,11 @@ def test_tasks_a_request_cancels_are_coroutines():
   would be left running and its Stop or Delete would wait behind it instead of taking it over."""
   cancellable = {name for rule in PRECEDENCE.values() for name in rule.cancels}
   found, violations = set(), []
-  for where, names, task, _ in _task_sites():
+  for where, names, task, _, bodies in _task_sites():
     names &= cancellable
     if not names:
       continue
     found |= names
-    bodies = _task_bodies(task)
     if not bodies:
       violations.append(f"{where}: task of {sorted(names)} not resolved: {ast.unparse(task) if task else None}")
     for body in bodies:
@@ -591,8 +637,8 @@ def test_tasks_stop_only_the_units_their_scopes_own():
   an ancestor of it (`worker_scope`): a placement's its placement, every placement's the whole worker, the builds' the
   worker's build lock, the stack's the stack. Otherwise it could stop the work of a task running beside it."""
   checked, violations = set(), []
-  for where, names, task, scopes in _task_sites():
-    for body in _task_bodies(task):
+  for where, names, task, scopes, bodies in _task_sites():
+    for body in bodies:
       _, stopped, _ = _unit_stops(body)
       for prefix in stopped:
         checked.add(prefix)
@@ -609,10 +655,9 @@ def test_placement_writers_stop_their_leftovers():
   and by every writer holding a worker's build lock stopping its leftover build units (`stop_units_command(BUILD_UNIT)`).
   Reached, not ordered: where the stop comes in the body is the body's, `begin_lifecycle`'s `prepare` included."""
   checked, checked_worker, checked_build, violations = set(), set(), set(), []
-  for where, names, task, scopes in _task_sites():
+  for where, names, task, scopes, bodies in _task_sites():
     if not scopes:
       continue
-    bodies = _task_bodies(task)
     if not bodies:
       violations.append(f"{where}: task of {sorted(names)} not resolved: {ast.unparse(task) if task else None}")
     for body in bodies:
@@ -690,6 +735,7 @@ def test_no_sync_external_io_in_routes_middleware_or_info():
       if fn.module.name.startswith("routes/")
       or fn.module.name in ("api", "api_ingest", "api_health")
       or (fn.module.name == "services/manager/platform" and fn.node.name == "info")
+      or (fn.module.manager and fn.owner and fn.parent is None and fn.node.name.startswith("request_"))
   ] + loaders
   violations = []
   for entry in entries:
@@ -706,7 +752,8 @@ def test_no_sync_external_io_in_routes_middleware_or_info():
         if callee not in seen:
           seen.add(callee)
           stack.append((callee, [*path, callee.name]))
-  assert not violations, "Sync external I/O reachable from routes, middleware, or GET /api:\n" + "\n".join(violations)
+  assert not violations, "Sync external I/O reachable from routes, middleware, GET /api, or request_* admission:\n" \
+      + "\n".join(violations)
 
 
 def _raises_running(nodes) -> bool:
@@ -901,10 +948,25 @@ def _reads_config(expr: ast.AST | None) -> bool:
                                   and node.value.id == "config" for node in ast.walk(expr))
 
 
+def _import_time_nodes(body):
+  """The nodes a module's statements run at import: not the bodies of its functions, lambdas or classes (a class body
+  is checked on its own), but a decorator's arguments."""
+  stack = list(body)
+  while stack:
+    node = stack.pop()
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+      stack.extend(node.decorator_list)
+      continue
+    if isinstance(node, ast.Lambda):
+      continue
+    yield node
+    stack.extend(ast.iter_child_nodes(node))
+
+
 def test_settings_are_read_where_they_are_used():
   """A setting is read as `config.NAME` where it is used, so a test's override takes effect: never imported by name,
-  bound as a default argument or held as a class attribute. A route's `Annotated[…, Query(…)]` bound is FastAPI's
-  validation, which needs a value at definition."""
+  bound as a default argument, held as a class attribute or read at import. A route's `Annotated[…, Query(…)]` bound is
+  FastAPI's validation, which needs a value at definition, and `IMPORT_CONFIG_ALLOWLIST` names what is built at import."""
   modules, functions, *_ = _codebase()
   violations = [f"{m.path}: imports {target.replace('/', '.')}" for m in modules if m.name != "config"
                 for target in m.imports.values() if target.startswith("config/")]
@@ -923,6 +985,12 @@ def test_settings_are_read_where_they_are_used():
       for stmt in cls.body:
         if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and _reads_config(stmt.value):
           violations.append(f"{m.path}:{stmt.lineno} ({cls.name}): {ast.unparse(stmt)}")
+    if m.name == "config":
+      continue
+    for node in _import_time_nodes(m.tree.body):
+      if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "config"
+              and (m.path, node.attr) not in IMPORT_CONFIG_ALLOWLIST):
+        violations.append(f"{m.path}:{node.lineno}: config.{node.attr} read at import")
   assert not violations, "Read settings as config.NAME where they are used:\n" + "\n".join(violations)
 
 

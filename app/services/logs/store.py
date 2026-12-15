@@ -257,7 +257,8 @@ class StoreMixin:
     """Drop the files that are neither a kind of log nor an application's shard, delete the lines older than `days`
     (`RETENTION_DAYS` when not given), and trim what is over the size limits, holding the trim lock throughout: a trim after a write is skipped meanwhile,
     and none reopens a file being dropped."""
-    cutoff = utcnow() - timedelta(days=config.RETENTION_DAYS if days is None else days)
+    days = config.RETENTION_DAYS if days is None else days
+    cutoff = utcnow() - timedelta(days=days)
 
     with self._trim_lock:
       live = set(self.FILES) | self._application_names()

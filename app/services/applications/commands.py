@@ -2,10 +2,12 @@ from services.applications.rules import (apply_type, validate_backup_schedule, v
                                          validate_image, validate_memory_limit, validate_repo, validate_response_headers, validate_volume_commands,
                                          validate_volume_path)
 from services.applications.transfer import application_export, project_export, read_file
-from services.applications.updates import application_changed, container_changed, hosts_changed
+from services.applications.updates import application_changed, build_hosts, container_changed, hosts_changed
 from services.backups.catalog import UNFINISHED
 from services.db.models import Application, Backup, Container, Project, Volume, Worker
 from services.db.writes import get, merged, save_changes, trim, write
+from services.domains.callers import allowing
+from services.domains.updates import callers_changed
 from utils.errors import Conflict
 from values.names import derive_name
 
@@ -17,6 +19,14 @@ TYPE_FIELDS = {"type", "image", "repo", "path", "args", "build_secrets"}
 VOLUME_FIELDS = ("name", "path", "backup_schedule", "backup_command", "restore_command")
 # What an application in an export file sets besides its name, label, description, response headers and volumes.
 IMPORTED_FIELDS = ("type", "image", "repo", "path", "env", "args", "build_secrets", "command")
+
+
+def _shown_changed(application: Application, build_workers: set[str] | None = None, callers: list[str] | None = None):
+  """What other pages show of the application (its label, its project's) changed, or it was deleted: its workers' and
+  build workers' pages and those of the domains allowing it to call them. A deleted application's builds and callers go
+  with it, so its delete passes them as they were."""
+  hosts_changed(application, build_workers)
+  callers_changed(allowing(application.id) if callers is None else callers)
 
 
 def _count_applications(project_name: str):
@@ -62,7 +72,7 @@ def patch_project(name: str, fields: dict) -> Project:
     changed = save_changes(project, merged(project, fields, PROJECT_FIELDS))
     applications = list(project.applications) if changed else []
   for application in applications:
-    hosts_changed(application)
+    _shown_changed(application)
   return project
 
 
@@ -113,7 +123,7 @@ def patch_application(application_id: int, fields: dict) -> set[str]:
       config["emergency_mode"] = validate_emergency_mode(config["emergency_mode"])
     changed = save_changes(application, config)
   if changed:
-    hosts_changed(application)
+    _shown_changed(application)
   return changed
 
 
@@ -130,9 +140,10 @@ def delete_application(application_id: int):
   its builds."""
   with write():
     application = check_application_deletion(application_id)
+    build_workers, callers = build_hosts(application_id), allowing(application_id)
     application.delete_instance()
     _count_applications(application.project_id)
-  application_changed(application)
+  _shown_changed(application, build_workers, callers)
 
 
 def create_volume(application_id: int, name: str, path: str, backup_schedule: dict | None = None,
@@ -143,7 +154,7 @@ def create_volume(application_id: int, name: str, path: str, backup_schedule: di
     if application.volumes.where(Volume.name == values["name"]).exists():
       raise Conflict(f"A volume named '{values['name']}' already exists in this application.")
     volume = Volume.create(application=application, **values)
-  application_changed(application)
+  hosts_changed(application)
   return volume
 
 
@@ -159,7 +170,7 @@ def patch_volume(volume_id: str, fields: dict) -> Volume:
       raise Conflict(f"A volume named '{config['name']}' already exists in this application.")
     changed = save_changes(volume, config)
   if changed:
-    application_changed(volume.application)
+    hosts_changed(volume.application)
   return volume
 
 
@@ -173,7 +184,7 @@ def delete_volume(volume_id: str):
     if Container.select().where((Container.application == volume.application_id) & (Container.intent == "deploy")).exists():
       raise Conflict("A volume can be deleted only while every container of its application is stopped.")
     volume.delete_instance()
-  application_changed(volume.application)
+  hosts_changed(volume.application)
 
 
 def _import_application(project: Project, name: str, label: str | None, description: str | None,

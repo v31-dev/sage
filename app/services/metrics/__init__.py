@@ -241,7 +241,8 @@ class Metrics(Base):
     return len(orphans)
 
   def cleanup(self, days: int | None = None):
-    cutoff = utcnow() - timedelta(days=config.RETENTION_DAYS if days is None else days)
+    days = config.RETENTION_DAYS if days is None else days
+    cutoff = utcnow() - timedelta(days=days)
 
     # Drop shards for hosts that no longer exist (keyed by hostname -- manager
     # plus all workers, incl. offline).
