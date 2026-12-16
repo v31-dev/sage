@@ -141,7 +141,7 @@ see the [GitHub releases](https://github.com/v31-dev/sage/releases)) to control 
 
 On start, before serving anything, Sage sets up Cloudflare (the platform's tunnel and the
 manager's DNS record) and gets the manager's certificate from Let's Encrypt. A first start can take
-a few minutes. If Cloudflare is unreachable or answers with a server error, Sage retries
+a few minutes; once Sage serves, its log says `Sage is ready at https://<TS_NAME>.core.<DOMAIN>`. If Cloudflare is unreachable or answers with a server error, Sage retries
 for about 20 minutes and then exits, and its log says why. A token Cloudflare rejects, or a
 domain the token can't use, exits at once with the reason. With a certificate from an
 earlier start, it serves even while the Cloudflare setup fails, and tries again every two minutes; until then, worker
