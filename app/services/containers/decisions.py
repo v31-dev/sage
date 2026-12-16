@@ -371,15 +371,6 @@ def decide_container(facts: ContainerFacts) -> ContainerView:
   return view("active")
 
 
-def routable(facts: ContainerFacts) -> bool | None:
-  """Whether the container can be routed to: running its deployment by its record and runtime, healthy or not, and
-  not in Emergency mode, where nothing serves, whatever operation runs on it or is asked of it, since an operation
-  records that it began before it stops the container. None while that is not known: too little evidence, or its
-  worker can't be reached."""
-  view = decide_container(replace(facts, live=None, intent=None, queued=()))
-  return None if view.headline == "checking" or view.reason == "unreachable" else (view.headline, view.reason) in RUNNING_VIEWS
-
-
 def health_change(seen: tuple[bool, str | None] | None, view: ContainerView,
                   runtime: Runtime) -> tuple[str | None, tuple[bool, str | None] | None]:
   """What the container's history records of its health, given what was seen of it last (whether its view was
@@ -406,8 +397,10 @@ def cpu_limit_refusal(cpu_limit: float | None, cores: int | None) -> str | None:
 
 
 def available(facts: ContainerFacts) -> bool | None:
-  """Whether the container serves what is routed to it: routable and not reported unhealthy. None while whether it
-  can be routed to is not known."""
+  """Whether the container serves what is routed to it: running its deployment by its record and runtime, not reported
+  unhealthy and not in Emergency mode, whatever operation runs on it or is asked of it, since an operation records
+  that it began before it stops the container. None while that is not known: too little evidence, or its worker can't
+  be reached."""
   view = decide_container(replace(facts, live=None, intent=None, queued=()))
   return None if view.headline == "checking" or view.reason == "unreachable" else view.headline == "active"
 

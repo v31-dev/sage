@@ -1,6 +1,5 @@
-"""A Domain's apply status, decided from what its owners hold: its desired fingerprints, whether its container can be
-routed, what the scan found on each worker it has a file on and in DNS, the outcome of its last apply and whether a
-sync is under way."""
+"""A Domain's apply status, decided from what its owners hold: its desired fingerprints, what the scan found on each
+worker it has a file on and in DNS, the outcome of its last apply and whether a sync is under way."""
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -37,12 +36,10 @@ class WorkerRoute:
 
 @dataclass(frozen=True)
 class DomainFacts:
-  """`fingerprint` is its configuration's; `eligible` is its container's `routable`, None while that is not known;
-  `worker_ready` is its own worker's; `routes` are its files on its own worker and each caller's; `dns_conforms` is
+  """`fingerprint` is its configuration's; `worker_ready` is its own worker's; `routes` are its files on its own worker and each caller's; `dns_conforms` is
   None when the zone was not compared; `syncing_since` is when the oldest of its applies queued or running was queued,
   None without one; `available` is its container's `available`, which only discovery reads."""
   fingerprint: str
-  eligible: bool | None
   worker_ready: bool | None
   routes: tuple[WorkerRoute, ...]
   dns_conforms: bool | None
@@ -59,27 +56,13 @@ class DomainView:
   error: str | None = None
 
 
-def route_goal(eligible: bool | None) -> str | None:
-  """Whether the routing file should be on the worker: present while its container can be routed, absent once it
-  cannot, None while that is not known, which removes nothing."""
-  if eligible is False:
-    return "absent"
-  return "present" if eligible else None
-
-
 def decide_domain(facts: DomainFacts) -> DomainView:
   """Whether its artifacts conform, and its status: syncing while a sync is under way; synced when they conform, or
   when the last apply of this fingerprint succeeded and nothing seen since contradicts it; error when that apply
   failed; otherwise pending, with why. A file whose expected fingerprint isn't known counts as not known, never as
-  drifted."""
-  goal = route_goal(facts.eligible)
-
+  drifted. Its files stand whether its container runs or not: Traefik answers for a container that doesn't."""
   def conforms(route: WorkerRoute) -> bool | None:
-    if goal is None or route.observed.kind in ("unobserved", "unreachable"):
-      return None
-    if goal == "absent":
-      return route.observed.kind == "absent"
-    if route.expected is None:
+    if route.observed.kind in ("unobserved", "unreachable") or route.expected is None:
       return None
     return route.observed.kind == "present" and route.observed.fingerprint == route.expected
 
@@ -97,8 +80,6 @@ def decide_domain(facts: DomainFacts) -> DomainView:
     return DomainView("pending", conforms, "drifted")
   if facts.worker_ready is False or any(route.ready is False for route in facts.routes):
     return DomainView("pending", conforms, "worker_not_ready")
-  if goal is None:
-    return DomainView("pending", conforms, "eligibility_unknown")
   return DomainView("pending", conforms, "not_applied")
 
 

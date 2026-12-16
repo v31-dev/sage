@@ -189,7 +189,6 @@ export interface Container extends ContainerReference {
   target: ContainerTarget
   runtime: Runtime
   live: ContainerOperation | null
-  routable: boolean | null
   queued: QueuedRequest[]
   domains: Domain[]
   // The command a user runs in their own terminal for a shell in the running container.

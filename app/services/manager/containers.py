@@ -148,11 +148,10 @@ class ContainersMixin:
     return [Fact(tasks, on_change=changed)]
 
   def containers_state_fact(self) -> Fact:
-    """Every container's state, checked once a minute and at each report that changed a container: a container whose
-    state changed is shown again, its health turning unhealthy or healthy again (`health_change`) is recorded in its
-    history with a notice, the domains of one that became routable or stopped being are applied, and discovery is
-    published again when whether a container with a service's domain serves changed (routable and healthy), its
-    becoming known included."""
+    """Every container's state, checked once a minute, at each report that changed a container and at the end of each
+    container operation: a container whose state changed is shown again, its health turning unhealthy or healthy again
+    (`health_change`) is recorded in its history with a notice, and discovery is published again when whether a
+    container with a service's domain serves changed (`available`), its becoming known included."""
     previous, seen = {}, {}
 
     def changed(current):
@@ -178,13 +177,11 @@ class ContainersMixin:
             reason = {"health": "healthy"}
           record_container_event(container, "health", "observed", reason=reason)
         seen[container.id] = now
-      rerouted = {container_id for container_id in affected if {
-          state.routable for state in (previous.get(container_id), current.get(container_id)) if state is not None} == {True, False}}
-      availability = {container_id for container_id in affected if container_id in previous and container_id in current
-                      and previous[container_id].available != current[container_id].available}
+      # A container not seen before counts as not known, so one created and serving between two checks is a change.
+      availability = {container_id for container_id in affected & current.keys()
+                      if (previous[container_id].available if container_id in previous else None) != current[container_id].available}
       for container in Container.select().where(Container.id.in_(affected)):
         container_changed(container)
-      self.request_domain_applies(domain.id for domain in Domain.select(Domain.id).where(Domain.container.in_(rerouted)))
       if Domain.select().where(Domain.container.in_(availability) & Domain.service.is_null(False)).exists():
         self.request_discovery()
       previous = current
@@ -441,8 +438,8 @@ class ContainersMixin:
     record_container_event(container, "reboot_start", "succeeded", operation, reason={"boot_id": boot_id},
                            dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Started after worker reboot")
-    self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
     self.request_traefik_networks(container.worker_id)
+    self.container_state.check()
 
   def request_record_read(self, container: Container):
     """Queues a read of the container's record from its worker, under its scope so it never crosses a write."""
@@ -692,7 +689,7 @@ class ContainersMixin:
       await self.fail_lifecycle(container, record, error)
     record_container_event(container, "deploy", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Deployed")
-    self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
+    self.request_domain_applies(allowing(container.application_id))
     self.request_traefik_networks(container.worker_id)
     name, page = self.container_notice(container)
     Notifications().notify(f"{name} deployed {operation.details['version']}.", "success", page, ("deploy", container.id))
@@ -758,7 +755,7 @@ class ContainersMixin:
     record_container_event(container, "stop", result, operation, reason=operation.reason and {"error": operation.reason},
                            dedupe_key=f"{operation.id}:{result}")
     await mark(container, f"Stopped; {operation.reason}" if operation.reason else "Stopped")
-    self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
+    self.request_domain_applies(allowing(container.application_id))
     name, page = self.container_notice(container)
     if operation.reason:
       Notifications().notify(f"{name} stopped: {operation.reason}.", "error", page, ("stop", container.id))

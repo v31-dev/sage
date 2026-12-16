@@ -177,20 +177,25 @@ class LifecycleMixin:
     admission = precedence(name, container)
     if resume:
       admission.update(cancels=())
-    if intended is not None:
-      body = task
+    body = task
 
-      # Only an outcome clears it: a cancelled coroutine leaves it, for the restart to resume or for the request that
-      # cancelled it to replace as it starts.
-      async def task(**arguments):
+    # Only an outcome clears the intent: a cancelled coroutine leaves it, for the restart to resume or for the request
+    # that cancelled it to replace as it starts. Its end checks the containers' state, so whether it serves reaches
+    # discovery at once rather than at the next report or minutely check.
+    async def task(**arguments):
+      if intended is not None:
         commands.record_intent(container.id, intended, intent_params)
-        try:
-          await body(**arguments)
-        except Exception:
-          if intended not in TAKE_OVER:
-            commands.settle_intent(container.id, intended)
-          raise
-        commands.settle_intent(container.id, intended)
+      try:
+        await body(**arguments)
+      except Exception:
+        if intended is not None and intended not in TAKE_OVER:
+          commands.settle_intent(container.id, intended)
+        raise
+      else:
+        if intended is not None:
+          commands.settle_intent(container.id, intended)
+      finally:
+        self.container_state.check()
 
     return dict(
         task=task, key=(slot, container.id, *intent, *(("force",) if forced else ())), name=name, scopes={scope, *scopes},
@@ -312,7 +317,7 @@ class LifecycleMixin:
                            dedupe_key=f"{operation.id}:failed")
     await mark(container, f"{NAMES[operation.contract]} failed: {reason}")
     if write_record:
-      self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
+      self.request_domain_applies(allowing(container.application_id))
     raise TaskFailed(reason)
 
   async def stop_leftovers(self, hostname: str, container_id: str | None = None):

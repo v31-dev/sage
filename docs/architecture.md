@@ -149,8 +149,8 @@ is offline in discovery until it is reported healthy again, while its routes and
 restarts it. Its status turning unhealthy, and turning active right after while it runs the same deployment
 (`health_change`), are recorded in the container's history (`health`, with the checks failed in a row), each with a
 notice, and listed in the container's Event Logs as an entry naming it, with no log lines since no task ran. The
-containers' state is checked at each report that changes a container and each minute, so a change is seen within a
-report; a recording that fails is made at the next check. A container already unhealthy when first seen, one whose
+containers' state is checked at each report that changes a container, at the end of each container operation and each
+minute, so a change is seen within a report; a recording that fails is made at the next check. A container already unhealthy when first seen, one whose
 health changes while an operation runs on it (a Deploy waiting for its check), and one that stops or is redeployed
 while unhealthy get neither.
 

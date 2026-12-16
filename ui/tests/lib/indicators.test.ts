@@ -67,7 +67,7 @@ describe('indicators', () => {
     ],
     [{ reason: 'dns', error: null }, 'Its DNS could not be updated.'],
     [{ reason: 'drifted', error: null }, 'It is being brought back in line with its settings.'],
-    [{ reason: 'eligibility_unknown', error: null }, "Waiting for its container's state."],
+    [{ reason: 'worker_not_ready', error: null }, 'Its worker is not ready.'],
     [{ reason: 'something_new', error: null }, 'something_new'],
   ])('domainReason: %o reads %s', (fields, text) => {
     const view = { status: 'pending', conforms: null, ...fields } as DomainView

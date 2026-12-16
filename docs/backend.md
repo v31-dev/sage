@@ -384,7 +384,7 @@ Container create is an **instant route-side model write**, like most entities' C
   - Written as the task's **first step under the container's scope** (so unadmitted requests write nothing, writes serialize in start order, and resume never sees an intent whose task didn't start).
   - Unstarted queued requests are cancelled on Manager exit and not resumed; a Stop/Delete that cancelled a running Deploy leaves the Deploy's intent until the Stop/Delete starts.
   - Deploy clears its intent on outcome (success, failure, or refusal); Stop and Delete clear theirs only on success (failed ones stay pending). Loop shutdown cancellation is not an outcome and leaves the intent.
-  - While a Stop or Delete is pending (queued or failed awaiting retry), headline is `stopping` or `deleting` (from queue while queued, else from intent; Delete ahead of Stop, ahead of `recovering`, `error`, and `checking`; routing still follows record and runtime alone), lower-precedence requests are refused (`request_refusal` reads intent as well as queue), automatic backups skip it, and a start-time refusal sends a notice like a failure.
+  - While a Stop or Delete is pending (queued or failed awaiting retry), headline is `stopping` or `deleting` (from queue while queued, else from intent; Delete ahead of Stop, ahead of `recovering`, `error`, and `checking`; `available` still follows record and runtime alone), lower-precedence requests are refused (`request_refusal` reads intent as well as queue), automatic backups skip it, and a start-time refusal sends a notice like a failure.
   - Minutely `observe_containers` resumes standing intents through the same `request_*` function on reporting workers with nothing queued/running (`DEDUP`, cancels nothing): Deploy resumes once reconciliation is clear (record read, settled, recovery done), capturing fresh inputs (clearing intent with an error notice if no longer deployable); a Git Deploy never builds when resumed: it runs the build its task recorded with the intent (`Container.intent_params`, written and cleared with the intent, `{"build": <task id>}`), refused as not deployable when that build is gone, didn't succeed or was of other build inputs than the fresh snapshot's, and asked again at the next look (`Conflict`) while its build worker isn't online; Stop/Delete resumes before any correction every minute until it succeeds (resumed Delete is not forced). A platform backup clears every intent and its params.
 - **Execution, records, and containment:**
   - Config edits are instant and apply on the next Deploy; Deploy captures `DeployConfig` once (Deploy all shares one snapshot across independent per-container tasks).
@@ -422,10 +422,10 @@ Container create is an **instant route-side model write**, like most entities' C
 - **Headline vs. runtime invariants:**
   - Unreachable worker → headline `error`, runtime unknown/unreachable, last observation kept.
   - Reachable worker with stale report → headline `checking`; routing and discovery remain unchanged.
-  - Running unhealthy container → headline `error` (`unhealthy`), offline in discovery, stays `routable`, never stopped or restarted.
+  - Running unhealthy container → headline `error` (`unhealthy`), offline in discovery, its routes kept, never stopped or restarted.
   - Failed manual lifecycle action → settles `error`, which a running observation does not erase.
   - Pre-restore record/runtime of this Sage → reason `restored`; another Sage's → reason `authority`.
-  - Emergency mode (`Applied.emergency_mode` from `emergency_mode`, running `sleep infinity` with `init` and no health check/command) → headline `emergency`, not routable/available (routes withdrawn, discovery offline), active for Deploy/Stop/Delete, refused (`emergency`) for live manual backup/restore, skipped by automatic backups.
+  - Emergency mode (`Applied.emergency_mode` from `emergency_mode`, running `sleep infinity` with `init` and no health check/command) → headline `emergency`, not available (its routes stay and answer 502, discovery offline), active for Deploy/Stop/Delete, refused (`emergency`) for live manual backup/restore, skipped by automatic backups.
   - Unsettled or unreadable record with no running operation → `recovering` (`interrupted` or `invalid_record`; an interrupted automatic backup shows `checking` while being restored).
 - **Change publication:** pages are notified when `Containers` updates a record, when a report changes a container (`containers_reported`), when queue facts see a container's running/queued tasks change, and via quiet minutely `observe_containers` (whose fact notifies only containers whose state changed with time alone, e.g., stale report).
 
@@ -455,7 +455,7 @@ Container create is an **instant route-side model write**, like most entities' C
   - *Phase 1 (pre-effect staging):* `restore_stage.sh` locks down its temp folder (`0700`), downloads via presigned link, verifies MAC, decrypts, unpacks into `unpacked/` (`0700`), and deletes its temp work dir and script (secrets) before exiting; the task then stops leftovers (`stop_leftovers`) and re-verifies that the volume still exists with unchanged backup/restore commands and that the runtime still matches the restore rule. Any failure, cancellation, or crash before the executing record is written cleans up the temp folder and leaves `record.json`, the volume, and the container's runtime untouched (`Stop` settles `stopped/succeeded`).
   - *Phase 2 (point of no return):* writes the executing `record.json`, then runs `restore_apply.sh` (verifies the staged directory exists before wiping the target volume's contents, moves files in preserving mount point and archive mode/owner, removes the temp folder, and runs any `restore_command` inside the container via `docker exec`). Any Phase-2 failure (including a failed `restore_command`, `still_running` disconnect, or runtime mismatch) stops leftovers where confirmed and composes the container down via `fail_lifecycle` (`stopped/failed`, or `recovering` if `still_running` / unconfirmed stop); any `Stop` or Manager crash inherits `"its restore was interrupted"` (`inherited_failure` / `recover_container`) and stops the container `stopped/failed`.
   - *Without backup command (`restore_stopped`):* requires `inactive` (or never deployed, re-checked at start and after staging). Phase-2 success commits `stopped/succeeded`; Phase-2 failure or interruption leaves `stopped/failed` (volume possibly part-replaced), allowing Deploy or Stop (which settles `stopped/succeeded` so restore can retry; manual backup/restore refuse a container whose last action failed).
-  - *With backup command (`restore_live`):* in-place restore; requires `active` or `inactive` (or never deployed), and `active` when a restore command is set (re-checked at start and after staging). While executing in Phase 2, `routable`/`available` are `False`, so routing and discovery may go offline on the next check until the restore settles. Phase-2 success verifies the runtime still matches the prior settled goal, settles the operation keeping `applied`/`settled` unchanged, and requests `apply_domain` to restore routing immediately. Phase-2 failure or interruption composes down to `stopped/failed` (retrying with a `restore_command` requires Deploy — or Emergency mode to inspect/fix — first; without one, Stop clears the error).
+  - *With backup command (`restore_live`):* in-place restore; requires `active` or `inactive` (or never deployed), and `active` when a restore command is set (re-checked at start and after staging). While executing in Phase 2, `available` is `False`, so discovery may go offline on the next check until the restore settles. Phase-2 success verifies the runtime still matches the prior settled goal, settles the operation keeping `applied`/`settled` unchanged. Phase-2 failure or interruption composes down to `stopped/failed` (retrying with a `restore_command` requires Deploy — or Emergency mode to inspect/fix — first; without one, Stop clears the error).
   - *Recovery:* reconciliation recovers an interrupted automatic backup by stopping leftover units and restoring its baseline immediately (keeping settled outcome), or stops/settles failed if restoration fails or predates a platform restore (leaves `recovering` if start may still run).
 
 **Backup catalog.** The `Backup` table tracks one row per backup slot (`status`: running, succeeded, failed, cancelled, interrupted; `container_id` and `worker_hostname` kept even after container deletion; `slot_at`, `automatic`, `reason`, `deleted_at`):
@@ -553,11 +553,10 @@ the row: a missing one is a quiet no-op that drops what `Domains` held of it, an
 changed since the request (a move, a caller placed or deleted) queues it again with the right
 scopes before any remote work.
 
-The route follows the container's `routable` when the apply runs (`route_goal`): present while it can be routed to,
-absent once it cannot, and left as it is while that is not known, so missing observations
-never remove a working route. A container is routable when its record and runtime make it active, or in error only
-because its health check reports it unhealthy (`RUNNING_VIEWS`), whatever operation runs on it: an operation records that it began before it stops the container; every one of its files follows it. A
-file is written or removed only on a worker whose SSH server answers and whose setup succeeded since the Manager
+The route stands while the Domain exists, whether its container runs or not: an HTTP name of a stopped, failed,
+crashed or Emergency-mode container answers Traefik's 502 (Cloudflare's own 502 page on a public name), and a TCP
+name's connection is closed, while discovery lists it offline. Traefik's `HEAD /ping` probe still answers then; discovery's `online` flag, not the probe,
+tells a client the container serves. Every one of its files is written alike. A file is written only on a worker whose SSH server answers and whose setup succeeded since the Manager
 started; otherwise it is left for a later apply. On a worker that hosts callers, the apply first lists the
 applications' networks there (`networks_command`) and records them in `Workers`, stamped with when the listing
 began, so an older listing never replaces a newer one; it builds the file from that listing and the rows, letting
@@ -578,9 +577,8 @@ corrects the requested fields, including proxy mode. Worker wildcard records bel
 `Domains` holds, by Domain id, the outcome of the last apply for the fingerprint it applied (succeeded, or failed with
 its phase, `route` or `dns`, and error), what was last seen of its file on each worker it was looked for on, and
 whether its DNS conformed for a fingerprint; an apply records what it did to each. An apply succeeds only when it
-applied every file too: one that left a file because a worker could not be written to, its container's state was not
-known or a remote file's address wasn't, records no outcome. `decide_domain` turns these, the container's
-`routable`, each of its workers' readiness and the queue into `syncing`, `pending` (with why), `synced` or `error`: it
+applied every file too: one that left a file because a worker could not be written to or a remote file's address
+wasn't known records no outcome. `decide_domain` turns these, each of its workers' readiness and the queue into `syncing`, `pending` (with why), `synced` or `error`: it
 conforms when every file carries the fingerprint expected on its worker (`worker_fingerprints`) and its DNS conforms,
 and a file whose expected fingerprint isn't known yet counts as not known, never as drifted. The configuration's
 fingerprint covers the rendered inputs, the container and worker the route goes to, the applications it allows with
@@ -617,10 +615,9 @@ Fixed credentialless preflight defaults allow methods `*`, headers `*` plus expl
 300-second preflight cache and `Vary: Origin`. Methods, headers and cookies have no editor. The higher-priority
 HEAD probe uses the separate shared probe middleware. TCP clears its inapplicable override and has no CORS middleware.
 
-Domain edits, the end of a container's Deploy or Stop (or the failure of either), a container becoming routable or
-no longer routable at the minutely observation (a change between unknown and known requests nothing), worker
-subdomain changes (its internal and TCP Domains) and a worker's
-resync (the Domains routed to it) request the affected Domains' applies. Container creation has no domains to apply.
+Domain edits, an application edit changing its response headers, worker subdomain changes (its internal and TCP
+Domains) and a worker's resync (the Domains routed to it) request the affected Domains' applies; the end of a
+container's Deploy or Stop (or the failure of either) requests only the Domains allowing its application. Container creation has no domains to apply.
 
 `reconcile_domains` is the pass over every Domain's artifacts: it sees what they are, removes those left behind and
 requests the applies they call for. It holds `domain`, so no apply runs while it looks and nothing it records
@@ -634,8 +631,8 @@ line of each, `routes_command`) and the applications' networks (`networks_comman
 timeout; every record of the zone and the account's tunnels (two Cloudflare calls); and only then reads the Domain
 rows, so a Domain created meanwhile is never taken for one gone. It records each listed worker's networks in `Workers`.
 On each listed worker it removes, in one command, the files whose Domain is gone or has no file there (neither its own
-worker nor one with a container of an application it allows); a file whose Domain has one on that worker stays whatever
-its container's state, since whether it is there is its apply's. It deletes the records under each `sage-domain-<id>`
+worker nor one with a container of an application it allows); a file whose Domain has one on that worker stays, since its
+apply owns it. It deletes the records under each `sage-domain-<id>`
 comment whose Domain is gone. Only exact `domain-<id>.yml` files and `sage-domain-<id>` comments carry Domain
 ownership; infrastructure, certificate and discovery files and other records are left alone. No old-worker list,
 tombstone or cleanup column is stored: a worker that was out keeps its old routes until it is set up again, which
@@ -645,7 +642,7 @@ It then records what it saw in `Domains`: each Domain's file on each of its work
 header names, absent, or unreachable when that worker was not listed) and, when the zone and the tunnels were both listed,
 whether its records are exactly those its configuration gives (names, CNAME, target and proxy mode). A listing that
 fails is unknown, never an empty inventory. It drops what `Domains` held of Domains gone and requests the apply of each
-Domain in error, drifted, or not applied; one pending because its container's state is not known or a worker is not ready waits.
+Domain in error, drifted, or not applied; one pending because a worker is not ready waits.
 It also requests `sync_traefik_networks` on every worker reachable and set up, which retries Traefik's attachments and
 aliases every five minutes. A failed
 listing, removal or DNS deletion fails the pass after the rest of it ran, without changing a Domain's own results.
@@ -657,8 +654,8 @@ known loses nothing.
 Discovery lists every Domain with a service and a full name, its pool with it, whatever the state of its worker or
 container: each name has a Boolean availability parameter, `;online` for true and
 `;online=?0` for false (`discovery_services` in `services/domains/discovery.py`). A name is online only while its
-Domain is synced for its current configuration, its container serves (`available`: routable and not reported
-unhealthy) and its worker is ready, as the Domain's state decides them when a worker's files are written, and offline
+Domain is synced for its current configuration, its container serves (`available`: running its deployment by
+its record and runtime, not reported unhealthy, not in Emergency mode) and its worker is ready, as the Domain's state decides them when a worker's files are written, and offline
 once one of those is known not to hold: its container not serving, its worker not ready, its Domain in error or
 drifted. Otherwise it is not known
 yet: an apply of its Domain is queued or running, or what its Domain, container or worker is has not been observed

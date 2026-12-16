@@ -40,7 +40,7 @@ class Published:
 def discovery_services(domains, published: dict[str, bool], now: datetime, started_at: datetime) -> list:
   """Services as `[namespace, service, [[host, pool, online], ...]]`, sorted, from `(domain, state)` of each Domain
   with a service: public, or internal for internal and TCP names. Every name with a full name is listed. `online` is
-  true while its Domain is synced, its container serves (routable and not unhealthy) and its worker is ready; false
+  true while its Domain is synced, its container serves (`available`) and its worker is ready; false
   once one of those is known not to hold (not serving, not ready, its Domain in error or drifted). While that is not known yet,
   an apply of its Domain under way included, it is what the worker publishes for it (`published`, false when it
   publishes nothing), and false once it has not been known for UNKNOWN_HOLD_SECONDS: from when that apply was queued,

@@ -4,11 +4,11 @@ from datetime import datetime
 
 import pytest
 
-from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING, RUNNING_VIEWS, ContainerFacts, ContainerView, Correction, Runtime,
-                                           RuntimeReading, available, container_refusal, correction, cpu_limit_refusal, decide_container,
-                                           deploy_details, emergency_by_intent, health_change, inherited_failure, lifecycle_refusal,
-                                           maintenance_admission, maintenance_refusal, outranked, reconciliation, recovery_incident, restore_rule,
-                                           routable, stopped_by_intent, volume_deletion_refusal)
+from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING, ContainerFacts, ContainerView, Correction, Runtime, RuntimeReading,
+                                           available, container_refusal, correction, cpu_limit_refusal, decide_container, deploy_details,
+                                           emergency_by_intent, health_change, inherited_failure, lifecycle_refusal, maintenance_admission,
+                                           maintenance_refusal, outranked, reconciliation, recovery_incident, restore_rule, stopped_by_intent,
+                                           volume_deletion_refusal)
 from services.containers.record import CONTRACTS, PHASES, READS, Applied, Authority, Operation, Settled, TargetRead, TargetRecord
 
 AT = datetime(2026, 1, 1, 12)
@@ -188,8 +188,6 @@ def check_invariants(target, runtime, live, intent, queued) -> ContainerView:
   assert view.headline in HEADLINES and view.config in CONFIG and view.reason in REASONS, facts
   unoccupied = decide(target, runtime)
   unknown = unoccupied.headline == "checking" or unoccupied.reason == "unreachable"
-  assert routable(ContainerFacts(OURS, target, runtime, live, "h1", intent, queued)) is (
-      None if unknown else (unoccupied.headline, unoccupied.reason) in RUNNING_VIEWS), facts
   assert available(ContainerFacts(OURS, target, runtime, live, "h1", intent, queued)) is (
       None if unknown else unoccupied.headline == "active"), facts
   assert (view.reason is not None) == (view.headline in ("error", "recovering")) or view.reason == "backup_interrupted", facts
@@ -292,14 +290,13 @@ def test_every_occupancy_keeps_the_invariants():
     (DEPLOYED, Runtime("unreachable", known().reading), None, None),
     (DEPLOYED, Runtime("stale", known().reading), None, None),
     (TargetRead("unobserved"), Runtime("unobserved"), None, None),
-    (DEPLOYED, known(health="unhealthy"), None, True),
+    (DEPLOYED, known(health="unhealthy"), None, False),
     (IN_EMERGENCY, known(), None, False),
 ], ids=["active", "a deploy before it records that it began", "a deploy that began", "stopped", "failed", "exited",
         "its worker unreachable", "its report stale", "never read", "unhealthy", "in emergency mode"])
 @pytest.mark.parametrize("intent, queued", [(None, ()), ("stop", ()), ("delete", ()), (None, ("stop",)), (None, ("force_delete",))])
-def test_a_container_is_routable_by_its_record_and_runtime_whatever_is_asked_of_it(target, runtime, live, expected, intent,
-                                                                                   queued):
-  assert routable(ContainerFacts(OURS, target, runtime, live, "h1", intent, queued)) is expected
+def test_a_container_serves_by_its_record_and_runtime_whatever_is_asked_of_it(target, runtime, live, expected, intent, queued):
+  assert available(ContainerFacts(OURS, target, runtime, live, "h1", intent, queued)) is expected
 
 
 @pytest.mark.parametrize("runtime, expected", [
@@ -307,7 +304,7 @@ def test_a_container_is_routable_by_its_record_and_runtime_whatever_is_asked_of_
     (known("exited"), False), (Runtime("unreachable", known(health="unhealthy").reading), None),
     (Runtime("stale", known().reading), None),
 ], ids=["no check", "healthy", "starting", "unhealthy", "exited", "its worker unreachable", "its report stale"])
-def test_a_container_serves_only_while_routable_and_not_unhealthy(runtime, expected):
+def test_a_container_serves_only_while_running_and_not_unhealthy(runtime, expected):
   assert available(ContainerFacts(OURS, DEPLOYED, runtime, None, "h1")) is expected
 
 

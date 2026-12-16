@@ -134,7 +134,7 @@ def shop(application, workers, manager):
   domains = []
   for hostname, name in (("w1", "a"), ("w2", "b")):
     container = Container.create(application=application, worker=hostname)
-    manager.routable[container.id] = True
+    manager.available[container.id] = True
     domains.append(Domain.create(name=name, type="public", port=80, container=container, service="shop"))
     applied(domains[-1])
   return domains
@@ -240,7 +240,7 @@ class TestPublication:
   async def test_a_change_of_availability_rewrites_the_file_with_its_new_proof(self, manager, hosts, shop):
     await manager.publish_discovery("w1")
     before = hosts.proof("w1", "_discovery-public-shop.yml")
-    manager.routable[shop[1].container_id] = False
+    manager.available[shop[1].container_id] = False
     await manager.publish_discovery("w1")
     assert hosts.endpoints("w1", "_discovery-public-shop.yml") == '"a.example.test";online, "b.example.test";online=?0'
     assert hosts.proof("w1", "_discovery-public-shop.yml") != before
@@ -298,8 +298,8 @@ class TestNotKnownYet:
 
   async def test_a_name_not_known_yet_keeps_its_published_availability_while_a_known_one_changes(self, manager, hosts, shop):
     await manager.publish_discovery("w1")
-    manager.routable[shop[1].container_id] = None
-    manager.routable[shop[0].container_id] = False
+    manager.available[shop[1].container_id] = None
+    manager.available[shop[0].container_id] = False
     await manager.publish_discovery("w1")
     assert hosts.endpoints("w1", "_discovery-public-shop.yml") == '"a.example.test";online=?0, "b.example.test";online'
 
@@ -319,7 +319,7 @@ class TestNotKnownYet:
   async def test_a_forced_publication_keeps_a_published_availability_too(self, manager, hosts, shop, db_name):
     await manager.publish_discovery("w1")
     manager.ready["w2"] = None
-    manager.routable[shop[0].container_id] = False
+    manager.available[shop[0].container_id] = False
     await manager.publish_discovery("w1", force=True)
     assert hosts.endpoints("w1", "_discovery-public-shop.yml") == '"a.example.test";online=?0, "b.example.test";online'
     assert hosts.endpoints("w1", "_discovery-public-db.yml") == '"db.example.test";online=?0'
@@ -327,7 +327,7 @@ class TestNotKnownYet:
   async def test_an_apply_under_way_keeps_its_names_published_availability(self, manager, hosts, shop):
     await manager.publish_discovery("w1")
     manager.request_domain_applies([shop[1].id])
-    manager.routable[shop[0].container_id] = False
+    manager.available[shop[0].container_id] = False
     await manager.publish_discovery("w1")
     assert hosts.endpoints("w1", "_discovery-public-shop.yml") == '"a.example.test";online=?0, "b.example.test";online'
 

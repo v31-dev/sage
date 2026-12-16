@@ -20,7 +20,6 @@ export function container(overrides: Partial<Container> = {}): Container {
       },
     },
     live: null,
-    routable: true,
     queued: [],
     domains: [],
     shell_command:

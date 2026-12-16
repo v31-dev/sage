@@ -34,7 +34,7 @@ def online_of(given, published=None, now=STARTED):
 
 
 NOT_KNOWN = [{"status": "syncing", "syncing_since": STARTED}, {"status": "pending", "reason": "not_applied"},
-             {"status": "pending", "reason": "eligibility_unknown", "available": None}, {"available": None}, {"ready": None}]
+             {"status": "pending", "reason": "not_applied", "available": None}, {"available": None}, {"ready": None}]
 KNOWN = [({}, True), ({"available": False}, False), ({"ready": False}, False),
          ({"status": "error", "reason": "route"}, False), ({"status": "pending", "reason": "drifted"}, False),
          ({"status": "pending", "reason": "worker_not_ready", "ready": False}, False),

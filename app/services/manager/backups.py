@@ -23,7 +23,6 @@ from services.containers.placement import COMMAND_MARKER, placement_dir, placeme
 from services.containers.record import Authority, Baseline, Settled
 from services.containers.targets import Containers
 from services.db.models import Application, Backup, Container, Instance, Project, Volume
-from services.domains.callers import allowing
 from services.history import record_container_event
 from services.notification import Notifications
 from services.s3 import S3, S3Session
@@ -422,8 +421,8 @@ class BackupsMixin:
     another, or when the selected backup or the volume is gone. Download, verification, decryption, unpack, re-checks
     and stopping leftovers run before the record is written, leaving the container untouched on failure or cancellation.
     Once the executing record is written and the restore starts, a success settles the operation keeping the
-    container's last outcome (and re-applies its domains), while any failure or interruption stops the container and
-    settles it stopped and failed."""
+    container's last outcome, while any failure or interruption stops the container and settles it stopped and
+    failed."""
     session = configured_session(storage_id)
     backup = Backup.get_or_none((Backup.id == backup_id) & Backup.deleted_at.is_null() & (Backup.status == "succeeded"))
     begun = await self.begin_lifecycle(container_id, "restore_live",
@@ -457,7 +456,6 @@ class BackupsMixin:
     record_container_event(container, "restore_live", "succeeded", operation,
                            reason={"volume": volume.name, "backup_of": backup.source_volume_name}, dedupe_key=f"{operation.id}:succeeded")
     await mark(container, f"Volume {volume.name} restored from a backup of {backup.source_volume_name}")
-    self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
     name, page = self.container_notice(container)
     Notifications().notify(f"Volume {volume.name} of {name} restored from the backup of {backup.source_volume_name} taken at "
                            f"{taken_at(backup.s3_path)}.", "success", page, ("restore_live", container.id))

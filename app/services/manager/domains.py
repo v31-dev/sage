@@ -14,7 +14,7 @@ from services.db.models import Application, Container, Domain, Project, Worker
 from services.domains.callers import domain_file
 from services.domains.config import (ROUTE_FIELDS, DomainConfig, domain_artifact_name, domain_artifact_owner, domain_scope, parse_route_listing,
                                      route_scope, routes_command)
-from services.domains.decisions import ApplyOutcome, RouteObservation, dns_conforms, route_goal
+from services.domains.decisions import ApplyOutcome, RouteObservation, dns_conforms
 from services.domains.state import Domains, DomainState, domain_payload, domain_state
 from services.domains.updates import domain_changed
 from services.notification import Notifications
@@ -48,8 +48,7 @@ class DomainsMixin:
     ready = {hostname: workers[hostname].view.ready for hostname in hostnames}
     networks = {hostname: Workers().networks(hostname) for hostname in hostnames}
     applying = self._applying_domains()
-    return {domain_id: domain_state(snapshot, containers[snapshot.container_id].routable,
-                                    containers[snapshot.container_id].available, ready, networks,
+    return {domain_id: domain_state(snapshot, containers[snapshot.container_id].available, ready, networks,
                                     Tailscale().address(snapshot.worker), applying.get(domain_id))
             for domain_id, snapshot in configs.items()}
 
@@ -93,9 +92,9 @@ class DomainsMixin:
                     labels={"Domain": snapshot.host or domain.name}, on_conflict=OnConflict.REPLACE)
 
   async def apply_domain(self, domain_id: str, worker: str, workers: list[str]):
-    """Writes the domain's file on each of `workers` while its container can be routed to and removes it once it
-    can't, leaving it alone while that is not known or a worker isn't reachable and set up: on its own worker its
-    route with its callers there, on a caller's worker their passthrough, from the networks it lists there. Then makes
+    """Writes the domain's file on each of `workers` that is reachable and set up, whether its container runs or not
+    (Traefik answers for one that doesn't): on its own worker its route with its callers there, on a caller's worker
+    their passthrough, from the networks it lists there. Then makes
     its DNS records what its configuration gives. Holds the outcome for the fingerprint it applied, a success only when
     every file was applied too. An edit during the apply queues another; discovery, whose availability follows the
     outcome, is published again."""
@@ -110,21 +109,15 @@ class DomainsMixin:
       self.request_domain_applies([domain_id])
       return
     fingerprint = snapshot.content_hash
-    goal = route_goal(self.container_states([domain.container])[snapshot.container_id].routable)
-    reachable = [hostname for hostname in workers if is_workable(hostname)] if goal is not None else []
-    routed = goal is not None and len(reachable) == len(workers)
+    reachable = [hostname for hostname in workers if is_workable(hostname)]
+    routed = len(reachable) == len(workers)
     if reachable:
-      logger.info(f"Its container can be routed to: writing its files on {', '.join(reachable)}." if goal != "absent" else
-                  f"Its container can't be routed to: removing its files on {', '.join(reachable)}.")
+      logger.info(f"Writing its files on {', '.join(reachable)}.")
     address = Tailscale().address(worker)
     path = f"{config.WORKER_HOME_DIR}/traefik/dynamic/{snapshot.filename}"
     phase, failure = "route", None
     try:
       for hostname in reachable:
-        if goal == "absent":
-          await Tailscale().exec_command(hostname, f"rm -f {path}", timeout=30)
-          Domains().record_route(domain, hostname, RouteObservation("absent"))
-          continue
         networks = {}
         if any(caller[0] == hostname for caller in snapshot.callers):
           listed_at = utcnow()
@@ -166,9 +159,8 @@ class DomainsMixin:
                              "/domains", ("apply_domain", domain_id))
       raise TaskFailed()
     if not routed:
-      logger.info(f"Domain {snapshot.host or domain.name}: DNS applied; its files wait for "
-                  + ("its container's state to be known." if goal is None else
-                     f"workers {', '.join(workers)} to be reachable and set up, and {worker}'s address."))
+      logger.info(f"Domain {snapshot.host or domain.name}: DNS applied; its files wait for workers {', '.join(workers)} "
+                  f"to be reachable and set up, and {worker}'s address.")
     else:
       logger.info("Applied: its files and DNS.")
 
@@ -289,8 +281,7 @@ class DomainsMixin:
 
   async def remove_obsolete_routes(self, hostname: str, listed, configs: dict[str, DomainConfig]):
     """Removes, in one command, the Domains' files on the worker among `listed` (Domain ids) whose Domain is gone or has
-    no file there: neither its own worker nor one with a container of an application it allows; never for its
-    container's state, which is its apply's."""
+    no file there: neither its own worker nor one with a container of an application it allows."""
     obsolete = sorted(domain_id for domain_id in listed if domain_id not in configs or hostname not in configs[domain_id].workers)
     if obsolete:
       await Tailscale().exec_command(hostname, "rm -f -- " + " ".join(
