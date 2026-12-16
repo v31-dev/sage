@@ -11,8 +11,10 @@ import {
 } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import LogDialog from '@/components/LogDialog.vue'
+import NewMark from '@/components/NewMark.vue'
 import TaskLogs from '@/components/TaskLogs.vue'
 import { useFeedList } from '@/composables/useFeedList'
+import { useNewRows } from '@/composables/useNewRows'
 import { dedupeEventRuns, eventRunKey, type EventDetail, type ResourceEvent } from '@/lib/events'
 import { eventIndicator } from '@/lib/indicators'
 import { taskTimeline } from '@/lib/tasks'
@@ -46,6 +48,7 @@ const selectedRun = ref('')
 
 const {
   rows: events,
+  loaded,
   loading,
   error,
 } = useFeedList<T>({
@@ -89,6 +92,12 @@ const selectedTimes = computed((): TaskRunTimes | null => {
   return event?.task ?? null
 })
 
+// The runs that came while the dialog was open, marked until chosen.
+const { isNew, unnoticed, notice } = useNewRows(
+  () => (loaded.value ? runs.value.map(eventRunKey) : null),
+  () => selectedRun.value
+)
+
 // The run chosen stays chosen as events come; the newest is chosen on opening and when the chosen one is gone.
 watch(isOpen, open => {
   if (open) selectedRun.value = ''
@@ -115,13 +124,15 @@ watch(runs, next => {
     </template>
 
     <template v-if="!loading && !error && runs.length > 0" #controls>
-      <Select v-model="selectedRun">
+      <Select v-model="selectedRun" @update:open="open => open && notice()">
         <SelectTrigger id="event-select" class="w-full" aria-label="Select event">
           <SelectValue placeholder="Select event" />
+          <NewMark v-if="unnoticed" dot class="ml-auto" />
         </SelectTrigger>
         <SelectContent>
           <SelectItem v-for="event in runs" :key="eventRunKey(event)" :value="eventRunKey(event)">
             {{ props.formatOption(event) }}
+            <template v-if="isNew(eventRunKey(event))" #trailing><NewMark /></template>
           </SelectItem>
         </SelectContent>
       </Select>

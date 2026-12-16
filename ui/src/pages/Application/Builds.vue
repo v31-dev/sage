@@ -10,10 +10,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import NewMark from '@/components/NewMark.vue'
 import PageShell from '@/components/PageShell.vue'
 import PageState from '@/components/PageState.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
 import TaskLogs from '@/components/TaskLogs.vue'
+import { useNewRows } from '@/composables/useNewRows'
 import { useWatchedState } from '@/composables/useWatchedState'
 import { buildIndicator } from '@/lib/indicators'
 import { formatDate } from '@/lib/utils'
@@ -99,6 +101,12 @@ const {
   },
 })
 
+// The builds that came while the page was open, marked until chosen.
+const { isNew, unnoticed, notice } = useNewRows(
+  () => (state.value ? builds.value.map(build => build.task_id) : null),
+  () => selected.value?.task_id ?? ''
+)
+
 watch([project, application], () => {
   cancelling.value = new Set()
   selectedTaskId.value = ''
@@ -158,9 +166,14 @@ function onCancelled(build: Build | null, outcome: 'removed' | 'cancelling') {
 
       <!-- Mobile / tablet build selector (< lg) -->
       <div class="flex lg:hidden">
-        <Select :model-value="selected.task_id" @update:model-value="onSelect">
+        <Select
+          :model-value="selected.task_id"
+          @update:model-value="onSelect"
+          @update:open="open => open && notice()"
+        >
           <SelectTrigger id="build-select" class="w-full" aria-label="Build" data-build-select>
             <SelectValue placeholder="Select build" />
+            <NewMark v-if="unnoticed" dot class="ml-auto" />
           </SelectTrigger>
           <SelectContent>
             <SelectItem
@@ -170,6 +183,7 @@ function onCancelled(build: Build | null, outcome: 'removed' | 'cancelling') {
               :data-build-option="build.task_id"
             >
               {{ optionLabel(build) }}
+              <template v-if="isNew(build.task_id)" #trailing><NewMark /></template>
             </SelectItem>
           </SelectContent>
         </Select>
@@ -198,14 +212,17 @@ function onCancelled(build: Build | null, outcome: 'removed' | 'cancelling') {
                 <span class="min-w-0 break-words font-mono text-xs font-medium">
                   {{ buildHeading(build) }}
                 </span>
-                <Badge
-                  v-if="build.deployed_on.length"
-                  variant="secondary"
-                  class="ml-auto shrink-0 px-1.5 py-0 text-[10px]"
-                  data-deployed-badge
-                >
-                  Deployed
-                </Badge>
+                <span class="ml-auto flex shrink-0 items-center gap-1">
+                  <NewMark v-if="isNew(build.task_id)" />
+                  <Badge
+                    v-if="build.deployed_on.length"
+                    variant="secondary"
+                    class="px-1.5 py-0 text-[10px]"
+                    data-deployed-badge
+                  >
+                    Deployed
+                  </Badge>
+                </span>
               </div>
               <div
                 class="flex items-center justify-between gap-2 pl-5 text-xs text-muted-foreground"

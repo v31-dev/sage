@@ -37,8 +37,9 @@ export interface FeedListOptions<Row, Query> {
 /**
  * A list that follows a feed: what the route returns for the filters at first, then each pushed row the filters let
  * through, merged by key in the list's order, each once. Each time the socket connects, what the route returns given
- * the newest row held is merged in too. A load asked for filters since changed is dropped. `more` says that rows that
- * match are not shown: the route had more than it sent, or the oldest went over the ceiling.
+ * the newest row held is merged in too. A load asked for filters since changed is dropped. `loaded` says a load answered
+ * for the current topic and filters. `more` says that rows that match are not shown: the route had more than it sent,
+ * or the oldest went over the ceiling.
  */
 export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Query>) {
   const rows = shallowRef<Row[]>([]) as Ref<Row[]>
@@ -48,7 +49,7 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
   const error = ref('')
   let generation = 0
   // Whether a load answered for the current topic and filters: until one has, a pushed row is no place to load after.
-  let loaded = false
+  const loaded = ref(false)
   // The keys of the rows pushed while a load is under way, which its total may not count.
   let pushedDuringLoad: Set<string | number> | null = null
   let stop: (() => void) | undefined
@@ -56,7 +57,11 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
 
   const currentQuery = () => (options.query ? options.query() : (undefined as Query))
   const newest = () =>
-    !loaded ? undefined : options.newestFirst ? rows.value[0] : rows.value[rows.value.length - 1]
+    !loaded.value
+      ? undefined
+      : options.newestFirst
+        ? rows.value[0]
+        : rows.value[rows.value.length - 1]
 
   // Merges rows the list does not hold yet; returns those it added.
   function merge(incoming: Row[]) {
@@ -85,7 +90,7 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
       // Whichever load answers for the current filters, the list is loaded: a failure of another one is behind it.
       error.value = ''
       loading.value = false
-      loaded = true
+      loaded.value = true
       merge(page.rows)
       more.value ||= page.more ?? false
       if (page.total !== undefined) {
@@ -118,7 +123,7 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
   }
 
   function resetList() {
-    loaded = false
+    loaded.value = false
     rows.value = []
     more.value = false
     total.value = null
@@ -169,5 +174,5 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
     stop = undefined
   })
 
-  return { rows, more, total, loading, error }
+  return { rows, loaded, more, total, loading, error }
 }

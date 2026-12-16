@@ -219,4 +219,40 @@ describe('ApplicationBuilds', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('Application not found')
   })
+
+  it('marks the builds that came while the page was open until each is chosen', async () => {
+    setupWatch({ application, active: [], finished: [build({ task_id: 'b1' })] })
+    const wrapper = mountPage()
+    await flushPromises()
+    const marked = () =>
+      wrapper
+        .findAll('[data-build-item]')
+        .filter(item => item.find('[data-new-mark]').exists())
+        .map(item => item.attributes('data-build-item'))
+    expect(marked()).toEqual([])
+
+    push?.({
+      application,
+      active: [build({ task_id: 'b2', status: 'queued', started_at: null, finished_at: null })],
+      finished: [build({ task_id: 'b1' })],
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-build-id]').text()).toContain('b1')
+    expect(marked()).toEqual(['b2'])
+    expect(wrapper.find('[data-build-select] [data-new-dot]').exists()).toBe(true)
+
+    push?.({
+      application,
+      active: [],
+      finished: [build({ task_id: 'b2', deployed_on: ['w1'] }), build({ task_id: 'b1' })],
+    })
+    await flushPromises()
+    expect(marked()).toEqual(['b2'])
+    expect(wrapper.get('[data-build-item="b2"]').find('[data-deployed-badge]').exists()).toBe(true)
+
+    await wrapper.get('[data-build-item="b2"]').trigger('click')
+    await flushPromises()
+    expect(marked()).toEqual([])
+    expect(wrapper.find('[data-new-dot]').exists()).toBe(false)
+  })
 })

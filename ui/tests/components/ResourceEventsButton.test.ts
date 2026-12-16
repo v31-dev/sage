@@ -38,7 +38,7 @@ const stubs = {
   SelectTrigger: inline,
   SelectContent: inline,
   SelectValue: inline,
-  SelectItem: { template: '<div data-item><slot /></div>' },
+  SelectItem: { template: '<div data-item><slot /><slot name="trailing" /></div>' },
   Select,
   TaskLogs: { props: ['taskId'], template: '<div data-logs>{{ taskId }}</div>' },
 }
@@ -267,5 +267,63 @@ describe('the event logs', () => {
     reopened.push([event('t2', 'deploy', 'succeeded', null, 5000), event('t1')])
     await flushPromises()
     expect(selected(wrapper)).toBe('t2')
+  })
+
+  // The dialog opened on the events its first load returns.
+  async function loaded(load: () => Promise<ContainerEvent[]>) {
+    const topics = followTopics()
+    const wrapper = setup(load)
+    await open(wrapper)
+    await topics.topic(TOPIC).load()
+    await flushPromises()
+    return { wrapper, topics }
+  }
+
+  it('mark the runs that came while open until each is chosen, with a dot on the dropdown until it is opened', async () => {
+    const { wrapper, topics } = await loaded(async () => [event('t1')])
+    const marked = () =>
+      wrapper
+        .findAll('[data-item]')
+        .filter(item => item.find('[data-new-mark]').exists())
+        .map(item =>
+          item
+            .text()
+            .split(' · ')[1]!
+            .replace(/\s*New$/, '')
+        )
+    expect(marked()).toEqual([])
+    expect(wrapper.find('[data-new-dot]').exists()).toBe(false)
+
+    topics.topic(TOPIC).push([event('t2', 'stop', 'admitted', null, 3000)])
+    await flushPromises()
+    expect(selected(wrapper)).toBe('t1')
+    expect(marked()).toEqual(['Stop admitted'])
+    expect(wrapper.find('[data-new-dot]').exists()).toBe(true)
+
+    wrapper.findComponent(Select).vm.$emit('update:open', true)
+    await flushPromises()
+    expect(wrapper.find('[data-new-dot]').exists()).toBe(false)
+    expect(marked()).toEqual(['Stop admitted'])
+
+    wrapper.findComponent(Select).vm.$emit('update:modelValue', 't2')
+    await flushPromises()
+    expect(marked()).toEqual([])
+  })
+
+  it('forget the runs that came once closed', async () => {
+    const events = [event('t1')]
+    const { wrapper, topics } = await loaded(async () => events)
+    const newer = event('t2', 'stop', 'admitted', null, 3000)
+    topics.topic(TOPIC).push([newer])
+    await flushPromises()
+    wrapper.findComponent({ name: 'LogDialog' }).vm.$emit('update:open', false)
+    await flushPromises()
+
+    events.unshift(newer)
+    await open(wrapper)
+    await topics.followed.filter(entry => entry.topic === TOPIC)[1]!.load()
+    await flushPromises()
+    expect(wrapper.findAll('[data-item]')).toHaveLength(2)
+    expect(wrapper.find('[data-new-mark]').exists()).toBe(false)
   })
 })
