@@ -501,6 +501,7 @@ writes above apply in addition to the listed fields.
 | `Setting` | Settings PUT: merged `value` | Platform restore keeps the S3 value in use | `Settings.load_all` at boot and restore: row and field normalization |
 | `Instance` | None | Platform restore installs the backup's, with a fresh `state_generation` | `Database.migrate` creates it if absent |
 | `Worker` | Workers POST: the row; PUT: `subdomain`, `builds`; DELETE: `removing` | `remove_worker`: deletes the row through its command | Reachability, setup and readiness are memory, not columns |
+| `GlobalEnv` | Env PUT: `env` (`patch_global_env`) | None | `Database.migrate` creates its one row if absent |
 | `Project` | Project CRUD: configuration; import and clone (`import_project`) | None | `create_application`, `delete_application` and the imports recount `application_count` |
 | `Application` | Application CRUD: configuration; the imports and clones | None | `attach_container` and `detach_container` recount `container_count`; no status column |
 | `Container` | Create placement (`attach_container`) | Deploy, Stop and Delete write `intent` with `intent_params` as their tasks start (`record_intent`, replacing the ones before) and clear their own at their outcome (`settle_intent`); `delete_container`: deletes the row (`detach_container`); `observe_containers` clears an `intent` whose request is refused when asked again | Its lifecycle evidence is its record on the worker, held by `Containers`; no status column. Platform backup clears `intent` and `intent_params` |

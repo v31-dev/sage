@@ -9,13 +9,13 @@ from services.base import Base
 from utils.common import new_id, utcnow
 
 from . import migration_log, migrations, migrator
-from .models import (Application, Backup, Build, Container, ContainerEvent, Domain, DomainCaller, Instance, Notification, Project, Setting, Task,
-                     Volume, Worker, WorkerEvent, db)
+from .models import (Application, Backup, Build, Container, ContainerEvent, Domain, DomainCaller, GlobalEnv, Instance, Notification, Project, Setting,
+                     Task, Volume, Worker, WorkerEvent, db)
 
 logger = logging.getLogger(__name__)
 
-MODELS = [Setting, Instance, Project, Application, Volume, Domain, DomainCaller, Worker, Container, ContainerEvent, WorkerEvent, Notification,
-          Backup, Task, Build]
+MODELS = [Setting, Instance, GlobalEnv, Project, Application, Volume, Domain, DomainCaller, Worker, Container, ContainerEvent, WorkerEvent,
+          Notification, Backup, Task, Build]
 # What happened rather than what is configured: never in a platform backup, and emptied by a restore.
 HISTORY = (ContainerEvent, WorkerEvent, Notification, Task)
 
@@ -42,12 +42,13 @@ class Database(Base):
 
   def migrate(self, run: str = migration_log.BOOT, trigger: str = "boot"):
     """Brings the database to this version's schema with its migration steps (`migrator.migrate`), at boot and
-    after a platform restore's install, as `run` of the migration history, and gives the manager its identity if it has
-    none. A boot keeps a copy of the database from before its steps; a restore's is its backup in the store."""
+    after a platform restore's install, as `run` of the migration history, and gives the manager its identity and its
+    global env's row if it has none. A boot keeps a copy of the database from before its steps; a restore's is its backup in the store."""
     migrator.migrate(db, migrations.BASELINE, migrations.STEPS, migrator.models_schema(MODELS), run=run, trigger=trigger,
                      keep_copy=trigger == "boot")
     if not Instance.select().exists():
       Instance.create()
+    GlobalEnv.get_or_create(id=1)
 
   def snapshot(self, path: Path):
     """Copies the live database to `path` as a platform backup holds it: its configuration, without the history or

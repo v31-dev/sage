@@ -49,6 +49,12 @@ class Worker(BaseModel):
     indexes = ((("subdomain",), True),)
 
 
+class GlobalEnv(BaseModel):
+  """The env every project and application can refer to (`values/references.py`): one row."""
+  id = IntegerField(primary_key=True, default=1, constraints=[Check("id = 1")])
+  env = EncryptedKeyValueField(null=True, verbose_name="Environment variables")
+
+
 class Project(BaseModel):
   name = AlphaNumericField(primary_key=True)
   label = CharField()

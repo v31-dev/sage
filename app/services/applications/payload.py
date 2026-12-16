@@ -1,5 +1,5 @@
 """Projects and applications as their pages show them: an application around the payloads of its containers."""
-from services.db.models import Application, Project, Volume
+from services.db.models import Application, GlobalEnv, Project, Volume
 from values.headers import APPLICATION_OWN_HEADERS, SECURITY_HEADERS
 
 
@@ -14,6 +14,12 @@ def project_payload(project: Project) -> dict:
       "created_at": project.created_at,
       "updated_at": project.updated_at,
   }
+
+
+def global_env_payload(global_env: GlobalEnv | None = None) -> dict:
+  """The global env, the saved one when none is given."""
+  global_env = global_env or GlobalEnv.get_by_id(1)
+  return {"env": global_env.env, "updated_at": global_env.updated_at}
 
 
 def application_summary(application: Application, active_count: int) -> dict:

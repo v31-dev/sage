@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from urllib.parse import urlparse
 
 from services.applications.deploy_input import DeployConfig
-from services.containers.rendering import DIGEST, with_project_env
+from services.containers.rendering import DIGEST
 
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 # The line of a build's metadata file (`buildx build --metadata-file`) that names the image it pushed.
@@ -49,10 +49,9 @@ def commit_url(repo: str | None, sha: str | None) -> str | None:
 
 def build_hash(deploy: DeployConfig) -> str:
   """What a build of the application's inputs takes besides its commit: the repository, the Dockerfile's path, the
-  build args and the build secrets (only their hash), the project's env filled in."""
-  _, args, secrets, _ = with_project_env(deploy)
-  return hashlib.sha256(json.dumps({"repo": deploy.repo, "path": deploy.path, "args": args,
-                                    "secrets": hashlib.sha256(secrets.encode()).hexdigest()},
+  build args and the build secrets (only their hash), their references filled in."""
+  return hashlib.sha256(json.dumps({"repo": deploy.repo, "path": deploy.path, "args": deploy.args,
+                                    "secrets": hashlib.sha256(deploy.build_secrets.encode()).hexdigest()},
                                    sort_keys=True).encode()).hexdigest()
 
 

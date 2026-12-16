@@ -11,8 +11,8 @@ SHA = "a" * 40
 DIGEST = "sha256:" + "ab" * 32
 GIT = DeployConfig(
     qualified_name="shop-api", type="git", image=None, repo="https://github.com/user/api.git#main",
-    path="Dockerfile", env="TOKEN=${TOKEN}", args="VERSION=${VERSION}", build_secrets="NPM_TOKEN=${TOKEN}",
-    command="run", project_env="TOKEN=abc\nVERSION=1.2", volumes=())
+    path="Dockerfile", env="TOKEN=abc", args="VERSION=1.2", build_secrets="NPM_TOKEN=abc",
+    command="run", volumes=())
 
 
 @pytest.mark.parametrize("repo, expected", [
@@ -41,8 +41,7 @@ def test_a_commit_links_to_known_git_hosts_only(repo, sha, expected):
 def test_the_build_hash_follows_what_the_build_takes_and_nothing_else():
   before = build_hash(GIT)
   for changed in (dict(repo="https://github.com/user/api.git#dev"), dict(path="other/Dockerfile"), dict(args="VERSION=2"),
-                  dict(build_secrets="NPM_TOKEN=other"), dict(project_env="TOKEN=xyz\nVERSION=1.2"),
-                  dict(project_env="TOKEN=abc\nVERSION=1.3")):
+                  dict(build_secrets="NPM_TOKEN=other")):
     assert build_hash(dataclasses.replace(GIT, **changed)) != before, changed
   for kept in (dict(env="OTHER=1"), dict(command="other"), dict(memory_limit_mb=64), dict(qualified_name="x-y"),
                dict(emergency_mode=True)):

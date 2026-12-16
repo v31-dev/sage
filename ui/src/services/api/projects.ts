@@ -26,6 +26,16 @@ export interface ProjectExportFile {
   }
 }
 
+// The env every project and application can refer to as `${global.KEY}`.
+export interface GlobalEnv {
+  env: string | null
+  updated_at: string
+}
+
+export const fetchGlobalEnv = () => request<GlobalEnv>('GET', '/env/')
+
+export const updateGlobalEnv = (data: Fields) => request<GlobalEnv>('PUT', '/env/', { body: data })
+
 export const fetchProjects = () => request<ProjectPage[]>('GET', '/projects/')
 
 export const fetchProject = (name: string) => request<ProjectPage>('GET', `/projects/${name}`)

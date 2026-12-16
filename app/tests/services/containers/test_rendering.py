@@ -20,13 +20,13 @@ IMAGES = {"docker": f"nginx:1.27@{DIGEST}", "git": "sage-2222222222222222:t1"}
 
 DOCKER = DeployConfig(
     qualified_name="shop-web", type="docker", image="nginx:1.27", repo=None, path="Dockerfile",
-    env="DB=${DATABASE_URL}\nHOST=${SAGE_WORKER_HOSTNAME}\nKEEP=${UNKNOWN}", args="", build_secrets="",
-    command='python -m app --name "a b" ${PORT}', project_env="DATABASE_URL=postgres://db\nPORT=8080",
+    env="DB=postgres://db\nHOST=${SAGE_WORKER_HOSTNAME}\nKEEP=${UNKNOWN}", args="", build_secrets="",
+    command='python -m app --name "a b" 8080',
     volumes=(("3333333333333333", "/data"), ("4444444444444444", "/var/cache")))
 GIT = DeployConfig(
     qualified_name="shop-api", type="git", image=None, repo="https://github.com/user/api.git#main",
-    path="docker/Dockerfile", env="TOKEN=${TOKEN}", args='VERSION=${VERSION}\nQUOTED="x y"',
-    build_secrets="NPM_TOKEN=${TOKEN}\nOTHER='s3cr3t'", command="", project_env="TOKEN=abc\nVERSION=1.2", volumes=())
+    path="docker/Dockerfile", env="TOKEN=abc", args='VERSION=1.2\nQUOTED="x y"',
+    build_secrets="NPM_TOKEN=abc\nOTHER='s3cr3t'", command="", volumes=())
 
 
 def render(deploy):

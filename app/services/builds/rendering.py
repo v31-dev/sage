@@ -5,7 +5,7 @@ import shlex
 
 import config
 from services.applications.deploy_input import DeployConfig
-from services.containers.rendering import PlacementFile, with_project_env
+from services.containers.rendering import PlacementFile
 from services.workers.rendering import LOCAL_REGISTRY
 from values.key_values import parse_multiline_kv
 
@@ -24,9 +24,8 @@ def slice_path(name: str) -> str:
 
 
 def build_secrets(deploy: DeployConfig) -> list[tuple[str, str]]:
-  """The application's build secrets, the project's env filled in."""
-  _, _, secrets, _ = with_project_env(deploy)
-  return parse_multiline_kv(secrets, lambda key, value: (key, value), strip_quotes=True)
+  """The application's build secrets."""
+  return parse_multiline_kv(deploy.build_secrets, lambda key, value: (key, value), strip_quotes=True)
 
 
 def render_run_files(deploy: DeployConfig) -> tuple[PlacementFile, ...]:
@@ -78,10 +77,9 @@ def render_build(deploy: DeployConfig, context: str, image: str, run: str) -> st
   """The command that builds the repository's Dockerfile in `context` with the build args and the build secrets
   written in the folder `run` (`render_run_files`), its `RUN` steps in the applications' slice so they share its memory
   limit, and pushes it as `image`, then prints the metadata that names what it pushed (`decisions.pushed_digest`)."""
-  _, args, _, _ = with_project_env(deploy)
   command = ["docker", "buildx", "build", "--progress", "plain", "--cgroup-parent", slice_path(config.APPLICATIONS_SLICE),
              "--file", deploy.path, "--tag", image, "--push", "--metadata-file", f"{run}/metadata.json"]
-  for argument in parse_multiline_kv(args, lambda key, value: f"{key}={value}", strip_quotes=True):
+  for argument in parse_multiline_kv(deploy.args, lambda key, value: f"{key}={value}", strip_quotes=True):
     command += ["--build-arg", argument]
   for name, _ in build_secrets(deploy):
     command += ["--secret", f"id={name},src={run}/secrets/{name}"]

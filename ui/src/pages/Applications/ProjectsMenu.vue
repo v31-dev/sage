@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Ellipsis, Upload } from '@lucide/vue'
+import { Ellipsis, Upload, Variable } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import {
   DropdownMenu,
@@ -9,6 +9,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import IconButton from '@/components/IconButton.vue'
+import GlobalEnvDialog from './GlobalEnvDialog.vue'
 import ImportDialog from './ImportDialog.vue'
 import { importProject } from '@/services/api'
 
@@ -17,6 +18,7 @@ const emit = defineEmits<{
 }>()
 
 const importOpen = ref(false)
+const globalEnvOpen = ref(false)
 
 async function onImport(fields: { label: string; file: unknown }) {
   await importProject(fields)
@@ -32,6 +34,9 @@ async function onImport(fields: { label: string; file: unknown }) {
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end">
       <DropdownMenuItem @select="importOpen = true"><Upload />Import project</DropdownMenuItem>
+      <DropdownMenuItem @select="globalEnvOpen = true">
+        <Variable />Global environment
+      </DropdownMenuItem>
     </DropdownMenuContent>
   </DropdownMenu>
   <ImportDialog
@@ -40,4 +45,5 @@ async function onImport(fields: { label: string; file: unknown }) {
     kind="project"
     :onImport="onImport"
   />
+  <GlobalEnvDialog v-model:open="globalEnvOpen" />
 </template>

@@ -4,11 +4,11 @@ import pytest
 
 from services.applications import commands
 from services.applications.commands import (attach_container, check_application_deletion, create_application, create_project, create_volume,
-                                            delete_application, delete_project, delete_volume, detach_container, patch_application, patch_project,
-                                            patch_volume)
+                                            delete_application, delete_project, delete_volume, detach_container, patch_application, patch_global_env,
+                                            patch_project, patch_volume)
 from services.applications.transfer import application_export, project_export
 from services.builds.commands import begin_build
-from services.db.models import Application, Backup, Build, Container, ContainerEvent, Domain, DomainCaller, Project, Volume, Worker
+from services.db.models import Application, Backup, Build, Container, ContainerEvent, Domain, DomainCaller, GlobalEnv, Project, Volume, Worker
 from services.updates import UpdateSource
 from utils.errors import Conflict
 
@@ -24,6 +24,31 @@ def stored(row):
 
 def fields(row, names):
   return tuple(getattr(row, name) for name in names)
+
+
+class TestGlobalEnv:
+  def test_it_is_one_row_saved_encrypted_and_empty_at_first(self, db):
+    assert (GlobalEnv.select().count(), GlobalEnv.get_by_id(1).env) == (1, None)
+    patch_global_env({"env": " A=1\nB=2 "})
+    assert stored(GlobalEnv.get_by_id(1)).env == "A=1\nB=2"
+    assert "A=1" not in db.execute_sql('SELECT "env" FROM "globalenv"').fetchone()[0]
+
+  def test_an_invalid_env_or_another_field_is_refused(self, db, signals):
+    with pytest.raises(ValueError, match="^Environment variables must contain lines in KEY=value format"):
+      patch_global_env({"env": "9BAD=1"})
+    with pytest.raises(ValueError, match="Unknown fields: id."):
+      patch_global_env({"id": 2})
+    assert (GlobalEnv.get_by_id(1).env, signals) == (None, [])
+
+  def test_a_change_tells_the_page_of_every_application_and_no_change_says_nothing(self, application, signals):
+    other = create_project("Other")
+    Application.create(project=other, name="api", label="API", image="nginx")
+    patch_global_env({"env": "A=1"})
+    assert {signal for signal in signals if signal[0] == UpdateSource.APPLICATION} == {
+        (UpdateSource.APPLICATION, "demo/web"), (UpdateSource.APPLICATION, "other/api")}
+    signals.clear()
+    patch_global_env({"env": "A=1 "})
+    assert signals == []
 
 
 class TestProject:

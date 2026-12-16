@@ -461,6 +461,7 @@ Core entities:
 
 - `Setting`
 - `Instance`
+- `GlobalEnv` (one row: the env every project and application can refer to)
 - `Worker`
 - `Project`
 - `Application`
@@ -494,6 +495,31 @@ Relationships are centered on:
 
 The [model writer index](operations.md#model-writer-index) lists every model's direct, queued and implicit
 writers. The [flow diagrams](operations.md) show how scheduler, route and startup work reach them.
+
+### Env References
+
+An application's env, build args, build secrets and command can refer to env values by level: `${global.KEY}` (the
+global env, set from the Applications page), `${project.KEY}` (its project's env) and `${app.KEY}` (the application's
+own env). The level's name is read in any case (`${APP.KEY}`), the key as written. Any other `${…}` is plain text, so
+shell, Compose and config syntaxes pass through (`values/references.py`).
+
+Each level's lines are read top to bottom, a line able to refer to the levels above its own and to its own lines above
+it:
+
+| Text | Refers to |
+| --- | --- |
+| The global env | its lines above |
+| A project's env | the global env, its lines above |
+| An application's env | the global and project envs, its lines above |
+| Build args, build secrets, command | all three |
+
+A value is used without its surrounding quotes. A reference that isn't set (a key its level lacks, a line below, a
+level the text can't refer to) refuses the Deploy, naming it, while a missing reference inside the global or project
+env counts only for the applications that use its key. The project's and global env are never passed into a container
+by themselves: only what refers to them. A Deploy fills them in as it captures its snapshot, in the
+same read as the application (`resolve_fields`), so the snapshot holds only what is deployed and never the global or
+project env, and the config-changed hash covers the filled-in fields: an edit of the global or project env marks only
+the containers whose fields use what changed.
 
 ## Platform Backup And Restore
 

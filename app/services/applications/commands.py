@@ -4,7 +4,7 @@ from services.applications.rules import (apply_type, validate_backup_schedule, v
 from services.applications.transfer import application_export, project_export, read_file
 from services.applications.updates import application_changed, build_hosts, container_changed, hosts_changed
 from services.backups.catalog import UNFINISHED
-from services.db.models import Application, Backup, Container, Project, Volume, Worker
+from services.db.models import Application, Backup, Container, GlobalEnv, Project, Volume, Worker
 from services.db.writes import get, merged, save_changes, trim, write
 from services.domains.callers import allowing
 from services.domains.updates import callers_changed
@@ -74,6 +74,18 @@ def patch_project(name: str, fields: dict) -> Project:
   for application in applications:
     _shown_changed(application)
   return project
+
+
+def patch_global_env(fields: dict) -> GlobalEnv:
+  """Saves the global env (`env`); every application's inputs may read it, so their pages are sent again when it
+  changed."""
+  with write():
+    global_env = GlobalEnv.get_by_id(1)
+    changed = save_changes(global_env, merged(global_env, fields, ("env",)))
+    applications = list(Application.select()) if changed else []
+  for application in applications:
+    _shown_changed(application)
+  return global_env
 
 
 def delete_project(name: str):

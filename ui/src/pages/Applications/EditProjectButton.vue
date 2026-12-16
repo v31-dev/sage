@@ -30,7 +30,8 @@ const emit = defineEmits<{
 
 const isOpen = ref(false)
 const envHelp =
-  'KEY=VALUE pairs, one per line\nComments with # are allowed\nVALUE can be string quoted'
+  'KEY=VALUE pairs, one per line\nComments with # are allowed\nVALUE can be string quoted\n' +
+  '${global.KEY} reads the global environment, ${project.KEY} a line above'
 const editForm = ref({
   label: '',
   description: '',
