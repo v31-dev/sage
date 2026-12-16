@@ -1,14 +1,30 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import SocketStatus from '@/components/layout/SocketStatus.vue'
+import ManagerLink from '@/components/layout/ManagerLink.vue'
 import { connection } from '@/lib/updates'
 
+function mountLink(options: { attachTo?: HTMLElement } = {}) {
+  return mount(ManagerLink, {
+    props: { name: 'manager' },
+    global: { stubs: { RouterLink: RouterLinkStub } },
+    ...options,
+  })
+}
+
 function label() {
-  return mount(SocketStatus).get('[role="img"]').attributes('aria-label')
+  return mountLink().get('[role="img"]').attributes('aria-label')
 }
 
 beforeEach(() => {
   Object.assign(connection, { state: 'connecting', transport: null, heartbeatAt: null })
+})
+
+describe("the manager's name", () => {
+  it('links home', () => {
+    const link = mountLink().getComponent(RouterLinkStub)
+
+    expect([link.props('to'), link.text()]).toEqual(['/', 'manager'])
+  })
 })
 
 describe('the live updates indicator', () => {
@@ -32,21 +48,21 @@ describe('the live updates indicator', () => {
   })
 
   it('pulses for a heartbeat only while connected', async () => {
-    const wrapper = mount(SocketStatus)
-    expect(wrapper.find('[aria-hidden="true"]').exists()).toBe(false)
+    const wrapper = mountLink()
+    expect(wrapper.find('[data-pulse]').exists()).toBe(false)
 
     Object.assign(connection, { state: 'connected', transport: 'websocket', heartbeatAt: 1 })
     await wrapper.vm.$nextTick()
-    expect(wrapper.find('[aria-hidden="true"]').exists()).toBe(true)
+    expect(wrapper.find('[data-pulse]').exists()).toBe(true)
 
     Object.assign(connection, { state: 'disconnected' })
     await wrapper.vm.$nextTick()
-    expect(wrapper.find('[aria-hidden="true"]').exists()).toBe(false)
+    expect(wrapper.find('[data-pulse]').exists()).toBe(false)
   })
 
   describe('the tooltip', () => {
     async function tooltipText() {
-      const wrapper = mount(SocketStatus, { attachTo: document.body })
+      const wrapper = mountLink({ attachTo: document.body })
       await wrapper.get('span.relative').trigger('focus')
       await flushPromises()
       const text = document.body.textContent ?? ''
@@ -59,9 +75,9 @@ describe('the live updates indicator', () => {
       vi.useRealTimers()
     })
 
-    it('says what the state is, with nothing else before the first heartbeat', async () => {
+    it('names the manager and says what the state is, with nothing else before the first heartbeat', async () => {
       Object.assign(connection, { state: 'connected', transport: 'websocket' })
-      expect(await tooltipText()).toContain('Live updates are on')
+      expect(await tooltipText()).toContain('manager: Live updates are on')
       expect(await tooltipText()).not.toContain('heartbeat')
     })
 

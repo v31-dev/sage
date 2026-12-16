@@ -2,11 +2,11 @@
 import type { SidebarProps } from '@/components/ui/sidebar'
 import { useRoute } from 'vue-router'
 import { computed, watch, type Component } from 'vue'
+import { useColorMode } from '@vueuse/core'
 import {
   ArrowLeftRight,
   Bell,
   Boxes,
-  Building,
   CircleArrowUp,
   Cloud,
   CloudBackup,
@@ -17,10 +17,13 @@ import {
   HardDrive,
   Home,
   ListTodo,
+  Moon,
   Network,
   Server,
+  Sun,
 } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import {
   Sidebar,
   SidebarContent,
@@ -33,8 +36,9 @@ import {
   SidebarGroupLabel,
   useSidebar,
 } from '@/components/ui/sidebar'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import StateIndicator from '@/components/StateIndicator.vue'
-import SocketStatus from '@/components/layout/SocketStatus.vue'
+import ManagerLink from '@/components/layout/ManagerLink.vue'
 import type { Indicator } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 
@@ -135,6 +139,21 @@ const menu = computed<MenuGroup[]>(() => [
   },
 ])
 
+const versionLabel = computed(() =>
+  appStore.updateAvailable
+    ? `Update available: v${appStore.info?.latest_version}`
+    : `Sage v${appStore.info?.version}`
+)
+
+const mode = useColorMode()
+const themeToggleLabel = computed(() =>
+  mode.value === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'
+)
+
+function toggleTheme() {
+  mode.value = mode.value === 'light' ? 'dark' : 'light'
+}
+
 function tooltip(item: MenuInterface) {
   return item.indicator ? `${item.name}: ${item.indicator.label}` : item.name
 }
@@ -154,22 +173,7 @@ watch(
   <Sidebar v-bind="props">
     <nav aria-label="Main" class="flex min-h-0 flex-1 flex-col">
       <SidebarHeader>
-        <RouterLink
-          to="/"
-          class="flex items-center gap-2 rounded-md px-2 py-1.5 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-        >
-          <span class="relative shrink-0">
-            <Building class="size-5" />
-            <span class="absolute -right-1 -top-1">
-              <SocketStatus />
-            </span>
-          </span>
-          <div class="grid flex-1 text-left text-sm leading-tight">
-            <span class="truncate font-semibold">
-              {{ appStore.info?.name }}
-            </span>
-          </div>
-        </RouterLink>
+        <ManagerLink :name="appStore.info?.name" />
       </SidebarHeader>
       <SidebarContent>
         <SidebarGroup v-for="group in menu" :key="group.label ?? ''">
@@ -215,47 +219,72 @@ watch(
         </SidebarGroup>
       </SidebarContent>
       <SidebarFooter>
-        <!-- The version opens the Upgrade page; collapsed to icons, it shows as the upgrade icon. -->
+        <!-- The version opens the Upgrade page. Collapsed to icons, only an available update shows, as its icon. -->
         <div
-          class="flex items-center justify-between gap-2 px-2 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:px-0"
+          class="flex items-center justify-between gap-2 pl-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:pl-0"
+          :class="!appStore.updateAvailable && 'group-data-[collapsible=icon]:hidden'"
           data-sidebar-about
         >
-          <RouterLink
-            to="/upgrade"
-            :title="
-              appStore.updateAvailable
-                ? `Update available: v${appStore.info?.latest_version}`
-                : `Sage v${appStore.info?.version}`
-            "
-            class="inline-flex items-center"
-            data-version
-          >
-            <Badge v-if="appStore.updateAvailable">
-              <CircleArrowUp />
-              <span class="group-data-[collapsible=icon]:hidden">
-                v{{ appStore.info?.latest_version }}
-              </span>
-            </Badge>
-            <span
-              v-else
-              class="inline-flex items-center text-xs text-muted-foreground transition-colors hover:text-foreground"
-            >
-              <CircleArrowUp class="hidden size-4 group-data-[collapsible=icon]:block" />
-              <span class="group-data-[collapsible=icon]:hidden"
-                >v{{ appStore.info?.version }}</span
-              >
-            </span>
-          </RouterLink>
-          <a
-            href="https://github.com/v31-dev/sage"
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="Sage on GitHub"
-            title="Sage on GitHub"
-            class="text-muted-foreground transition-colors hover:text-foreground"
-          >
-            <GitBranch class="size-4" />
-          </a>
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger as-child>
+                <RouterLink
+                  to="/upgrade"
+                  :aria-label="versionLabel"
+                  class="inline-flex items-center"
+                  data-version
+                >
+                  <Badge v-if="appStore.updateAvailable">
+                    <CircleArrowUp />
+                    <span class="group-data-[collapsible=icon]:hidden">
+                      v{{ appStore.info?.latest_version }}
+                    </span>
+                  </Badge>
+                  <span
+                    v-else
+                    class="text-xs text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    v{{ appStore.info?.version }}
+                  </span>
+                </RouterLink>
+              </TooltipTrigger>
+              <TooltipContent>{{ versionLabel }}</TooltipContent>
+            </Tooltip>
+            <div class="flex items-center group-data-[collapsible=icon]:hidden" data-sidebar-links>
+              <Tooltip>
+                <TooltipTrigger as-child>
+                  <Button as-child variant="ghost" size="icon-sm" class="text-muted-foreground">
+                    <a
+                      href="https://github.com/v31-dev/sage"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label="Sage on GitHub"
+                    >
+                      <GitBranch />
+                    </a>
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Sage on GitHub</TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger as-child>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    class="text-muted-foreground"
+                    :aria-label="themeToggleLabel"
+                    @click="toggleTheme"
+                  >
+                    <Moon class="rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0" />
+                    <Sun
+                      class="absolute rotate-90 scale-0 transition-all dark:rotate-0 dark:scale-100"
+                    />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{{ themeToggleLabel }}</TooltipContent>
+              </Tooltip>
+            </div>
+          </TooltipProvider>
         </div>
       </SidebarFooter>
     </nav>

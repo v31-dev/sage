@@ -31,7 +31,7 @@ In the production image, the backend serves the built SPA at `/` and keeps API t
 The shell is assembled in `ui/src/App.vue`:
 
 - sidebar layout
-- header (the version and GitHub link sit at the foot of the sidebar)
+- header (the version, the GitHub link and the light/dark toggle sit at the foot of the sidebar; collapsed to icons, the foot shows only an available update)
 - loading overlay during boot
 - reload dialog on initialization failure
 - toast notifications
@@ -79,7 +79,7 @@ The four lists follow one contract, `useFeedList` (`composables/useFeedList.ts`)
 
 The Requests page, the Tasks page and the application logs share one filter bar (`components/FilterBar.vue`): a dropdown with a choice for any applies when chosen, a field once it is committed (Enter, or leaving it) and only when its value changed; the page holds the filters, `''` for none. The From/To fields hold local times, which `localTimeToUTC` (`lib/utils`) turns into the UTC the routes take, and `toLocalTime` back.
 
-The indicator at the top left of the sidebar (`components/layout/SocketStatus.vue`, on the icon of the manager's name) shows the connection from the reactive `connection` object of `lib/updates.ts`: connecting, connected over a WebSocket, connected over the slower fallback, or not connected. It pulses each time the manager's heartbeat (its ping, every 10 s) arrives, and its tooltip says when the last one was.
+The manager's name at the top left of the sidebar (`components/layout/ManagerLink.vue`) links home and shows the connection from the reactive `connection` object of `lib/updates.ts`: connecting, connected over a WebSocket, connected over the slower fallback, or not connected. A dot on its icon pulses each time the manager's heartbeat (its ping, every 10 s) arrives. Hovering the icon shows a tooltip with the state and when the last heartbeat came.
 
 ## Main Pages
 
