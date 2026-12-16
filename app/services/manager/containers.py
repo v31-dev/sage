@@ -661,15 +661,16 @@ class ContainersMixin:
       for file in files:
         await Tailscale().sync_file(host, config.TEMPLATES_DIR / "worker/file", f"{directory}/{file.path}",
                                     {"CONTENT": file.content}, mode=file.mode)
-      kept = [volume_id for volume_id, _ in deploy.volumes]
       _, present = await Tailscale().exec_command(
           host, f"mkdir -p {directory}/volumes && ls -1 {directory}/volumes", timeout=30, listing=True)
+      # A volume configured since the request may hold a restore made while this Deploy waited on its build.
+      configured = {volume.id for volume in Volume.select(Volume.id).where(Volume.application == container.application_id)}
       # Only Sage's own volume names, so a directory planted on the worker can't put text into the command.
-      pruned = [name for name in present if re.fullmatch(OPAQUE_ID, name) and name not in kept]
+      pruned = [name for name in present if re.fullmatch(OPAQUE_ID, name) and name not in configured | set(volume_ids)]
       logger.info(f"Volume folders kept for {', '.join(path for _, path in deploy.volumes) or 'none'}; "
                   f"removed: {', '.join(pruned) or 'none'}.")
       await Tailscale().exec_command(host, "; ".join(
-          [f"mkdir -p {volume_dir(home, container.id, volume_id)}" for volume_id in kept]
+          [f"mkdir -p {volume_dir(home, container.id, volume_id)}" for volume_id in volume_ids]
           + [f"rm -rf {directory}/volumes/{name}" for name in pruned]) or "true", timeout=60)
 
       await Tailscale().exec_command(

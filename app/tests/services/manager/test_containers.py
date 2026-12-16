@@ -20,7 +20,7 @@ from services.applications.commands import patch_global_env
 from services.applications.deploy_input import capture_deploy_config
 from services.backups.commands import add_backups, settle_backups
 from services.containers import commands
-from services.containers.placement import placement_dir, placement_scope, placement_unit, record_path, runtime_name
+from services.containers.placement import placement_dir, placement_scope, placement_unit, record_path, runtime_name, volume_dir
 from services.containers.record import (Applied, Authority, Baseline, Operation, Recovery, Settled, TargetRead, TargetRecord, decode_record,
                                         encode_record)
 from services.containers.rendering import deployment_hash
@@ -395,6 +395,18 @@ class TestDeploy:
     env = placement_file(container, ".env")
     assert (env.read_text(), stat.S_IMODE(env.stat().st_mode)) == ("GREETING=hi", 0o600)
     assert f'sage.deployment: "{worker_record(container).operation.id}"' in placement_file(container, "docker-compose.yml").read_text()
+
+  async def test_a_deploy_keeps_the_folder_of_a_volume_configured_since_its_request_and_prunes_a_deleted_ones(
+          self, manager, worker_host, container, application):
+    requested = capture_deploy_config(application.id)
+    added = Volume.create(application=application, name="data", path="/data")
+    restored = Path(volume_dir(config.WORKER_HOME_DIR, container.id, added.id)) / "restored"
+    deleted = Path(volume_dir(config.WORKER_HOME_DIR, container.id, "0123456789abcdef"))
+    for path in (restored, deleted / "old"):
+      path.parent.mkdir(parents=True, exist_ok=True)
+      path.write_text("data\n")
+    await manager.deploy_container(container.id, requested)
+    assert (restored.read_text(), deleted.exists()) == ("data\n", False)
 
   async def test_a_deploy_in_emergency_mode_records_it_and_shows_the_container_in_it_not_routed(
           self, manager, worker_host, container, application):
