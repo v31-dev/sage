@@ -3,7 +3,8 @@ import re
 
 import pytest
 
-from services.applications.commands import create_volume, patch_application, patch_global_env, patch_project, patch_volume
+from services.applications.commands import (create_file, create_volume, delete_file, patch_application, patch_file, patch_global_env, patch_project,
+                                            patch_volume)
 from services.applications.deploy_input import DeployConfig, ResolvedFields, capture_deploy_config, resolve_fields
 
 DEPLOY_CONFIG = DeployConfig(
@@ -12,7 +13,7 @@ DEPLOY_CONFIG = DeployConfig(
 
 
 def test_the_hash_is_pinned_because_a_change_marks_every_deployed_application_as_changed():
-  assert DEPLOY_CONFIG.content_hash == "7c656e2885953c81426f650e4ffbc0063eb5491db0c462454c612fccb386092d"
+  assert DEPLOY_CONFIG.content_hash == "60daea7d51e2c8b1417944c2da61cc22e003887cc380c5e057a3375d87d6a66d"
 
 
 def test_the_name_is_not_part_of_it():
@@ -31,6 +32,7 @@ def test_the_name_is_not_part_of_it():
     ("volumes", (("0123456789abcdef", "/other"),)),
     ("volumes", (("fedcba9876543210", "/data"),)),
     ("volumes", ()),
+    ("files", (("1111111111111111", "/etc/app.conf", ""),)),
     ("health_check", (("mode", "none"),)),
     ("memory_limit_mb", 512),
     ("cpu_limit", 0.5),
@@ -42,8 +44,8 @@ def test_every_deploy_input_is_part_of_it(field, value):
   assert dataclasses.replace(DEPLOY_CONFIG, **{field: value}).content_hash != DEPLOY_CONFIG.content_hash
 
 
-def resolve(env="", args="", build_secrets="", command="", project_env="", global_env="") -> ResolvedFields:
-  return resolve_fields(env, args, build_secrets, command, project_env, global_env)
+def resolve(env="", args="", build_secrets="", command="", project_env="", global_env="", files=()) -> ResolvedFields:
+  return resolve_fields(env, args, build_secrets, command, project_env, global_env, files)
 
 
 def test_a_reference_reads_the_levels_above_and_its_own_lines_above_in_any_case_of_its_level():
@@ -53,6 +55,20 @@ def test_a_reference_reads_the_levels_above_and_its_own_lines_above_in_any_case_
       args="V=${app.PATH_A}", build_secrets="S=${global.BASE}", command="serve ${APP.PATH_B}") == ResolvedFields(
       env="PREFIX='/srv app'  # quoted\nPATH_A=/srv app/a\nPATH_B=/srv app//opt/sage/data\n# ${app.NONE}\n",
       args="V=/srv app/a", build_secrets="S=/opt/sage", command="serve /srv app//opt/sage/data", missing=())
+
+
+def test_a_files_content_reads_every_level_and_keeps_the_rest_as_it_is():
+  content = "server {\n  listen ${app.PORT};\n  set $host ${HOST};\n  root ${project.ROOT}/${global.SITE};\n}\n"
+  resolved = resolve(env="PORT=8080", project_env="ROOT=/srv", global_env="SITE=shop",
+                     files=(("f1", "/etc/nginx/nginx.conf", content), ("f2", "/empty", "")))
+  assert resolved.files == (("f1", "/etc/nginx/nginx.conf", "server {\n  listen 8080;\n  set $host ${HOST};\n  root /srv/shop;\n}\n"),
+                            ("f2", "/empty", ""))
+  assert resolved.missing == ()
+
+
+def test_a_file_reads_the_application_env_before_its_credentials_are_taken_out():
+  resolved = resolve(env="A=1\nDOCKER_AUTH_CONFIG={}", files=(("f1", "/auth.json", "${app.DOCKER_AUTH_CONFIG}"),))
+  assert (resolved.env, resolved.files[0][2]) == ("A=1", "{}")
 
 
 def test_any_other_dollar_brace_is_plain_text():
@@ -67,6 +83,7 @@ def test_any_other_dollar_brace_is_plain_text():
     (dict(args="A=${app.NONE}"), "${app.NONE} in Build arguments"),
     (dict(build_secrets="A=${global.NONE}"), "${global.NONE} in Build secrets"),
     (dict(command="run ${app.NONE}"), "${app.NONE} in Command"),
+    (dict(files=(("f1", "/etc/app.conf", "key: ${project.NONE}"),)), "${project.NONE} in File /etc/app.conf"),
     (dict(project_env="P=${app.A}", env="A=1\nB=${project.P}"), "${app.A} in the project's environment"),
     (dict(global_env="G=${project.P}", command="${global.G}"), "${project.P} in the global environment"),
 ])
@@ -147,6 +164,25 @@ def test_renaming_a_volume_leaves_the_hash_and_moving_its_mount_changes_it(appli
 
   patch_volume(volume.id, {"path": "/files"})
   assert capture_deploy_config(application.id).content_hash != before
+
+
+def test_it_holds_its_files_by_path_with_their_references_filled(application):
+  patch_application(application.id, {"env": "PORT=80"})
+  second = create_file(application.id, "/z.conf", "port ${app.PORT}")
+  first = create_file(application.id, "/a.conf", "  kept as written \n")
+
+  assert capture_deploy_config(application.id).files == ((first.id, "/a.conf", "  kept as written \n"),
+                                                         (second.id, "/z.conf", "port 80"))
+
+
+def test_editing_moving_or_deleting_a_file_changes_the_hash(application):
+  file = create_file(application.id, "/app.conf", "a")
+  hashes = [capture_deploy_config(application.id).content_hash]
+  for edit in (lambda: patch_file(file.id, {"content": "b"}), lambda: patch_file(file.id, {"path": "/other.conf"}),
+               lambda: delete_file(file.id)):
+    edit()
+    hashes.append(capture_deploy_config(application.id).content_hash)
+  assert len(set(hashes)) == 4
 
 
 def test_a_snapshot_keeps_its_inputs_after_a_later_edit(application):

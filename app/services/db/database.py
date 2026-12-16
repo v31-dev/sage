@@ -9,12 +9,12 @@ from services.base import Base
 from utils.common import new_id, utcnow
 
 from . import migration_log, migrations, migrator
-from .models import (Application, Backup, Build, Container, ContainerEvent, Domain, DomainCaller, GlobalEnv, Instance, Notification, Project, Setting,
-                     Task, Volume, Worker, WorkerEvent, db)
+from .models import (Application, Backup, Build, Container, ContainerEvent, Domain, DomainCaller, File, GlobalEnv, Instance, Notification, Project,
+                     Setting, Task, Volume, Worker, WorkerEvent, db)
 
 logger = logging.getLogger(__name__)
 
-MODELS = [Setting, Instance, GlobalEnv, Project, Application, Volume, Domain, DomainCaller, Worker, Container, ContainerEvent, WorkerEvent,
+MODELS = [Setting, Instance, GlobalEnv, Project, Application, Volume, File, Domain, DomainCaller, Worker, Container, ContainerEvent, WorkerEvent,
           Notification, Backup, Task, Build]
 # What happened rather than what is configured: never in a platform backup, and emptied by a restore.
 HISTORY = (ContainerEvent, WorkerEvent, Notification, Task)

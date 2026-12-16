@@ -61,6 +61,20 @@ def test_a_git_deployment_runs_its_built_image_and_keeps_no_build_secret():
   assert files["docker-compose.yml"] == ((RENDERED / "git.yml").read_text(), 0o644)
 
 
+def test_each_file_is_written_readable_by_any_user_and_mounted_read_only_after_the_volumes():
+  content = "listen ${PORT};\n  $host: x\n"
+  files = render(dataclasses.replace(DOCKER, files=(("5555555555555555", "/etc/nginx/nginx.conf", content),
+                                                    ("6666666666666666", "/data/app.conf", ""))))
+  assert list(files) == [".env", "docker-compose.yml", "files/5555555555555555", "files/6666666666666666"]
+  assert (files["files/5555555555555555"], files["files/6666666666666666"]) == ((content, 0o444), ("", 0o444))
+  [service] = yaml.safe_load(files["docker-compose.yml"][0])["services"].values()
+  assert service["volumes"] == [
+      "/opt/sage/containers/2222222222222222/volumes/3333333333333333:/data",
+      "/opt/sage/containers/2222222222222222/volumes/4444444444444444:/var/cache",
+      "/opt/sage/containers/2222222222222222/files/5555555555555555:/etc/nginx/nginx.conf:ro",
+      "/opt/sage/containers/2222222222222222/files/6666666666666666:/data/app.conf:ro"]
+
+
 @pytest.mark.parametrize("deploy", [DOCKER, GIT], ids=["docker", "git"])
 def test_a_deployment_runs_the_image_it_got_and_never_pulls_or_builds(deploy):
   [service] = yaml.safe_load(render(deploy)["docker-compose.yml"][0])["services"].values()

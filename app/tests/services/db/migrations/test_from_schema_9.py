@@ -10,7 +10,7 @@ import config
 from services.db import encryption
 from services.db.database import Database
 from services.db.migration_log import migration_runs
-from services.db.models import Application, GlobalEnv, Project
+from services.db.models import Application, File, GlobalEnv, Project
 from services.db.models import db as database
 
 T = "2026-01-01 00:00:00"
@@ -39,8 +39,9 @@ def migrated(data_dir, monkeypatch, caplog):
   database.close()
 
 
-def test_the_global_env_gets_its_one_empty_row_and_every_env_is_left_as_it_was(migrated):
+def test_the_global_env_gets_its_one_empty_row_files_their_empty_table_and_every_env_is_left_as_it_was(migrated):
   assert [(row.id, row.env) for row in GlobalEnv.select()] == [(1, None)]
+  assert not File.select().exists()
   assert Project.get_by_id("demo").env == "P=1"
 
 

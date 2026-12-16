@@ -1,10 +1,13 @@
 import math
+import posixpath
 import re
 
 from values.headers import APPLICATION_OWN_HEADERS, SECURITY_HEADERS
 
 MAX_RESPONSE_HEADERS = 50
 MAX_HEADER_VALUE_LENGTH = 4096
+MAX_FILE_BYTES = 256 * 1024
+MAX_APPLICATION_FILE_BYTES = 1024 * 1024
 HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 
@@ -47,6 +50,41 @@ def validate_volume_path(path: str | None) -> str:
   if not isinstance(path, str) or not re.fullmatch(r"/[^\n\r:\"]*", path):
     raise ValueError(f"Invalid volume path: {path!r}. Must be an absolute path without ':' or quotes.")
   return path
+
+
+def validate_file_path(path: str | None) -> str:
+  """A file's mount target, written as it resolves: no `.` or `..` part, doubled `/` or trailing `/`."""
+  if (not isinstance(path, str) or not re.fullmatch(r"/[^\n\r:\"]*[^/\n\r:\"]", path) or "//" in path
+          or posixpath.normpath(path) != path):
+    raise ValueError(f"Invalid file path: {path!r}. Must be an absolute path to a file, without ':', quotes, "
+                     "'.' or '..' parts, or a trailing '/'.")
+  return path
+
+
+def validate_file_content(content) -> str:
+  if not isinstance(content, str):
+    raise ValueError("A file's content must be text.")
+  try:
+    size = len(content.encode())
+  except UnicodeEncodeError:
+    raise ValueError("A file's content must be UTF-8 text.") from None
+  if size > MAX_FILE_BYTES:
+    raise ValueError(f"A file can hold at most {MAX_FILE_BYTES // 1024} KiB.")
+  return content
+
+
+def check_mounts(volume_paths: list[str], files: list[tuple[str, str]]):
+  """A ValueError unless an application's volumes and files can all be mounted: no file at a volume's path, nothing
+  under a file's path, and its files' content within `MAX_APPLICATION_FILE_BYTES` together. A file under a volume's
+  path is mounted over it."""
+  file_paths = [path for path, _ in files]
+  for path in [*volume_paths, *file_paths]:
+    if under := next((file for file in file_paths if path.startswith(f"{file}/")), None):
+      raise ValueError(f"Nothing can be mounted under the file {under}.")
+  if clash := sorted(set(file_paths) & {path.rstrip("/") for path in volume_paths}):
+    raise ValueError(f"A file and a volume can't both be mounted at {clash[0]}.")
+  if sum(len(content.encode()) for _, content in files) > MAX_APPLICATION_FILE_BYTES:
+    raise ValueError(f"An application's files can hold at most {MAX_APPLICATION_FILE_BYTES // 1024 // 1024} MiB together.")
 
 
 def backs_up_live(backup_command: str | None) -> bool:

@@ -10,7 +10,7 @@ import yaml
 
 import config
 from services.applications.deploy_input import DeployConfig
-from services.containers.placement import bridge_name, runtime_name, volume_dir
+from services.containers.placement import bridge_name, file_path, placement_dir, runtime_name, volume_dir
 from services.containers.record import Authority
 
 COMPOSE_TEMPLATE = config.TEMPLATES_DIR / "worker/application/compose.yml"
@@ -61,7 +61,8 @@ def pinned_image(image: str, pulled: list[str]) -> str:
 
 
 def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: str, home: str, image: str) -> tuple[PlacementFile, ...]:
-  """The env file and the Compose file, which runs `image`, already on the worker."""
+  """The env file, the Compose file, which runs `image`, already on the worker, and the files it mounts read-only,
+  readable by whatever user the image runs as."""
   check = dict(deploy.health_check) if deploy.health_check is not None else None
   if deploy.emergency_mode or (check is not None and check["mode"] == "none"):
     healthcheck = "    healthcheck:\n      disable: true"
@@ -96,10 +97,13 @@ def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: 
           ([f"    mem_limit: {deploy.memory_limit_mb}m", f"    memswap_limit: {deploy.memory_limit_mb}m"]
            if deploy.memory_limit_mb is not None else [])
           + ([f"    cpus: {deploy.cpu_limit}"] if deploy.cpu_limit is not None else [])),
-      VOLUMES=", ".join(json.dumps(f"{volume_dir(home, authority.container_id, volume_id)}:{path}")
-                        for volume_id, path in deploy.volumes),
+      VOLUMES=", ".join([json.dumps(f"{volume_dir(home, authority.container_id, volume_id)}:{path}")
+                         for volume_id, path in deploy.volumes]
+                        + [json.dumps(f"{placement_dir(home, authority.container_id)}/{file_path(file_id)}:{path}:ro")
+                           for file_id, path, _ in deploy.files]),
   )
   # Parsed only to refuse a malformed file: dumping it again would drop the template's quotes, and Compose reads YAML
   # 1.2, where an unquoted id such as 5555555555555e55 is a number.
   yaml.safe_load(compose)
-  return PlacementFile(".env", deploy.env, 0o600), PlacementFile("docker-compose.yml", compose, 0o644)
+  return (PlacementFile(".env", deploy.env, 0o600), PlacementFile("docker-compose.yml", compose, 0o644),
+          *(PlacementFile(file_path(file_id), content, 0o444) for file_id, _, content in deploy.files))

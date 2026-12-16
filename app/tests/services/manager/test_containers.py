@@ -25,7 +25,7 @@ from services.containers.record import (Applied, Authority, Baseline, Operation,
                                         encode_record)
 from services.containers.rendering import deployment_hash
 from services.containers.targets import Containers
-from services.db.models import Application, Container, ContainerEvent, Domain, Instance, Volume
+from services.db.models import Application, Container, ContainerEvent, Domain, File, Instance, Volume
 from services.logs import Logs
 from services.manager.builds import BuildsMixin
 from services.manager.containers import ContainersMixin
@@ -262,9 +262,12 @@ class Worker:
       content = content.replace("${" + key + "}", str(value))
     if formatter:
       content = formatter(content)
-    Path(dst).parent.mkdir(parents=True, exist_ok=True)
-    Path(dst).write_text(content)
-    Path(dst).chmod(mode)
+    # Written aside and renamed over `dst`, as the real copy is, so a read-only file is replaced too.
+    temporary = Path(f"{dst}.tmp")
+    temporary.parent.mkdir(parents=True, exist_ok=True)
+    temporary.write_text(content)
+    temporary.chmod(mode)
+    temporary.replace(dst)
 
 
 class Lifecycle(ContainersMixin, BuildsMixin, LifecycleMixin, QueueMixin):
@@ -419,6 +422,20 @@ class TestDeploy:
     assert [line["message"] for line in Logs().query_application_lines("demo-web")["lines"]] == [
         "Deployed in Emergency mode (task t1)", "Deployed (task t1)"]
     assert caplog.messages.count("Deploys in Emergency mode: `sleep` runs in place of the application, with no health check.") == 1
+
+  async def test_a_deploy_writes_its_files_filled_in_and_read_only_and_drops_those_deleted_since(
+          self, manager, worker_host, container, application):
+    Application.update(env="PORT=8080").where(Application.id == application.id).execute()
+    kept = File.create(application=application, path="/etc/app.conf", content="port ${app.PORT}\n")
+    dropped = File.create(application=application, path="/etc/old.conf", content="old")
+    await deploy(manager, container)
+    files = placement_file(container, "files")
+    assert ((files / kept.id).read_text(), stat.S_IMODE((files / kept.id).stat().st_mode)) == ("port 8080\n", 0o444)
+    assert f"files/{kept.id}:/etc/app.conf:ro" in placement_file(container, "docker-compose.yml").read_text()
+
+    dropped.delete_instance()
+    await deploy(manager, container)
+    assert sorted(path.name for path in files.iterdir()) == [kept.id]
 
   async def test_a_redeploy_replaces_the_running_deployment(self, manager, worker_host, container):
     await deploy(manager, container)

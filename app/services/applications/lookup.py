@@ -1,6 +1,6 @@
-"""How a request finds an application, or one of its volumes or containers, from the names in its path: a LookupError
+"""How a request finds an application, or one of its volumes, files or containers, from the names in its path: a LookupError
 when there is none."""
-from services.db.models import Application, Container, Project, Volume
+from services.db.models import Application, Container, File, Project, Volume
 
 
 def find_application(project: str, name: str) -> Application:
@@ -26,3 +26,11 @@ def find_volume(application_id: int, name: str) -> Volume:
   if volume is None:
     raise LookupError("Volume not found.")
   return volume
+
+
+def find_file(application_id: int, file_id: str) -> File:
+  """The application's file with that id."""
+  file = File.get_or_none((File.id == file_id) & (File.application == application_id))
+  if file is None:
+    raise LookupError("File not found.")
+  return file

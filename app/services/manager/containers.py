@@ -25,7 +25,7 @@ from services.containers.record import Applied, Authority, Operation, Recovery, 
 from services.containers.rendering import deployment_hash, docker_config, pinned_image, pull_command, render_placement
 from services.containers.state import ContainerState, QueuedRequest, container_payload, container_state
 from services.containers.targets import Containers
-from services.db.models import Application, Build, Container, Domain, Instance, Project, Volume, Worker
+from services.db.models import Application, Build, Container, Domain, File, Instance, Project, Volume, Worker
 from services.domains.callers import allowing
 from services.history import record_container_event
 from services.metrics import Metrics
@@ -93,7 +93,8 @@ class ContainersMixin:
     application = find_application(project, name)
     containers = (Container.select(Container, Application, Project, Worker).join(Application).join(Project)
                   .switch(Container).join(Worker).where(Container.application == application.id).order_by(Container.worker))
-    return {**application_payload(application, list(application.volumes.order_by(Volume.name)), self.container_payloads(containers)),
+    return {**application_payload(application, list(application.volumes.order_by(Volume.name)), list(application.files.order_by(File.path)),
+                                  self.container_payloads(containers)),
             "latest_build": self.latest_build(application)}
 
   def project_pages(self, project: str | None = None) -> list[dict]:
@@ -656,7 +657,7 @@ class ContainersMixin:
       await self.stop_runtime(container.worker_id, container.id)
 
       files = render_placement(deploy, record.authority, operation.id, home, image)
-      await Tailscale().exec_command(host, f"rm -rf {directory}/secrets", timeout=30)
+      await Tailscale().exec_command(host, f"rm -rf {directory}/secrets {directory}/files", timeout=30)
       for file in files:
         await Tailscale().sync_file(host, config.TEMPLATES_DIR / "worker/file", f"{directory}/{file.path}",
                                     {"CONTENT": file.content}, mode=file.mode)
