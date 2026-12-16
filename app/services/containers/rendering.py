@@ -32,6 +32,25 @@ def deployment_hash(deploy: DeployConfig) -> str:
   return hashlib.sha256(f"{deploy.content_hash}:{COMPOSE_DIGEST}".encode()).hexdigest()
 
 
+def docker_config(auth_config: str, plugin_dirs: tuple[str, ...] = ()) -> str:
+  """The application's `DOCKER_AUTH_CONFIG` as the `config.json` Sage points `DOCKER_CONFIG` at, with `plugin_dirs`
+  first in its `cliPluginsExtraDirs`: the CLI looks for its plugins in its config folder, so a plugin installed in the
+  worker's own one would not be found otherwise."""
+  content = json.loads(auth_config)
+  if plugin_dirs:
+    content["cliPluginsExtraDirs"] = [*plugin_dirs, *content.get("cliPluginsExtraDirs", [])]
+  return json.dumps(content)
+
+
+def pull_command(image: str, config_dir: str | None = None) -> str:
+  """Pulls `image`; with `config_dir`, the folder of the application's `config.json`, with its credentials, removing
+  the folder as it ends whatever the pull did."""
+  pull = f"docker pull {shlex.quote(image)}"
+  if config_dir is None:
+    return pull
+  return f"chmod 700 {config_dir} && DOCKER_CONFIG={config_dir} {pull}; status=$?; rm -rf {config_dir}; exit $status"
+
+
 def pinned_image(image: str, pulled: list[str]) -> str:
   """The image by the digest its pull printed last (`Digest: sha256:…`), in place of any digest it named; a ValueError
   when the pull printed none."""

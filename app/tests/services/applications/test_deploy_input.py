@@ -81,6 +81,27 @@ def test_a_missing_reference_in_the_project_or_global_env_counts_only_where_its_
   assert resolve(env="A=${project.P}", global_env="BROKEN=${global.NONE}", project_env="P=1\nALSO=${app.X}").missing == ()
 
 
+def test_credentials_are_taken_out_of_the_env_and_the_docker_auth_config_is_kept_filled_in_and_unquoted():
+  resolved = resolve(env="A=1\nGIT_AUTH_TOKEN=t0ken\nDOCKER_AUTH_CONFIG='${global.AUTH}'  # registry\nB=2",
+                     global_env='AUTH={"auths":{}}')
+  assert (resolved.env, resolved.docker_auth_config) == ("A=1\nB=2", '{"auths":{}}')
+  assert resolve(env="DOCKER_AUTH_CONFIG=").docker_auth_config is None
+
+
+@pytest.mark.parametrize("value", ["not json", "[]", '"text"'])
+def test_a_docker_auth_config_that_is_not_a_json_object_refuses_the_deploy(value):
+  with pytest.raises(ValueError, match="DOCKER_AUTH_CONFIG must be a Docker config.json"):
+    dataclasses.replace(DEPLOY_CONFIG, docker_auth_config=value).check_deployable()
+  dataclasses.replace(DEPLOY_CONFIG, docker_auth_config="{}").check_deployable()
+
+
+def test_rotating_a_credential_leaves_the_hash(application):
+  patch_application(application.id, {"env": 'A=1\nGIT_AUTH_TOKEN=one\nDOCKER_AUTH_CONFIG={"auths":{}}'})
+  before = capture_deploy_config(application.id).content_hash
+  patch_application(application.id, {"env": 'A=1\nGIT_AUTH_TOKEN=two\nDOCKER_AUTH_CONFIG={"auths":{"x":{}}}'})
+  assert capture_deploy_config(application.id).content_hash == before
+
+
 def test_the_project_and_global_envs_change_the_hash_only_where_they_are_used(application):
   patch_application(application.id, {"env": "A=${project.P}", "command": "run ${global.G}"})
   patch_project("demo", {"env": "P=1"})

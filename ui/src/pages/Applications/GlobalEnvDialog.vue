@@ -21,7 +21,8 @@ const open = defineModel<boolean>('open', { required: true })
 
 const envHelp =
   'KEY=VALUE pairs, one per line\nComments with # are allowed\nVALUE can be string quoted\n' +
-  '${global.KEY} reads a line above'
+  '${global.KEY} reads a line above\n' +
+  "Keep tokens here for an application's GIT_AUTH_TOKEN or DOCKER_AUTH_CONFIG to refer to"
 const env = ref('')
 const loading = ref(false)
 const saving = ref(false)

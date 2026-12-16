@@ -44,7 +44,8 @@ def test_the_build_hash_follows_what_the_build_takes_and_nothing_else():
                   dict(build_secrets="NPM_TOKEN=other")):
     assert build_hash(dataclasses.replace(GIT, **changed)) != before, changed
   for kept in (dict(env="OTHER=1"), dict(command="other"), dict(memory_limit_mb=64), dict(qualified_name="x-y"),
-               dict(emergency_mode=True)):
+               dict(emergency_mode=True), dict(build_secrets="NPM_TOKEN=abc\nGIT_AUTH_TOKEN=rotated"),
+               dict(docker_auth_config="{}")):
     assert build_hash(dataclasses.replace(GIT, **kept)) == before, kept
 
 

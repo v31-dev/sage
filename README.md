@@ -44,7 +44,7 @@ For deeper architecture details, see [docs/architecture.md](docs/architecture.md
 ## Features
 
 - Manage projects, applications, containers, domains, volumes, workers, settings, backups, and notifications
-- Deploy applications from Docker images or Git repositories (private repos via a `GIT_AUTH_TOKEN` build secret)
+- Deploy applications from Docker images or Git repositories (private repos via a `GIT_AUTH_TOKEN` build secret, private registries via `DOCKER_AUTH_CONFIG`, both able to refer to a token kept once in the global env)
 - Stop and delete deployed workloads
 - Copy a command that opens a shell in a running container from your own terminal, over Tailscale SSH
 - Route public and internal traffic through generated Traefik configuration

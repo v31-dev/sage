@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 from services.applications.deploy_input import DeployConfig
 from services.containers.rendering import DIGEST
+from values.key_values import without_keys
 
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 # The line of a build's metadata file (`buildx build --metadata-file`) that names the image it pushed.
@@ -49,9 +50,11 @@ def commit_url(repo: str | None, sha: str | None) -> str | None:
 
 def build_hash(deploy: DeployConfig) -> str:
   """What a build of the application's inputs takes besides its commit: the repository, the Dockerfile's path, the
-  build args and the build secrets (only their hash), their references filled in."""
+  build args and the build secrets (only their hash) but its `GIT_AUTH_TOKEN`, which only lets it fetch, their
+  references filled in."""
+  secrets = without_keys(deploy.build_secrets, ("GIT_AUTH_TOKEN",))
   return hashlib.sha256(json.dumps({"repo": deploy.repo, "path": deploy.path, "args": deploy.args,
-                                    "secrets": hashlib.sha256(deploy.build_secrets.encode()).hexdigest()},
+                                    "secrets": hashlib.sha256(secrets.encode()).hexdigest()},
                                    sort_keys=True).encode()).hexdigest()
 
 

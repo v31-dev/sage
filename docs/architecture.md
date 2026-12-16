@@ -521,6 +521,23 @@ same read as the application (`resolve_fields`), so the snapshot holds only what
 project env, and the config-changed hash covers the filled-in fields: an edit of the global or project env marks only
 the containers whose fields use what changed.
 
+**Credentials** are kept under any name at any level (`GITHUB_TOKEN=…` in the global env) and reach only the
+applications that refer to them, by two names Sage takes from an application's fields for itself (`CREDENTIALS` in
+`app/services/applications/deploy_input.py`) and never passes into its container:
+
+- `GIT_AUTH_TOKEN`, a build secret (`GIT_AUTH_TOKEN=${global.GITHUB_TOKEN}`): BuildKit fetches a private repository
+  with it, and `git ls-remote` resolves its ref with it. It isn't part of the build hash, so a new token rebuilds
+  nothing.
+- `DOCKER_AUTH_CONFIG`, in the application's env: a Docker `config.json` on one line, whose `auths` sign in to any
+  number of registries. A Docker application's pull and a Git application's build (its base images) read it from a
+  private `config.json` that `DOCKER_CONFIG` points at, removed when the command ends. The build keeps Buildx's
+  state in the worker's own folder (`BUILDX_CONFIG`) and lists that folder's `cli-plugins` first in the written
+  file's `cliPluginsExtraDirs`, since the CLI looks for its plugins in its config folder. A value that isn't a JSON
+  object refuses the Deploy. Without it, a pull or a build signs in with the worker's own `docker login`.
+
+Both are taken out of the container's env file, and the config-changed hash leaves them out, so a new credential marks
+no container as changed.
+
 ## Platform Backup And Restore
 
 A platform backup is the configuration: the database without its history (container and worker events,

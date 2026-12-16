@@ -3,7 +3,6 @@ and Stop all of an application's containers; the recovery of an operation that n
 state, with what tells its pages that it changed."""
 import logging
 import re
-import shlex
 from collections import Counter
 from dataclasses import replace
 
@@ -23,7 +22,7 @@ from services.containers.decisions import (PROGRESS, Runtime, correction, cpu_li
 from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placement_unit,
                                            placements_command, records_command, runtime_name, runtime_owner, volume_dir)
 from services.containers.record import Applied, Authority, Operation, Recovery, Settled, TargetRead, TargetRecord, parse_record_listing
-from services.containers.rendering import deployment_hash, pinned_image, render_placement
+from services.containers.rendering import deployment_hash, docker_config, pinned_image, pull_command, render_placement
 from services.containers.state import ContainerState, QueuedRequest, container_payload, container_state
 from services.containers.targets import Containers
 from services.db.models import Application, Build, Container, Domain, Instance, Project, Volume, Worker
@@ -709,7 +708,7 @@ class ContainersMixin:
       raise Refused("pull_failed", f"its build worker {build.worker_id} was removed")
     image = f"{registry}/{build_tag(build.application_id, build.sha, build.build_hash)}@{build.digest}"
     try:
-      await Tailscale().exec_command(container.worker_id, f"docker pull {shlex.quote(image)}", timeout=config.PULL_TIMEOUT_SECONDS,
+      await Tailscale().exec_command(container.worker_id, pull_command(image), timeout=config.PULL_TIMEOUT_SECONDS,
                                      unit=placement_unit(container.id))
     except Exception as error:
       raise Refused("pull_failed", str(error) or type(error).__name__) from error
@@ -717,12 +716,18 @@ class ContainersMixin:
     return image
 
   async def pull_image(self, container: Container, deploy: DeployConfig) -> str:
-    """Pulls the Docker application's image on the container's worker as one of its placement's units: the image by
-    the digest this pull got, so it runs what it records whatever another pull of its tag gets meanwhile. Refused
-    (`pull_failed`) with what failed."""
+    """Pulls the Docker application's image on the container's worker as one of its placement's units, with its
+    `DOCKER_AUTH_CONFIG` when it has one (in a private folder the pull removes; the daily temp cleanup removes one a
+    lost connection left): the image by the digest this pull got, so it runs what it records whatever another pull of
+    its tag gets meanwhile. Refused (`pull_failed`) with what failed."""
     try:
+      folder = None
+      if deploy.docker_auth_config is not None:
+        folder = f"{config.WORKER_TMP_DIR}/pull-{new_id()}"
+        await Tailscale().sync_file(container.worker_id, config.TEMPLATES_DIR / "worker/file", f"{folder}/config.json",
+                                    {"CONTENT": docker_config(deploy.docker_auth_config)}, mode=0o600)
       _, lines = await Tailscale().exec_command(
-          container.worker_id, f"docker pull {shlex.quote(deploy.image)}", timeout=config.PULL_TIMEOUT_SECONDS,
+          container.worker_id, pull_command(deploy.image, folder), timeout=config.PULL_TIMEOUT_SECONDS,
           unit=placement_unit(container.id))
       image = pinned_image(deploy.image, lines)
     except Exception as error:

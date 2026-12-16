@@ -64,11 +64,14 @@ const commonTooltip =
   referencesTooltip
 const envTooltip =
   'KEY=VALUE pairs, one per line\nComments with # are allowed\nVALUE can be string quoted\n' +
-  '${global.KEY} and ${project.KEY} read the global and project environment, ${app.KEY} a line above'
+  '${global.KEY} and ${project.KEY} read the global and project environment, ${app.KEY} a line above\n' +
+  "DOCKER_AUTH_CONFIG=<a Docker config.json on one line> signs in to the image's registries, " +
+  'never passed to the container'
 const commandTooltip =
   "Overrides the image's default command, e.g. python -m http.server 8000\n" + referencesTooltip
 const buildSecretsTooltip =
-  commonTooltip + '\nSet GIT_AUTH_TOKEN=<token> to build a private repository'
+  commonTooltip +
+  '\nGIT_AUTH_TOKEN=<token>, e.g. ${global.GITHUB_TOKEN}, builds a private repository'
 const healthCommandTooltip =
   'Runs in a shell inside the container, e.g. curl -f http://localhost:8000/health || exit 1\n' +
   "Exits 0 when healthy\n$KEY reads the container's environment"

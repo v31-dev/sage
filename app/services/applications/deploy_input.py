@@ -3,19 +3,27 @@ import json
 from dataclasses import dataclass
 
 from services.db.models import Application, GlobalEnv, Project, Volume, db
+from values.key_values import without_keys
 from values.names import qualified_name
 from values.references import fill, fill_lines
+
+# What Sage takes from an application's fields for its own pulls and builds, and never passes into its container:
+# `GIT_AUTH_TOKEN` (a build secret BuildKit and `git ls-remote` read) and `DOCKER_AUTH_CONFIG` (a Docker `config.json`
+# in its env, for its image's registries).
+CREDENTIALS = ("GIT_AUTH_TOKEN", "DOCKER_AUTH_CONFIG")
 
 
 @dataclass(frozen=True)
 class ResolvedFields:
-  """An application's env, build args, build secrets and command with their references filled in; `missing` names the
-  references that weren't, left as they are."""
+  """An application's env, build args, build secrets and command with their references filled in, its env without the
+  credentials (`CREDENTIALS`), and its `DOCKER_AUTH_CONFIG`; `missing` names the references that weren't filled, left
+  as they are."""
   env: str
   args: str
   build_secrets: str
   command: str
   missing: tuple[str, ...]
+  docker_auth_config: str | None = None
 
 
 def resolve_fields(env: str, args: str, build_secrets: str, command: str, project_env: str,
@@ -31,8 +39,17 @@ def resolve_fields(env: str, args: str, build_secrets: str, command: str, projec
   args, _, args_missing = fill_lines(args, levels, "Build arguments")
   build_secrets, _, secrets_missing = fill_lines(build_secrets, levels, "Build secrets")
   command, command_missing = fill(command, levels, "Command")
-  return ResolvedFields(env, args, build_secrets, command,
-                        tuple(dict.fromkeys((*env_missing, *args_missing, *secrets_missing, *command_missing))))
+  docker_auth_config = levels["app"].get("DOCKER_AUTH_CONFIG", ("", ()))[0] or None
+  return ResolvedFields(without_keys(env, CREDENTIALS), args, build_secrets, command,
+                        tuple(dict.fromkeys((*env_missing, *args_missing, *secrets_missing, *command_missing))),
+                        docker_auth_config)
+
+
+def is_json_object(text: str) -> bool:
+  try:
+    return isinstance(json.loads(text), dict)
+  except ValueError:
+    return False
 
 
 @dataclass(frozen=True)
@@ -41,7 +58,8 @@ class DeployConfig:
   to the next deploy. `volumes` are (volume id, mount path) pairs, sorted; `health_check` is the check's fields as
   pairs (None for the image's own), and a limit None for none; `emergency_mode` deploys `sleep` in place of the
   application. The env, build args, build secrets and command have their references filled in (`resolve_fields`);
-  `missing` names those that weren't.
+  `missing` names those that weren't. `docker_auth_config` authenticates its pull or its build's base images and is
+  never part of its hash: rotating it changes nothing deployed.
   `content_hash` covers what changes the deployment; `qualified_name` only locates it."""
   qualified_name: str
   type: str
@@ -58,6 +76,7 @@ class DeployConfig:
   cpu_limit: float | None = None
   emergency_mode: bool = False
   missing: tuple[str, ...] = ()
+  docker_auth_config: str | None = None
 
   @property
   def content_hash(self) -> str:
@@ -90,6 +109,8 @@ class DeployConfig:
       raise ValueError("Git applications must have a repo & path specified.")
     if self.missing:
       raise ValueError(f"These references aren't set: {', '.join(self.missing)}.")
+    if self.docker_auth_config is not None and not is_json_object(self.docker_auth_config):
+      raise ValueError("DOCKER_AUTH_CONFIG must be a Docker config.json: one JSON object on one line.")
 
 
 def capture_deploy_config(application_id: int) -> DeployConfig:
@@ -119,4 +140,5 @@ def capture_deploy_config(application_id: int) -> DeployConfig:
       cpu_limit=application.cpu_limit,
       emergency_mode=application.emergency_mode,
       missing=resolved.missing,
+      docker_auth_config=resolved.docker_auth_config,
   )

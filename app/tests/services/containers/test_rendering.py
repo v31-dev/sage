@@ -9,7 +9,7 @@ from services.applications.deploy_input import DeployConfig
 from services.containers import rendering
 from services.containers.placement import LABELS
 from services.containers.record import Authority
-from services.containers.rendering import deployment_hash, pinned_image, render_placement
+from services.containers.rendering import deployment_hash, docker_config, pinned_image, pull_command, render_placement
 
 RENDERED = Path(__file__).parent / "rendered"
 # Ids that YAML 1.2, which Compose reads, takes for numbers unless they are quoted.
@@ -167,3 +167,16 @@ def test_inputs_that_break_the_compose_file_are_refused():
   with pytest.raises(yaml.YAMLError):
     render_placement(dataclasses.replace(DOCKER, health_check=tuple(check.items())), AUTHORITY, DEPLOYMENT, "/opt/sage",
                      IMAGES["docker"])
+
+
+def test_a_pull_with_a_config_folder_reads_it_and_removes_it_whatever_the_pull_did():
+  assert pull_command("ghcr.io/org/app:1") == "docker pull ghcr.io/org/app:1"
+  assert pull_command("ghcr.io/org/app:1", "/opt/sage/tmp/pull-1") == (
+      "chmod 700 /opt/sage/tmp/pull-1 && DOCKER_CONFIG=/opt/sage/tmp/pull-1 docker pull ghcr.io/org/app:1; status=$?; "
+      "rm -rf /opt/sage/tmp/pull-1; exit $status")
+
+
+def test_a_docker_config_puts_the_plugin_folders_before_its_own():
+  assert docker_config('{"auths":{}}') == '{"auths": {}}'
+  assert docker_config('{"auths":{},"cliPluginsExtraDirs":["/opt/plugins"]}', ("/root/.docker/cli-plugins",)) == (
+      '{"auths": {}, "cliPluginsExtraDirs": ["/root/.docker/cli-plugins", "/opt/plugins"]}')
