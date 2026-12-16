@@ -101,7 +101,7 @@ class Prepared:
   """What an operation's `prepare` gives `begin_lifecycle`: the baseline the operation records, and its details, which
   each of its events names."""
   baseline: Baseline | None = None
-  details: dict[str, str] | None = None
+  details: dict[str, str | bool] | None = None
 
 
 class Rejected(TaskFailed):

@@ -399,6 +399,21 @@ class TestDeploy:
     await deploy(manager, container)
     assert worker_record(container).applied.emergency_mode is False
 
+  async def test_a_deploy_in_emergency_mode_names_it_in_its_events_notice_and_logs_and_the_next_one_out_of_it_does_not(
+          self, manager, worker_host, container, application, notices, caplog):
+    caplog.set_level("INFO")
+    Application.update(emergency_mode=True).where(Application.id == application.id).execute()
+    await deploy(manager, container)
+    Application.update(emergency_mode=False).where(Application.id == application.id).execute()
+    await deploy(manager, container)
+    assert [(transition, reason.get("emergency_mode")) for _, transition, reason in events(container)] == [
+        ("admitted", True), ("succeeded", True), ("admitted", None), ("succeeded", None)]
+    assert [content for _, content, _ in notices()] == [
+        "Demo / Web on w1 deployed latest (abababababab) in Emergency mode.", "Demo / Web on w1 deployed latest (abababababab)."]
+    assert [line["message"] for line in Logs().query_application_lines("demo-web")["lines"]] == [
+        "Deployed in Emergency mode (task t1)", "Deployed (task t1)"]
+    assert caplog.messages.count("Deploys in Emergency mode: `sleep` runs in place of the application, with no health check.") == 1
+
   async def test_a_redeploy_replaces_the_running_deployment(self, manager, worker_host, container):
     await deploy(manager, container)
     first = worker_record(container).operation.id

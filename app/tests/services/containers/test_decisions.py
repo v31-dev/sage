@@ -755,3 +755,11 @@ def test_a_docker_deploy_names_its_tag_and_short_digest(requested, version):
 def test_a_git_deploy_names_its_ref_and_short_commit(ref, details):
   image = f"127.0.0.1:5000/1:{SHA}-{'b' * 64}@{DIGEST}"
   assert deploy_details(image, None, "build1", ref, SHA) == {"image": image, "build": "build1", "commit": SHA, **details}
+
+
+def test_a_deploy_in_emergency_mode_names_it_and_one_out_of_it_does_not():
+  image, built = f"nginx@{DIGEST}", f"127.0.0.1:5000/1:{SHA}-{'b' * 64}@{DIGEST}"
+  assert deploy_details(image, "nginx", emergency_mode=True) == {**deploy_details(image, "nginx"), "emergency_mode": True}
+  assert deploy_details(built, None, "build1", "", SHA, emergency_mode=True) == {
+      **deploy_details(built, None, "build1", "", SHA), "emergency_mode": True}
+  assert "emergency_mode" not in deploy_details(image, "nginx", emergency_mode=False)

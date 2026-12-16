@@ -641,8 +641,8 @@ class ContainersMixin:
       except Exception as error:
         raise Refused("leftovers", str(error.__cause__ or error)) from error
       image = await (self.pull_build(container, built) if built is not None else self.pull_image(container, deploy))
-      return Prepared(details=deploy_details(image, deploy.image, build, built.ref, built.sha) if built is not None
-                      else deploy_details(image, deploy.image))
+      return Prepared(details=deploy_details(image, deploy.image, build, built.ref, built.sha, emergency_mode=deploy.emergency_mode)
+                      if built is not None else deploy_details(image, deploy.image, emergency_mode=deploy.emergency_mode))
 
     begun = await self.begin_lifecycle(container_id, "deploy", deployment_hash(deploy), prepare=prepare)
     if begun is None:
@@ -650,6 +650,8 @@ class ContainersMixin:
     container, record = begun
     operation, host, home = record.operation, container.worker_id, config.WORKER_HOME_DIR
     directory = placement_dir(home, container.id)
+    if deploy.emergency_mode:
+      logger.info("Deploys in Emergency mode: `sleep` runs in place of the application, with no health check.")
     try:
       await Containers().write(container, record)
       await self.stop_runtime(container.worker_id, container.id)
@@ -688,11 +690,12 @@ class ContainersMixin:
     except Exception as error:
       await self.fail_lifecycle(container, record, error)
     record_container_event(container, "deploy", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
-    await mark(container, "Deployed")
+    await mark(container, "Deployed in Emergency mode" if deploy.emergency_mode else "Deployed")
     self.request_domain_applies(allowing(container.application_id))
     self.request_traefik_networks(container.worker_id)
     name, page = self.container_notice(container)
-    Notifications().notify(f"{name} deployed {operation.details['version']}.", "success", page, ("deploy", container.id))
+    mode = " in Emergency mode" if deploy.emergency_mode else ""
+    Notifications().notify(f"{name} deployed {operation.details['version']}{mode}.", "success", page, ("deploy", container.id))
 
   async def pull_build(self, container: Container, build: Build) -> str:
     """Pulls the image the Git application's `build` pushed on the container's worker as one of its placement's units,

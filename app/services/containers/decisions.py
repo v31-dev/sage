@@ -406,15 +406,17 @@ def available(facts: ContainerFacts) -> bool | None:
 
 
 def deploy_details(image: str, requested: str | None, build: str | None = None, ref: str = "",
-                   commit: str | None = None) -> dict[str, str]:
-  """What a Deploy names in its events and its notice: the image it pulled, by its digest, and its version. For a Git
-  application, by its `build`'s task id, the `ref` that build asked for (empty for the default branch) and the
-  `commit` it built, which the version shortens; else the tag the `requested` image names (`latest` when it names none, nothing when it is pinned
-  by a digest) and the short digest."""
+                   commit: str | None = None, *, emergency_mode: bool = False) -> dict[str, str | bool]:
+  """What a Deploy names in its events and its notice: the image it pulled, by its digest, its version, and
+  `emergency_mode` only when it runs `sleep` in place of the application. For a Git application, by its `build`'s
+  task id, the `ref` that build asked for (empty for the default branch) and the `commit` it built, which the version
+  shortens; else the tag the `requested` image names (`latest` when it names none, nothing when it is pinned by a
+  digest) and the short digest."""
+  mode = {"emergency_mode": True} if emergency_mode else {}
   if build is not None:
     return {"image": image, "build": build, **({"ref": ref} if ref else {}), "commit": commit,
-            "version": f"{ref or 'default branch'} ({commit[:7]})"}
+            "version": f"{ref or 'default branch'} ({commit[:7]})", **mode}
   name, _, pinned = (requested or "").partition("@")
   tag = name.rsplit("/", 1)[-1].partition(":")[2] or (None if pinned else "latest")
   digest = image.partition("@")[2].removeprefix("sha256:")[:12]
-  return {"image": image, "version": f"{tag} ({digest})" if tag else digest}
+  return {"image": image, "version": f"{tag} ({digest})" if tag else digest, **mode}

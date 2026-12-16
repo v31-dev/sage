@@ -83,8 +83,8 @@ class Operation:
   recovery: Recovery | None = None
   task_ref: str | None = None
   verified_on_worker_at: datetime | None = None
-  # What the operation works on, as each of its events names it: a deploy's image and version.
-  details: dict[str, str] | None = None
+  # What the operation works on, as each of its events names it: a deploy's image and version, and its Emergency mode.
+  details: dict[str, str | bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -181,7 +181,7 @@ def decode_record(text: str) -> TargetRecord:
   def details(value):
     if not isinstance(value, dict):
       raise ValueError("details must be an object.")
-    return {text_of(key): text_of(item) for key, item in value.items()}
+    return {text_of(key): item if isinstance(item, bool) else text_of(item) for key, item in value.items()}
 
   def operation(value):
     # A record written by 0.2.1 or earlier also carries the operation's `effect_bound_seconds`, no longer used; one

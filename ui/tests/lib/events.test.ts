@@ -87,6 +87,19 @@ describe('event helpers', () => {
     ).toBe('Deploy succeeded')
   })
 
+  it('names Emergency mode after the version a deploy event records, and leaves it out of its details', () => {
+    const event = containerEvent({
+      reason: { image: 'nginx@sha256:3f2a', version: 'v1.2 (3f2a9c1b7d4e)', emergency_mode: true },
+    })
+    expect(formatContainerEventSummary(event)).toBe(
+      'Deploy succeeded · v1.2 (3f2a9c1b7d4e) · Emergency mode'
+    )
+    expect(containerEventDetails(event).map(detail => detail.label)).toEqual(['Image'])
+    expect(formatContainerEventSummary(containerEvent({ reason: { emergency_mode: true } }))).toBe(
+      'Deploy succeeded · Emergency mode'
+    )
+  })
+
   it('formats worker observed transitions and operation summaries', () => {
     expect(
       formatWorkerEventSummary(
