@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import {
@@ -196,16 +196,16 @@ function onCancelled(build: Build | null, outcome: 'removed' | 'cancelling') {
             Builds ({{ builds.length }})
           </div>
           <div class="flex-1 divide-y overflow-y-auto" data-build-list>
-            <button
+            <RouterLink
               v-for="build in builds"
               :key="build.task_id"
-              type="button"
+              :to="{ query: { ...route.query, build: build.task_id } }"
+              replace
               :data-build-item="build.task_id"
               :class="[
                 'flex w-full cursor-pointer flex-col gap-1 px-3 py-2.5 text-left transition-colors hover:bg-muted/50',
                 selected.task_id === build.task_id ? 'bg-muted' : '',
               ]"
-              @click="onSelect(build.task_id)"
             >
               <div class="flex min-w-0 items-center gap-2">
                 <StateIndicator v-bind="indicator(build)" />
@@ -237,7 +237,7 @@ function onCancelled(build: Build | null, outcome: 'removed' | 'cancelling') {
                   {{ buildWhen(build) }}
                 </span>
               </div>
-            </button>
+            </RouterLink>
           </div>
         </Card>
 

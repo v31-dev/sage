@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { Activity, GitBranch, Hammer, Logs, Trash } from '@lucide/vue'
 import {
@@ -33,18 +33,9 @@ interface Props {
 const props = withDefaults(defineProps<Props>(), {})
 
 const router = useRouter()
-
-function onClickLogs() {
-  router.push(`/applications/${props.application.project.name}/${props.application.name}/logs`)
-}
-
-function onClickMetrics() {
-  router.push(`/applications/${props.application.project.name}/${props.application.name}/metrics`)
-}
-
-function onClickBuilds() {
-  router.push(`/applications/${props.application.project.name}/${props.application.name}/builds`)
-}
+const applicationPath = computed(
+  () => `/applications/${props.application.project.name}/${props.application.name}`
+)
 
 // The active build whose Cancel was asked, until it ends or another takes its place.
 const cancellingBuildId = ref<string | null>(null)
@@ -249,20 +240,22 @@ const repoURL = computed(() => {
       <div class="flex w-full gap-1 md:w-auto">
         <Button
           v-if="props.application.type === 'git'"
+          as-child
           size="sm"
           class="flex-1 md:flex-initial"
           variant="outline"
           data-builds-button
-          @click="onClickBuilds"
         >
-          <Hammer />Builds
-          <StateIndicator v-if="buildsButtonIndicator" v-bind="buildsButtonIndicator" />
+          <RouterLink :to="`${applicationPath}/builds`">
+            <Hammer />Builds
+            <StateIndicator v-if="buildsButtonIndicator" v-bind="buildsButtonIndicator" />
+          </RouterLink>
         </Button>
-        <Button size="sm" class="flex-1 md:flex-initial" variant="outline" @click="onClickLogs">
-          <Logs />Logs
+        <Button as-child size="sm" class="flex-1 md:flex-initial" variant="outline">
+          <RouterLink :to="`${applicationPath}/logs`"><Logs />Logs</RouterLink>
         </Button>
-        <Button size="sm" class="flex-1 md:flex-initial" variant="outline" @click="onClickMetrics">
-          <Activity />Metrics
+        <Button as-child size="sm" class="flex-1 md:flex-initial" variant="outline">
+          <RouterLink :to="`${applicationPath}/metrics`"><Activity />Metrics</RouterLink>
         </Button>
       </div>
     </CardFooter>

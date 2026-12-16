@@ -95,12 +95,6 @@ async function loadMore() {
   }
 }
 
-function handleNotificationClick(notification: Notification) {
-  if (notification.link) {
-    window.open(notification.link, '_blank')
-  }
-}
-
 onMounted(async () => {
   const watch = watchFeed('notifications', loadNewest, addNotifications)
   stop = watch.stop
@@ -152,9 +146,12 @@ onUnmounted(() => stop?.())
           <Item
             v-for="{ notification, count } in entries"
             :key="notification.id"
+            :as="notification.link ? 'a' : 'div'"
+            :href="notification.link || undefined"
+            :target="notification.link ? '_blank' : undefined"
+            :rel="notification.link ? 'noopener noreferrer' : undefined"
             variant="outline"
             :class="[notification.link && 'cursor-pointer hover:bg-muted/50']"
-            @click="notification.link && handleNotificationClick(notification)"
           >
             <ItemMedia>
               <div

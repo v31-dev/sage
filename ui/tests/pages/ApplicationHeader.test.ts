@@ -31,6 +31,8 @@ const application = (containerCount: number, healthCheck: HealthCheck | null = n
     volumes: [],
   }) as unknown as Application
 
+const linkStub = { props: ['to'], template: '<a :href="to"><slot /></a>' }
+
 function deleteButton(containerCount: number) {
   const wrapper = mount(ApplicationHeader, {
     props: { application: application(containerCount), loadApplication: async () => {} },
@@ -39,6 +41,7 @@ function deleteButton(containerCount: number) {
         DeployApplicationButton: true,
         StopApplicationButton: true,
         EditApplicationButton: true,
+        RouterLink: linkStub,
       },
     },
   })
@@ -53,6 +56,7 @@ function deleteTooltip(containerCount: number) {
         DeployApplicationButton: true,
         StopApplicationButton: true,
         EditApplicationButton: true,
+        RouterLink: linkStub,
       },
     },
   })
@@ -73,7 +77,9 @@ it('allows deleting only an application with no containers, and says why', () =>
 it("shows the header's Edit, Delete and more actions as icons", () => {
   const wrapper = mount(ApplicationHeader, {
     props: { application: application(0), loadApplication: async () => {} },
-    global: { stubs: { DeployApplicationButton: true, StopApplicationButton: true } },
+    global: {
+      stubs: { DeployApplicationButton: true, StopApplicationButton: true, RouterLink: linkStub },
+    },
   })
 
   expect(
@@ -88,6 +94,34 @@ it("shows the header's Edit, Delete and more actions as icons", () => {
   ])
 })
 
+it('links to Logs and Metrics, and to Builds for Git applications', () => {
+  const footerLinks = (overrides: Partial<Application> = {}) =>
+    mount(ApplicationHeader, {
+      props: { application: { ...application(0), ...overrides }, loadApplication: async () => {} },
+      global: {
+        stubs: {
+          DeployApplicationButton: true,
+          StopApplicationButton: true,
+          EditApplicationButton: true,
+          RouterLink: linkStub,
+        },
+      },
+    })
+      .get('[data-slot=card-footer]')
+      .findAll('a')
+      .map(link => [link.text(), link.attributes('href')])
+
+  expect(footerLinks({ type: 'docker' })).toEqual([
+    ['Logs', '/applications/demo/web/logs'],
+    ['Metrics', '/applications/demo/web/metrics'],
+  ])
+  expect(footerLinks({ type: 'git' })).toEqual([
+    ['Builds', '/applications/demo/web/builds'],
+    ['Logs', '/applications/demo/web/logs'],
+    ['Metrics', '/applications/demo/web/metrics'],
+  ])
+})
+
 it("shows a custom health check with its timings, and nothing for the image's own or none", () => {
   const card = (healthCheck: HealthCheck | null) =>
     mount(ApplicationHeader, {
@@ -97,6 +131,7 @@ it("shows a custom health check with its timings, and nothing for the image's ow
           DeployApplicationButton: true,
           StopApplicationButton: true,
           EditApplicationButton: true,
+          RouterLink: linkStub,
         },
       },
     }).text()
@@ -129,6 +164,7 @@ it('shows the limits set, memory in GB when it is whole, and nothing when none i
           DeployApplicationButton: true,
           StopApplicationButton: true,
           EditApplicationButton: true,
+          RouterLink: linkStub,
         },
       },
     }).text()
@@ -151,6 +187,7 @@ it('shows Emergency Mode with its help tooltip only when it is enabled', async (
           DeployApplicationButton: true,
           StopApplicationButton: true,
           EditApplicationButton: true,
+          RouterLink: linkStub,
         },
       },
       attachTo: document.body,

@@ -155,6 +155,25 @@ describe('the notifications', () => {
     expect(fetchMore).toHaveBeenCalledWith({ limit: 20, to_ts: notification(2).created_at })
     expect(shown(wrapper)).toEqual(['message 3', 'message 2', 'message 1'])
   })
+
+  it('renders linked notifications as anchors and unlinked ones as divs', async () => {
+    const wrapper = await mountList()
+    push([
+      { ...notification(2), link: 'https://sage.core.example.com/applications/demo/web' },
+      notification(1),
+    ])
+
+    await open(wrapper)
+
+    const items = wrapper.findAll('[data-slot="item"]')
+    expect(items).toHaveLength(2)
+    expect(items[0]!.element.tagName).toBe('A')
+    expect(items[0]!.attributes('href')).toBe('https://sage.core.example.com/applications/demo/web')
+    expect(items[0]!.attributes('target')).toBe('_blank')
+    expect(items[0]!.attributes('rel')).toBe('noopener noreferrer')
+    expect(items[1]!.element.tagName).toBe('DIV')
+    expect(items[1]!.attributes('href')).toBeUndefined()
+  })
 })
 
 describe('the marker for new notifications', () => {
