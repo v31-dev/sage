@@ -27,9 +27,10 @@ def get_setting(section: str):
 
 @router.put("/{section}")
 def save_setting(section: str, data: dict = Body(...)):
-  """Saves the fields sent once the values pass the section's local rules; its provider is checked after, by a task."""
-  Settings().set(section, data.get("value"))
-  Manager().settings_saved(section)
+  """Saves the fields sent once the values pass the section's local rules; when they changed it, its provider is
+  checked after, by a task."""
+  if Settings().set(section, data.get("value")):
+    Manager().settings_saved(section)
   return setting_payload(section)
 
 

@@ -168,7 +168,7 @@ class TestDeletion:
           self, manager, stores, volume, db, signals):
     backup = row(stores.a, archive_key(volume), volume)
     manager.request_backup_deletion(backup.id)
-    assert Backup.get_by_id(backup.id).s3_path == backup.s3_path and (UpdateSource.BACKUPS, None) not in signals
+    assert Backup.get_by_id(backup.id).s3_path == backup.s3_path and (UpdateSource.VOLUME_BACKUPS, volume.id) not in signals
     part = hashlib.sha256(backup.s3_path.encode()).hexdigest()[:16]
     assert queued(manager) == [(("delete_archive", "sa", backup.s3_path), [f"backup:store:sa:archive:{part}"],
                                 {"s3_path": backup.s3_path, "storage_id": "sa"}, {"Backup of": "data"}, False)]
@@ -192,7 +192,7 @@ class TestDeletion:
       backup = row(stores.a, archive_key(volume), volume, status=status)
       assert manager.request_backup_deletion(backup.id) is None
       assert Backup.get_by_id(backup.id).deleted_at == NOW
-    assert queued(manager) == [] and signals.count((UpdateSource.BACKUPS, None)) == 3
+    assert queued(manager) == [] and signals.count((UpdateSource.VOLUME_BACKUPS, volume.id)) == 3
 
   def test_a_backup_being_taken_cannot_be_deleted(self, manager, stores, volume):
     backup = row(stores.a, archive_key(volume), volume, status="running")
@@ -230,12 +230,12 @@ class TestDeletion:
     try:
       await asyncio.wait_for(entered.wait(), 5)
       assert Backup.get_by_id(backup.id).deleted_at is None
-      assert (UpdateSource.BACKUPS, None) not in signals
+      assert (UpdateSource.VOLUME_BACKUPS, volume.id) not in signals
     finally:
       release.set()
       await manager.run()
     assert Backup.get_by_id(backup.id).deleted_at is not None
-    assert signals.count((UpdateSource.BACKUPS, None)) == 1
+    assert signals == [(UpdateSource.VOLUME_BACKUPS, volume.id)]
 
   def test_a_cancelled_deletion_keeps_the_backup(self, manager, stores, volume):
     backup = row(stores.a, archive_key(volume), volume)
@@ -356,11 +356,11 @@ class TestBeingDeleted:
     stores.a.fails = "backups"
     manager.queue_facts = manager.backup_catalog_queue_facts()
     manager.request_backup_deletion(backup.id)
-    assert signals == [(UpdateSource.BACKUPS, None), (UpdateSource.VOLUME_BACKUPS, volume.id)]
+    assert signals == [(UpdateSource.VOLUME_BACKUPS, volume.id)]
     signals.clear()
     await manager.run()
     assert Backup.get_by_id(backup.id).deleted_at is None
-    assert signals == [(UpdateSource.BACKUPS, None), (UpdateSource.VOLUME_BACKUPS, volume.id)]
+    assert signals == [(UpdateSource.VOLUME_BACKUPS, volume.id)]
 
   def test_a_task_that_changes_no_deletion_sends_nothing(self, manager, stores, signals):
     manager.queue_facts = manager.backup_catalog_queue_facts()
@@ -827,10 +827,10 @@ class TestMetadataAndNotes:
     stores.a.put(backup.s3_path, full=True)
     signals.clear()
     manager.request_backup_note(backup.id, "Pinned")
-    assert (UpdateSource.BACKUPS, None) in signals and (UpdateSource.VOLUME_BACKUPS, volume.id) in signals
+    assert (UpdateSource.VOLUME_BACKUPS, volume.id) in signals and (UpdateSource.BACKUPS, None) not in signals
     signals.clear()
     await manager.run()
-    assert (UpdateSource.BACKUPS, None) in signals and (UpdateSource.VOLUME_BACKUPS, volume.id) in signals
+    assert (UpdateSource.VOLUME_BACKUPS, volume.id) in signals and (UpdateSource.BACKUPS, None) not in signals
 
   async def test_update_backup_note_holds_archive_scope_against_clear_and_delete(self, manager, stores, volume):
     backup = row(stores.a, archive_key(volume), volume)

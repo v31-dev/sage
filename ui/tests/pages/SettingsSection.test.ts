@@ -167,6 +167,21 @@ describe('testing', () => {
 })
 
 describe('saving', () => {
+  it('is refused, saying why, until a field differs from what is saved', async () => {
+    const wrapper = await mountSection({ bucket: 'backups', endpoint: 'https://s3.example.test' })
+    const saveButton = () =>
+      wrapper.findAll('button').find(button => button.text() === 'Save changes')!
+    const reason = () => saveButton().element.closest('[data-action-reason]')
+
+    expect(saveButton().attributes('disabled')).toBeDefined()
+    expect(reason()).not.toBeNull()
+    await wrapper.findAll('input')[0]!.setValue('other')
+    expect(saveButton().attributes('disabled')).toBeUndefined()
+    expect(reason()).toBeNull()
+    await wrapper.findAll('input')[0]!.setValue('backups')
+    expect(saveButton().attributes('disabled')).toBeDefined()
+  })
+
   it('reads the state back from the manager after a save that empties the section', async () => {
     vi.mocked(fetchAppInfo).mockResolvedValue(info('not_configured'))
     const wrapper = await mountSection({ bucket: 'backups', endpoint: 'https://s3.example.test' })

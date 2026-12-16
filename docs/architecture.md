@@ -15,6 +15,36 @@ Sage requests Let's Encrypt's [`tlsserver` profile](https://letsencrypt.org/docs
 certificates. Renewal becomes due when seven days remain before the certificate's signed expiry. Certificates
 are checked at startup and daily; valid certificates outside that window stay in use.
 
+## Scope
+
+Sage runs one team's applications on one domain, at about 10 workers and 50 applications. It does not do the
+following, by design:
+
+- **More than one domain.** The domain runs through every worker's certificate, tunnel and discovery name and the
+  manager's own address; another domain runs its own Sage.
+- **Users, roles or a login.** The tailnet policy decides who reaches the manager, and everyone who does can do
+  everything.
+- **Zero-downtime deploys or rollbacks.** A deploy replaces each container in place. Versions are chosen through image
+  tags and git refs: deploying an older tag or ref is how to go back.
+- **A highly available manager.** Workers keep serving their applications while the manager is down; only changes
+  wait for it.
+- **Kubernetes.** Applications run as Docker containers, with volumes and their S3 backups.
+- **Compose stacks or workloads that need the host.** An application is one image, run as containers of its own: no
+  Compose projects or sidecars, no volume shared between containers, and no host network, devices, privileged mode,
+  added capabilities or Docker socket. It serves HTTP, or TCP behind TLS with SNI, and nothing over UDP. It reaches the
+  Internet and the internal and TCP names it is allowed to call, never the worker's LAN or the tailnet
+  ([Application Networks](#application-networks)), so a database or cache that another application uses is an
+  application of its own, called by its TCP name over TLS ([Calls Between Applications](#calls-between-applications)).
+  Tools that need the host, such as home automation, DNS or VPN servers, Docker dashboards or hardware transcoding,
+  belong on a machine of their own.
+- **Automatic scaling.** The number of containers of an application is set by hand.
+- **Automatic deploys.** A deploy runs when someone asks for it, with the image tag or git ref they chose: Sage doesn't
+  watch registries or repositories for new versions, and the manager, reachable only on the tailnet, takes no inbound
+  deploy webhooks.
+- **Image update notices and vulnerability scanning.** Keeping an application's image and dependencies current and
+  free of known vulnerabilities is its owner's job, best done where the image is built: Sage deploys the tag or ref it
+  is given and doesn't report newer versions or scan images.
+
 ## Manager Runtime
 
 The container entrypoint (`app/entrypoint.sh`) first brings up the manager's own tailnet
@@ -96,7 +126,8 @@ The edge: Traefik answers on the worker's tailnet address on `:443` (internal na
 two tunnels reach its `web` entry point over the edge network (`sage_edge`), which only they and Traefik join and the
 worker's setup creates; Traefik takes forwarded headers (the client's address) from that network's subnet alone, read
 at each setup, so an application or a tailnet device can't set them. Traefik reads its routes from files and has no
-Docker socket, and each tunnel's metrics server listens on its own loopback. Every image is pinned to an exact release.
+Docker socket, and each tunnel's metrics server listens on its own loopback. Every image is pinned to an exact release
+and updated only through Sage releases, which change the infrastructure stamp and converge every worker.
 
 Every service of the stack runs with all its capabilities dropped (Traefik keeps `NET_BIND_SERVICE` for its ports),
 `no-new-privileges` and a read-only root filesystem; Telegraf and the tunnels run as non-root users. Traefik and Vector
@@ -118,8 +149,8 @@ is offline in discovery until it is reported healthy again, while its routes and
 restarts it. Its status turning unhealthy, and turning active right after while it runs the same deployment
 (`health_change`), are recorded in the container's history (`health`, with the checks failed in a row), each with a
 notice, and listed in the container's Event Logs as an entry naming it, with no log lines since no task ran. The
-containers' state is checked at each report that changes a container and each minute, so a change is seen within a
-report; a recording that fails is made at the next check. A container already unhealthy when first seen, one whose
+containers' state is checked at each report that changes a container, at the end of each container operation and each
+minute, so a change is seen within a report; a recording that fails is made at the next check. A container already unhealthy when first seen, one whose
 health changes while an operation runs on it (a Deploy waiting for its check), and one that stops or is redeployed
 while unhealthy get neither.
 
@@ -557,7 +588,7 @@ The task logs have the same limit as a container's shard and count towards the t
 
 ## Pushed Updates
 
-The UI keeps one Socket.IO connection to the manager (`/api/socket.io`) and follows topics over it instead of polling: the manager's status (`info`), the workers (`workers`, and one worker as `worker:<hostname>`), an application (`application:<project>/<name>`), the domains (`domains`), the builds and registries (`builds`), the tasks (`tasks`, and the finished ones as `task-history`), the backup and discovery status, the platform backups (`backups`), the release, the notifications and the logs (a task's, an application's and the requests). A page loads a topic from its REST route, and the manager pushes the whole state of a state topic each time it changes and each new row of a feed (a notification, a finished task) as it is stored; the page loads again each time the socket connects, so it makes up for what it missed. Socket.IO reconnects and falls back from WebSocket to long-polling by itself, a heartbeat every 10 s shows in an indicator at the top left of the UI, and a connection from another origin is refused. See [backend.md](backend.md) and [frontend.md](frontend.md).
+The UI keeps one Socket.IO connection to the manager (`/api/socket.io`) and follows topics over it instead of polling: the manager's status (`info`), the workers (`workers`, and one worker as `worker:<hostname>`), an application (`application:<project>/<name>`), the domains (`domains`), the builds and registries (`builds`), the tasks (`tasks`, and the finished ones as `task-history`), the backup and discovery status, the platform backups (`backups`), a container's or a worker's events (`container-events:<container id>`, `worker-events:<hostname>`), the release, the notifications and the logs (a task's, an application's and the requests). A page loads a topic from its REST route, and the manager pushes the whole state of a state topic each time it changes and each new row of a feed (a notification, a finished task, an event) as it is stored; the page loads again each time the socket connects, so it makes up for what it missed. Socket.IO reconnects and falls back from WebSocket to long-polling by itself, a heartbeat every 10 s shows in an indicator at the top left of the UI, and a connection from another origin is refused. See [backend.md](backend.md) and [frontend.md](frontend.md).
 
 What is pushed, and what the API keeps:
 - **A topic is for changes a page did not make:** a background task, the manager's own checks, or another tab. Examples: a container's status while a deploy runs and when it goes to error (`application:<project>/<name>`); a worker going offline or coming back (`workers`, `worker:<hostname>`); a settings check ending (`info`); a worker removed by its background task while its page is open (the topic answers 404 and the page shows not found).

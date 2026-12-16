@@ -83,12 +83,12 @@ class WorkersMixin:
             "containers": self.container_payloads(containers), "removal_refusal": commands.removal_refusal(worker),
             "registry": self.worker_registry(worker)}
 
-  def worker_events(self, hostname: str, limit: int) -> list[dict]:
-    """The worker's newest `limit` events, each with its task's times, running and queued tasks included; a
-    LookupError when it is not configured."""
+  def worker_events(self, hostname: str, limit: int, after_id: int = 0) -> list[dict]:
+    """The worker's newest `limit` events (after the event `after_id`, if given), each with its task's times, running
+    and queued tasks included; a LookupError when it is not configured."""
     if Worker.get_or_none(Worker.hostname == hostname) is None:
       raise LookupError("Worker not found.")
-    return worker_events(hostname, self._live_tasks(), limit)
+    return worker_events(hostname, self._live_tasks(), limit, after_id)
 
   def worker_graphs(self, hostname: str, period: str) -> dict:
     """The graphs of a worker, or of the manager itself, over `period`: the host's series, each container's series with

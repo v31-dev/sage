@@ -189,7 +189,6 @@ export interface Container extends ContainerReference {
   target: ContainerTarget
   runtime: Runtime
   live: ContainerOperation | null
-  routable: boolean | null
   queued: QueuedRequest[]
   domains: Domain[]
   // The command a user runs in their own terminal for a shell in the running container.
@@ -366,14 +365,16 @@ export const deleteContainer = (project: string, application: string, id: string
     query: { force: force || null },
   })
 
+// The newest events of the container, newest first; after the event `afterId`, if given.
 export const fetchContainerEvents = (
   project: string,
   application: string,
   id: string,
+  afterId?: number,
   limit?: number
 ) =>
   request<ContainerEvent[]>('GET', `${containerPath(project, application, id)}/events`, {
-    query: { limit: limit ?? null },
+    query: { after_id: afterId ?? null, limit: limit ?? null },
   })
 
 export const createVolume = (project: string, application: string, data: Fields) =>

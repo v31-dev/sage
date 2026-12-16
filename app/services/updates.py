@@ -23,7 +23,7 @@ class UpdateSource(StrEnum):
   SETTINGS_APPLYING = "settings_applying"  # the task that makes each settings section apply
   SETTINGS_TESTING = "settings_testing"    # whether each settings section's Test is queued or running
   BACKUP_STATUS = "backup_status"    # whether a platform backup runs, backups are being discovered or the store is being cleared
-  BACKUPS = "backups"                # a backup row was written, or the configured store changed
+  BACKUPS = "backups"                # a platform backup row was written, or the configured store changed
   VOLUME_BACKUPS = "volume_backups"  # keyed by volume id: a backup row of the volume was written, or the configured store changed
   WORKER_LIST = "worker_list"        # each worker's status, path, container count and subdomain
   CHECKS = "checks"                  # the result of checking a settings section
@@ -64,6 +64,8 @@ class UpdateFeed(StrEnum):
   APPLICATION_LOGS = "application-logs"  # an application's lines: `application-logs:<project>-<app>`
   REQUESTS = "requests"                  # Traefik's requests on every worker
   SETTING_TESTS = "setting-tests"        # a settings section's Test outcomes, `setting-tests:<section>`; stored nowhere
+  CONTAINER_EVENTS = "container-events"  # a container's events: `container-events:<container id>`
+  WORKER_EVENTS = "worker-events"        # a worker's events: `worker-events:<hostname>`
 
 
 @dataclass(frozen=True)

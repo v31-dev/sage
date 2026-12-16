@@ -31,7 +31,7 @@ In the production image, the backend serves the built SPA at `/` and keeps API t
 The shell is assembled in `ui/src/App.vue`:
 
 - sidebar layout
-- header (the version and GitHub link sit at the foot of the sidebar)
+- header (the version, the GitHub link and the light/dark toggle sit at the foot of the sidebar; collapsed to icons, the foot shows only an available update)
 - loading overlay during boot
 - reload dialog on initialization failure
 - toast notifications
@@ -51,16 +51,17 @@ container counts, and each container owns its headline, runtime details and queu
 - `domains`: the Domains page (loading `GET /domains/`): every domain with its container, and every container with its state. The manager pushes it when a domain, a container (its state too) or a worker's subdomain is written, and when per-record sync results or their queued/running tasks change. The page groups the domains by namespace and service, a card each, and a named service's card links to its public or internal discovery URL in a new tab. Each domain's card (`DomainCard`) shows its sync state apart from its container's state, and links to its application and worker, with the worker's status. Domains are added on the Application page; the cards here edit and delete them.
 - `application:<project>/<name>`: the Application page (loading the application route). Each push replaces the whole application, including its counts, containers, volumes, variables and `latest_build` (active or newest finished build for Git apps); an edit dialog keeps the values it copied when it opened. An action on the page reloads it at once through `loadApplication`. An application deleted while the page is open shows as not found.
 - `tasks`: the Tasks page (whose Running and Queued lists leave out quiet tasks, which show only once they fail, in the finished list), the Upgrade page (which tasks it waits for before a stop) and the restore overlay, which follows it only while restoring (loading `GET /tasks`). The overlay counts both running and queued tasks ahead of `restore_platform`; it reloads the page when the restore ends.
-- `builds:<project>/<name>`: an application's Builds page (`pages/Application/Builds.vue`, loading `GET /projects/{project}/applications/{application}/builds`, opened from the Application page's Builds button, its active/failed latest-build banner, a waiting container's build link, or a Git container card's deployed build link): desktop master-detail split list (and mobile dropdown) of active then finished builds newest first up to 1000 with deployed-on badges, a summary card leading with status and Git commit (`commit_url`), worker, times, digest, build ID, end reason, waiting deploys and Cancel (for queued/running builds), and compact inline task logs (`components/TaskLogs.vue`).
+- `builds:<project>/<name>`: an application's Builds page (`pages/Application/Builds.vue`, loading `GET /projects/{project}/applications/{application}/builds`, opened from the Application page's Builds button, its active/failed latest-build banner, a waiting container's build link, or a Git container card's deployed build link): desktop master-detail split list (and mobile dropdown) of active then finished builds newest first up to 1000 with deployed-on badges, a summary card leading with status and Git commit (`commit_url`), worker, times, digest, build ID, end reason, waiting deploys and Cancel (for queued/running builds), and compact inline task logs (`components/TaskLogs.vue`). The build chosen stays chosen as builds come, and one that comes while the page is open is marked New (below).
 - `task-history`, a feed: the Tasks page's finished tasks (`GET /tasks/history`), a list (below).
   - Filtered by name, executor and status (dropdowns from `GET /tasks/history/filters`), a scope (its children too, `*` for any characters), a literal case-insensitive substring of any resource label value, and a From/To window the task was active in.
   - The newest 100 that match at first, newest finished first, and the list grows with the tasks pushed, up to 1000; the title counts all that match, and a note says when not all are shown. There is no paging.
   - The desktop tables and mobile cards show resource labels alongside task details and when each task was queued, started and finished.
-- `backup-status`: the Backups page, which hands it to its Create Backup and Discover Backups buttons, and Settings → S3's Delete all backups, each button mirroring its own flag (loading `GET /backups/platform_backup_status`).
+- `backup-status`: the Backups page, which hands it to its Create Backup button and its ⋯ menu's Discover backups, and Settings → S3's Delete all backups, each mirroring its own flag (loading `GET /backups/platform_backup_status`).
 - `backups`: the Backups page (loading `GET /backups`), newest first; each pushed list replaces the shown one. A delete on the page loads the list again at once.
 - `volume-backups:<volume id>`: a volume's restore dialog while it is open (loading `GET …/volumes/{volume}/backups/`), newest first, so a backup shows in progress, and then taken or why it was not; each pushed list replaces the shown one, and a row's open restore closes when its backup can no longer be restored.
 - `release`: the Upgrade page (loading `GET /release`). A check for updates is over when a release with a new `fetched_at` is pushed, or after 60 s with an error.
 - `task-logs:<task>`, a feed: the task log views (`components/TaskLogs.vue`), a task's on the Tasks page, a build's inline on an application's Builds page and an operation's from a container's or worker's Event Logs; a list (below), of every line, oldest first, with no ceiling (a dialog has no filters).
+- `container-events:<container id>` and `worker-events:<hostname>`, feeds: a container's or a worker's Event Logs dialog (`components/ResourceEventsButton.vue`) while it is open (loading `GET …/containers/{container}/events` or `GET /workers/{hostname}/events`, and after a reconnect the events after the newest held, `after_id`), newest first by when they were recorded; each event is sent once, as it is recorded, with its task's queued and started times. The dialog also follows `task-history`, kept to the container's or worker's scope (loading the newest 100 of it), for its runs' finish times. The run chosen stays chosen as events come; the newest is chosen on opening. A run that comes while it is open is marked New (below).
 - `setting-tests:<section>`, a feed: a settings section's Test outcome as the Test ends, a success toast or the error under the form; stored nowhere, so it has no route and a page that was not open misses it (the task's log keeps its line).
 - `application-logs:<project>-<app>`, a feed: the application logs page (`pages/Application/Logs.vue`); a list (below), of the newest 1000 lines that match, oldest first, up to 1000, in one scroll container that follows new lines while it is at the bottom (`composables/useFollowTail.ts`, which the task logs use too).
   - Filtered by the worker (a dropdown, or a click on a line's worker), the search and the From/To window (From starts five minutes back).
@@ -76,9 +77,11 @@ The four lists follow one contract, `useFeedList` (`composables/useFeedList.ts`)
 - A list with a ceiling keeps its newest rows; a note says when the route had more or the oldest were dropped, and its tooltip that only the latest are shown and how to see older ones.
 - A list renders as a table from Tailwind's `xl` breakpoint up (where the content beside the open sidebar fits every table) and as cards below it, only one of them at a time (`useDesktop` in `composables/useDesktop.ts`), so a 1,000-row list mounts 1,000 rows, not 2,000.
 
+A view that keeps its chosen row as pushes add rows (the Event Logs dialog and the Builds page) marks each row that came after its first load "New" until it is chosen, so the run or build a Deploy starts isn't missed (`useNewRows` in `composables/useNewRows.ts`, drawn by `components/NewMark.vue`). A dropdown's trigger shows a dot while a new row came since it was last opened. What is new is the view's own: rows are told apart by key, not time, nothing is stored, and closing or leaving the view forgets it. The dropdown's mark sits beside the option's text (`SelectItem`'s `trailing` slot), since the trigger copies that text when the option mounts.
+
 The Requests page, the Tasks page and the application logs share one filter bar (`components/FilterBar.vue`): a dropdown with a choice for any applies when chosen, a field once it is committed (Enter, or leaving it) and only when its value changed; the page holds the filters, `''` for none. The From/To fields hold local times, which `localTimeToUTC` (`lib/utils`) turns into the UTC the routes take, and `toLocalTime` back.
 
-The indicator at the top left of the sidebar (`components/layout/SocketStatus.vue`, on the icon of the manager's name) shows the connection from the reactive `connection` object of `lib/updates.ts`: connecting, connected over a WebSocket, connected over the slower fallback, or not connected. It pulses each time the manager's heartbeat (its ping, every 10 s) arrives, and its tooltip says when the last one was.
+The manager's name at the top left of the sidebar (`components/layout/ManagerLink.vue`) links home and shows the connection from the reactive `connection` object of `lib/updates.ts`: connecting, connected over a WebSocket, connected over the slower fallback, or not connected. A dot on its icon pulses each time the manager's heartbeat (its ping, every 10 s) arrives. Hovering the icon shows a tooltip with the state and when the last heartbeat came.
 
 ## Main Pages
 
@@ -150,12 +153,13 @@ newest-first order supplied by the backend.
 - An entity's everyday actions (Deploy, Stop, Resync, Restart) sit along its card's bottom left.
 - On a phone (below `sm`), a form's buttons stack full-width with the primary on top, a card's bottom actions
   fill the footer in equal columns (a narrow card in a grid, such as a container or a volume, at every width),
-  a page's own row of actions (Add Worker, Create Backup) fills the width in equal columns, and a row's or
-  section's actions stay at the right, also when they wrap below its content.
+  a page's own row of actions (Add Worker, Create Backup) fills the width in equal columns, with a trailing ⋯
+  menu keeping its own size, and a row's or section's actions stay at the right, also when they wrap below its
+  content.
 - A disabled action says why in a tooltip, reachable by hover and keyboard: `ActionButton`'s `reason`,
-  `ConfirmationButton`'s `disabledReason`, `IconButton`'s `tooltip`. The reason comes from the same check that
-  disables it; for a container, `refusal(container, request)` in `services/api/applications.ts` (`refuses` is
-  whether it has one).
+  `ConfirmationButton`'s `disabledReason`, `IconButton`'s `tooltip`; a ⋯ menu item says it in a muted line under
+  its label. The reason comes from the same check that disables it; for a container,
+  `refusal(container, request)` in `services/api/applications.ts` (`refuses` is whether it has one).
 
 ## Status Colours & Primitives
 
@@ -178,7 +182,8 @@ Shared page primitives live in `components/`:
 - `PageShell.vue`: a page's centered container inside the app's one `<main>` (`SidebarInset` in `App.vue`) (`width`: `'default'` or `'narrow'`, `fullHeight` for flex-scroll views).
 - `PageState.vue`: unified `loading`, `error`, `notFound`, and `empty` state display.
 - `LogDialog.vue`: unified wide inspection/log dialog (header with what is shown and its status; a subtitle with the run's ID, `Task` or `Run`, and its times → `Controls` → `Info` card describing the selection → scrollable logs body).
-- `ResourceEventsButton.vue`: the Event Logs button and dialog for a container or a worker; the caller passes the title, the events fetch, and how an event is named and detailed (`lib/events.ts`). Each operation is listed once by its newest event, headed by its outcome, with its task ID and times beneath (each event carries its task's times: the running queue's while it runs, the Task history's once it has finished), and its task logs.
+- `NewMark.vue`: the New mark of a row that came while its view was open, and its dot on a dropdown's trigger (`dot`).
+- `ResourceEventsButton.vue`: the Event Logs button and dialog for a container or a worker; the caller passes the title, the events fetch, and how an event is named and detailed (`lib/events.ts`). Each operation is listed once by its newest event, headed by its outcome (and a Deploy's by the version it names and its Emergency mode), with its task ID and times beneath (each event carries its task's times: the running queue's while it runs, the Task history's once it has finished), and its task logs.
 
 Routes in `ui/src/router/index.ts` declare `meta.title` and `meta.breadcrumbs` consumed by `Header.vue` (`resolveBreadcrumbs`) and `App.vue` (`resolvePageTitle`, setting `document.title`); on a phone (below `md`) the header keeps only the parent and the page, and the last crumb is also the page's visually hidden `<h1>`.
 
@@ -227,7 +232,7 @@ update the fields without page polling.
 
 ## Settings Pages
 
-Every settings page is a `SettingsSection.vue` given a `fields` list (`key`, `label`, and optionally `description`, `placeholder`, `type`, `secret`, `readonly`, `value`). A `readonly` field shows its `value` and is never loaded or saved. Tailscale and Cloudflare are env vars, so all their fields are read-only: the section then shows no Save / Test / Reset, and the page adds its dashboard links (`links` slot, at the foot's left: the manager's machine in the Tailscale console; the tunnel and DNS records in Cloudflare) and its certificates (`after` slot). S3 adds a ⋯ menu beside its status (`actions` slot, given the saved values) with Delete all backups, which names the `s3://<bucket>/<path>/backups/` it empties and asks for “delete all backups” typed, and a "Deleting all backups…" line while one runs (`status` slot). S3 and notifications have editable fields: for those the section draws the inputs, loads, saves, tests and resets the values, shows a failing field's reason from the status under it, and handles the unsaved-changes dialog and the route-leave guard. Errors show inline; successes as toasts. The sidebar
+Every settings page is a `SettingsSection.vue` given a `fields` list (`key`, `label`, and optionally `description`, `placeholder`, `type`, `secret`, `readonly`, `value`). A `readonly` field shows its `value` and is never loaded or saved. Tailscale and Cloudflare are env vars, so all their fields are read-only: the section then shows no Save / Test / Reset, and the page adds its dashboard links (`links` slot, at the foot's left: the manager's machine in the Tailscale console; the tunnel and DNS records in Cloudflare) and its certificates (`after` slot). S3 adds a ⋯ menu beside its status (`actions` slot, given the saved values) with Delete all backups, which names the `s3://<bucket>/<path>/backups/` it empties and asks for “delete all backups” typed, and a "Deleting all backups…" line while one runs (`status` slot). S3 and notifications have editable fields: for those the section draws the inputs, loads, saves (Save is disabled, saying why, until a field differs from what is saved), tests and resets the values, shows a failing field's reason from the status under it, and handles the unsaved-changes dialog and the route-leave guard. Errors show inline; successes as toasts. The sidebar
 and the pages read each section's status from the app store (`info.settings`). States are
 drawn by `components/StateIndicator.vue` (see State Indicators).
 

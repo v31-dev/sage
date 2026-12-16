@@ -35,5 +35,7 @@ const forwardedProps = useForwardProps(delegatedProps)
     <SelectItemText>
       <slot />
     </SelectItemText>
+    <!-- Beside the text, which the trigger copies when the item mounts, so it never shows there. -->
+    <slot name="trailing" />
   </SelectItem>
 </template>

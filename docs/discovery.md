@@ -66,7 +66,8 @@ pool. A practical policy is:
 3. Shuffle eligible candidates before probing. For HTTP, time credentialless HEAD requests to `/ping`, with a
    timeout and a successful status required. One warm-up followed by a few measurements reduces connection-setup
    noise. A missing route, timeout, CORS failure or unsuccessful status excludes that candidate for this pass.
-   This measures the network and Traefik path, not application health. GET `/ping` belongs to the application.
+   This measures the network and Traefik path, not application health: it answers while the container is stopped, so
+   only discovery's `online` flag says the container serves. GET `/ping` belongs to the application.
 4. Choose uniformly at random among candidates within a small window of the fastest, for example 20 ms. Taking
    the strict minimum for every client concentrates traffic on one replica. Treat the window and timeout as
    application choices rather than Sage configuration.
@@ -77,7 +78,9 @@ pool. A practical policy is:
 6. On a transport failure, temporarily penalize the selected replica and choose another eligible candidate.
    For example, exclude the failed host for 30 seconds and try a bounded number of alternatives within the
    caller's overall deadline. Track penalties separately from membership; do not change Sage's `online` flag.
-   Classify application errors before retrying; for example, a validation error is not a transport failure.
+   A 502 or 504 counts as one too: Traefik answers it when the replica's container is stopped, crashed or doesn't
+   answer. Classify application errors before retrying; for example, a
+   validation error is not a transport failure, and a 503 is the application's own.
 
 The HTTP cache's freshness and your re-probe policy are different clocks. Browsers manage the discovery response
 cache for ordinary fetches. Other clients should use an HTTP cache or implement its freshness rules; reading a

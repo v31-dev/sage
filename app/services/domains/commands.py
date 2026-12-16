@@ -70,8 +70,9 @@ def create_domain(container_id: str | None, fields: dict) -> Domain:
   return domain
 
 
-def patch_domain(domain_id: str, fields: dict) -> Domain:
-  """Changes what is sent; its container stays."""
+def patch_domain(domain_id: str, fields: dict) -> tuple[Domain, set[str]]:
+  """Changes what is sent; its container stays. The domain, and the names of the fields it changed (`callers` for its
+  allowed applications)."""
   with write():
     domain = get(Domain, Domain.id == domain_id)
     callers = fields.get("callers")
@@ -79,10 +80,11 @@ def patch_domain(domain_id: str, fields: dict) -> Domain:
     config = {**merged(domain, fields, DOMAIN_FIELDS), "namespace_worker_id": domain.namespace_worker_id}
     _settle(config, set(fields), domain.id, domain.container.worker_id)
     changed = save_changes(domain, config)
-    callers_changed = _write_callers(domain, callers)
-  if changed or callers_changed:
+    if _write_callers(domain, callers):
+      changed.add("callers")
+  if changed:
     domain_changed(domain)
-  return domain
+  return domain, changed
 
 
 def delete_domain(domain_id: str):

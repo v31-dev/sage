@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import {
@@ -10,10 +10,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import NewMark from '@/components/NewMark.vue'
 import PageShell from '@/components/PageShell.vue'
 import PageState from '@/components/PageState.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
 import TaskLogs from '@/components/TaskLogs.vue'
+import { useNewRows } from '@/composables/useNewRows'
 import { useWatchedState } from '@/composables/useWatchedState'
 import { buildIndicator } from '@/lib/indicators'
 import { formatDate } from '@/lib/utils'
@@ -99,6 +101,12 @@ const {
   },
 })
 
+// The builds that came while the page was open, marked until chosen.
+const { isNew, unnoticed, notice } = useNewRows(
+  () => (state.value ? builds.value.map(build => build.task_id) : null),
+  () => selected.value?.task_id ?? ''
+)
+
 watch([project, application], () => {
   cancelling.value = new Set()
   selectedTaskId.value = ''
@@ -158,9 +166,14 @@ function onCancelled(build: Build | null, outcome: 'removed' | 'cancelling') {
 
       <!-- Mobile / tablet build selector (< lg) -->
       <div class="flex lg:hidden">
-        <Select :model-value="selected.task_id" @update:model-value="onSelect">
+        <Select
+          :model-value="selected.task_id"
+          @update:model-value="onSelect"
+          @update:open="open => open && notice()"
+        >
           <SelectTrigger id="build-select" class="w-full" aria-label="Build" data-build-select>
             <SelectValue placeholder="Select build" />
+            <NewMark v-if="unnoticed" dot class="ml-auto" />
           </SelectTrigger>
           <SelectContent>
             <SelectItem
@@ -170,6 +183,7 @@ function onCancelled(build: Build | null, outcome: 'removed' | 'cancelling') {
               :data-build-option="build.task_id"
             >
               {{ optionLabel(build) }}
+              <template v-if="isNew(build.task_id)" #trailing><NewMark /></template>
             </SelectItem>
           </SelectContent>
         </Select>
@@ -182,30 +196,33 @@ function onCancelled(build: Build | null, outcome: 'removed' | 'cancelling') {
             Builds ({{ builds.length }})
           </div>
           <div class="flex-1 divide-y overflow-y-auto" data-build-list>
-            <button
+            <RouterLink
               v-for="build in builds"
               :key="build.task_id"
-              type="button"
+              :to="{ query: { ...route.query, build: build.task_id } }"
+              replace
               :data-build-item="build.task_id"
               :class="[
                 'flex w-full cursor-pointer flex-col gap-1 px-3 py-2.5 text-left transition-colors hover:bg-muted/50',
                 selected.task_id === build.task_id ? 'bg-muted' : '',
               ]"
-              @click="onSelect(build.task_id)"
             >
               <div class="flex min-w-0 items-center gap-2">
                 <StateIndicator v-bind="indicator(build)" />
                 <span class="min-w-0 break-words font-mono text-xs font-medium">
                   {{ buildHeading(build) }}
                 </span>
-                <Badge
-                  v-if="build.deployed_on.length"
-                  variant="secondary"
-                  class="ml-auto shrink-0 px-1.5 py-0 text-[10px]"
-                  data-deployed-badge
-                >
-                  Deployed
-                </Badge>
+                <span class="ml-auto flex shrink-0 items-center gap-1">
+                  <NewMark v-if="isNew(build.task_id)" />
+                  <Badge
+                    v-if="build.deployed_on.length"
+                    variant="secondary"
+                    class="px-1.5 py-0 text-[10px]"
+                    data-deployed-badge
+                  >
+                    Deployed
+                  </Badge>
+                </span>
               </div>
               <div
                 class="flex items-center justify-between gap-2 pl-5 text-xs text-muted-foreground"
@@ -220,7 +237,7 @@ function onCancelled(build: Build | null, outcome: 'removed' | 'cancelling') {
                   {{ buildWhen(build) }}
                 </span>
               </div>
-            </button>
+            </RouterLink>
           </div>
         </Card>
 

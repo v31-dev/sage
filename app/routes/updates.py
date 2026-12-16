@@ -35,6 +35,9 @@ TOPICS = {
     UpdateFeed.REQUESTS: Feed(),
     # A settings section's Test outcomes, followed by section.
     UpdateFeed.SETTING_TESTS: Feed(parameterised=True),
+    # A container's events and a worker's, followed by container id and by hostname.
+    UpdateFeed.CONTAINER_EVENTS: Feed(parameterised=True),
+    UpdateFeed.WORKER_EVENTS: Feed(parameterised=True),
 }
 
 # Other sites' pages are refused in front of it (`RefuseOtherSites`); `[]` turns its own origin check and CORS headers off.

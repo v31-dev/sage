@@ -10,7 +10,7 @@ from cryptography.fernet import InvalidToken
 import config
 from api import SOCKET_IO_PATH
 from api import app as app_fastapi
-from api import app_asgi, app_redirect
+from api import app_asgi, app_redirect, manager_origin
 from api_health import app as app_fastapi_health
 from api_ingest import app as app_fastapi_ingest
 from scheduler import shutdown as shutdown_scheduler
@@ -77,15 +77,22 @@ class BackgroundServer(uvicorn.Server):
     yield
 
 
+async def start_servers(*servers: uvicorn.Server) -> list[asyncio.Task]:
+  tasks = [asyncio.create_task(server.serve()) for server in servers]
+  while not all(server.started for server in servers):
+    for task in tasks:
+      if task.done():
+        task.result()
+        raise RuntimeError("A server stopped before it started serving.")
+    await asyncio.sleep(0.05)
+  return tasks
+
+
 async def main():
   # A platform's health probe is answered from the start, while the setup below can take minutes on a first start.
   health_server = BackgroundServer(config=uvicorn.Config(
       app_fastapi_health, host="0.0.0.0", port=config.HEALTHCHECK_PORT, workers=1, loop="asyncio", log_config=None))
-  health = asyncio.create_task(health_server.serve())
-  while not health_server.started:
-    if health.done():
-      health.result()
-    await asyncio.sleep(0.05)
+  [health] = await start_servers(health_server)
 
   try:
     initialize_encryption(os.getenv("ENCRYPTION_KEY"))
@@ -163,7 +170,8 @@ async def main():
             log_config=None)),
     ]
 
-  tasks = [asyncio.create_task(server.serve()) for server in (*servers, ingest_server)]
+  tasks = await start_servers(*servers, ingest_server)
+  logger.info(f"Sage is ready at {manager_origin()}")
 
   await asyncio.wait([*tasks, health])
 

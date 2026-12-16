@@ -13,7 +13,10 @@ import {
 } from '@/services/api'
 import { worker as listed } from '../helpers/workers'
 
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+vi.mock('vue-router', async () => {
+  const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
+  return { ...actual, useRouter: () => ({ push: vi.fn() }) }
+})
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/services/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
@@ -30,6 +33,8 @@ const worker = (subdomain: string | null, overrides: Partial<Worker> = {}): Work
   ...overrides,
 })
 
+const linkStub = { props: ['to'], template: '<a :href="to"><slot /></a>' }
+
 function shown(current: Worker, label: string) {
   const wrapper = mount(WorkerHeader, {
     props: { worker: current, loadWorkerStatus: async () => {} },
@@ -40,6 +45,7 @@ function shown(current: Worker, label: string) {
         StateIndicator: true,
         ResourceEventsButton: true,
         CopyButton: true,
+        RouterLink: linkStub,
       },
     },
   })
@@ -48,7 +54,12 @@ function shown(current: Worker, label: string) {
 }
 
 // The shared events button is generic, so its props are read by their shape.
-type EventsProps = { title: string; load: () => Promise<unknown> }
+type EventsProps = {
+  title: string
+  topic: string
+  scope: string
+  load: (afterId?: number) => Promise<unknown>
+}
 
 beforeEach(() => {
   setActivePinia(createPinia())
@@ -74,6 +85,7 @@ describe('application memory', () => {
           ConfirmationButton: true,
           CopyButton: true,
           ResourceEventsButton: true,
+          RouterLink: linkStub,
         },
       },
     })
@@ -119,6 +131,7 @@ describe('live metrics', () => {
           ConfirmationButton: true,
           CopyButton: true,
           ResourceEventsButton: true,
+          RouterLink: linkStub,
         },
       },
     })
@@ -149,6 +162,7 @@ describe('the worker', () => {
           EditWorkerButton: true,
           ConfirmationButton: confirmation,
           ResourceEventsButton: true,
+          RouterLink: linkStub,
         },
       },
     })
@@ -176,16 +190,19 @@ describe('the worker', () => {
     expect(wrapper.find('[data-removal-refusal]').exists()).toBe(false)
   })
 
-  it('shows Edit and Delete as icons in the header, and Resync, Restart, Event Logs, and Metrics in the footer', () => {
-    const actions = (current: Worker, slot: string) =>
+  it('shows Edit and Delete as icons in the header, and Resync, Restart, Event Logs, and a Metrics link in the footer', () => {
+    const mountFooter = (current: Worker) =>
       mount(WorkerHeader, {
         props: { worker: current, loadWorkerStatus: async () => {} },
         global: {
           stubs: {
             ResourceEventsButton: { template: '<button>Event Logs</button>' },
+            RouterLink: linkStub,
           },
         },
       })
+    const actions = (current: Worker, slot: string) =>
+      mountFooter(current)
         .get(`[data-slot=${slot}]`)
         .findAll('button')
         .map(button => [button.text(), button.attributes('aria-label'), button.element.disabled])
@@ -205,14 +222,16 @@ describe('the worker', () => {
       ['Resync', undefined, false],
       ['Restart', undefined, false],
       ['Event Logs', undefined, false],
-      ['Metrics', undefined, false],
     ])
     expect(actions(removing, 'card-footer')).toEqual([
       ['Resync', undefined, true],
       ['Restart', undefined, true],
       ['Event Logs', undefined, false],
-      ['Metrics', undefined, false],
     ])
+
+    const metricsLink = mountFooter(worker('eu1')).get('[data-slot=card-footer] a')
+    expect(metricsLink.text()).toBe('Metrics')
+    expect(metricsLink.attributes('href')).toBe('/workers/w1/metrics')
   })
 
   it.each([
@@ -311,16 +330,20 @@ describe('the worker', () => {
 })
 
 describe('the event logs of the worker', () => {
-  it('are titled by its hostname and load its own events', async () => {
+  it('are titled by its hostname and follow and load its own events', async () => {
     const events = mount(WorkerHeader, {
       props: { worker: worker('eu1'), loadWorkerStatus: async () => {} },
-      global: { stubs: { ResourceEventsButton: true } },
+      global: { stubs: { ResourceEventsButton: true, RouterLink: linkStub } },
     })
       .findComponent(ResourceEventsButton)
       .props() as EventsProps
 
-    expect(events.title).toBe('Event Logs · w1')
-    await events.load()
-    expect(fetchWorkerEvents).toHaveBeenCalledWith('w1')
+    expect([events.title, events.topic, events.scope]).toEqual([
+      'Event Logs · w1',
+      'worker-events:w1',
+      'worker:w1',
+    ])
+    await events.load(7)
+    expect(fetchWorkerEvents).toHaveBeenCalledWith('w1', 7)
   })
 })

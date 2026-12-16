@@ -11,7 +11,7 @@ from typing import Callable
 
 from utils.common import utcnow
 from utils.executor import active_executor, run_in_executor_with_context
-from utils.logging import TaskFailed, TaskLines, new_task_id, task_id, task_lines
+from utils.logging import TaskFailed, TaskLines, new_task_id, task_id, task_lines, task_times
 
 logger = logging.getLogger(__name__)
 
@@ -544,6 +544,7 @@ class TaskQueue:
 
   async def run_task(self, task: QueuedTask):
     token = task_id.set(task.task_id)
+    times_token = task_times.set({"queued_at": task.queued_at, "started_at": task.started_at})
     lines_token = task_lines.set(task.lines)
     # Bind the task's pool so blocking offloads inside it (and the sync task
     # itself) flow to that executor without each call site naming it.
@@ -574,6 +575,7 @@ class TaskQueue:
         task.lines.release()
       active_executor.reset(executor_token)
       task_lines.reset(lines_token)
+      task_times.reset(times_token)
       task_id.reset(token)
       with self._lock:
         self._running.remove(task)

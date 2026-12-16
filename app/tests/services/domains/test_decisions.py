@@ -7,19 +7,17 @@ from pathlib import Path
 import pytest
 
 from services.domains.config import ROUTING_TEMPLATES, domain_artifact_name, parse_route_listing, routes_command
-from services.domains.decisions import (ROUTES, STATUSES, ApplyOutcome, DomainFacts, RouteObservation, WorkerRoute, decide_domain, dns_conforms,
-                                        route_goal)
+from services.domains.decisions import ROUTES, STATUSES, ApplyOutcome, DomainFacts, RouteObservation, WorkerRoute, decide_domain, dns_conforms
 
 NOW_HASH, OLD_HASH = "a" * 64, "b" * 64
 QUEUED = datetime(2026, 1, 1, 12)
 ID = "0123456789abcdef"
 TEMPLATES = Path(__file__).parent.parent.parent.parent / "templates" / "worker" / "traefik"
-REASONS = {None, "drifted", "worker_not_ready", "eligibility_unknown", "not_applied", "Traefik", "DNS"}
+REASONS = {None, "drifted", "worker_not_ready", "not_applied", "Traefik", "DNS"}
 
 
-def facts(eligible=True, worker_ready=True, route=RouteObservation("present", NOW_HASH), dns=True, outcome=None,
-          syncing_since=None):
-  return DomainFacts(NOW_HASH, eligible, worker_ready, (WorkerRoute("w1", NOW_HASH, route, worker_ready),), dns, outcome,
+def facts(worker_ready=True, route=RouteObservation("present", NOW_HASH), dns=True, outcome=None, syncing_since=None):
+  return DomainFacts(NOW_HASH, worker_ready, (WorkerRoute("w1", NOW_HASH, route, worker_ready),), dns, outcome,
                      syncing_since)
 
 
@@ -28,15 +26,12 @@ ABSENT = RouteObservation("absent")
 FAILED_DNS = ApplyOutcome(NOW_HASH, False, "DNS", "Cloudflare: unavailable")
 
 SCENARIOS = {
-    "just after a restart, nothing observed": (facts(eligible=None, route=RouteObservation("unobserved"), dns=None), "pending",
-                                               None, "eligibility_unknown"),
+    "just after a restart, nothing observed": (facts(route=RouteObservation("unobserved"), dns=None), "pending", None,
+                                               "not_applied"),
     "routed, its file current and DNS matching": (facts(), "synced", True, None),
     "its file from an older configuration": (facts(route=RouteObservation("present", OLD_HASH)), "pending", False, "drifted"),
     "its file without its own header": (facts(route=RouteObservation("present")), "pending", False, "drifted"),
-    "routable but its file missing": (facts(route=ABSENT), "pending", False, "drifted"),
-    "its container stopped and the file gone": (facts(eligible=False, route=ABSENT), "synced", True, None),
-    "its container stopped and the file still there": (facts(eligible=False), "pending", False, "drifted"),
-    "eligibility not known and a file present": (facts(eligible=None), "pending", None, "eligibility_unknown"),
+    "its file missing": (facts(route=ABSENT), "pending", False, "drifted"),
     "the apply of this configuration failed at DNS": (facts(route=ABSENT, dns=False, outcome=FAILED_DNS), "error", False, "DNS"),
     "an older configuration failed, this one not applied yet": (
         facts(route=RouteObservation("unobserved"), dns=None, outcome=ApplyOutcome(OLD_HASH, False, "DNS", "x")), "pending", None,
@@ -45,16 +40,16 @@ SCENARIOS = {
                                                   outcome=ApplyOutcome(NOW_HASH, True)), "synced", None, None),
     "applied, then the file disappeared": (facts(route=ABSENT, outcome=ApplyOutcome(NOW_HASH, True)), "pending", False, "drifted"),
     "a caller's file not known yet, this configuration applied": (
-        DomainFacts(NOW_HASH, True, True, (WorkerRoute("w1", NOW_HASH, APPLIED, True),
-                                           WorkerRoute("w2", None, RouteObservation("present", OLD_HASH), True)), True,
+        DomainFacts(NOW_HASH, True, (WorkerRoute("w1", NOW_HASH, APPLIED, True),
+                                     WorkerRoute("w2", None, RouteObservation("present", OLD_HASH), True)), True,
                     ApplyOutcome(NOW_HASH, True)), "synced", None, None),
     "a caller's file drifted": (
-        DomainFacts(NOW_HASH, True, True, (WorkerRoute("w1", NOW_HASH, APPLIED, True),
-                                           WorkerRoute("w2", "c" * 64, RouteObservation("present", OLD_HASH), True)), True),
+        DomainFacts(NOW_HASH, True, (WorkerRoute("w1", NOW_HASH, APPLIED, True),
+                                     WorkerRoute("w2", "c" * 64, RouteObservation("present", OLD_HASH), True)), True),
         "pending", False, "drifted"),
     "a caller's worker offline": (
-        DomainFacts(NOW_HASH, True, True, (WorkerRoute("w1", NOW_HASH, APPLIED, True),
-                                           WorkerRoute("w2", "c" * 64, RouteObservation("unreachable"), False)), True),
+        DomainFacts(NOW_HASH, True, (WorkerRoute("w1", NOW_HASH, APPLIED, True),
+                                     WorkerRoute("w2", "c" * 64, RouteObservation("unreachable"), False)), True),
         "pending", None, "worker_not_ready"),
     "its worker offline": (facts(worker_ready=False, route=RouteObservation("unreachable"), dns=True), "pending", None,
                            "worker_not_ready"),
@@ -74,27 +69,19 @@ def test_an_error_says_why():
   assert decide_domain(facts(route=ABSENT, outcome=FAILED_DNS)).error == "Cloudflare: unavailable"
 
 
-@pytest.mark.parametrize("eligible, goal", [(True, "present"), (False, "absent"), (None, None)])
-def test_the_route_goal_removes_nothing_while_eligibility_is_unknown(eligible, goal):
-  assert route_goal(eligible) == goal
-
-
 def every_route():
   yield from (RouteObservation(kind) for kind in ("unobserved", "absent", "unreachable"))
   yield from (RouteObservation("present", fingerprint) for fingerprint in (NOW_HASH, OLD_HASH, None))
 
 
 def expected_conformance(given):
-  """Conformance worked out on its own: each worker's file must match the goal, the expected fingerprint when there is
+  """Conformance worked out on its own: each worker's file must be present with the expected fingerprint when there is
   one to match and it is known, and DNS must match, three-valued."""
-  wanted = None if given.eligible is None else given.eligible
   results = []
   for route in given.routes:
     seen = route.observed
-    if wanted is None or seen.kind in ("unobserved", "unreachable"):
+    if seen.kind in ("unobserved", "unreachable"):
       results.append(None)
-    elif not wanted:
-      results.append(seen.kind == "absent")
     else:
       results.append(None if route.expected is None else seen.kind == "present" and seen.fingerprint == route.expected)
   results.append(given.dns_conforms)
@@ -121,10 +108,10 @@ def test_every_combination_of_facts_keeps_the_invariants():
           OLD_HASH, False, "Traefik", "x"), ApplyOutcome(
           OLD_HASH, True)]
   seen_statuses, seen_reasons = set(), set()
-  for eligible, ready, route, callers, dns, outcome, syncing in itertools.product(
-          (True, False, None), (True, False, None), every_route(), tuple(caller_routes()), (True, False, None), outcomes,
+  for ready, route, callers, dns, outcome, syncing in itertools.product(
+          (True, False, None), every_route(), tuple(caller_routes()), (True, False, None), outcomes,
           (None, QUEUED)):
-    given = DomainFacts(NOW_HASH, eligible, ready, (WorkerRoute("w1", NOW_HASH, route, ready), *callers), dns, outcome,
+    given = DomainFacts(NOW_HASH, ready, (WorkerRoute("w1", NOW_HASH, route, ready), *callers), dns, outcome,
                         syncing)
     view = decide_domain(given)
     seen_statuses.add(view.status)
@@ -140,9 +127,7 @@ def test_every_combination_of_facts_keeps_the_invariants():
       assert current is not None and not current.succeeded and view.conforms is not True, given
     if view.conforms is True:
       assert view.status in ("syncing", "synced"), given
-    if eligible is None:
-      assert view.conforms is not True, given
-    without_old = decide_domain(DomainFacts(NOW_HASH, eligible, ready, given.routes, dns, current, syncing))
+    without_old = decide_domain(DomainFacts(NOW_HASH, ready, given.routes, dns, current, syncing))
     assert without_old == view, given
 
   assert seen_statuses == set(STATUSES)

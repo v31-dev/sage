@@ -41,11 +41,12 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {})
 
-const loadEvents = () =>
+const loadEvents = (afterId?: number) =>
   fetchContainerEvents(
     props.container.application.project.name,
     props.container.application.name,
-    props.container.id
+    props.container.id,
+    afterId
   )
 
 const appStore = useAppStore()
@@ -152,6 +153,8 @@ const buildCommit = computed(() =>
       <ResourceEventsButton
         :key="props.container.id"
         :title="`Event Logs · ${props.container.application.label} · ${props.container.worker.hostname}`"
+        :topic="`container-events:${props.container.id}`"
+        :scope="`worker:${props.container.worker.hostname}:container:${props.container.id}`"
         :load="loadEvents"
         :format-option="formatContainerEventOption"
         :details="containerEventDetails"

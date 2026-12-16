@@ -24,7 +24,7 @@ def add_backups(storage_id: str, slot_at: datetime, automatic: bool, keys: list[
                     application=volume and volume.application_id, container_id=container and container.id,
                     worker_hostname=container and container.worker_id, slot_at=slot_at, automatic=automatic,
                     status="running", note=note)
-  backups_changed(volume.id for volume in volumes or ())
+  backups_changed([volume.id for volume in volumes] if volumes else [None])
   return ids
 
 

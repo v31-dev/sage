@@ -81,7 +81,12 @@ const workerRow = (wrapper: ReturnType<typeof mountCard>) =>
   wrapper.get('[data-worker]').element.parentElement!
 
 // The shared events button is generic, so its props are read by their shape.
-type EventsProps = { title: string; load: () => Promise<unknown> }
+type EventsProps = {
+  title: string
+  topic: string
+  scope: string
+  load: (afterId?: number) => Promise<unknown>
+}
 
 beforeEach(() => {
   setActivePinia(createPinia())
@@ -353,11 +358,15 @@ describe('the deployed build of a Git container', () => {
 })
 
 describe('the event logs of the container', () => {
-  it('are titled by its application and worker and load its own events', async () => {
+  it('are titled by its application and worker and follow and load its own events', async () => {
     const events = mountCard('w2').findComponent(ResourceEventsButton).props() as EventsProps
 
-    expect(events.title).toBe('Event Logs · Web · w2')
-    await events.load()
-    expect(fetchContainerEvents).toHaveBeenCalledWith('demo', 'web', 'c1')
+    expect([events.title, events.topic, events.scope]).toEqual([
+      'Event Logs · Web · w2',
+      'container-events:c1',
+      'worker:w2:container:c1',
+    ])
+    await events.load(7)
+    expect(fetchContainerEvents).toHaveBeenCalledWith('demo', 'web', 'c1', 7)
   })
 })

@@ -79,8 +79,8 @@ would harm them.
 When an application can't start because of something in its volumes, **Emergency mode** keeps its containers up
 without it. Turn it on in Edit application and deploy: each container then runs only `sleep infinity`, with no health
 check and no command, so the image needs `sleep` (images based on Debian, Ubuntu or Alpine have it; distroless images
-don't). Nothing is served meanwhile: the container shows as emergency, its domains are withdrawn and discovery lists
-it offline. Open a shell from the container's menu to fix the files.
+don't). Nothing is served meanwhile: the container shows as emergency, its domains answer 502 and discovery lists it
+offline. Open a shell from the container's menu to fix the files.
 
 With the application not running, a database's data volume is still, so a backup of it is usable. One way to go
 about it:

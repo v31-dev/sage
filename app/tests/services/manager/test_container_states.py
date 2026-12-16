@@ -154,7 +154,7 @@ class TestStates:
     await deployed(containers[0])
     report(containers[0])
     state = manager.container_states([containers[0]])[containers[0].id]
-    assert (state.view.headline, state.view.config, state.routable) == ("active", "current", True)
+    assert (state.view.headline, state.view.config, state.available) == ("active", "current", True)
 
   async def test_an_edit_of_its_inputs_makes_it_dirty_and_leaves_it_active(self, manager, containers, application):
     await deployed(containers[0])
@@ -214,13 +214,16 @@ class TestPublication:
       await release.wait()
 
     manager.stop_container = holds
+    manager.container_state.check()
+    signals.clear()
     manager.request_stop(containers[0].id)
     assert signals == pages(containers[0])
     manager.task_queue.dispatch_tick()
     assert signals == pages(containers[0]) * 2
     release.set()
     await manager.run()
-    assert signals == pages(containers[0]) * 3
+    # Its end checks the containers' state as well, which sees it under way still.
+    assert signals == pages(containers[0]) * 4
 
   def test_a_request_a_stop_clears_shows_its_container_again(self, manager, containers, signals):
     manager.request_deploy(containers[0].id)
@@ -268,52 +271,20 @@ class TestDomainApplies:
     Domain.create(name="other", type="public", port=80, container=containers[1])
     return sorted(Domain.create(name=name, type="public", port=80, container=containers[0]).id for name in ("shop", "api"))
 
-  async def test_the_domains_of_a_container_that_stops_being_routable_or_becomes_it_are_applied(
-          self, manager, containers, domains):
+  async def test_its_domains_are_not_applied_when_it_stops_starts_again_or_goes_unknown(self, manager, containers, domains, clock):
+    """Its routes stand whatever it does, Traefik answering for a container that doesn't."""
     await deployed(containers[0])
     report(containers[0])
     manager.container_state.check()
-    assert manager.applied == []
     report(containers[0], state="exited", at=WORKER_CLOCK + timedelta(seconds=20))
     manager.container_state.check()
-    assert manager.applied == [domains]
+    assert manager.container_state.last[containers[0].id].available is False
     report(containers[0], at=WORKER_CLOCK + timedelta(seconds=30))
-    manager.container_state.check()
-    assert manager.applied == [domains, domains]
-
-  async def test_a_container_whose_routability_goes_unknown_and_comes_back_has_nothing_applied(
-          self, manager, containers, domains, clock):
-    await deployed(containers[0])
-    report(containers[0])
     manager.container_state.check()
     clock.advance(timedelta(seconds=config.REPORT_STALE_SECONDS + 1))
     manager.container_state.check()
-    assert manager.container_state.last[containers[0].id].routable is None
-    report(containers[0], at=WORKER_CLOCK + timedelta(seconds=config.REPORT_STALE_SECONDS + 5))
-    manager.container_state.check()
-    assert manager.container_state.last[containers[0].id].routable is True
+    assert manager.container_state.last[containers[0].id].available is None
     assert manager.applied == []
-
-  async def test_a_change_whose_apply_request_raised_is_applied_at_the_next_check_and_once(
-          self, manager, containers, domains, monkeypatch):
-    request_domain_applies, raised = manager.request_domain_applies, []
-
-    def raising_once(domain_ids):
-      if not raised:
-        raised.append(True)
-        raise RuntimeError("database is locked")
-      request_domain_applies(domain_ids)
-
-    await deployed(containers[0])
-    report(containers[0])
-    manager.container_state.check()
-    monkeypatch.setattr(manager, "request_domain_applies", raising_once)
-    report(containers[0], state="exited", at=WORKER_CLOCK + timedelta(seconds=20))
-    manager.container_state.check()
-    assert manager.applied == []
-    manager.container_state.check()
-    manager.container_state.check()
-    assert manager.applied == [domains]
 
 
 class TestHealthChanges:
@@ -401,7 +372,7 @@ class TestHealthChanges:
 
 
 class TestDiscoveryRequests:
-  async def test_a_change_of_routable_republishes_discovery_its_becoming_known_included(self, manager, containers, clock):
+  async def test_a_change_of_whether_it_serves_republishes_discovery_its_becoming_known_included(self, manager, containers, clock):
     Domain.create(name="shop", type="public", port=80, container=containers[0], service="shop")
     await deployed(containers[0])
     report(containers[0])
@@ -411,10 +382,37 @@ class TestDiscoveryRequests:
     manager.container_state.check()
     clock.advance(timedelta(seconds=config.REPORT_STALE_SECONDS + 1))
     manager.container_state.check()
-    assert manager.container_state.last[containers[0].id].routable is None
+    assert manager.container_state.last[containers[0].id].available is None
     report(containers[0], at=WORKER_CLOCK + timedelta(seconds=config.REPORT_STALE_SECONDS + 5))
     manager.container_state.check()
     assert manager.discovered - first == 3
+
+  async def test_a_container_created_and_serving_between_two_checks_republishes_discovery(
+          self, manager, containers, application):
+    manager.container_state.check()
+    first = manager.discovered
+    added = Container.create(application=application, worker=Worker.create(hostname="w3", subdomain="green"))
+    Domain.create(name="shop", type="public", port=80, container=added, service="shop")
+    await deployed(added)
+    report(added)
+    manager.container_state.check()
+    assert manager.container_state.last[added.id].available is True
+    assert manager.discovered - first == 1
+
+  async def test_a_deploy_that_ends_serving_republishes_discovery_without_waiting_for_a_check(self, manager, containers):
+    Domain.create(name="shop", type="public", port=80, container=containers[0], service="shop")
+    manager.container_state.check()
+    first = manager.discovered
+
+    async def deploy_container(container_id, **_):
+      await deployed(containers[0])
+      report(containers[0])
+
+    manager.deploy_container = deploy_container
+    manager.request_deploy(containers[0].id)
+    await manager.run()
+    assert manager.container_state.last[containers[0].id].available is True
+    assert manager.discovered - first == 1
 
   async def test_a_container_turning_unhealthy_and_back_republishes_discovery_and_applies_nothing(
           self, manager, containers):
@@ -426,7 +424,7 @@ class TestDiscoveryRequests:
     report(containers[0], health="unhealthy", at=WORKER_CLOCK + timedelta(seconds=20))
     manager.container_state.check()
     state = manager.container_state.last[containers[0].id]
-    assert (state.view.reason, state.routable, state.available) == ("unhealthy", True, False)
+    assert (state.view.reason, state.available) == ("unhealthy", False)
     report(containers[0], health="healthy", at=WORKER_CLOCK + timedelta(seconds=30))
     manager.container_state.check()
     assert (manager.discovered - first, manager.applied) == (2, applied)
@@ -807,7 +805,7 @@ class TestPayloads:
     Domain.create(name="api", type="internal", port=80, container=second, namespace_worker="w2")
     Domain.create(name="www", type="public", port=80, container=first)
     for transition in ("admitted", "succeeded"):
-      record_container_event(first, "deploy", transition, "d1")
+      record_container_event(first, "deploy", transition, Operation("d1", "deploy", "executing", WORKER_CLOCK, input_hash="a" * 64))
 
     page = manager.application_page("demo", "web")
     assert [container["id"] for container in page["containers"]] == [first.id, second.id]

@@ -1,11 +1,9 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import ApplicationBuilds from '@/pages/Application/Builds.vue'
 import type { ApplicationBuildsResponse, Build } from '@/services/api'
-
-const route = { params: { projectId: 'demo', appId: 'web' }, query: {} as Record<string, string> }
-const replace = vi.fn()
 
 const apiMocks = vi.hoisted(() => ({
   fetchApplicationBuilds: vi.fn(),
@@ -15,15 +13,6 @@ const apiMocks = vi.hoisted(() => ({
 const updatesMocks = vi.hoisted(() => ({
   watchState: vi.fn(),
 }))
-
-vi.mock('vue-router', async () => {
-  const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
-  return {
-    ...actual,
-    useRoute: () => route,
-    useRouter: () => ({ replace }),
-  }
-})
 
 vi.mock('@/services/api', async () => {
   const actual = await vi.importActual<typeof import('@/services/api')>('@/services/api')
@@ -77,11 +66,21 @@ function setupWatch(response: ApplicationBuildsResponse) {
   })
 }
 
-function mountPage() {
-  return mount(ApplicationBuilds, {
+async function mountPage(path = '/applications/demo/web/builds') {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/applications', component: { template: '<div />' } },
+      { path: '/applications/:projectId/:appId/builds', component: ApplicationBuilds },
+      { path: '/workers/:hostname', component: { template: '<div />' } },
+    ],
+  })
+  await router.push(path)
+  await router.isReady()
+  const wrapper = mount(ApplicationBuilds, {
     global: {
+      plugins: [router],
       stubs: {
-        RouterLink: { props: ['to'], template: '<a :href="String(to)"><slot /></a>' },
         TaskLogs: {
           props: { taskId: String, compact: Boolean },
           template: '<div data-task-logs :data-task-id="taskId" :data-compact="String(compact)" />',
@@ -93,13 +92,13 @@ function mountPage() {
       },
     },
   })
+  return { router, wrapper }
 }
 
 describe('ApplicationBuilds', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
-    route.query = {}
     push = undefined
     onError = undefined
   })
@@ -113,12 +112,16 @@ describe('ApplicationBuilds', () => {
         build({ task_id: 'b1', status: 'failed', reason: 'boom' }),
       ],
     })
-    const wrapper = mountPage()
+    const { router, wrapper } = await mountPage()
     await flushPromises()
 
     expect(updatesMocks.watchState.mock.calls.map(call => call[0])).toContain('builds:demo/web')
     expect(wrapper.findAll('[data-build-item]')).toHaveLength(2)
     expect(wrapper.get('[data-build-item="b2"]').find('[data-deployed-badge]').exists()).toBe(true)
+    expect(wrapper.get('[data-build-item="b1"]').element.tagName).toBe('A')
+    expect(wrapper.get('[data-build-item="b1"]').attributes('href')).toBe(
+      '/applications/demo/web/builds?build=b1'
+    )
     expect(wrapper.get('[data-deployed-on]').text()).toBe('Deployed on w1')
     expect(wrapper.find('[data-build-id]').text()).toContain('b2')
     const commitLink = wrapper.find('[data-commit] a')
@@ -133,11 +136,10 @@ describe('ApplicationBuilds', () => {
     await flushPromises()
     expect(wrapper.find('[data-build-id]').text()).toContain('b1')
     expect(wrapper.find('[data-reason]').text()).toBe('boom')
-    expect(replace).toHaveBeenCalledWith({ query: { build: 'b1' } })
+    expect(router.currentRoute.value.query).toEqual({ build: 'b1' })
   })
 
   it('pre-selects the build named by the query parameter and warns when it is missing', async () => {
-    route.query = { build: 'b1' }
     setupWatch({
       application,
       active: [],
@@ -146,7 +148,7 @@ describe('ApplicationBuilds', () => {
         build({ task_id: 'b1', status: 'failed', reason: 'boom', digest: null }),
       ],
     })
-    const wrapper = mountPage()
+    const { wrapper } = await mountPage('/applications/demo/web/builds?build=b1')
     await flushPromises()
 
     expect(wrapper.find('[data-build-id]').text()).toContain('b1')
@@ -154,8 +156,7 @@ describe('ApplicationBuilds', () => {
     expect(wrapper.find('[data-task-logs]').attributes('data-task-id')).toBe('b1')
     expect(wrapper.find('[data-build-missing]').exists()).toBe(false)
 
-    route.query = { build: 'gone' }
-    const missing = mountPage()
+    const { wrapper: missing } = await mountPage('/applications/demo/web/builds?build=gone')
     await flushPromises()
     expect(missing.find('[data-build-missing]').exists()).toBe(true)
     expect(missing.find('[data-build-id]').text()).toContain('b2')
@@ -181,7 +182,7 @@ describe('ApplicationBuilds', () => {
       finished_at: null,
     })
     setupWatch({ application, active: [queued, running], finished: [] })
-    const wrapper = mountPage()
+    const { wrapper } = await mountPage()
     await flushPromises()
 
     expect(wrapper.find('[data-build-id]').text()).toContain('b3')
@@ -211,12 +212,48 @@ describe('ApplicationBuilds', () => {
 
   it('shows empty and not-found states', async () => {
     setupWatch({ application, active: [], finished: [] })
-    const wrapper = mountPage()
+    const { wrapper } = await mountPage()
     await flushPromises()
     expect(wrapper.text()).toContain('No builds yet')
 
     onError?.()
     await flushPromises()
     expect(wrapper.text()).toContain('Application not found')
+  })
+
+  it('marks the builds that came while the page was open until each is chosen', async () => {
+    setupWatch({ application, active: [], finished: [build({ task_id: 'b1' })] })
+    const { wrapper } = await mountPage()
+    await flushPromises()
+    const marked = () =>
+      wrapper
+        .findAll('[data-build-item]')
+        .filter(item => item.find('[data-new-mark]').exists())
+        .map(item => item.attributes('data-build-item'))
+    expect(marked()).toEqual([])
+
+    push?.({
+      application,
+      active: [build({ task_id: 'b2', status: 'queued', started_at: null, finished_at: null })],
+      finished: [build({ task_id: 'b1' })],
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-build-id]').text()).toContain('b1')
+    expect(marked()).toEqual(['b2'])
+    expect(wrapper.find('[data-build-select] [data-new-dot]').exists()).toBe(true)
+
+    push?.({
+      application,
+      active: [],
+      finished: [build({ task_id: 'b2', deployed_on: ['w1'] }), build({ task_id: 'b1' })],
+    })
+    await flushPromises()
+    expect(marked()).toEqual(['b2'])
+    expect(wrapper.get('[data-build-item="b2"]').find('[data-deployed-badge]').exists()).toBe(true)
+
+    await wrapper.get('[data-build-item="b2"]').trigger('click')
+    await flushPromises()
+    expect(marked()).toEqual([])
+    expect(wrapper.find('[data-new-dot]').exists()).toBe(false)
   })
 })

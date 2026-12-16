@@ -190,13 +190,14 @@ class TestContainers:
       assert response.status_code == 404
     assert manager.calls == []
 
-  def test_container_events_are_the_managers_reading_and_validate_limit(self, client, manager, application, worker):
+  def test_container_events_are_the_managers_reading_after_an_event_and_validate_limit(self, client, manager, application, worker):
     container = Container.create(application=application, worker=worker)
     manager.answers["container_events"] = [{"action": "deploy", "transition": "succeeded", "task": None}]
     response = client.get(f"{URL}/web/containers/{container.id}/events", params={"limit": 1})
     assert response.status_code == 200
     assert response.json() == [{"action": "deploy", "transition": "succeeded", "task": None}]
-    assert manager.called("container_events") == [((container.id, 1), {})]
+    client.get(f"{URL}/web/containers/{container.id}/events", params={"after_id": 7})
+    assert manager.called("container_events") == [((container.id, 1, 0), {}), ((container.id, config.LIST_MAX_ROWS, 7), {})]
     assert client.get(f"{URL}/web/containers/{container.id}/events", params={"limit": 0}).status_code == 422
     assert client.get(f"{URL}/web/containers/{container.id}/events",
                       params={"limit": config.LIST_MAX_ROWS + 1}).status_code == 422

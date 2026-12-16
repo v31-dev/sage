@@ -52,6 +52,11 @@ class TestEdit:
     assert Domain.get_by_id(domain.id).port == 9090
     assert manager.called("domain_edited") == [((domain.id,), {})]
 
+  def test_an_edit_that_changes_nothing_asks_for_nothing_and_answers_its_payload(self, client, domain, manager,
+                                                                                 payloads):
+    assert client.put(f"{URL}/{domain.id}", json={"name": "shop", "port": 8080}).json() == {"id": domain.id}
+    assert manager.called("domain_edited") == []
+
   @pytest.mark.parametrize("target, body, status", [
       ("missing", {"port": 9090}, 404), ("own", {"container": "c0000000000000000"}, 400),
       ("own", {"port": "often"}, 400), ("own", {"name": "taken"}, 409)])

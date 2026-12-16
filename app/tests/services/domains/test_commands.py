@@ -135,9 +135,13 @@ class TestPatch:
     domain = shop(red, service="shop")
     signals.clear()
 
-    patch_domain(domain.id, {"name": " shop ", "service": "shop"})
+    assert patch_domain(domain.id, {"name": " shop ", "service": "shop"})[1] == set()
 
     assert signals == []
+
+  def test_a_patch_names_the_fields_it_changed(self, red):
+    domain = shop(red)
+    assert patch_domain(domain.id, {"name": "shop", "port": 81, "service": "shop"})[1] == {"port", "service"}
 
   @pytest.mark.parametrize("fields, error, message", [
       ({"port": 70000}, ValueError, "must be a number from 1 to 65535"),
@@ -185,15 +189,15 @@ class TestCallers:
   def test_a_patch_replaces_them_and_one_without_them_keeps_them(self, red, blue, signals):
     domain = shop(red, callers=[red.application_id])
     signals.clear()
-    patch_domain(domain.id, {"callers": [blue.application_id]})
+    assert patch_domain(domain.id, {"callers": [blue.application_id]})[1] == {"callers"}
     assert self.callers(domain) == [blue.application_id] and signals
-    patch_domain(domain.id, {"port": 81})
+    assert patch_domain(domain.id, {"port": 81})[1] == {"port"}
     assert self.callers(domain) == [blue.application_id]
 
   def test_a_patch_that_sends_the_same_ones_says_nothing(self, red, blue, signals):
     domain = shop(red, callers=[red.application_id, blue.application_id])
     signals.clear()
-    patch_domain(domain.id, {"callers": [blue.application_id, red.application_id]})
+    assert patch_domain(domain.id, {"callers": [blue.application_id, red.application_id]})[1] == set()
     assert signals == []
 
   def test_a_domain_made_public_loses_them(self, red, blue):

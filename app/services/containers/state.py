@@ -1,7 +1,7 @@
 """A container's state as its pages show it, worked out from the facts its owners hold."""
 from dataclasses import asdict, dataclass
 
-from services.containers.decisions import ContainerFacts, ContainerView, Runtime, available, decide_container, routable
+from services.containers.decisions import ContainerFacts, ContainerView, Runtime, available, decide_container
 from services.containers.placement import shell_command
 from services.containers.record import Authority, TargetRead
 from services.containers.runtime import runtime_of
@@ -24,13 +24,12 @@ class QueuedRequest:
 @dataclass(frozen=True)
 class ContainerState:
   """The decided view with the facts it was decided from: the record as last read, the runtime and the live
-  operation's name; whether it can be routed to and whether it serves what is; and the requests queued on it, which
-  leave the view as it is."""
+  operation's name; whether it serves what is routed to it; and the requests queued on it, which leave the view as it
+  is."""
   view: ContainerView
   target: TargetRead
   runtime: Runtime
   live: str | None
-  routable: bool | None
   available: bool | None
   queued: tuple[QueuedRequest, ...] = ()
 
@@ -44,7 +43,7 @@ def container_state(container: Container, instance: Instance, live: str | None, 
   runtime = runtime_of(WorkerReports().latest(container.worker_id), container.id, target.record, utcnow(), reachable)
   facts = ContainerFacts(Authority(instance.id, instance.state_generation, container.id), target, runtime, live, desired_hash,
                          container.intent, tuple(request.operation for request in queued))
-  return ContainerState(decide_container(facts), target, runtime, live, routable(facts), available(facts), queued)
+  return ContainerState(decide_container(facts), target, runtime, live, available(facts), queued)
 
 
 def container_reference(container: Container, state: ContainerState) -> dict:
@@ -65,14 +64,13 @@ def container_reference(container: Container, state: ContainerState) -> dict:
 def container_payload(container: Container, state: ContainerState, domains: list[dict],
                       build: dict | None = None) -> dict:
   """The container as its pages show it: its reference, the facts its state was decided from (its record as last read,
-  its runtime, the operation running on it, whether it can be routed to and serves), the requests queued on it in
+  its runtime, the operation running on it, whether it serves), the requests queued on it in
   their turn, the payloads of its domains, the command for a shell in it, and the build it runs."""
   return {
       **container_reference(container, state),
       "target": asdict(state.target),
       "runtime": asdict(state.runtime),
       "live": state.live,
-      "routable": state.routable,
       "available": state.available,
       "queued": [asdict(request) for request in state.queued],
       "domains": domains,

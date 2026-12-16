@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { watchState } from '@/lib/updates'
 import Backups from '@/pages/Backup/index.vue'
 import CreateBackupButton from '@/pages/Backup/CreateBackupButton.vue'
-import DiscoverBackupsButton from '@/pages/Backup/DiscoverBackupsButton.vue'
+import BackupsMenu from '@/pages/Backup/BackupsMenu.vue'
 import { fetchBackups, fetchBackupStatus, type Backup, type BackupStatus } from '@/services/api'
 import { followTopics } from '../helpers/topics'
 
@@ -29,7 +29,7 @@ async function mountPage() {
       stubs: {
         BackupsItem: item,
         CreateBackupButton: true,
-        DiscoverBackupsButton: true,
+        BackupsMenu: true,
         SectionTitle: true,
       },
     },
@@ -58,7 +58,7 @@ describe('what the page follows', () => {
     expect(backups.stop).toHaveBeenCalledOnce()
   })
 
-  it('follows the backup status once, for both buttons, and stops it when it goes away', async () => {
+  it('follows the backup status once, for the Create Backup button and overflow menu, and stops it when it goes away', async () => {
     const { wrapper, topics, backups } = await mountPage()
     backups.push([backup(1)])
     backups.loaded()
@@ -75,7 +75,7 @@ describe('what the page follows', () => {
     await flushPromises()
     expect([
       wrapper.findComponent(CreateBackupButton).props('status'),
-      wrapper.findComponent(DiscoverBackupsButton).props('status'),
+      wrapper.findComponent(BackupsMenu).props('status'),
     ]).toEqual([running, running])
 
     wrapper.unmount()

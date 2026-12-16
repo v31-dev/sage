@@ -6,10 +6,8 @@ no file in the repository. Prototypes and scratch output go in the run directory
 
 ## Read first
 
-- The inventory you were given: its rule inventory (`checkable` rules, the check ideas) and the checks added since the
-  previous audit.
-- Every group report you were given: its findings with their **Sweep** searches, its `Since the previous audit`
-  section, and its enforced-rule escapes.
+- The inventory you were given: its rule inventory (`checkable` rules, the check ideas).
+- Every group report you were given: its findings with their **Sweep** searches and its enforced-rule escapes.
 - The module's existing check machinery:
   - `app`: `app/tests/test_engine_invariants.py`, including its shared helpers (`_codebase`, `direct_io_calls`,
     `resolve_calls`) and what they can and cannot resolve, and the ruff settings.
@@ -31,8 +29,8 @@ no file in the repository. Prototypes and scratch output go in the run directory
    - **Value:** high, medium or low, given how much review effort it replaces and how likely the rule is to regress.
 2. **Blind spots in existing checks.** Where a current check misses cases (an enforced-rule escape, or a construct its
    helpers can't resolve): show a real instance from the codebase, what improving the check would cover, and which
-   other checks share the same blind spot. Give extra care to checks added since the previous audit: a check written
-   for one finding often covers only the shape of the reported site.
+   other checks share the same blind spot. A check written for one finding often covers only the shape of the
+   reported site.
 3. **Unit tests the findings call for.** For each `bug` finding: whether a unit test would have caught it, what it
    would assert, and where it belongs. Follow the repo's testing rules: test Sage's own behavior and real local state,
    and mock external services only to set up scenarios. No tests that mirror mock call sequences.

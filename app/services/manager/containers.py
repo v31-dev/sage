@@ -18,7 +18,7 @@ from services.builds.commands import INTERRUPTED
 from services.builds.decisions import build_hash, build_tag
 from services.builds.payload import deployed_build
 from services.containers.commands import settle_intent
-from services.containers.decisions import (PROGRESS, Runtime, correction, cpu_limit_refusal, health_change, outranked, reconciliation,
+from services.containers.decisions import (PROGRESS, Runtime, correction, cpu_limit_refusal, deploy_details, health_change, outranked, reconciliation,
                                            recovery_incident)
 from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placement_unit,
                                            placements_command, records_command, runtime_name, runtime_owner, volume_dir)
@@ -40,7 +40,7 @@ from utils.common import OPAQUE_ID, get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, new_task_id, task_id
 
-from .lifecycle import NAMES, REQUESTS, Refused, mark, precedence
+from .lifecycle import NAMES, REQUESTS, Prepared, Refused, mark, precedence
 
 logger = logging.getLogger(__name__)
 
@@ -148,11 +148,10 @@ class ContainersMixin:
     return [Fact(tasks, on_change=changed)]
 
   def containers_state_fact(self) -> Fact:
-    """Every container's state, checked once a minute and at each report that changed a container: a container whose
-    state changed is shown again, its health turning unhealthy or healthy again (`health_change`) is recorded in its
-    history with a notice, the domains of one that became routable or stopped being are applied, and discovery is
-    published again when whether a container with a service's domain serves changed (routable and healthy), its
-    becoming known included."""
+    """Every container's state, checked once a minute, at each report that changed a container and at the end of each
+    container operation: a container whose state changed is shown again, its health turning unhealthy or healthy again
+    (`health_change`) is recorded in its history with a notice, and discovery is published again when whether a
+    container with a service's domain serves changed (`available`), its becoming known included."""
     previous, seen = {}, {}
 
     def changed(current):
@@ -178,13 +177,11 @@ class ContainersMixin:
             reason = {"health": "healthy"}
           record_container_event(container, "health", "observed", reason=reason)
         seen[container.id] = now
-      rerouted = {container_id for container_id in affected if {
-          state.routable for state in (previous.get(container_id), current.get(container_id)) if state is not None} == {True, False}}
-      availability = {container_id for container_id in affected if container_id in previous and container_id in current
-                      and previous[container_id].available != current[container_id].available}
+      # A container not seen before counts as not known, so one created and serving between two checks is a change.
+      availability = {container_id for container_id in affected & current.keys()
+                      if (previous[container_id].available if container_id in previous else None) != current[container_id].available}
       for container in Container.select().where(Container.id.in_(affected)):
         container_changed(container)
-      self.request_domain_applies(domain.id for domain in Domain.select(Domain.id).where(Domain.container.in_(rerouted)))
       if Domain.select().where(Domain.container.in_(availability) & Domain.service.is_null(False)).exists():
         self.request_discovery()
       previous = current
@@ -307,7 +304,7 @@ class ContainersMixin:
       operation = Operation(new_id(), "reset", "recovering", utcnow(), outcome="interrupted",
                             reason="its record could not be read", recovery=Recovery("unresolved"),
                             task_ref=task_id.get() or None)
-    record_container_event(container, operation.contract, "interrupted", operation.id,
+    record_container_event(container, operation.contract, "interrupted", operation,
                            dedupe_key=f"{operation.id}:interrupted")
     resumed_at = boot_id = resume_failure = None
     try:
@@ -322,7 +319,7 @@ class ContainersMixin:
       if resumed_at is None:
         verified_at = await self.stop_runtime(container.worker_id, container.id)
     except Exception as error:
-      record_container_event(container, operation.contract, "recovery_failed", operation.id, reason={"error": str(error)})
+      record_container_event(container, operation.contract, "recovery_failed", operation, reason={"error": str(error)})
       logger.error(f"The recovery could not stop the container: {error}")
       raise TaskFailed()
     if resumed_at is not None:
@@ -331,7 +328,7 @@ class ContainersMixin:
       await Containers().write(container, replace(record, settled=settled, operation=replace(
           operation, phase="settled", outcome=operation.outcome or "interrupted", finished_at=utcnow(),
           verified_on_worker_at=resumed_at, recovery=Recovery("verified"))))
-      record_container_event(container, operation.contract, "recovered", operation.id, dedupe_key=f"{operation.id}:recovered")
+      record_container_event(container, operation.contract, "recovered", operation, dedupe_key=f"{operation.id}:recovered")
       await mark(container, "Back as it was before an interrupted backup")
       logger.info("Back as it was before the interrupted backup.")
       return
@@ -342,7 +339,7 @@ class ContainersMixin:
         authority, kept.applied if kept else None, Settled(operation.id, "stopped", "failed", now, reason),
         replace(operation, phase="settled", outcome=operation.outcome or "interrupted", finished_at=now,
                 verified_on_worker_at=verified_at, recovery=Recovery("verified"))))
-    record_container_event(container, operation.contract, "recovered", operation.id, dedupe_key=f"{operation.id}:recovered")
+    record_container_event(container, operation.contract, "recovered", operation, dedupe_key=f"{operation.id}:recovered")
     await mark(container, "Stopped and settled after an interrupted operation")
     name, page = self.container_notice(container)
     Notifications().notify(f"{name} was stopped: its {NAMES[operation.contract].lower()} did not finish.", "warning", page,
@@ -367,7 +364,7 @@ class ContainersMixin:
     kept = target.record if target.record is not None and target.record.authority == authority else None
     operation = Operation(new_id(), "reset", "executing", utcnow(), task_ref=task_id.get() or None)
     record = TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation)
-    record_container_event(container, "reset", "admitted", operation.id, reason={"cause": found.cause},
+    record_container_event(container, "reset", "admitted", operation, reason={"cause": found.cause},
                            dedupe_key=f"{operation.id}:admitted")
     try:
       await self.stop_leftovers(container.worker_id, container.id)
@@ -383,7 +380,7 @@ class ContainersMixin:
                             verified_on_worker_at=verified_at)))
     except Exception as error:
       await self.fail_lifecycle(container, record, error)
-    record_container_event(container, "reset", "succeeded", operation.id, reason={"cause": found.cause},
+    record_container_event(container, "reset", "succeeded", operation, reason={"cause": found.cause},
                            dedupe_key=f"{operation.id}:succeeded")
     await mark(container, f"Stopped: {RESETS[found.cause]}")
     name, page = self.container_notice(container)
@@ -413,7 +410,7 @@ class ContainersMixin:
     record = target.record
     operation = Operation(new_id(), "reboot_start", "executing", utcnow(), task_ref=task_id.get() or None)
     executing = replace(record, operation=operation)
-    record_container_event(container, "reboot_start", "admitted", operation.id, reason={"boot_id": boot_id},
+    record_container_event(container, "reboot_start", "admitted", operation, reason={"boot_id": boot_id},
                            dedupe_key=f"{operation.id}:admitted")
     logger.info(f"Worker rebooted ({record.settled.boot_id} -> {boot_id}); starting deployment {record.applied.deployment_id}.")
     try:
@@ -438,11 +435,11 @@ class ContainersMixin:
                             verified_on_worker_at=verified_at)))
     except Exception as error:
       await self.fail_lifecycle(container, executing, error)
-    record_container_event(container, "reboot_start", "succeeded", operation.id, reason={"boot_id": boot_id},
+    record_container_event(container, "reboot_start", "succeeded", operation, reason={"boot_id": boot_id},
                            dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Started after worker reboot")
-    self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
     self.request_traefik_networks(container.worker_id)
+    self.container_state.check()
 
   def request_record_read(self, container: Container):
     """Queues a read of the container's record from its worker, under its scope so it never crosses a write."""
@@ -626,7 +623,7 @@ class ContainersMixin:
     volume_ids = [volume_id for volume_id, _ in deploy.volumes]
     image = None
 
-    async def prepare(container: Container, kept) -> None:
+    async def prepare(container: Container, kept) -> Prepared:
       nonlocal image
       if Volume.select().where((Volume.application == container.application_id)
                                & Volume.id.in_(volume_ids)).count() != len(volume_ids):
@@ -644,6 +641,8 @@ class ContainersMixin:
       except Exception as error:
         raise Refused("leftovers", str(error.__cause__ or error)) from error
       image = await (self.pull_build(container, built) if built is not None else self.pull_image(container, deploy))
+      return Prepared(details=deploy_details(image, deploy.image, build, built.ref, built.sha, emergency_mode=deploy.emergency_mode)
+                      if built is not None else deploy_details(image, deploy.image, emergency_mode=deploy.emergency_mode))
 
     begun = await self.begin_lifecycle(container_id, "deploy", deployment_hash(deploy), prepare=prepare)
     if begun is None:
@@ -651,6 +650,8 @@ class ContainersMixin:
     container, record = begun
     operation, host, home = record.operation, container.worker_id, config.WORKER_HOME_DIR
     directory = placement_dir(home, container.id)
+    if deploy.emergency_mode:
+      logger.info("Deploys in Emergency mode: `sleep` runs in place of the application, with no health check.")
     try:
       await Containers().write(container, record)
       await self.stop_runtime(container.worker_id, container.id)
@@ -688,13 +689,13 @@ class ContainersMixin:
                             verified_on_worker_at=verified_at)))
     except Exception as error:
       await self.fail_lifecycle(container, record, error)
-    record_container_event(container, "deploy", "succeeded", operation.id, reason={"image": image, **({"build": build} if build else {})},
-                           dedupe_key=f"{operation.id}:succeeded")
-    await mark(container, "Deployed")
-    self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
+    record_container_event(container, "deploy", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
+    await mark(container, "Deployed in Emergency mode" if deploy.emergency_mode else "Deployed")
+    self.request_domain_applies(allowing(container.application_id))
     self.request_traefik_networks(container.worker_id)
     name, page = self.container_notice(container)
-    Notifications().notify(f"{name} deployed.", "success", page, ("deploy", container.id))
+    mode = " in Emergency mode" if deploy.emergency_mode else ""
+    Notifications().notify(f"{name} deployed {operation.details['version']}{mode}.", "success", page, ("deploy", container.id))
 
   async def pull_build(self, container: Container, build: Build) -> str:
     """Pulls the image the Git application's `build` pushed on the container's worker as one of its placement's units,
@@ -754,10 +755,10 @@ class ContainersMixin:
                             verified_on_worker_at=verified_at)))
     except Exception as error:
       await self.fail_lifecycle(container, record, error)
-    record_container_event(container, "stop", result, operation.id, reason=operation.reason and {"error": operation.reason},
+    record_container_event(container, "stop", result, operation, reason=operation.reason and {"error": operation.reason},
                            dedupe_key=f"{operation.id}:{result}")
     await mark(container, f"Stopped; {operation.reason}" if operation.reason else "Stopped")
-    self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
+    self.request_domain_applies(allowing(container.application_id))
     name, page = self.container_notice(container)
     if operation.reason:
       Notifications().notify(f"{name} stopped: {operation.reason}.", "error", page, ("stop", container.id))
@@ -791,7 +792,7 @@ class ContainersMixin:
             container.worker_id, f"rm -rf {placement_dir(config.WORKER_HOME_DIR, container.id)}", timeout=30)
       except Exception as error:
         await self.fail_lifecycle(container, record, error)
-      record_container_event(container, "delete", "succeeded", operation.id, dedupe_key=f"{operation.id}:succeeded")
+      record_container_event(container, "delete", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
       await mark(container, "Removed from this worker")
     domains = detach_container(container.id)
     Containers().forget(container.id)

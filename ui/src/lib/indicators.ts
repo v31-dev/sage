@@ -117,7 +117,6 @@ const DOMAIN_REASONS: Record<string, { text: string; detail?: boolean }> = {
   dns: { text: 'Its DNS could not be updated', detail: true },
   drifted: { text: 'It is being brought back in line with its settings' },
   worker_not_ready: { text: 'Its worker is not ready' },
-  eligibility_unknown: { text: "Waiting for its container's state" },
   not_applied: { text: 'Not set up yet' },
 }
 

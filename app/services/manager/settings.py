@@ -55,7 +55,7 @@ class SettingsMixin:
   settings pages show."""
 
   def settings_saved(self, key: str):
-    """After a Save of the section (the values already validated and saved): its consumer installed from the saved
+    """After a Save that changed the section (the values already validated and saved): its consumer installed from the saved
     snapshot, the backups of a new store discovered, and the section checked as saved."""
     saved = Settings().snapshot(key)
     if key == "s3":

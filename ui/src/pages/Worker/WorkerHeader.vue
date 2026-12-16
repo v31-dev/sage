@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { Activity, Hammer, RefreshCw, RotateCw, Trash } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
@@ -40,7 +40,7 @@ const props = defineProps<{
 
 const router = useRouter()
 
-const loadEvents = () => fetchWorkerEvents(props.worker.hostname)
+const loadEvents = (afterId?: number) => fetchWorkerEvents(props.worker.hostname, afterId)
 
 const status = computed(() => props.worker.view.status)
 // Why the worker can't take an action in its status: being added or removed refuses every action, and a restart
@@ -64,10 +64,6 @@ const deleteBody = computed(() =>
 )
 
 const metrics = computed(() => workerMetricSummary(props.worker.metrics))
-
-function goToMetrics() {
-  router.push(`/workers/${props.worker.hostname}/metrics`)
-}
 
 async function onConfirmDelete() {
   await deleteWorker(props.worker.hostname)
@@ -271,13 +267,17 @@ async function onConfirmResync() {
         <ResourceEventsButton
           :key="props.worker.hostname"
           :title="`Event Logs · ${props.worker.hostname}`"
+          :topic="`worker-events:${props.worker.hostname}`"
+          :scope="`worker:${props.worker.hostname}`"
           :load="loadEvents"
           :format-option="formatWorkerEventOption"
           :details="workerEventDetails"
           class="flex-1 md:flex-initial"
         />
-        <Button size="sm" class="flex-1 md:flex-initial" variant="outline" @click="goToMetrics">
-          <Activity />Metrics
+        <Button as-child size="sm" class="flex-1 md:flex-initial" variant="outline">
+          <RouterLink :to="`/workers/${props.worker.hostname}/metrics`">
+            <Activity />Metrics
+          </RouterLink>
         </Button>
       </div>
     </CardFooter>

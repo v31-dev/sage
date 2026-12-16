@@ -3,6 +3,7 @@ import pytest
 from services.db.models import Setting
 from services.notification import CHANNELS
 from services.settings import SETTING_DEFINITIONS, SettingCheck, Settings, section_status, setting_payload, validate_section
+from services.updates import UpdateSource
 
 S3_VALUES = {"access_key": "AK", "secret_key": "SK", "bucket": "bucket", "endpoint": "https://s3.example.test", "path": "backups"}
 S3_UNSET = dict.fromkeys(SETTING_DEFINITIONS["s3"])
@@ -81,6 +82,25 @@ class TestSet:
     settings.set("s3", {"bucket": "new"})
 
     assert settings.get("s3") == {**S3_VALUES, "bucket": "new"}
+
+  def test_a_save_names_the_fields_it_changed_and_says_so(self, settings, signals):
+    settings.set("s3", S3_VALUES)
+    signals.clear()
+
+    assert settings.set("s3", {"bucket": "new", "path": "backups"}) == {"bucket"}
+
+    assert signals == [(UpdateSource.CHECKS, None)]
+
+  def test_a_save_that_changes_nothing_keeps_its_row_revision_and_check_and_says_nothing(self, settings, signals):
+    settings.set("s3", S3_VALUES)
+    revision, updated_at = settings.snapshot("s3").revision, Setting.get_by_id("s3").updated_at
+    settings.record_check("s3", ok(revision))
+    signals.clear()
+
+    assert settings.set("s3", {"bucket": "bucket"}) == set()
+
+    assert (settings.snapshot("s3").revision, Setting.get_by_id("s3").updated_at) == (revision, updated_at)
+    assert (settings.check("s3"), signals) == (ok(revision), [])
 
   def test_a_save_moves_updated_at(self, settings):
     before = Setting.get_by_id("s3").updated_at

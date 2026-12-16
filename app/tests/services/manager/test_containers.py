@@ -267,6 +267,7 @@ class Lifecycle(ContainersMixin, BuildsMixin, LifecycleMixin, QueueMixin):
     self.queue_facts = []
     self.applied, self.reconciled, self.traefik_networks = [], 0, []
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None, notify=self._queue_changed)
+    self.container_state = self.containers_state_fact()
 
   def request_domain_applies(self, domain_ids):
     if ids := sorted(domain_ids):
@@ -362,7 +363,7 @@ PAGE = f"{MANAGER}/projects/demo/web"
 class TestDeploy:
   async def test_a_deploy_commits_what_it_verified_runs(self, manager, worker_host, container, notices):
     await deploy(manager, container)
-    assert notices() == [("success", "Demo / Web on w1 deployed.", PAGE)]
+    assert notices() == [("success", "Demo / Web on w1 deployed latest (abababababab).", PAGE)]
 
     record = worker_record(container)
     operation = record.operation
@@ -375,7 +376,9 @@ class TestDeploy:
     assert operation.verified_on_worker_at == VERIFIED
     assert worker_host.runtime(container) == f"running {operation.id}"
     assert Containers().target(container.id) == TargetRead("present", record)
-    assert events(container) == [("deploy", "admitted", None), ("deploy", "succeeded", {"image": f"nginx@{PULLED}"})]
+    details = {"image": f"nginx@{PULLED}", "version": f"latest ({PULLED.removeprefix('sha256:')[:12]})"}
+    assert operation.details == details
+    assert events(container) == [("deploy", "admitted", details), ("deploy", "succeeded", details)]
 
   async def test_a_deploy_writes_the_env_file_private_and_the_compose_file(self, manager, worker_host, container, application):
     Application.update(env="GREETING=hi").where(Application.id == application.id).execute()
@@ -391,10 +394,25 @@ class TestDeploy:
     assert worker_record(container).applied.emergency_mode is True
     assert 'entrypoint: ["sleep", "infinity"]' in placement_file(container, "docker-compose.yml").read_text()
     state = manager.container_states([container])[container.id]
-    assert (state.view.headline, state.routable, state.available) == ("emergency", False, False)
+    assert (state.view.headline, state.available) == ("emergency", False)
     Application.update(emergency_mode=False).where(Application.id == application.id).execute()
     await deploy(manager, container)
     assert worker_record(container).applied.emergency_mode is False
+
+  async def test_a_deploy_in_emergency_mode_names_it_in_its_events_notice_and_logs_and_the_next_one_out_of_it_does_not(
+          self, manager, worker_host, container, application, notices, caplog):
+    caplog.set_level("INFO")
+    Application.update(emergency_mode=True).where(Application.id == application.id).execute()
+    await deploy(manager, container)
+    Application.update(emergency_mode=False).where(Application.id == application.id).execute()
+    await deploy(manager, container)
+    assert [(transition, reason.get("emergency_mode")) for _, transition, reason in events(container)] == [
+        ("admitted", True), ("succeeded", True), ("admitted", None), ("succeeded", None)]
+    assert [content for _, content, _ in notices()] == [
+        "Demo / Web on w1 deployed latest (abababababab) in Emergency mode.", "Demo / Web on w1 deployed latest (abababababab)."]
+    assert [line["message"] for line in Logs().query_application_lines("demo-web")["lines"]] == [
+        "Deployed in Emergency mode (task t1)", "Deployed (task t1)"]
+    assert caplog.messages.count("Deploys in Emergency mode: `sleep` runs in place of the application, with no health check.") == 1
 
   async def test_a_redeploy_replaces_the_running_deployment(self, manager, worker_host, container):
     await deploy(manager, container)
@@ -432,7 +450,7 @@ class TestDeploy:
       with pytest.raises(TaskFailed) if fails else contextlib.nullcontext():
         await deploy(manager, container)
     assert [(level, content.split(":")[0]) for level, content, _ in notices()] == [
-        ("error", "Deploy of Demo / Web on w1 failed"), ("success", "Demo / Web on w1 deployed."),
+        ("error", "Deploy of Demo / Web on w1 failed"), ("success", "Demo / Web on w1 deployed latest (abababababab)."),
         ("error", "Deploy of Demo / Web on w1 failed")]
 
   async def test_a_deploy_whose_start_fails_leaves_it_stopped_with_the_failure(self, manager, worker_host, container, notices):
@@ -453,7 +471,9 @@ class TestDeploy:
     assert "pull access denied" in record.settled.reason
     assert (record.operation.phase, record.operation.outcome, record.operation.verified_on_worker_at) == (
         "settled", "failed", VERIFIED)
-    assert [(action, transition) for action, transition, _ in events(container)] == [("deploy", "admitted"), ("deploy", "failed")]
+    [admitted, failed] = events(container)
+    assert (admitted, failed[:2]) == (("deploy", "admitted", record.operation.details), ("deploy", "failed"))
+    assert failed[2] == {**record.operation.details, "error": record.settled.reason}
 
   @pytest.mark.parametrize("flag, detail", [("runs-another", "runs deployment another"), ("exits", "is exited")])
   async def test_a_deploy_that_does_not_run_its_deployment_has_failed(self, manager, worker_host, container, flag, detail):
@@ -707,8 +727,12 @@ class TestRefusals:
     assert ContainerEvent.select().count() == 0
 
 
+DETAILS = {"image": "nginx@sha256:" + "9" * 64, "version": "latest (999999999999)"}
+
+
 def unsettled(container):
-  return TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing", VERIFIED, input_hash="a" * 64))
+  return TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing", VERIFIED, input_hash="a" * 64,
+                                                                details=DETAILS))
 
 
 class TestDelete:
@@ -813,11 +837,14 @@ class TestDomainApplies:
     Domain.create(name="other", type="public", port=80, container=other)
     return sorted(Domain.create(name=name, type="public", port=80, container=container).id for name in ("shop", "api"))
 
-  async def test_a_deploy_or_a_stop_has_its_containers_domains_applied_when_it_ends(
+  async def test_a_deploy_a_stop_or_a_failure_leaves_its_own_domains_whose_routes_stand_alone(
           self, manager, worker_host, container, domains):
     await deploy(manager, container)
     await manager.stop_container(container.id)
-    assert manager.applied == [domains, domains]
+    worker_host.flag("up-fails")
+    with pytest.raises(TaskFailed):
+      await deploy(manager, container)
+    assert manager.applied == []
 
   async def test_a_deploy_and_a_delete_ask_for_traefiks_networks_when_they_end_and_a_failed_deploy_does_not(
           self, manager, worker_host, container):
@@ -858,13 +885,7 @@ class TestDomainApplies:
     await manager.delete_container(container.id)
     assert manager.applied == [[allowing]] * 4
 
-  async def test_a_failed_deploy_has_them_applied(self, manager, worker_host, container, domains):
-    worker_host.flag("up-fails")
-    with pytest.raises(TaskFailed):
-      await deploy(manager, container)
-    assert manager.applied == [domains]
-
-  async def test_a_refused_operation_has_nothing_applied(self, manager, worker_host, container, domains):
+  async def test_a_refused_operation_has_nothing_applied(self, manager, worker_host, container, allowing):
     worker_host.reachable = False
     with pytest.raises(TaskFailed):
       await deploy(manager, container)
@@ -1126,7 +1147,8 @@ class TestRecovery:
     assert (record.operation.phase, record.operation.outcome, record.operation.recovery,
             record.operation.verified_on_worker_at) == ("settled", "interrupted", Recovery("verified"), VERIFIED)
     assert record.applied == Applied("d0", "a" * 64, VERIFIED)
-    assert [transition for _, transition, _ in events(container)] == ["interrupted", "recovered"]
+    assert [(transition, reason) for _, transition, reason in events(container)] == [
+        ("interrupted", DETAILS), ("recovered", DETAILS)]
     await deploy(manager, container)
     assert worker_record(container).settled.result == "succeeded"
 
@@ -1350,7 +1372,7 @@ NEW_BOOT_ID = "00000000-0000-0000-0000-000000000002"
 class TestRebootStart:
   async def test_starts_a_deployed_container_after_worker_reboot_and_preserves_applied(
           self, manager, worker_host, container, application, notices):
-    domain = Domain.create(name="web", type="public", port=80, container=container)
+    Domain.create(name="web", type="public", port=80, container=container)
     before = deployed(container)
     place(container, before)
     worker_host.run(container, "exited d0")
@@ -1371,7 +1393,7 @@ class TestRebootStart:
                                  ("reboot_start", "succeeded", {"boot_id": NEW_BOOT_ID})]
     assert [line["message"] for line in Logs().query_application_lines("demo-web")["lines"]] == [
         "Started after worker reboot (task t1)"]
-    assert manager.applied == [[domain.id]] and manager.traefik_networks == ["w1"]
+    assert manager.applied == [] and manager.traefik_networks == ["w1"]
     assert notices() == []
 
   async def test_starts_an_emergency_mode_container_and_keeps_it_in_emergency_mode(
@@ -1387,7 +1409,7 @@ class TestRebootStart:
     assert record.applied.emergency_mode is True and record.settled.boot_id == NEW_BOOT_ID
     assert worker_host.runtime(container) == "running d0"
     state = manager.container_states([container])[container.id]
-    assert (state.view.headline, state.routable, state.available) == ("emergency", False, False)
+    assert (state.view.headline, state.available) == ("emergency", False)
 
   async def test_a_crash_on_the_same_boot_is_left_stopped(self, manager, worker_host, container):
     before = deployed(container)

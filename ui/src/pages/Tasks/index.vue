@@ -84,7 +84,7 @@ const query = computed<TaskHistoryQuery>(() => {
 
 function newestFinishedFirst(a: FinishedTask, b: FinishedTask) {
   if (a.finished_at !== b.finished_at) return a.finished_at < b.finished_at ? 1 : -1
-  return a.task_id < b.task_id ? 1 : -1
+  return a.task_id === b.task_id ? 0 : a.task_id < b.task_id ? 1 : -1
 }
 
 const {

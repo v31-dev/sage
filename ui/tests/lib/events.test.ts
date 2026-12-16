@@ -66,6 +66,40 @@ describe('event helpers', () => {
     ).toBe('Start after reboot failed')
   })
 
+  it('names the version a deploy event records, and leaves it and the ref out of its details', () => {
+    const reason = {
+      image: '127.0.0.1:5000/1:a1b2c3d-b@sha256:3f2a9c1b7d4e',
+      build: 'b1',
+      ref: 'main',
+      commit: 'a1b2c3d',
+      version: 'main (a1b2c3d)',
+    }
+    const failed = containerEvent({ transition: 'failed', reason: { ...reason, error: 'boom' } })
+    expect(formatContainerEventSummary(failed)).toBe('Deploy failed · main (a1b2c3d)')
+    expect(containerEventDetails(failed).map(detail => detail.label)).toEqual([
+      'Image',
+      'Build',
+      'Commit',
+      'Error',
+    ])
+    expect(
+      formatContainerEventSummary(containerEvent({ reason: { image: 'nginx@sha256:3f2a' } }))
+    ).toBe('Deploy succeeded')
+  })
+
+  it('names Emergency mode after the version a deploy event records, and leaves it out of its details', () => {
+    const event = containerEvent({
+      reason: { image: 'nginx@sha256:3f2a', version: 'v1.2 (3f2a9c1b7d4e)', emergency_mode: true },
+    })
+    expect(formatContainerEventSummary(event)).toBe(
+      'Deploy succeeded · v1.2 (3f2a9c1b7d4e) · Emergency mode'
+    )
+    expect(containerEventDetails(event).map(detail => detail.label)).toEqual(['Image'])
+    expect(formatContainerEventSummary(containerEvent({ reason: { emergency_mode: true } }))).toBe(
+      'Deploy succeeded · Emergency mode'
+    )
+  })
+
   it('formats worker observed transitions and operation summaries', () => {
     expect(
       formatWorkerEventSummary(

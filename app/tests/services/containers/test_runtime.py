@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from services.containers.decisions import ContainerFacts, Runtime, RuntimeReading, decide_container, routable
+from services.containers.decisions import ContainerFacts, Runtime, RuntimeReading, available, decide_container
 from services.containers.record import Applied, Authority, Operation, Settled, TargetRead, TargetRecord
 from services.containers.runtime import runtime_of
 from services.worker_reports import ContainerReading, Received, Snapshot
@@ -57,9 +57,9 @@ def view(received, record, now):
 class TestADelayedOldReport:
   """Item 30: a report gathered before a deploy's verification, delivered after it, while no later report has come."""
 
-  def test_right_after_the_deploy_its_own_verification_makes_it_active_and_routable(self):
+  def test_right_after_the_deploy_its_own_verification_makes_it_active_and_serving(self):
     record = deployed(verified=5, finished=5)
-    assert (view(None, record, at(6)).headline, routable(facts(None, record, at(6)))) == ("active", True)
+    assert (view(None, record, at(6)).headline, available(facts(None, record, at(6)))) == ("active", True)
 
   def test_the_delayed_older_report_does_not_overrule_the_verification(self):
     delayed = sample(gathered=0, received=30, deployment="A")

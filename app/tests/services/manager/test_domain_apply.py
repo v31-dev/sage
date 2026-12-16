@@ -28,7 +28,7 @@ MANAGER = "https://manager.core.example.test"
 
 class Hosts:
   """The workers as an apply sees them: each one's SSH fact, its files by path, the commands run on it, and a command
-  that fails (`fails`, a part of it); `during` runs once, at the first write."""
+  that fails (`fails`, a part of `<hostname>:<command or path>`); `during` runs once, at the first write."""
 
   def __init__(self):
     self.found, self.files, self.commands, self.fails, self.during = {}, {}, [], None, None
@@ -43,7 +43,7 @@ class Hosts:
 
   async def exec_command(self, hostname, command, timeout=300, listing=False):
     self.commands.append((hostname, command))
-    if self.fails and self.fails in command:
+    if self.fails and self.fails in f"{hostname}:{command}":
       raise Exception(f"Error executing command on {hostname}: exit code 1")
     if command.startswith("rm -f "):
       self.files.pop((hostname, command[len("rm -f "):]), None)
@@ -53,7 +53,7 @@ class Hosts:
 
   async def sync_file(self, hostname, src, dst, keys=None, formatter=None, timeout=120, mode=0o644):
     self.commands.append((hostname, f"write {dst}"))
-    if self.fails and self.fails in dst:
+    if self.fails and self.fails in f"{hostname}:{dst}":
       raise Exception(f"Error writing {dst} on {hostname}")
     if self.during:
       during, self.during = self.during, None
@@ -92,12 +92,12 @@ class Provider:
 
 
 class Manager(DomainsMixin, QueueMixin):
-  """The queue and the domains' part of the Manager; the containers' `routable` and the workers' readiness are what
+  """The queue and the domains' part of the Manager; whether the containers serve (`available`) and the workers' readiness are what
   the test sets."""
 
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=2)
-    self.routable, self.ready, self.finished, self.discovered, self.traefik_networks = {}, {}, [], 0, []
+    self.available, self.ready, self.finished, self.discovered, self.traefik_networks = {}, {}, [], 0, []
     self.converged = []
     self.started_at = utcnow()
     self.queue_facts = self.domains_queue_facts()
@@ -115,8 +115,8 @@ class Manager(DomainsMixin, QueueMixin):
     self.converged.append(hostname)
 
   def container_states(self, containers):
-    return {container.id: SimpleNamespace(routable=self.routable.get(container.id), available=self.routable.get(container.id), view=ContainerView(
-        "active" if self.routable.get(container.id) else "inactive", "current")) for container in containers}
+    return {container.id: SimpleNamespace(available=self.available.get(container.id), view=ContainerView(
+        "active" if self.available.get(container.id) else "inactive", "current")) for container in containers}
 
   def worker_states(self, hostnames=None):
     return {hostname: SimpleNamespace(view=SimpleNamespace(ready=self.ready.get(hostname))) for hostname in hostnames}
@@ -163,7 +163,7 @@ def workers(db, hosts):
 @pytest.fixture
 def container(application, workers, manager):
   container = Container.create(application=application, worker="w1")
-  manager.routable[container.id], manager.ready["w1"] = True, True
+  manager.available[container.id], manager.ready["w1"] = True, True
   return container
 
 
@@ -236,11 +236,10 @@ class TestRequests:
 
 
 class TestApply:
-  async def test_a_routable_container_gets_its_route_and_its_name_points_at_its_workers_tunnel(self, manager, public, hosts, provider,
-                                                                                               caplog):
+  async def test_a_domain_gets_its_route_and_its_name_points_at_its_workers_tunnel(self, manager, public, hosts, provider, caplog):
     caplog.set_level("INFO")
     view = (await applied(manager, public)).view
-    steps = ["Its container can be routed to: writing its files on w1.", "Applied: its files and DNS."]
+    steps = ["Writing its files on w1.", "Applied: its files and DNS."]
     assert [message for message in caplog.messages if message in steps] == steps
     assert hosts.route("w1", public) == fingerprint(public)
     assert provider.zone == {f"sage-domain-{public.id}": {"shop.example.test": "t1.cfargotunnel.com"}}
@@ -248,25 +247,17 @@ class TestApply:
     assert (view.status, view.conforms) == ("synced", True)
     assert Domains().outcome(public.id) == ApplyOutcome(fingerprint(public), True)
 
-  async def test_a_stopped_container_loses_its_route_and_keeps_its_name(self, manager, public, hosts, provider, caplog):
-    caplog.set_level("INFO")
-    await applied(manager, public)
-    manager.routable[public.container_id] = False
-    view = (await applied(manager, public)).view
-    assert "Its container can't be routed to: removing its files on w1." in caplog.messages
-    assert hosts.route("w1", public) is None
-    assert provider.zone == {f"sage-domain-{public.id}": {"shop.example.test": "t1.cfargotunnel.com"}}
-    assert (view.status, view.conforms) == ("synced", True)
-
-  async def test_while_its_container_is_not_known_its_route_is_left_and_nothing_is_claimed(self, manager, public, hosts, provider):
+  @pytest.mark.parametrize("available", [False, None])
+  async def test_a_container_stopped_or_not_known_keeps_its_route_so_traefik_answers_for_it(self, manager, public, hosts, provider,
+                                                                                            available):
     await applied(manager, public)
     Domain.update(port=9090).where(Domain.id == public.id).execute()
-    manager.routable[public.container_id] = None
+    manager.available[public.container_id] = available
     view = (await applied(manager, public)).view
-    assert hosts.route("w1", public) is not None and hosts.route("w1", public) != fingerprint(public)
+    assert not any(command.startswith("rm ") for _, command in hosts.commands)
+    assert hosts.route("w1", public) == fingerprint(public)
     assert provider.zone == {f"sage-domain-{public.id}": {"shop.example.test": "t1.cfargotunnel.com"}}
-    assert (view.status, view.reason) == ("pending", "eligibility_unknown")
-    assert Domains().outcome(public.id).fingerprint != fingerprint(public)
+    assert (view.status, view.conforms) == ("synced", True)
 
   @pytest.mark.parametrize("found, setup", [("unreachable", "succeeded"), ("unknown", "succeeded"), ("reachable", None),
                                             ("reachable", "refused"), ("reachable", "failed")])
@@ -295,12 +286,6 @@ class TestApply:
     assert (view.status, view.reason) == ("error", "route")
     assert "Error writing" in view.error
     assert manager.finished == [("apply_domain", "failed")]
-
-  async def test_a_failed_removal_is_the_routes_error(self, manager, public, hosts):
-    manager.routable[public.container_id] = False
-    hosts.fails = "rm -f"
-    view = (await applied(manager, public)).view
-    assert (view.status, view.reason) == ("error", "route")
 
   async def test_a_dns_failure_after_the_route_keeps_what_the_route_did(self, manager, public, hosts, provider, notices):
     provider.fails = "rate limited"
@@ -351,7 +336,7 @@ class TestApply:
                                                                                             caplog):
     caplog.set_level("INFO")
     other = Container.create(application=application, worker="w2")
-    manager.routable[other.id], manager.ready["w2"] = True, True
+    manager.available[other.id], manager.ready["w2"] = True, True
     manager.request_domain_applies([public.id])
     Domain.update(container=other).where(Domain.id == public.id).execute()
     await manager.run()
@@ -433,11 +418,32 @@ class TestCallers:
     assert {hostname for hostname, _ in hosts.commands} == {"w1", "w2"}
     assert self.file(hosts, "w2", internal) is not None
 
-  async def test_a_container_no_longer_routable_loses_its_file_on_every_worker(self, manager, called, hosts):
+  @pytest.mark.parametrize("failing, step", [("w1", "write"), ("w2", "write"), ("w1", "networks"), ("w2", "networks")])
+  async def test_a_failure_on_one_worker_still_writes_the_others_and_is_the_routes_error(
+          self, manager, called, hosts, provider, notices, failing, step):
     await applied(manager, called.domain)
-    manager.routable[called.domain.container_id] = False
+    DomainCaller.delete().where(DomainCaller.domain == called.domain.id).execute()
+    other = Application.create(project=called.app.project, name="other", label="Other", image="x")
+    DomainCaller.create(domain=called.domain, application=other)
+    for worker in ("w1", "w2"):
+      Container.create(application=other, worker=worker)
+    before = {worker: self.file(hosts, worker, called.domain) for worker in ("w1", "w2")}
+    hosts.fails = f"{failing}:{DYNAMIC}/domain-" if step == "write" else f"{failing}:ids=$(docker network ls"
+    view = (await applied(manager, called.domain)).view
+    [healthy] = {"w1", "w2"} - {failing}
+    assert self.file(hosts, failing, called.domain) == before[failing]
+    assert self.file(hosts, healthy, called.domain) != before[healthy]
+    assert Domains().route(called.domain.id, healthy).fingerprint == hosts.route(healthy, called.domain)
+    [(level, content, _)] = notices()
+    assert level == "error" and content.startswith("Domain api.red.int.example.test: its routing could not be updated: ")
+    assert (view.status, view.reason) == ("error", "route") and failing in view.error
+    assert provider.calls[1:] == []
+
+  async def test_a_container_no_longer_serving_keeps_its_file_on_every_worker(self, manager, called, hosts):
     await applied(manager, called.domain)
-    assert self.file(hosts, "w1", called.domain) is None and self.file(hosts, "w2", called.domain) is None
+    manager.available[called.domain.container_id] = False
+    await applied(manager, called.domain)
+    assert self.file(hosts, "w1", called.domain) is not None and self.file(hosts, "w2", called.domain) is not None
 
 
 class TestStates:
@@ -456,10 +462,10 @@ class TestStates:
   def test_each_domain_takes_its_own_containers_and_workers_facts(self, manager, public, internal, application):
     other = Container.create(application=application, worker="w2")
     moved = Domain.create(name="moved", type="public", port=80, container=other)
-    manager.routable[other.id], manager.ready["w2"] = None, True
+    manager.available[other.id], manager.ready["w2"] = None, True
     manager.ready["w1"] = False
     states = manager.domain_states(Domain.select())
-    assert {domain_id: (each.facts.eligible, each.facts.worker_ready) for domain_id, each in states.items()} == {
+    assert {domain_id: (each.facts.available, each.facts.worker_ready) for domain_id, each in states.items()} == {
         public.id: (True, False), internal.id: (True, False), moved.id: (None, True)}
 
 

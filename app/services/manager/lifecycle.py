@@ -1,7 +1,7 @@
 """What the operations on a container share, its own lifecycle and the backups and restores of its volumes: their
 admission, refusals and names, and the steps that begin and fail an operation and act on the runtime."""
 import logging
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 import config
@@ -96,6 +96,14 @@ class Refused(Exception):
     self.notify = notify
 
 
+@dataclass(frozen=True)
+class Prepared:
+  """What an operation's `prepare` gives `begin_lifecycle`: the baseline the operation records, and its details, which
+  each of its events names."""
+  baseline: Baseline | None = None
+  details: dict[str, str | bool] | None = None
+
+
 class Rejected(TaskFailed):
   """An operation refused at its start, failing its task with what REFUSALS says of `refusal`, and `detail`."""
 
@@ -169,20 +177,25 @@ class LifecycleMixin:
     admission = precedence(name, container)
     if resume:
       admission.update(cancels=())
-    if intended is not None:
-      body = task
+    body = task
 
-      # Only an outcome clears it: a cancelled coroutine leaves it, for the restart to resume or for the request that
-      # cancelled it to replace as it starts.
-      async def task(**arguments):
+    # Only an outcome clears the intent: a cancelled coroutine leaves it, for the restart to resume or for the request
+    # that cancelled it to replace as it starts. Its end checks the containers' state, so whether it serves reaches
+    # discovery at once rather than at the next report or minutely check.
+    async def task(**arguments):
+      if intended is not None:
         commands.record_intent(container.id, intended, intent_params)
-        try:
-          await body(**arguments)
-        except Exception:
-          if intended not in TAKE_OVER:
-            commands.settle_intent(container.id, intended)
-          raise
-        commands.settle_intent(container.id, intended)
+      try:
+        await body(**arguments)
+      except Exception:
+        if intended is not None and intended not in TAKE_OVER:
+          commands.settle_intent(container.id, intended)
+        raise
+      else:
+        if intended is not None:
+          commands.settle_intent(container.id, intended)
+      finally:
+        self.container_state.check()
 
     return dict(
         task=task, key=(slot, container.id, *intent, *(("force",) if forced else ())), name=name, scopes={scope, *scopes},
@@ -228,8 +241,8 @@ class LifecycleMixin:
                             prepare=None) -> tuple[Container, TargetRecord | None] | None:
     """The container and the record that begins the operation on it, once its record was read and nothing refuses it;
     None when the container is gone. `prepare`, awaited with the container and its record under this Sage's current
-    authority (None without one), checks what the operation itself needs, raising `Refused`, and gives the baseline
-    it records. A refusal is recorded and fails the task (`Rejected`), with the record untouched; one with a detail, what
+    authority (None without one), checks what the operation itself needs, raising `Refused`, and gives what it records
+    (`Prepared`). A refusal is recorded and fails the task (`Rejected`), with the record untouched; one with a detail, what
     failed in `prepare`, sends a notice with it unless that was noticed already. A forced operation on a worker that can't be asked begins with no
     record. One that takes old work over (`TAKE_OVER`) records the operation it interrupts as interrupted, and begins
     with the failure it inherits from it (`inherited_failure`) as its reason; a refusal of it sends a notice too, since
@@ -246,11 +259,11 @@ class LifecycleMixin:
       record_container_event(container, contract, "admitted", reason={"worker": "unreachable"})
       return container, None
     kept = target.record if target.record is not None and target.record.authority == authority else None
-    baseline = detail = None
+    prepared, detail = Prepared(), None
     notify = True
     if refusal is None and prepare is not None:
       try:
-        baseline = await prepare(container, kept)
+        prepared = await prepare(container, kept) or Prepared()
       except Refused as refused:
         refusal, detail, notify = refused.refusal, refused.detail, refused.notify
     if refusal is not None:
@@ -267,12 +280,13 @@ class LifecycleMixin:
       raise Rejected(refusal, detail)
     interrupted = kept.operation if kept is not None and kept.operation is not None and kept.operation.phase != "settled" else None
     if contract in TAKE_OVER and interrupted is not None:
-      record_container_event(container, interrupted.contract, "interrupted", interrupted.id,
+      record_container_event(container, interrupted.contract, "interrupted", interrupted,
                              dedupe_key=f"{interrupted.id}:interrupted")
       logger.info(f"Takes over the interrupted {NAMES[interrupted.contract].lower()} ({interrupted.id}).")
-    operation = Operation(new_id(), contract, "executing", utcnow(), input_hash=input_hash, baseline=baseline,
-                          reason=inherited_failure(contract, interrupted), task_ref=task_id.get() or None)
-    record_container_event(container, contract, "admitted", operation.id, dedupe_key=f"{operation.id}:admitted")
+    operation = Operation(new_id(), contract, "executing", utcnow(), input_hash=input_hash,
+                          baseline=prepared.baseline, reason=inherited_failure(contract, interrupted),
+                          task_ref=task_id.get() or None, details=prepared.details)
+    record_container_event(container, contract, "admitted", operation, dedupe_key=f"{operation.id}:admitted")
     logger.info(f"Begins operation {operation.id}.")
     return container, TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation)
 
@@ -299,11 +313,11 @@ class LifecycleMixin:
         await Containers().write(container, failed)
       except Exception as write_error:
         logger.error(f"The failure could not be recorded on the worker: {write_error}")
-    record_container_event(container, operation.contract, "failed", operation.id, reason={"error": reason},
+    record_container_event(container, operation.contract, "failed", operation, reason={"error": reason},
                            dedupe_key=f"{operation.id}:failed")
     await mark(container, f"{NAMES[operation.contract]} failed: {reason}")
     if write_record:
-      self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
+      self.request_domain_applies(allowing(container.application_id))
     raise TaskFailed(reason)
 
   async def stop_leftovers(self, hostname: str, container_id: str | None = None):

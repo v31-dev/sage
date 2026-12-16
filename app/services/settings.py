@@ -5,6 +5,7 @@ from services.base import Base
 from services.db.models import Setting
 from services.db.writes import write
 from services.notification import CHANNELS
+from services.updates import Updates, UpdateSource
 from utils.common import utcnow
 
 logger = logging.getLogger(__name__)
@@ -23,7 +24,7 @@ INDEPENDENT_FIELD_SECTIONS = ("notifications",)
 
 @dataclass(frozen=True)
 class SettingsSnapshot:
-  """A section's saved values at `revision`, which every save and reload of it moves on."""
+  """A section's saved values at `revision`, which every save that changes it and every reload move on."""
   key: str
   revision: int
   values: dict
@@ -170,15 +171,21 @@ class Settings(Base):
     with self.lock:
       return {**self.values[key], **value}
 
-  def set(self, key: str, value):
-    """Saves `value` (a subset of `key`'s fields) over the saved values once the merged section passes its local rules."""
+  def set(self, key: str, value) -> set[str]:
+    """Saves `value` (a subset of `key`'s fields) over the saved values once the merged section passes its local rules,
+    and returns the names of the fields it changed. Only a change moves the revision, which drops the current check."""
     with self.lock:
       new_value = self.merged(key, value)
       validate_section(key, new_value)
-      with write():
-        Setting.update(value=new_value, updated_at=utcnow()).where(Setting.key == key).execute()
-      self.values[key] = new_value
-      self.revisions[key] = self.revisions.get(key, 0) + 1
+      changed = {field for field, field_value in new_value.items() if self.values[key].get(field) != field_value}
+      if changed:
+        with write():
+          Setting.update(value=new_value, updated_at=utcnow()).where(Setting.key == key).execute()
+        self.values[key] = new_value
+        self.revisions[key] = self.revisions.get(key, 0) + 1
+    if changed:
+      Updates().changed(UpdateSource.CHECKS)
+    return changed
 
   def snapshot(self, key: str) -> SettingsSnapshot:
     """The section as saved now, to validate, install and check as one; a required env section is revision 0."""

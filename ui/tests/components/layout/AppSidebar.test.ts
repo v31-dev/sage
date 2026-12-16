@@ -9,10 +9,15 @@ import { worker } from '../../helpers/workers'
 
 const route = reactive({ path: '/' })
 const sidebar = { isMobile: ref(false), state: ref('expanded'), setOpenMobile: vi.fn() }
+const mode = ref('light')
 
 vi.mock('vue-router', async importOriginal => ({
   ...(await importOriginal<typeof import('vue-router')>()),
   useRoute: () => route,
+}))
+vi.mock('@vueuse/core', async importOriginal => ({
+  ...(await importOriginal<typeof import('@vueuse/core')>()),
+  useColorMode: () => mode,
 }))
 // The shadcn sidebar primitives, as plain slots: what the sidebar puts in them is what is tested.
 vi.mock('@/components/ui/sidebar', () => {
@@ -36,7 +41,7 @@ vi.mock('@/components/ui/sidebar', () => {
 
 const stubs = {
   RouterLink: RouterLinkStub,
-  SocketStatus: true,
+  ManagerLink: { props: ['name'], template: '<div data-manager>{{ name }}</div>' },
   StateIndicator: {
     props: { label: String, dot: Boolean },
     template: "<span :data-indicator=\"dot ? 'dot' : 'badge'\">{{ label }}</span>",
@@ -76,14 +81,12 @@ beforeEach(() => {
   sidebar.isMobile.value = false
   sidebar.state.value = 'expanded'
   sidebar.setOpenMobile.mockReset()
+  mode.value = 'light'
 })
 
 describe('the sidebar', () => {
-  it('names the manager and links its name home', () => {
-    const wrapper = mountSidebar()
-
-    const home = wrapper.findAllComponents(RouterLinkStub)[0]!
-    expect([home.props('to'), home.text()]).toEqual(['/', 'manager'])
+  it('names the manager at its top', () => {
+    expect(mountSidebar().get('[data-manager]').text()).toBe('manager')
   })
 
   it('lists each page under its group, linking to its address', () => {
@@ -178,14 +181,14 @@ describe('the sidebar foot', () => {
     const link = version(mountSidebar({ version: '1.0.0', latest_version: '1.0.0' }))
 
     expect(link.props('to')).toBe('/upgrade')
-    expect(link.attributes('title')).toBe('Sage v1.0.0')
+    expect(link.attributes('aria-label')).toBe('Sage v1.0.0')
     expect(link.text()).toBe('v1.0.0')
   })
 
   it('gives the newer version instead when an update is out', () => {
     const link = version(mountSidebar({ version: '1.0.0', latest_version: '1.2.0' }))
 
-    expect(link.attributes('title')).toBe('Update available: v1.2.0')
+    expect(link.attributes('aria-label')).toBe('Update available: v1.2.0')
     expect(link.text()).toBe('v1.2.0')
   })
 
@@ -198,4 +201,32 @@ describe('the sidebar foot', () => {
       rel: 'noopener noreferrer',
     })
   })
+
+  it('switches between light and dark, naming the mode it switches to', async () => {
+    const wrapper = mountSidebar()
+    const toggle = () => wrapper.get('button[aria-label^="Switch to"]')
+    expect(toggle().attributes('aria-label')).toBe('Switch to dark mode')
+
+    await toggle().trigger('click')
+    expect(mode.value).toBe('dark')
+    expect(toggle().attributes('aria-label')).toBe('Switch to light mode')
+
+    await toggle().trigger('click')
+    expect(mode.value).toBe('light')
+  })
+
+  it.each([
+    ['1.0.0', false],
+    ['1.2.0', true],
+  ])(
+    'keeps only an available update once collapsed to icons (latest %s)',
+    (latest_version, shown) => {
+      const wrapper = mountSidebar({ version: '1.0.0', latest_version })
+      const collapsedHidden = (selector: string) =>
+        wrapper.get(selector).classes('group-data-[collapsible=icon]:hidden')
+
+      expect(collapsedHidden('[data-sidebar-about]')).toBe(!shown)
+      expect(collapsedHidden('[data-sidebar-links]')).toBe(true)
+    }
+  )
 })

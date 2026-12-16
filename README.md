@@ -24,7 +24,10 @@ Sage is built around a manager node that coordinates one or more worker nodes ov
 - Metrics and logs are collected centrally for visibility and troubleshooting.
 - Backups can be stored with S3-compatible object storage.
 
-Sage is designed for small, practical self-hosted deployments rather than large-cluster orchestration.
+Sage is designed for small, practical self-hosted deployments rather than large-cluster orchestration. It runs web
+services and the databases and caches they use, each application one image in an isolated network; it does not run
+Compose stacks or tools that need the host's network, devices or Docker socket (see
+[Scope](docs/architecture.md#scope)).
 
 ## Architecture
 
@@ -82,7 +85,8 @@ It needs:
   first boot: Sage refuses to start with a different key. To use another key, wipe the
   volume and start again. Restoring a backup needs the key it was made with, so recovering
   onto a new volume means starting with the original key.
-- A persistent volume at `/app/data`.
+- A persistent volume at `/app/data` on a local disk, not a network filesystem (NFS, SMB or object storage mounted
+  through FUSE): its SQLite database can't run safely over one.
 - Exactly one running instance.
 - A stop grace period of a few minutes. On a stop signal Sage starts no new work and lets
   running tasks (a deploy, a backup) finish before it exits. Docker's default is 10 seconds
@@ -137,7 +141,7 @@ see the [GitHub releases](https://github.com/v31-dev/sage/releases)) to control 
 
 On start, before serving anything, Sage sets up Cloudflare (the platform's tunnel and the
 manager's DNS record) and gets the manager's certificate from Let's Encrypt. A first start can take
-a few minutes. If Cloudflare is unreachable or answers with a server error, Sage retries
+a few minutes; once Sage serves, its log says `Sage is ready at https://<TS_NAME>.core.<DOMAIN>`. If Cloudflare is unreachable or answers with a server error, Sage retries
 for about 20 minutes and then exits, and its log says why. A token Cloudflare rejects, or a
 domain the token can't use, exits at once with the reason. With a certificate from an
 earlier start, it serves even while the Cloudflare setup fails, and tries again every two minutes; until then, worker
@@ -242,8 +246,8 @@ deleted from that Sage first. Give each Sage its own tags in the tailnet policy 
 reach the other's workers.
 
 Workers are meant to be dedicated to Sage: a hardened, bare VM with Docker and nothing else
-running on it. The manager has no such requirement; it needs only Docker and runs anywhere, on
-a laptop, a PaaS or a VM.
+running on it. The manager has no such requirement: it runs on a laptop, a VM or a PaaS that
+gives it what [Manager](#manager) lists.
 
 ### Sizing
 

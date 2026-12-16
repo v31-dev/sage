@@ -41,7 +41,12 @@ export function formatContainerEventSummary(event: ContainerEvent): string {
     return `Health: unhealthy${failed}`
   }
   const action = OPERATION_LABELS[event.action as keyof typeof OPERATION_LABELS] ?? event.action
-  return `${action} ${event.transition}`
+  const version = event.reason?.version
+  return [
+    `${action} ${event.transition}`,
+    ...(typeof version === 'string' ? [version] : []),
+    ...(event.reason?.emergency_mode === true ? ['Emergency mode'] : []),
+  ].join(' · ')
 }
 
 export function formatContainerEventOption(event: ContainerEvent): string {
@@ -136,7 +141,10 @@ export function formatEventDetails(
 
 // An event's summary already names these keys, so its details leave them out.
 export function containerEventDetails(event: ContainerEvent): EventDetail[] {
-  return formatEventDetails(event, event.action === 'health' ? ['health', 'failing_streak'] : [])
+  return formatEventDetails(
+    event,
+    event.action === 'health' ? ['health', 'failing_streak'] : ['version', 'ref', 'emergency_mode']
+  )
 }
 
 export function workerEventDetails(event: WorkerEvent): EventDetail[] {

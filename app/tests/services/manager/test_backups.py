@@ -1540,7 +1540,7 @@ class TestLiveRestore:
   async def test_a_running_containers_volume_with_a_backup_command_is_restored_in_place_with_the_container_left_as_it_was(
           self, manager, worker_host, container, dump, dumped, notices):
     from services.db.models import Domain
-    domain = Domain.create(container=container, type="public", name="web", port=8000)
+    Domain.create(container=container, type="public", name="web", port=8000)
     before, folder = worker_record(container), self.folder(container, dump)
     await manager.restore_volume(container.id, dumped.id, dump.id, "s1")
     assert self.files(container, dump) == {"db.sql": "dump with 1\n"} and self.folder(container, dump) == folder
@@ -1548,7 +1548,7 @@ class TestLiveRestore:
     after = worker_record(container)
     assert (after.applied, after.settled) == (before.applied, before.settled)
     assert (after.operation.contract, after.operation.phase, after.operation.outcome) == ("restore_live", "settled", "succeeded")
-    assert manager.applied == [[domain.id]]
+    assert manager.applied == []
     assert [(action, transition) for action, transition, _ in events(container)][-2:] == [
         ("restore_live", "admitted"), ("restore_live", "succeeded")]
     assert notices()[-1] == ("success", f"Volume dump of Demo / Web on w1 restored from the backup of dump taken at "

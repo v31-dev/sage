@@ -42,6 +42,8 @@ class TaskLines:
 # The task whose log a line goes to: set while a queued task runs, and by the queue around the line of a task it removed
 # before it started; a request's own lines are not a task's. `task_id` stays the task the code runs in.
 task_lines: ContextVar[TaskLines | None] = ContextVar("task_lines", default=None)
+# The running task's times beside its id: when it was queued and when it started.
+task_times: ContextVar[dict | None] = ContextVar("task_times", default=None)
 
 
 def new_task_id():

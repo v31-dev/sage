@@ -7,38 +7,61 @@ from playhouse.shortcuts import model_to_dict
 
 import config
 from services.builds.commands import purge_builds
+from services.containers.record import Operation
 from services.db.database import HISTORY
 from services.db.models import Container, ContainerEvent, Task, Worker, WorkerEvent
+from services.updates import UpdateFeed, Updates
 from utils.common import utcnow
 from utils.db import like_literal
-from utils.logging import task_id
+from utils.logging import task_id, task_times
 from utils.queue import QueuedTask
 from values.names import qualified_name
 
 logger = logging.getLogger(__name__)
 
 
-def record_container_event(container: Container, action: str, transition: str, operation_id: str | None = None,
+def record_container_event(container: Container, action: str, transition: str, operation: Operation | None = None,
                            reason: dict | None = None, dedupe_key: str | None = None) -> bool:
-  """Appends what happened to the container, with the running task; False when an event with `dedupe_key` is already
-  recorded."""
+  """Appends what happened to the container, with its task (`_event_task`) and the operation it happened to, whose
+  details it names under its own `reason`, and sends it to the container's events feed; False when an event with
+  `dedupe_key` is already recorded."""
   application = container.application
-  return bool(ContainerEvent.insert(
+  details = operation.details if operation is not None else None
+  recorded = list(ContainerEvent.insert(
       container=container.id, subject_id=container.id, action=action, transition=transition,
-      operation_id=operation_id, reason=reason, task_id=task_id.get() or None, dedupe_key=dedupe_key,
+      operation_id=operation.id if operation is not None else None,
+      reason={**details, **(reason or {})} if details else reason, task_id=_event_task(transition), dedupe_key=dedupe_key,
       application_name=qualified_name(application.project_id, application.name), worker_hostname=container.worker_id,
-  ).on_conflict_ignore().as_rowcount().execute())
+  ).on_conflict_ignore().returning(ContainerEvent).execute())
+  if recorded:
+    Updates().publish(UpdateFeed.CONTAINER_EVENTS, _with_task_times(recorded, _running_task()), container.id)
+  return bool(recorded)
 
 
 def record_worker_event(hostname: str, action: str, transition: str, operation_id: str | None = None,
                         reason: dict | None = None, dedupe_key: str | None = None) -> bool:
-  """Appends what happened to the worker, linked to its row when it has one; False when an event with `dedupe_key` is
-  already recorded."""
-  return bool(WorkerEvent.insert(
+  """Appends what happened to the worker, linked to its row when it has one, with its task (`_event_task`), and sends it
+  to the worker's events feed; False when an event with `dedupe_key` is already recorded."""
+  recorded = list(WorkerEvent.insert(
       worker=Worker.select(Worker.hostname).where(Worker.hostname == hostname).scalar(), subject_id=hostname,
       action=action, transition=transition, operation_id=operation_id, reason=reason,
-      task_id=task_id.get() or None, dedupe_key=dedupe_key,
-  ).on_conflict_ignore().as_rowcount().execute())
+      task_id=_event_task(transition), dedupe_key=dedupe_key,
+  ).on_conflict_ignore().returning(WorkerEvent).execute())
+  if recorded:
+    Updates().publish(UpdateFeed.WORKER_EVENTS, _with_task_times(recorded, _running_task()), hostname)
+  return bool(recorded)
+
+
+def _event_task(transition: str) -> str | None:
+  """The task an event is a step of: the running one, but none for an observation, which whatever task checked the
+  state only happened to notice."""
+  return None if transition == "observed" else task_id.get() or None
+
+
+def _running_task() -> list[dict]:
+  """The running task, with its times, as the queue lists it; none outside a task."""
+  times = task_times.get()
+  return [{"task_id": task_id.get(), **times}] if times is not None and task_id.get() else []
 
 
 def _event_payload(event: ContainerEvent | WorkerEvent) -> dict:
@@ -68,18 +91,20 @@ def _with_task_times(events: list[ContainerEvent] | list[WorkerEvent], live_task
   return [{**_event_payload(event), "task": times.get(event.task_id)} for event in events]
 
 
-def container_events(container_id: str, live_tasks: Iterable[dict] = (), limit: int | None = None) -> list[dict]:
-  """The newest `limit` (`LIST_MAX_ROWS` when not given) recorded events of `container_id`, newest first, each with
-  its task's times."""
-  rows = (ContainerEvent.select().where(ContainerEvent.container == container_id)
+def container_events(container_id: str, live_tasks: Iterable[dict] = (), limit: int | None = None,
+                     after_id: int = 0) -> list[dict]:
+  """The newest `limit` (`LIST_MAX_ROWS` when not given) recorded events of `container_id` (after the event `after_id`,
+  if given), newest first, each with its task's times."""
+  rows = (ContainerEvent.select().where((ContainerEvent.container == container_id) & (ContainerEvent.id > after_id))
           .order_by(ContainerEvent.id.desc()).limit(config.LIST_MAX_ROWS if limit is None else limit))
   return _with_task_times(list(rows), live_tasks)
 
 
-def worker_events(hostname: str, live_tasks: Iterable[dict] = (), limit: int | None = None) -> list[dict]:
+def worker_events(hostname: str, live_tasks: Iterable[dict] = (), limit: int | None = None,
+                  after_id: int = 0) -> list[dict]:
   """The newest `limit` (`LIST_MAX_ROWS` when not given) recorded events of `hostname` (including before/after its
-  row existed), newest first, each with its task's times."""
-  rows = (WorkerEvent.select().where(WorkerEvent.subject_id == hostname)
+  row existed; after the event `after_id`, if given), newest first, each with its task's times."""
+  rows = (WorkerEvent.select().where((WorkerEvent.subject_id == hostname) & (WorkerEvent.id > after_id))
           .order_by(WorkerEvent.id.desc()).limit(config.LIST_MAX_ROWS if limit is None else limit))
   return _with_task_times(list(rows), live_tasks)
 

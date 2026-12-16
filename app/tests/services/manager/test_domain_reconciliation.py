@@ -118,7 +118,7 @@ def workers(db, hosts):
 @pytest.fixture
 def container(application, workers, manager):
   container = Container.create(application=application, worker="w1")
-  manager.routable[container.id], manager.ready["w1"] = True, True
+  manager.available[container.id], manager.ready["w1"] = True, True
   return container
 
 
@@ -213,7 +213,7 @@ class TestApplicationEdit:
     other_application = Application.create(project=application.project, name="api", label="API", image="nginx")
     other = Domain.create(name="other", type="public", port=80,
                           container=Container.create(application=other_application, worker="w1"))
-    manager.routable[other.container_id] = True
+    manager.available[other.container_id] = True
     for domain in (public, internal, other):
       conforming(hosts, provider, domain)
     manager.application_edited(application.id, application_commands.patch_application(
@@ -257,20 +257,22 @@ class TestObservation:
     await manager.run()
     assert hosts.route("w1", public) == fingerprint(public) and state(manager, public).view.status == "synced"
 
-  async def test_a_stopped_containers_route_is_seen_and_its_apply_removes_it(self, manager, public, hosts, provider):
+  @pytest.mark.parametrize("available", [False, None])
+  async def test_a_stopped_or_unknown_containers_current_route_conforms_and_is_left(self, manager, public, hosts, provider,
+                                                                                    available):
     conforming(hosts, provider, public)
-    manager.routable[public.container_id] = False
+    manager.available[public.container_id] = available
     await manager.reconcile_domains()
-    assert hosts.route("w1", public) == fingerprint(public) and applies(manager) == [public.id]
-    await manager.run()
-    assert hosts.route("w1", public) is None and state(manager, public).view.status == "synced"
+    assert (applies(manager), writes(hosts)) == ([], [])
+    assert hosts.route("w1", public) == fingerprint(public) and state(manager, public).view.status == "synced"
 
-  async def test_while_its_container_is_not_known_its_route_is_neither_judged_nor_applied(self, manager, public, hosts, provider):
+  @pytest.mark.parametrize("available", [False, None])
+  async def test_a_stopped_or_unknown_containers_older_route_is_applied_again(self, manager, public, hosts, provider, available):
     conforming(hosts, provider, public)
     hosts.put("w1", public.id, "0" * 64)
-    manager.routable[public.container_id] = None
+    manager.available[public.container_id] = available
     await manager.reconcile_domains()
-    assert (state(manager, public).view.reason, applies(manager), writes(hosts)) == ("eligibility_unknown", [], [])
+    assert applies(manager) == [public.id]
 
   @pytest.mark.parametrize("record", [
       {"name": "shop.example.test", "content": "t2.cfargotunnel.com", "type": "CNAME", "proxied": True},
@@ -462,7 +464,7 @@ class TestCleanup:
 
   async def test_a_route_is_never_removed_for_its_containers_state(self, manager, public, hosts, provider):
     conforming(hosts, provider, public)
-    manager.routable[public.container_id] = False
+    manager.available[public.container_id] = False
     await manager.reconcile_domains()
     assert writes(hosts) == [] and hosts.routes("w1") == [f"domain-{public.id}.yml"]
 

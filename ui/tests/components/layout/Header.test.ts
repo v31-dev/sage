@@ -5,17 +5,12 @@ import Header from '@/components/layout/Header.vue'
 import type { BreadcrumbEntry } from '@/router'
 
 const crumbs = ref<BreadcrumbEntry[]>([])
-const mode = ref('light')
 
 vi.mock('vue-router', async importOriginal => ({
   ...(await importOriginal<typeof import('vue-router')>()),
   useRoute: () => ({}),
 }))
 vi.mock('@/router', () => ({ resolveBreadcrumbs: () => crumbs.value }))
-vi.mock('@vueuse/core', async importOriginal => ({
-  ...(await importOriginal<typeof import('@vueuse/core')>()),
-  useColorMode: () => mode,
-}))
 
 const stubs = { RouterLink: RouterLinkStub, NotificationsList: true, SidebarTrigger: true }
 
@@ -23,12 +18,8 @@ function mountHeader() {
   return mount(Header, { global: { stubs } })
 }
 
-const themeToggle = (wrapper: ReturnType<typeof mountHeader>) =>
-  wrapper.get('button[aria-label^="Switch to"]')
-
 beforeEach(() => {
   crumbs.value = []
-  mode.value = 'light'
 })
 
 describe('the header', () => {
@@ -75,17 +66,5 @@ describe('the header', () => {
     expect(wrapper.findAllComponents(RouterLinkStub)).toHaveLength(0)
     expect(wrapper.text()).toContain('Settings')
     expect(wrapper.get('[aria-current="page"]').text()).toBe('S3')
-  })
-
-  it('switches between light and dark, naming the mode it switches to', async () => {
-    const wrapper = mountHeader()
-    expect(themeToggle(wrapper).attributes('aria-label')).toBe('Switch to dark mode')
-
-    await themeToggle(wrapper).trigger('click')
-    expect(mode.value).toBe('dark')
-    expect(themeToggle(wrapper).attributes('aria-label')).toBe('Switch to light mode')
-
-    await themeToggle(wrapper).trigger('click')
-    expect(mode.value).toBe('light')
   })
 })
