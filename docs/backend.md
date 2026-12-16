@@ -615,7 +615,8 @@ Fixed credentialless preflight defaults allow methods `*`, headers `*` plus expl
 300-second preflight cache and `Vary: Origin`. Methods, headers and cookies have no editor. The higher-priority
 HEAD probe uses the separate shared probe middleware. TCP clears its inapplicable override and has no CORS middleware.
 
-Domain edits, an application edit changing its response headers, worker subdomain changes (its internal and TCP
+Domain edits that change a field or the allowed applications (one that changes nothing queues nothing), an application
+edit changing its response headers, worker subdomain changes (its internal and TCP
 Domains) and a worker's resync (the Domains routed to it) request the affected Domains' applies; the end of a
 container's Deploy or Stop (or the failure of either) requests only the Domains allowing its application. Container creation has no domains to apply.
 
