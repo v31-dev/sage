@@ -22,7 +22,7 @@ RUN tar -xzf /tmp/liboqs.tar.gz -C /tmp \
   && rm -rf /opt/liboqs/lib/cmake /opt/liboqs/lib/pkgconfig
 
 # Stage 1: Build UI, on the Node major in ui/.nvmrc
-FROM node:24-alpine AS ui-builder
+FROM node:26-alpine AS ui-builder
 
 WORKDIR /ui
 
