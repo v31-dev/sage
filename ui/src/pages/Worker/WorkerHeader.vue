@@ -40,7 +40,7 @@ const props = defineProps<{
 
 const router = useRouter()
 
-const loadEvents = () => fetchWorkerEvents(props.worker.hostname)
+const loadEvents = (afterId?: number) => fetchWorkerEvents(props.worker.hostname, afterId)
 
 const status = computed(() => props.worker.view.status)
 // Why the worker can't take an action in its status: being added or removed refuses every action, and a restart
@@ -271,6 +271,8 @@ async function onConfirmResync() {
         <ResourceEventsButton
           :key="props.worker.hostname"
           :title="`Event Logs · ${props.worker.hostname}`"
+          :topic="`worker-events:${props.worker.hostname}`"
+          :scope="`worker:${props.worker.hostname}`"
           :load="loadEvents"
           :format-option="formatWorkerEventOption"
           :details="workerEventDetails"

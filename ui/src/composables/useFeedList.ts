@@ -18,7 +18,8 @@ export interface FeedPage<Row> {
 }
 
 export interface FeedListOptions<Row, Query> {
-  topic: MaybeRefOrGetter<string>
+  // Null follows nothing: no rows, not loading.
+  topic: MaybeRefOrGetter<string | null>
   // The order the rows are shown in, and whether it starts with the newest.
   order: (a: Row, b: Row) => number
   newestFirst: boolean
@@ -46,13 +47,16 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
   const loading = ref(true)
   const error = ref('')
   let generation = 0
+  // Whether a load answered for the current topic and filters: until one has, a pushed row is no place to load after.
+  let loaded = false
   // The keys of the rows pushed while a load is under way, which its total may not count.
   let pushedDuringLoad: Set<string | number> | null = null
   let stop: (() => void) | undefined
   let mounted = false
 
   const currentQuery = () => (options.query ? options.query() : (undefined as Query))
-  const newest = () => (options.newestFirst ? rows.value[0] : rows.value[rows.value.length - 1])
+  const newest = () =>
+    !loaded ? undefined : options.newestFirst ? rows.value[0] : rows.value[rows.value.length - 1]
 
   // Merges rows the list does not hold yet; returns those it added.
   function merge(incoming: Row[]) {
@@ -81,11 +85,12 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
       // Whichever load answers for the current filters, the list is loaded: a failure of another one is behind it.
       error.value = ''
       loading.value = false
+      loaded = true
       merge(page.rows)
       more.value ||= page.more ?? false
       if (page.total !== undefined) {
-        const loaded = new Set(page.rows.map(options.key))
-        total.value = page.total + [...pushed].filter(key => !loaded.has(key)).length
+        const loadedKeys = new Set(page.rows.map(options.key))
+        total.value = page.total + [...pushed].filter(key => !loadedKeys.has(key)).length
       }
     } finally {
       if (pushedDuringLoad === pushed) pushedDuringLoad = null
@@ -113,6 +118,7 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
   }
 
   function resetList() {
+    loaded = false
     rows.value = []
     more.value = false
     total.value = null
@@ -126,10 +132,15 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
     await settle(load(), current)
   }
 
-  async function subscribe(topic: string) {
+  async function subscribe(topic: string | null) {
     stop?.()
+    stop = undefined
     const current = ++generation
     resetList()
+    if (topic === null) {
+      loading.value = false
+      return
+    }
     const feed = watchFeed(topic, load, onPushed)
     stop = feed.stop
     await settle(feed.first, current)
@@ -137,7 +148,7 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
 
   if (options.query) {
     watch(options.query, () => {
-      if (mounted) void restart()
+      if (mounted && toValue(options.topic) !== null) void restart()
     })
   }
 

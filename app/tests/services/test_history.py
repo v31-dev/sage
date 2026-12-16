@@ -8,7 +8,8 @@ from services.containers.record import Operation
 from services.db.models import Build, Container, ContainerEvent, Notification, Task, Worker, WorkerEvent
 from services.history import (container_events, purge_history, record_container_event, record_task, record_worker_event, task_history,
                               task_history_filters, worker_events)
-from utils.logging import task_id
+from services.updates import UpdateFeed, Updates
+from utils.logging import task_id, task_times
 from utils.queue import QueuedTask
 
 
@@ -19,6 +20,14 @@ def container(application, worker):
 
 def operation(operation_id, details=None):
   return Operation(operation_id, "deploy", "executing", datetime(2026, 1, 1), input_hash="a" * 64, details=details)
+
+
+@pytest.fixture
+def published(monkeypatch):
+  """The rows the test sends to feeds, with the feed and its key, in order."""
+  sent = []
+  monkeypatch.setattr(Updates(), "publish", lambda feed, rows, key=None: sent.append((feed, rows, key)))
+  return sent
 
 
 @pytest.fixture
@@ -101,6 +110,57 @@ class TestEventTaskTimes:
     live = {"task_id": "t1", "queued_at": queued, "started_at": queued}
 
     assert worker_events("w1", [live])[0]["task"] == {"queued_at": queued, "started_at": queued, "finished_at": None}
+
+
+class TestEventFeeds:
+  def test_a_recorded_event_is_sent_to_its_containers_or_workers_feed_with_its_running_tasks_times_once(
+          self, container, worker, published):
+    times = {"queued_at": datetime(2026, 1, 1, 11, 58), "started_at": datetime(2026, 1, 1, 11, 59)}
+    token, times_token = task_id.set("t1"), task_times.set(times)
+    try:
+      for _ in range(2):
+        record_container_event(container, "deploy", "succeeded", operation("op1"), reason={"cause": "pull"},
+                               dedupe_key="op1:succeeded")
+        record_worker_event("w1", "reboot", "succeeded", dedupe_key="op2:succeeded")
+    finally:
+      task_times.reset(times_token)
+      task_id.reset(token)
+
+    [(feed, [row], key), (worker_feed, [worker_row], worker_key)] = published
+    assert (feed, key, worker_feed, worker_key) == (UpdateFeed.CONTAINER_EVENTS, container.id, UpdateFeed.WORKER_EVENTS, "w1")
+    assert row == container_events(container.id, [{"task_id": "t1", **times}])[0]
+    assert (row["id"], row["action"], row["operation_id"], row["reason"], row["task"]) == (
+        ContainerEvent.get().id, "deploy", "op1", {"cause": "pull"}, {**times, "finished_at": None})
+    assert (worker_row["id"], worker_row["task"]) == (WorkerEvent.get().id, {**times, "finished_at": None})
+
+  def test_an_observation_belongs_to_no_task_even_one_running(self, container, worker, published):
+    token, times_token = task_id.set("t1"), task_times.set({"queued_at": datetime(2026, 1, 1), "started_at": datetime(2026, 1, 1)})
+    try:
+      record_container_event(container, "health", "observed", reason={"health": "unhealthy"})
+      record_worker_event("w1", "readiness", "observed", reason={"status": "online"})
+      record_worker_event("w1", "infrastructure", "succeeded")
+    finally:
+      task_times.reset(times_token)
+      task_id.reset(token)
+    assert [(rows[0]["task_id"], rows[0]["task"] is None) for _, rows, _ in published] == [
+        (None, True), (None, True), ("t1", False)]
+    assert (ContainerEvent.get().task_id, [event.task_id for event in WorkerEvent.select().order_by(WorkerEvent.id)]) == (
+        None, [None, "t1"])
+
+  def test_an_event_outside_a_task_is_sent_without_times(self, container, published):
+    record_container_event(container, "health", "observed", reason={"health": "unhealthy"})
+    [(_, [row], _)] = published
+    assert (row["task_id"], row["task"]) == (None, None)
+
+
+class TestReadingAfter:
+  def test_the_events_after_one_are_the_newer_ones_newest_first(self, container, worker):
+    for transition in ("admitted", "succeeded", "failed"):
+      record_container_event(container, "deploy", transition)
+      record_worker_event("w1", "reboot", transition)
+    first_container, first_worker = ContainerEvent.select().first().id, WorkerEvent.select().first().id
+    assert [event["transition"] for event in container_events(container.id, after_id=first_container)] == ["failed", "succeeded"]
+    assert [event["transition"] for event in worker_events("w1", after_id=first_worker)] == ["failed", "succeeded"]
 
 
 class TestWorkerEvents:

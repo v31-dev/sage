@@ -35,8 +35,8 @@ def stop_container(project: str, application: str, container: str):
 
 
 @router.get("/{container}/events")
-def get_container_events(project: str, application: str, container: str,
+def get_container_events(project: str, application: str, container: str, after_id: int = 0,
                          limit: Annotated[int, Query(ge=1, le=config.LIST_MAX_ROWS)] = config.LIST_MAX_ROWS):
-  """The newest `limit` recorded events of the container."""
+  """The newest `limit` recorded events of the container (after the event `after_id`, if given)."""
   find_container(find_application(project, application).id, container)
-  return Manager().container_events(container, limit)
+  return Manager().container_events(container, limit, after_id)

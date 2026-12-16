@@ -146,9 +146,10 @@ export const resyncWorker = (hostname: string) =>
 export const deleteWorker = (hostname: string) =>
   request<{ task_id: string }>('DELETE', `/workers/${hostname}`)
 
-export const fetchWorkerEvents = (hostname: string, limit?: number) =>
+// The newest events of the worker, newest first; after the event `afterId`, if given.
+export const fetchWorkerEvents = (hostname: string, afterId?: number, limit?: number) =>
   request<WorkerEvent[]>('GET', `/workers/${hostname}/events`, {
-    query: { limit: limit ?? null },
+    query: { after_id: afterId ?? null, limit: limit ?? null },
   })
 
 export const cleanWorkerRegistry = (hostname: string) =>

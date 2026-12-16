@@ -64,6 +64,8 @@ class UpdateFeed(StrEnum):
   APPLICATION_LOGS = "application-logs"  # an application's lines: `application-logs:<project>-<app>`
   REQUESTS = "requests"                  # Traefik's requests on every worker
   SETTING_TESTS = "setting-tests"        # a settings section's Test outcomes, `setting-tests:<section>`; stored nowhere
+  CONTAINER_EVENTS = "container-events"  # a container's events: `container-events:<container id>`
+  WORKER_EVENTS = "worker-events"        # a worker's events: `worker-events:<hostname>`
 
 
 @dataclass(frozen=True)

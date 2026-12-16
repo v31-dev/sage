@@ -25,12 +25,13 @@ class TestReads:
     assert client.get(f"{URL}/w1/metrics", params={"period": "2h"}).status_code == 422
     assert manager.calls == []
 
-  def test_worker_events_are_the_managers_reading_with_limit(self, client, manager):
+  def test_worker_events_are_the_managers_reading_after_an_event_with_limit(self, client, manager):
     manager.answers["worker_events"] = [{"action": "reboot", "task": None}]
     response = client.get(f"{URL}/w1/events", params={"limit": 1})
     assert response.status_code == 200
     assert response.json() == [{"action": "reboot", "task": None}]
-    assert manager.called("worker_events") == [(("w1", 1), {})]
+    client.get(f"{URL}/w1/events", params={"after_id": 7})
+    assert manager.called("worker_events") == [(("w1", 1, 0), {}), (("w1", config.LIST_MAX_ROWS, 7), {})]
     assert client.get(f"{URL}/w1/events", params={"limit": 0}).status_code == 422
     assert client.get(f"{URL}/w1/events", params={"limit": config.LIST_MAX_ROWS + 1}).status_code == 422
 

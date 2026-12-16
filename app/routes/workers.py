@@ -53,10 +53,10 @@ def resync_worker(hostname: str):
 
 
 @router.get("/{hostname}/events")
-def get_worker_events(hostname: str,
+def get_worker_events(hostname: str, after_id: int = 0,
                       limit: Annotated[int, Query(ge=1, le=config.LIST_MAX_ROWS)] = config.LIST_MAX_ROWS):
-  """The newest `limit` recorded events of the worker."""
-  return Manager().worker_events(hostname, limit)
+  """The newest `limit` recorded events of the worker (after the event `after_id`, if given)."""
+  return Manager().worker_events(hostname, limit, after_id)
 
 
 @router.post("/{hostname}/registry/cleanup")

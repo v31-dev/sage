@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="T extends ResourceEvent">
-import { computed, ref, shallowRef, useAttrs } from 'vue'
+import { computed, ref, useAttrs, watch } from 'vue'
 import { Logs } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import {
@@ -12,27 +12,62 @@ import {
 import { Spinner } from '@/components/ui/spinner'
 import LogDialog from '@/components/LogDialog.vue'
 import TaskLogs from '@/components/TaskLogs.vue'
+import { useFeedList } from '@/composables/useFeedList'
 import { dedupeEventRuns, eventRunKey, type EventDetail, type ResourceEvent } from '@/lib/events'
 import { eventIndicator } from '@/lib/indicators'
 import { taskTimeline } from '@/lib/tasks'
+import {
+  fetchTaskHistory,
+  matchesTaskHistoryQuery,
+  type FinishedTask,
+  type TaskRunTimes,
+} from '@/services/api'
 
 defineOptions({ inheritAttrs: false })
 
 const props = defineProps<{
   title: string
-  load: () => Promise<T[]>
+  // The events' feed, followed while the dialog is open.
+  topic: string
+  // The scope of the tasks that record these events, whose finishes the dialog follows.
+  scope: string
+  // The newest events, or those after the event `afterId`.
+  load: (afterId?: number) => Promise<T[]>
   formatOption: (event: T) => string
   details: (event: T) => EventDetail[]
 }>()
 const attrs = useAttrs()
 
+// The newest finished tasks of the scope loaded when the socket connects, to catch finishes a reconnect missed.
+const FINISHED_LOADED = 100
+
 const isOpen = ref(false)
-const loading = ref(false)
-const error = ref('')
-const events = shallowRef<T[]>([])
 const selectedRun = ref('')
-// Only the newest load's answer is shown.
-let loads = 0
+
+const {
+  rows: events,
+  loading,
+  error,
+} = useFeedList<T>({
+  topic: computed(() => (isOpen.value ? props.topic : null)),
+  // Newest first: the order they were recorded in.
+  order: (a, b) => b.id - a.id,
+  newestFirst: true,
+  key: event => event.id,
+  load: async (_, newest) => ({ rows: await props.load(newest?.id) }),
+})
+// The tasks of the scope that finished: an event holds its task's times as it was recorded, and the finish comes here.
+const { rows: finished } = useFeedList<FinishedTask, { scope: string }>({
+  topic: computed(() => (isOpen.value ? 'task-history' : null)),
+  order: (a, b) => (a.finished_at < b.finished_at ? 1 : a.finished_at > b.finished_at ? -1 : 0),
+  newestFirst: true,
+  key: task => task.task_id,
+  query: () => ({ scope: props.scope }),
+  matches: matchesTaskHistoryQuery,
+  load: async query => ({
+    rows: (await fetchTaskHistory({ ...query, limit: FINISHED_LOADED })).tasks,
+  }),
+})
 
 const runs = computed(() => dedupeEventRuns(events.value))
 const selectedEvent = computed(() =>
@@ -41,24 +76,27 @@ const selectedEvent = computed(() =>
 const selectedDetails = computed(() =>
   selectedEvent.value ? props.details(selectedEvent.value) : []
 )
+const finishedTasks = computed(() => new Map(finished.value.map(task => [task.task_id, task])))
+const selectedTimes = computed((): TaskRunTimes | null => {
+  const event = selectedEvent.value
+  const done = event?.task_id ? finishedTasks.value.get(event.task_id) : undefined
+  if (done)
+    return {
+      queued_at: done.created_at,
+      started_at: done.started_at,
+      finished_at: done.finished_at,
+    }
+  return event?.task ?? null
+})
 
-async function loadEvents() {
-  const current = ++loads
-  loading.value = true
-  error.value = ''
-  try {
-    const fetched = await props.load()
-    if (current !== loads) return
-    events.value = fetched
-    const nextRuns = dedupeEventRuns(fetched)
-    selectedRun.value = nextRuns[0] ? eventRunKey(nextRuns[0]) : ''
-  } catch (err) {
-    if (current !== loads) return
-    error.value = err instanceof Error ? err.message : 'Failed to load event logs'
-  } finally {
-    if (current === loads) loading.value = false
-  }
-}
+// The run chosen stays chosen as events come; the newest is chosen on opening and when the chosen one is gone.
+watch(isOpen, open => {
+  if (open) selectedRun.value = ''
+})
+watch(runs, next => {
+  const keys = next.map(eventRunKey)
+  if (!keys.includes(selectedRun.value)) selectedRun.value = keys[0] ?? ''
+})
 </script>
 
 <template>
@@ -66,11 +104,11 @@ async function loadEvents() {
     v-model:open="isOpen"
     :title="props.title"
     :run-id="selectedEvent?.task_id ?? null"
-    :run-times="selectedEvent?.task ? taskTimeline(selectedEvent.task) : ''"
+    :run-times="selectedTimes ? taskTimeline(selectedTimes) : ''"
     :indicator="selectedEvent ? eventIndicator(selectedEvent.transition) : undefined"
   >
     <template #trigger>
-      <Button v-bind="attrs" variant="outline" size="sm" @click="loadEvents">
+      <Button v-bind="attrs" variant="outline" size="sm">
         <Logs />
         Event Logs
       </Button>

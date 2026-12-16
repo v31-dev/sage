@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from utils.executor import active_executor
-from utils.logging import TaskFailed, task_id
+from utils.logging import TaskFailed, task_id, task_times
 from utils.queue import Added, OnConflict, Outcome, QueuedTask, QueueState, TaskQueue, admit, next_to_start
 
 
@@ -407,16 +407,19 @@ class TestRunTask:
     assert lane.recorded == [("hangs", "failed")]
     assert lane.queue.snapshot()["running"] == []
 
-  async def test_a_task_runs_with_its_id_and_its_lane_bound(self, lane):
+  async def test_a_task_runs_with_its_id_its_times_and_its_lane_bound(self, lane):
     seen = {}
 
     async def look():
       seen["id"] = task_id.get()
+      seen["times"] = task_times.get()
       seen["pool"] = active_executor.get()
 
     lane.add(look, task_id="t-1")
     await lane.run()
-    assert seen == {"id": "t-1", "pool": lane.pool}
+    assert (seen["id"], seen["pool"], set(seen["times"])) == ("t-1", lane.pool, {"queued_at", "started_at"})
+    assert seen["times"]["started_at"] >= seen["times"]["queued_at"]
+    assert task_times.get() is None
 
   async def test_a_sync_task_runs_on_its_lane_with_its_params_and_inputs(self, lane):
     seen = {}

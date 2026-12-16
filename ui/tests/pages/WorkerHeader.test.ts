@@ -48,7 +48,12 @@ function shown(current: Worker, label: string) {
 }
 
 // The shared events button is generic, so its props are read by their shape.
-type EventsProps = { title: string; load: () => Promise<unknown> }
+type EventsProps = {
+  title: string
+  topic: string
+  scope: string
+  load: (afterId?: number) => Promise<unknown>
+}
 
 beforeEach(() => {
   setActivePinia(createPinia())
@@ -311,7 +316,7 @@ describe('the worker', () => {
 })
 
 describe('the event logs of the worker', () => {
-  it('are titled by its hostname and load its own events', async () => {
+  it('are titled by its hostname and follow and load its own events', async () => {
     const events = mount(WorkerHeader, {
       props: { worker: worker('eu1'), loadWorkerStatus: async () => {} },
       global: { stubs: { ResourceEventsButton: true } },
@@ -319,8 +324,12 @@ describe('the event logs of the worker', () => {
       .findComponent(ResourceEventsButton)
       .props() as EventsProps
 
-    expect(events.title).toBe('Event Logs · w1')
-    await events.load()
-    expect(fetchWorkerEvents).toHaveBeenCalledWith('w1')
+    expect([events.title, events.topic, events.scope]).toEqual([
+      'Event Logs · w1',
+      'worker-events:w1',
+      'worker:w1',
+    ])
+    await events.load(7)
+    expect(fetchWorkerEvents).toHaveBeenCalledWith('w1', 7)
   })
 })

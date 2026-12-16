@@ -120,9 +120,10 @@ class QueueMixin:
     snapshot = self.task_snapshot()
     return [*snapshot["running"], *snapshot["queued"]]
 
-  def container_events(self, container_id: str, limit: int) -> list[dict]:
-    """The container's newest `limit` events, each with its task's times, running and queued tasks included."""
-    return container_events(container_id, self._live_tasks(), limit)
+  def container_events(self, container_id: str, limit: int, after_id: int = 0) -> list[dict]:
+    """The container's newest `limit` events (after the event `after_id`, if given), each with its task's times,
+    running and queued tasks included."""
+    return container_events(container_id, self._live_tasks(), limit, after_id)
 
   def tasks_queue_facts(self) -> list[Fact]:
     """What the queue itself holds that topics show: its tasks and its state."""

@@ -597,18 +597,18 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
   ],
   [
     'fetchContainerEvents',
-    () => api.fetchContainerEvents('demo', 'web', 'c1', 50),
+    () => api.fetchContainerEvents('demo', 'web', 'c1', 7, 50),
     'GET',
     `${APP}/containers/c1/events`,
-    { limit: '50' },
+    { after_id: '7', limit: '50' },
     undefined,
   ],
   [
     'fetchWorkerEvents',
-    () => api.fetchWorkerEvents('w1', 50),
+    () => api.fetchWorkerEvents('w1', 7, 50),
     'GET',
     '/api/workers/w1/events',
-    { limit: '50' },
+    { after_id: '7', limit: '50' },
     undefined,
   ],
   [
