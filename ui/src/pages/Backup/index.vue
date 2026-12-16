@@ -5,7 +5,7 @@ import { useWatchedState } from '@/composables/useWatchedState'
 import BackupsItem from './BackupsItem.vue'
 import { fetchBackups, fetchBackupStatus, type Backup, type BackupStatus } from '@/services/api'
 import CreateBackupButton from './CreateBackupButton.vue'
-import DiscoverBackupsButton from './DiscoverBackupsButton.vue'
+import BackupsMenu from './BackupsMenu.vue'
 import PageShell from '@/components/PageShell.vue'
 import PageState from '@/components/PageState.vue'
 
@@ -23,7 +23,7 @@ const {
 
 const backups = computed(() => data.value ?? [])
 
-// What runs now, wherever it was started, for both buttons; until it loads, nothing shows as running.
+// What runs now, wherever it was started, for Create Backup and the ⋯ menu; until it loads, nothing shows as running.
 const { data: status } = useWatchedState<BackupStatus>({
   topic: 'backup-status',
   load: fetchBackupStatus,
@@ -43,9 +43,12 @@ const { data: status } = useWatchedState<BackupStatus>({
     />
 
     <div v-else class="space-y-6">
-      <div class="grid grid-cols-2 gap-2 sm:flex sm:justify-end" data-page-actions>
-        <DiscoverBackupsButton :status="status" />
+      <div
+        class="grid grid-cols-[1fr_auto] items-center gap-2 sm:flex sm:justify-end"
+        data-page-actions
+      >
         <CreateBackupButton :status="status" />
+        <BackupsMenu :status="status" />
       </div>
 
       <PageState

@@ -3,11 +3,13 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'vue-sonner'
 import ActionButton from '@/components/ActionButton.vue'
+import IconButton from '@/components/IconButton.vue'
+import BackupsMenu from '@/pages/Backup/BackupsMenu.vue'
 import CreateBackupButton from '@/pages/Backup/CreateBackupButton.vue'
-import DiscoverBackupsButton from '@/pages/Backup/DiscoverBackupsButton.vue'
 import { createBackup, discoverBackups, type BackupStatus } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 import { setS3State } from '../helpers/app'
+import { menuStubs } from '../helpers/menus'
 
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/services/api', async importOriginal => ({
@@ -23,7 +25,8 @@ const status = (backup: boolean, discovery: boolean): BackupStatus => ({
 })
 
 const inline = { template: '<div><slot /></div>' }
-const dialogStubs = {
+const stubs = {
+  ...menuStubs,
   Dialog: inline,
   DialogTrigger: inline,
   DialogContent: inline,
@@ -35,18 +38,20 @@ const dialogStubs = {
 
 // Mounted with the page's backup status, which `push` replaces as the page's would be on each state pushed.
 function setup(
-  component: typeof CreateBackupButton | typeof DiscoverBackupsButton,
+  component: typeof CreateBackupButton | typeof BackupsMenu,
   initial: BackupStatus | null = status(false, false)
 ) {
-  const wrapper = mount(component, { props: { status: initial }, global: { stubs: dialogStubs } })
+  const wrapper = mount(component, { props: { status: initial }, global: { stubs } })
   const push = (next: BackupStatus) => wrapper.setProps({ status: next })
   return { wrapper, push }
 }
 
+const action = (wrapper: ReturnType<typeof setup>['wrapper'], which: 'backup' | 'discovery') =>
+  wrapper.get(which === 'backup' ? 'button' : '[data-discover-backups]')
 const busy = (wrapper: ReturnType<typeof setup>['wrapper']) =>
   wrapper.find('.animate-spin').exists()
-const disabled = (wrapper: ReturnType<typeof setup>['wrapper']) =>
-  wrapper.get('button').attributes('disabled') !== undefined
+const disabled = (wrapper: ReturnType<typeof setup>['wrapper'], which: 'backup' | 'discovery') =>
+  action(wrapper, which).attributes('disabled') !== undefined
 
 beforeEach(() => {
   setActivePinia(createPinia())
@@ -59,8 +64,8 @@ beforeEach(() => {
 
 describe.each([
   ['Create Backup', CreateBackupButton, 'backup'],
-  ['Discover Backups', DiscoverBackupsButton, 'discovery'],
-] as const)('the %s button, as to the backup status of the page', (_name, component, which) => {
+  ['Discover backups', BackupsMenu, 'discovery'],
+] as const)('the %s action, as to the backup status of the page', (_name, component, which) => {
   const inProgress = (on: boolean) => (which === 'backup' ? status(on, false) : status(false, on))
   const other = (on: boolean) => (which === 'backup' ? status(false, on) : status(on, false))
 
@@ -71,15 +76,15 @@ describe.each([
 
   it('shows its own work while it is in progress, wherever it was started', async () => {
     const { wrapper, push } = setup(component)
-    expect([busy(wrapper), disabled(wrapper)]).toEqual([false, false])
+    expect([busy(wrapper), disabled(wrapper, which)]).toEqual([false, false])
 
     await push(inProgress(true))
     await flushPromises()
-    expect([busy(wrapper), disabled(wrapper)]).toEqual([true, true])
+    expect([busy(wrapper), disabled(wrapper, which)]).toEqual([true, true])
 
     await push(inProgress(false))
     await flushPromises()
-    expect([busy(wrapper), disabled(wrapper)]).toEqual([false, false])
+    expect([busy(wrapper), disabled(wrapper, which)]).toEqual([false, false])
   })
 
   it('does not show the other work as its own', async () => {
@@ -88,23 +93,31 @@ describe.each([
     await push(other(true))
     await flushPromises()
 
-    expect([busy(wrapper), disabled(wrapper)]).toEqual([false, false])
+    expect([busy(wrapper), disabled(wrapper, which)]).toEqual([false, false])
   })
 
   it('is disabled while S3 is not configured, as the manager refuses it then', async () => {
     useAppStore().info = null
     const { wrapper } = setup(component)
-    expect(disabled(wrapper)).toBe(true)
+    expect(disabled(wrapper, which)).toBe(true)
 
     setS3State('not_configured')
     await flushPromises()
-    expect(disabled(wrapper)).toBe(true)
-    expect(wrapper.getComponent(ActionButton).props('reason')).toBe('S3 is not set up.')
+    expect(disabled(wrapper, which)).toBe(true)
+    if (which === 'backup') {
+      expect(wrapper.getComponent(ActionButton).props('reason')).toBe('S3 is not set up.')
+    } else {
+      expect(action(wrapper, which).text()).toContain('S3 is not set up.')
+    }
 
     setS3State('ok')
     await flushPromises()
-    expect(disabled(wrapper)).toBe(false)
-    expect(wrapper.getComponent(ActionButton).props('reason')).toBeUndefined()
+    expect(disabled(wrapper, which)).toBe(false)
+    if (which === 'backup') {
+      expect(wrapper.getComponent(ActionButton).props('reason')).toBeUndefined()
+    } else {
+      expect(action(wrapper, which).text()).not.toContain('S3 is not set up.')
+    }
   })
 })
 
@@ -140,38 +153,41 @@ describe('the Create Backup button', () => {
     await flushPromises()
 
     expect(toast.error).toHaveBeenCalledWith('S3 could not be reached.')
-    expect(disabled(wrapper)).toBe(false)
+    expect(disabled(wrapper, 'backup')).toBe(false)
   })
 })
 
-describe('the Discover Backups button', () => {
-  it('shows the work at once when clicked, and says it started', async () => {
-    const { wrapper } = setup(DiscoverBackupsButton)
+describe('the Backups overflow menu', () => {
+  it('shows the work at once on the trigger and menu item when clicked, and says it started', async () => {
+    const { wrapper } = setup(BackupsMenu)
     vi.mocked(discoverBackups).mockResolvedValue({ task_id: 't1' })
 
-    await wrapper.get('button').trigger('click')
+    await action(wrapper, 'discovery').trigger('click')
     await flushPromises()
 
     expect(discoverBackups).toHaveBeenCalledOnce()
     expect(toast.success).toHaveBeenCalledWith('Looking for backups in S3')
     expect(busy(wrapper)).toBe(true)
+    expect(wrapper.getComponent(IconButton).props('loading')).toBe(true)
+    expect(wrapper.getComponent(IconButton).props('tooltip')).toBe('Looking for backups in S3…')
   })
 
-  it('gives the button back, saying why, when the search could not be started', async () => {
-    const { wrapper } = setup(DiscoverBackupsButton)
+  it('gives the action back, saying why, when the search could not be started', async () => {
+    const { wrapper } = setup(BackupsMenu)
     vi.mocked(discoverBackups).mockRejectedValue(new Error('S3 could not be reached.'))
 
-    await wrapper.get('button').trigger('click')
+    await action(wrapper, 'discovery').trigger('click')
     await flushPromises()
 
     expect(toast.error).toHaveBeenCalledWith('S3 could not be reached.')
-    expect(disabled(wrapper)).toBe(false)
+    expect(disabled(wrapper, 'discovery')).toBe(false)
+    expect(wrapper.getComponent(IconButton).props('loading')).toBe(false)
   })
 
   it('goes on when a status without the search arrives before the search is queued', async () => {
-    const { wrapper, push } = setup(DiscoverBackupsButton)
+    const { wrapper, push } = setup(BackupsMenu)
     vi.mocked(discoverBackups).mockResolvedValue({ task_id: 't1' })
-    await wrapper.get('button').trigger('click')
+    await action(wrapper, 'discovery').trigger('click')
     await flushPromises()
 
     await push(status(false, true))

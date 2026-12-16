@@ -56,7 +56,7 @@ container counts, and each container owns its headline, runtime details and queu
   - Filtered by name, executor and status (dropdowns from `GET /tasks/history/filters`), a scope (its children too, `*` for any characters), a literal case-insensitive substring of any resource label value, and a From/To window the task was active in.
   - The newest 100 that match at first, newest finished first, and the list grows with the tasks pushed, up to 1000; the title counts all that match, and a note says when not all are shown. There is no paging.
   - The desktop tables and mobile cards show resource labels alongside task details and when each task was queued, started and finished.
-- `backup-status`: the Backups page, which hands it to its Create Backup and Discover Backups buttons, and Settings → S3's Delete all backups, each button mirroring its own flag (loading `GET /backups/platform_backup_status`).
+- `backup-status`: the Backups page, which hands it to its Create Backup button and its ⋯ menu's Discover backups, and Settings → S3's Delete all backups, each mirroring its own flag (loading `GET /backups/platform_backup_status`).
 - `backups`: the Backups page (loading `GET /backups`), newest first; each pushed list replaces the shown one. A delete on the page loads the list again at once.
 - `volume-backups:<volume id>`: a volume's restore dialog while it is open (loading `GET …/volumes/{volume}/backups/`), newest first, so a backup shows in progress, and then taken or why it was not; each pushed list replaces the shown one, and a row's open restore closes when its backup can no longer be restored.
 - `release`: the Upgrade page (loading `GET /release`). A check for updates is over when a release with a new `fetched_at` is pushed, or after 60 s with an error.
@@ -153,12 +153,13 @@ newest-first order supplied by the backend.
 - An entity's everyday actions (Deploy, Stop, Resync, Restart) sit along its card's bottom left.
 - On a phone (below `sm`), a form's buttons stack full-width with the primary on top, a card's bottom actions
   fill the footer in equal columns (a narrow card in a grid, such as a container or a volume, at every width),
-  a page's own row of actions (Add Worker, Create Backup) fills the width in equal columns, and a row's or
-  section's actions stay at the right, also when they wrap below its content.
+  a page's own row of actions (Add Worker, Create Backup) fills the width in equal columns, with a trailing ⋯
+  menu keeping its own size, and a row's or section's actions stay at the right, also when they wrap below its
+  content.
 - A disabled action says why in a tooltip, reachable by hover and keyboard: `ActionButton`'s `reason`,
-  `ConfirmationButton`'s `disabledReason`, `IconButton`'s `tooltip`. The reason comes from the same check that
-  disables it; for a container, `refusal(container, request)` in `services/api/applications.ts` (`refuses` is
-  whether it has one).
+  `ConfirmationButton`'s `disabledReason`, `IconButton`'s `tooltip`; a ⋯ menu item says it in a muted line under
+  its label. The reason comes from the same check that disables it; for a container,
+  `refusal(container, request)` in `services/api/applications.ts` (`refuses` is whether it has one).
 
 ## Status Colours & Primitives
 
