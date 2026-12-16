@@ -807,7 +807,7 @@ class TestPayloads:
     Domain.create(name="api", type="internal", port=80, container=second, namespace_worker="w2")
     Domain.create(name="www", type="public", port=80, container=first)
     for transition in ("admitted", "succeeded"):
-      record_container_event(first, "deploy", transition, "d1")
+      record_container_event(first, "deploy", transition, Operation("d1", "deploy", "executing", WORKER_CLOCK, input_hash="a" * 64))
 
     page = manager.application_page("demo", "web")
     assert [container["id"] for container in page["containers"]] == [first.id, second.id]

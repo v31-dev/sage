@@ -32,7 +32,7 @@ from utils.common import get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed
 
-from .lifecycle import NAMES, REFUSALS, Refused, Rejected, mark, precedence
+from .lifecycle import NAMES, REFUSALS, Prepared, Refused, Rejected, mark, precedence
 
 logger = logging.getLogger(__name__)
 
@@ -215,7 +215,7 @@ class BackupsMixin:
             operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now, verified_on_worker_at=verified_at)))
       except Exception as error:
         await self.fail_lifecycle(container, record, error)
-    record_container_event(container, "backup_stopped", "succeeded", operation.id, dedupe_key=f"{operation.id}:succeeded")
+    record_container_event(container, "backup_stopped", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Backed up")
     name, page = self.container_notice(container)
     Notifications().notify(f"Backup of {', '.join(volume.name for volume in volumes)} from {name} created.", "success", page,
@@ -281,14 +281,14 @@ class BackupsMixin:
           await self.stop_leftovers(container.worker_id, container.id)
         except Exception as error:
           logger.warning(f"A backup command may still run in the container: {error}")
-        record_container_event(container, contract, "failed", operation.id, reason={"error": failure},
+        record_container_event(container, contract, "failed", operation, reason={"error": failure},
                                dedupe_key=f"{operation.id}:failed")
         await mark(container, f"{NAMES[contract]} failed: {failure}")
         name, page = self.container_notice(container)
         Notifications().notify(f"{NAMES[contract]} of {names} from {name} failed: {failure}", "error", page,
                                (contract, container.id, *(volume.id for volume in volumes)))
         raise TaskFailed(failure)
-    record_container_event(container, contract, "succeeded", operation.id, dedupe_key=f"{operation.id}:succeeded")
+    record_container_event(container, contract, "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Backed up")
     if slot is not None:
       logger.info("Automatic backup done.")
@@ -362,14 +362,14 @@ class BackupsMixin:
       except Exception as error:
         failure = failure or f"its end could not be recorded on the worker: {error}"
       if failure is not None:
-        record_container_event(container, "backup_preserve", "failed", operation.id, reason={"error": failure},
+        record_container_event(container, "backup_preserve", "failed", operation, reason={"error": failure},
                                dedupe_key=f"{operation.id}:failed")
         await mark(container, f"Automatic backup failed: {failure}")
         name, page = self.container_notice(container)
         Notifications().notify(f"Automatic backup of {volume.name} from {name} failed: {failure}", "error", page,
                                ("backup_preserve", container.id, volume.id))
         raise TaskFailed(failure)
-    record_container_event(container, "backup_preserve", "succeeded", operation.id, dedupe_key=f"{operation.id}:succeeded")
+    record_container_event(container, "backup_preserve", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Backed up")
     logger.info("Automatic backup done.")
 
@@ -408,7 +408,7 @@ class BackupsMixin:
       if not still_running(error):
         await self._cleanup_run(container.worker_id, run)
       await self.fail_lifecycle(container, record, error)
-    record_container_event(container, "restore_stopped", "succeeded", operation.id,
+    record_container_event(container, "restore_stopped", "succeeded", operation,
                            reason={"volume": volume.name, "backup_of": backup.source_volume_name}, dedupe_key=f"{operation.id}:succeeded")
     await mark(container, f"Volume {volume.name} restored from a backup of {backup.source_volume_name}")
     name, page = self.container_notice(container)
@@ -454,7 +454,7 @@ class BackupsMixin:
         except Exception as stop_error:
           error = CommandError(f"{error}; {stop_error}", running=True)
       await self.fail_lifecycle(container, record, error)
-    record_container_event(container, "restore_live", "succeeded", operation.id,
+    record_container_event(container, "restore_live", "succeeded", operation,
                            reason={"volume": volume.name, "backup_of": backup.source_volume_name}, dedupe_key=f"{operation.id}:succeeded")
     await mark(container, f"Volume {volume.name} restored from a backup of {backup.source_volume_name}")
     self.request_domain_applies([*(domain.id for domain in container.domains), *allowing(container.application_id)])
@@ -508,7 +508,7 @@ class BackupsMixin:
       reason = str(error) or type(error).__name__
       if not still_running(error):
         await self._cleanup_run(container.worker_id, run)
-      record_container_event(container, contract, "failed", record.operation.id, reason={"error": reason},
+      record_container_event(container, contract, "failed", record.operation, reason={"error": reason},
                              dedupe_key=f"{record.operation.id}:failed")
       await mark(container, f"Restore failed: {reason}")
       name, page = self.container_notice(container)
@@ -577,7 +577,7 @@ class BackupsMixin:
     volumes, as the task read them as it started, are all of one kind and one of them is still configured, and the
     container is as `maintenance_refusal` needs it, its runtime read now; an automatic backup's baseline is what it
     found."""
-    async def prepare(container: Container, kept) -> Baseline | None:
+    async def prepare(container: Container, kept) -> Prepared | None:
       if session is None:
         raise Refused("store_changed")
       if len({backs_up_live(volume.backup_command) for volume in volumes}) > 1:
@@ -593,9 +593,9 @@ class BackupsMixin:
       if contract != "backup_preserve":
         return None
       if settled.runtime_goal == "stopped":
-        return Baseline(settled.operation_id, "stopped", None, ())
-      return Baseline(settled.operation_id, "running", applied.deployment_id,
-                      await self.runtime_ids(container.worker_id, container.id))
+        return Prepared(Baseline(settled.operation_id, "stopped", None, ()))
+      return Prepared(Baseline(settled.operation_id, "running", applied.deployment_id,
+                               await self.runtime_ids(container.worker_id, container.id)))
     return prepare
 
   async def _archive(self, container: Container, session: S3Session, backups: list[Backup],

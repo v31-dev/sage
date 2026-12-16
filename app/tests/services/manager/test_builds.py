@@ -131,9 +131,10 @@ class TestDeploy:
     assert f'image: "{image}"' in placement_file(container, "docker-compose.yml").read_text()
     record = worker_record(container)
     assert (record.applied.image, record.applied.build, record.settled.runtime_goal) == (image, after, "running")
-    assert events(container)[-1] == ("deploy", "succeeded", {"image": image, "build": after})
+    assert events(container)[-1] == ("deploy", "succeeded", {
+        "image": image, "build": after, "ref": "main", "commit": SHA, "version": f"main ({SHA[:7]})"})
     assert not any(Path(config.WORKER_TMP_DIR).glob("build-*"))
-    assert [level for level, _, _ in notices()] == ["success"]
+    assert [(level, content) for level, content, _ in notices()] == [("success", f"Demo / Web on w1 deployed main ({SHA[:7]}).")]
 
   async def test_a_deploy_on_another_worker_pulls_from_the_build_workers_registry_by_its_name(
           self, manager, worker_host, git, builder, application):

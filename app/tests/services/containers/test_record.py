@@ -39,6 +39,8 @@ def test_a_record_survives_its_encoding_on_one_line_with_its_format_version():
 @pytest.mark.parametrize("record", [
     TargetRecord(AUTHORITY),
     TargetRecord(AUTHORITY, operation=Operation("d2", "deploy", "executing", AT, input_hash=HASH, task_ref="t1")),
+    TargetRecord(AUTHORITY, operation=Operation("d2", "deploy", "executing", AT, input_hash=HASH,
+                                                details={"image": "nginx@sha256:" + "ab" * 32, "version": "latest (abababababab)"})),
     TargetRecord(AUTHORITY, Applied("d2", HASH, AT), Settled("d2", "running", "succeeded", AT),
                  Operation("d2", "deploy", "settled", AT, AT, HASH, outcome="succeeded", verified_on_worker_at=AT)),
     TargetRecord(AUTHORITY, settled=Settled("d3", "stopped", "failed", AT, "pull: timeout"),
@@ -51,7 +53,7 @@ def test_a_record_survives_its_encoding_on_one_line_with_its_format_version():
                  Operation("r1", "reboot_start", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)),
     TargetRecord(AUTHORITY, Applied("d4", HASH, AT), Settled("d4", "running", "succeeded", AT, boot_id="boot-1"),
                  Operation("l1", "restore_live", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)),
-], ids=["new", "a deploy running", "a deploy committed", "a failed deploy recovered", "a stop", "in emergency mode",
+], ids=["new", "a deploy running", "a deploy with its details", "a deploy committed", "a failed deploy recovered", "a stop", "in emergency mode",
         "with its image", "a reboot start", "a live restore"])
 def test_each_shape_of_record_survives_its_encoding(record):
   assert decode_record(encode_record(record)) == record
@@ -72,6 +74,12 @@ def test_a_record_from_before_images_were_recorded_reads_with_none():
   value = json.loads(encode_record(FULL))
   del value["applied"]["image"]
   assert decode_record(json.dumps(value)).applied.image is None
+
+
+def test_a_record_from_before_operations_kept_details_reads_with_none():
+  value = json.loads(encode_record(FULL))
+  del value["operation"]["details"]
+  assert decode_record(json.dumps(value)) == FULL
 
 
 def test_a_record_without_a_boot_id_reads_with_none():
@@ -123,13 +131,16 @@ def put(value_at, *path):
     mutated(put("", "settled", "boot_id")),
     mutated(put(123, "settled", "boot_id")),
     mutated(put("stopped", "settled", "runtime_goal")),
+    mutated(put(["image"], "operation", "details")),
+    mutated(put({"image": 1}, "operation", "details")),
+    mutated(put({"image": ""}, "operation", "details")),
 ], ids=["not JSON", "not an object", "an unknown field", "a missing field", "another format version", "a boolean version",
         "an authority that is not an id", "a fingerprint that is not one", "an unknown goal", "an aware time", "not a time",
         "settled without a finish", "recovering without an outcome",
         "recovering after success", "a deploy without a fingerprint", "an automatic backup without a baseline",
         "a fingerprint outside a deploy", "docker ids that are not a list", "an unknown baseline field", "an unknown recovery",
         "an empty id", "an emergency mode that is not a boolean", "an empty image", "an empty boot id", "a non-string boot id",
-        "a boot id on a stopped outcome"])
+        "a boot id on a stopped outcome", "details that are not an object", "a detail that is not text", "an empty detail"])
 def test_anything_else_is_refused(text):
   with pytest.raises(ValueError):
     decode_record(text)

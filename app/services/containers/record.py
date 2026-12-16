@@ -83,6 +83,8 @@ class Operation:
   recovery: Recovery | None = None
   task_ref: str | None = None
   verified_on_worker_at: datetime | None = None
+  # What the operation works on, as each of its events names it: a deploy's image and version.
+  details: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -176,16 +178,22 @@ def decode_record(text: str) -> TargetRecord:
     value = fields(value, ("result", "reason"))
     return Recovery(choice(value["result"], RECOVERIES), text_of(value["reason"], nullable=True))
 
+  def details(value):
+    if not isinstance(value, dict):
+      raise ValueError("details must be an object.")
+    return {text_of(key): text_of(item) for key, item in value.items()}
+
   def operation(value):
-    # A record written by 0.2.1 or earlier also carries the operation's `effect_bound_seconds`, no longer used.
+    # A record written by 0.2.1 or earlier also carries the operation's `effect_bound_seconds`, no longer used; one
+    # written before operations kept their details has no `details`.
     value = fields(value, ("id", "contract", "phase", "admitted_at", "finished_at", "input_hash", "baseline", "outcome",
-                           "reason", "recovery", "task_ref", "verified_on_worker_at"), ("effect_bound_seconds",))
+                           "reason", "recovery", "task_ref", "verified_on_worker_at"), ("effect_bound_seconds", "details"))
     decoded = Operation(
         text_of(value["id"]), choice(value["contract"], CONTRACTS), choice(value["phase"], PHASES), time(value["admitted_at"]),
         time(value["finished_at"], nullable=True), text_of(value["input_hash"], nullable=True, pattern="[0-9a-f]{64}"),
         optional(value["baseline"], baseline), choice(value["outcome"], OUTCOMES, nullable=True),
         text_of(value["reason"], nullable=True), optional(value["recovery"], recovery), text_of(value["task_ref"], nullable=True),
-        time(value["verified_on_worker_at"], nullable=True))
+        time(value["verified_on_worker_at"], nullable=True), optional(value.get("details"), details))
     if decoded.phase == "settled":
       if None in (decoded.outcome, decoded.finished_at, decoded.verified_on_worker_at):
         raise ValueError("A settled operation has an outcome, a finish and a verification.")

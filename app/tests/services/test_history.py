@@ -4,6 +4,7 @@ import pytest
 
 import config
 from services.builds.commands import begin_build, settle_build
+from services.containers.record import Operation
 from services.db.models import Build, Container, ContainerEvent, Notification, Task, Worker, WorkerEvent
 from services.history import (container_events, purge_history, record_container_event, record_task, record_worker_event, task_history,
                               task_history_filters, worker_events)
@@ -16,6 +17,10 @@ def container(application, worker):
   return Container.create(application=application, worker=worker)
 
 
+def operation(operation_id, details=None):
+  return Operation(operation_id, "deploy", "executing", datetime(2026, 1, 1), input_hash="a" * 64, details=details)
+
+
 @pytest.fixture
 def in_task():
   """Runs the test as task `t1`."""
@@ -26,7 +31,7 @@ def in_task():
 
 class TestContainerEvents:
   def test_an_event_records_the_running_task_and_what_the_container_was(self, container, in_task):
-    assert record_container_event(container, "deploy", "admitted", operation_id="op1") is True
+    assert record_container_event(container, "deploy", "admitted", operation("op1")) is True
 
     event = ContainerEvent.get()
     assert (event.container_id, event.subject_id, event.application_name, event.worker_hostname) == (
@@ -46,10 +51,17 @@ class TestContainerEvents:
     record_container_event(container, "deploy", "failed", reason={"phase": "pull", "error": "timeout"})
     assert ContainerEvent.get().reason == {"phase": "pull", "error": "timeout"}
 
+  def test_an_event_names_its_operations_details_under_its_own_reason(self, container):
+    details = {"image": "nginx@sha256:" + "ab" * 32, "version": "latest (abababababab)"}
+    record_container_event(container, "deploy", "admitted", operation("op1", details))
+    record_container_event(container, "deploy", "failed", operation("op1", details), reason={"error": "timeout"})
+    assert [event.reason for event in ContainerEvent.select().order_by(ContainerEvent.id)] == [
+        details, {**details, "error": "timeout"}]
+
   def test_reading_container_events_returns_newest_first_with_limit(self, container, in_task):
-    record_container_event(container, "deploy", "admitted", operation_id="op1")
-    record_container_event(container, "deploy", "succeeded", operation_id="op1")
-    record_container_event(container, "stop", "succeeded", operation_id="op2")
+    record_container_event(container, "deploy", "admitted", operation("op1"))
+    record_container_event(container, "deploy", "succeeded", operation("op1"))
+    record_container_event(container, "stop", "succeeded", operation("op2"))
 
     listed = container_events(container.id, limit=2)
     assert [(event["action"], event["transition"], event["operation_id"], event["task_id"]) for event in listed] == [
@@ -94,7 +106,7 @@ class TestEventTaskTimes:
 class TestWorkerEvents:
   def test_an_event_of_a_worker_is_linked_to_its_row(self, worker):
     record_worker_event("w1", "reboot", "admitted", operation_id="op1")
-    assert (WorkerEvent.get().worker_id, WorkerEvent.get().subject_id) == ("w1", "w1")
+    assert (WorkerEvent.get().worker_id, WorkerEvent.get().subject_id, WorkerEvent.get().operation_id) == ("w1", "w1", "op1")
 
   def test_an_event_of_a_hostname_that_is_no_worker_keeps_only_its_name(self, db):
     assert record_worker_event("w9", "add", "rejected", reason={"owner": "another Sage"}) is True

@@ -7,6 +7,7 @@ from playhouse.shortcuts import model_to_dict
 
 import config
 from services.builds.commands import purge_builds
+from services.containers.record import Operation
 from services.db.database import HISTORY
 from services.db.models import Container, ContainerEvent, Task, Worker, WorkerEvent
 from utils.common import utcnow
@@ -18,14 +19,16 @@ from values.names import qualified_name
 logger = logging.getLogger(__name__)
 
 
-def record_container_event(container: Container, action: str, transition: str, operation_id: str | None = None,
+def record_container_event(container: Container, action: str, transition: str, operation: Operation | None = None,
                            reason: dict | None = None, dedupe_key: str | None = None) -> bool:
-  """Appends what happened to the container, with the running task; False when an event with `dedupe_key` is already
-  recorded."""
+  """Appends what happened to the container, with the running task and the operation it happened to, whose details
+  it names under its own `reason`; False when an event with `dedupe_key` is already recorded."""
   application = container.application
+  details = operation.details if operation is not None else None
   return bool(ContainerEvent.insert(
       container=container.id, subject_id=container.id, action=action, transition=transition,
-      operation_id=operation_id, reason=reason, task_id=task_id.get() or None, dedupe_key=dedupe_key,
+      operation_id=operation.id if operation is not None else None,
+      reason={**details, **(reason or {})} if details else reason, task_id=task_id.get() or None, dedupe_key=dedupe_key,
       application_name=qualified_name(application.project_id, application.name), worker_hostname=container.worker_id,
   ).on_conflict_ignore().as_rowcount().execute())
 

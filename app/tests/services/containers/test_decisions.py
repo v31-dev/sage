@@ -6,9 +6,9 @@ import pytest
 
 from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING, RUNNING_VIEWS, ContainerFacts, ContainerView, Correction, Runtime,
                                            RuntimeReading, available, container_refusal, correction, cpu_limit_refusal, decide_container,
-                                           emergency_by_intent, health_change, inherited_failure, lifecycle_refusal, maintenance_admission,
-                                           maintenance_refusal, outranked, reconciliation, recovery_incident, restore_rule, routable,
-                                           stopped_by_intent, volume_deletion_refusal)
+                                           deploy_details, emergency_by_intent, health_change, inherited_failure, lifecycle_refusal,
+                                           maintenance_admission, maintenance_refusal, outranked, reconciliation, recovery_incident, restore_rule,
+                                           routable, stopped_by_intent, volume_deletion_refusal)
 from services.containers.record import CONTRACTS, PHASES, READS, Applied, Authority, Operation, Settled, TargetRead, TargetRecord
 
 AT = datetime(2026, 1, 1, 12)
@@ -732,3 +732,29 @@ def test_a_cpu_limit_over_the_workers_cpus_refuses_a_deploy(cpu_limit, cores, re
 ])
 def test_a_volume_is_deleted_only_while_every_container_is_stopped_with_nothing_queued(containers, refused):
   assert (volume_deletion_refusal(containers) is not None) == refused
+
+
+DIGEST = "sha256:" + "3f2a9c1b7d4e" + "0" * 52
+SHA = "a1b2c3d" + "0" * 33
+
+
+@pytest.mark.parametrize("requested, version", [
+    ("ghcr.io/org/app:v1.2", "v1.2 (3f2a9c1b7d4e)"),
+    ("nginx", "latest (3f2a9c1b7d4e)"),
+    ("registry.example.test:5000/app", "latest (3f2a9c1b7d4e)"),
+    ("registry.example.test:5000/app:2", "2 (3f2a9c1b7d4e)"),
+    ("nginx:1.27@sha256:" + "9" * 64, "1.27 (3f2a9c1b7d4e)"),
+    ("nginx@sha256:" + "9" * 64, "3f2a9c1b7d4e"),
+], ids=["a tag", "no tag", "a registry port and no tag", "a registry port and a tag", "a tag and a digest", "only a digest"])
+def test_a_docker_deploy_names_its_tag_and_short_digest(requested, version):
+  image = f"{requested.partition('@')[0]}@{DIGEST}"
+  assert deploy_details(image, requested) == {"image": image, "version": version}
+
+
+@pytest.mark.parametrize("ref, details", [
+    ("main", {"ref": "main", "version": "main (a1b2c3d)"}),
+    ("", {"version": "default branch (a1b2c3d)"}),
+], ids=["a ref", "the default branch"])
+def test_a_git_deploy_names_its_ref_and_short_commit(ref, details):
+  image = f"127.0.0.1:5000/1:{SHA}-{'b' * 64}@{DIGEST}"
+  assert deploy_details(image, None, "build1", ref, SHA) == {"image": image, "build": "build1", "commit": SHA, **details}

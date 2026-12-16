@@ -362,7 +362,7 @@ PAGE = f"{MANAGER}/projects/demo/web"
 class TestDeploy:
   async def test_a_deploy_commits_what_it_verified_runs(self, manager, worker_host, container, notices):
     await deploy(manager, container)
-    assert notices() == [("success", "Demo / Web on w1 deployed.", PAGE)]
+    assert notices() == [("success", "Demo / Web on w1 deployed latest (abababababab).", PAGE)]
 
     record = worker_record(container)
     operation = record.operation
@@ -375,7 +375,9 @@ class TestDeploy:
     assert operation.verified_on_worker_at == VERIFIED
     assert worker_host.runtime(container) == f"running {operation.id}"
     assert Containers().target(container.id) == TargetRead("present", record)
-    assert events(container) == [("deploy", "admitted", None), ("deploy", "succeeded", {"image": f"nginx@{PULLED}"})]
+    details = {"image": f"nginx@{PULLED}", "version": f"latest ({PULLED.removeprefix('sha256:')[:12]})"}
+    assert operation.details == details
+    assert events(container) == [("deploy", "admitted", details), ("deploy", "succeeded", details)]
 
   async def test_a_deploy_writes_the_env_file_private_and_the_compose_file(self, manager, worker_host, container, application):
     Application.update(env="GREETING=hi").where(Application.id == application.id).execute()
@@ -432,7 +434,7 @@ class TestDeploy:
       with pytest.raises(TaskFailed) if fails else contextlib.nullcontext():
         await deploy(manager, container)
     assert [(level, content.split(":")[0]) for level, content, _ in notices()] == [
-        ("error", "Deploy of Demo / Web on w1 failed"), ("success", "Demo / Web on w1 deployed."),
+        ("error", "Deploy of Demo / Web on w1 failed"), ("success", "Demo / Web on w1 deployed latest (abababababab)."),
         ("error", "Deploy of Demo / Web on w1 failed")]
 
   async def test_a_deploy_whose_start_fails_leaves_it_stopped_with_the_failure(self, manager, worker_host, container, notices):
@@ -453,7 +455,9 @@ class TestDeploy:
     assert "pull access denied" in record.settled.reason
     assert (record.operation.phase, record.operation.outcome, record.operation.verified_on_worker_at) == (
         "settled", "failed", VERIFIED)
-    assert [(action, transition) for action, transition, _ in events(container)] == [("deploy", "admitted"), ("deploy", "failed")]
+    [admitted, failed] = events(container)
+    assert (admitted, failed[:2]) == (("deploy", "admitted", record.operation.details), ("deploy", "failed"))
+    assert failed[2] == {**record.operation.details, "error": record.settled.reason}
 
   @pytest.mark.parametrize("flag, detail", [("runs-another", "runs deployment another"), ("exits", "is exited")])
   async def test_a_deploy_that_does_not_run_its_deployment_has_failed(self, manager, worker_host, container, flag, detail):
@@ -707,8 +711,12 @@ class TestRefusals:
     assert ContainerEvent.select().count() == 0
 
 
+DETAILS = {"image": "nginx@sha256:" + "9" * 64, "version": "latest (999999999999)"}
+
+
 def unsettled(container):
-  return TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing", VERIFIED, input_hash="a" * 64))
+  return TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing", VERIFIED, input_hash="a" * 64,
+                                                                details=DETAILS))
 
 
 class TestDelete:
@@ -1126,7 +1134,8 @@ class TestRecovery:
     assert (record.operation.phase, record.operation.outcome, record.operation.recovery,
             record.operation.verified_on_worker_at) == ("settled", "interrupted", Recovery("verified"), VERIFIED)
     assert record.applied == Applied("d0", "a" * 64, VERIFIED)
-    assert [transition for _, transition, _ in events(container)] == ["interrupted", "recovered"]
+    assert [(transition, reason) for _, transition, reason in events(container)] == [
+        ("interrupted", DETAILS), ("recovered", DETAILS)]
     await deploy(manager, container)
     assert worker_record(container).settled.result == "succeeded"
 
