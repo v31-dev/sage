@@ -20,7 +20,7 @@ export interface FeedPage<Row> {
 export interface FeedListOptions<Row, Query> {
   // Null follows nothing: no rows, not loading.
   topic: MaybeRefOrGetter<string | null>
-  // The order the rows are shown in, and whether it starts with the newest.
+  // The order the rows are shown in, and whether it starts with the newest. A row sorts level with its own copy.
   order: (a: Row, b: Row) => number
   newestFirst: boolean
   key: (row: Row) => string | number
@@ -63,12 +63,39 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
         ? rows.value[0]
         : rows.value[rows.value.length - 1]
 
-  // Merges rows the list does not hold yet; returns those it added.
+  // Merges rows the list does not hold yet; returns those it added. Rows that each sort strictly past the newest held
+  // join that end without a look at the rest (a held row sorts level with its copy, so none of them is held), which
+  // keeps a long list that grows a row at a time from being sorted whole each time.
   function merge(incoming: Row[]) {
+    if (!incoming.length) return incoming
+    const sorted = [...incoming].sort(options.order)
+    const newestHeld = options.newestFirst ? rows.value[0] : rows.value[rows.value.length - 1]
+    const run =
+      newestHeld === undefined
+        ? sorted
+        : options.newestFirst
+          ? [...sorted, newestHeld]
+          : [newestHeld, ...sorted]
+    let previous: Row | undefined
+    const strictlyInOrder = run.every(row => {
+      const after = previous === undefined || options.order(previous, row) < 0
+      previous = row
+      return after
+    })
+    if (strictlyInOrder) {
+      return place(
+        sorted,
+        options.newestFirst ? [...sorted, ...rows.value] : [...rows.value, ...sorted]
+      )
+    }
     const held = new Set(rows.value.map(options.key))
     const fresh = incoming.filter(row => !held.has(options.key(row)))
     if (!fresh.length) return fresh
-    const merged = [...rows.value, ...fresh].sort(options.order)
+    return place(fresh, [...rows.value, ...fresh].sort(options.order))
+  }
+
+  // Holds the merged rows, the newest up to the ceiling; returns those added.
+  function place(fresh: Row[], merged: Row[]) {
     if (options.ceiling !== undefined && merged.length > options.ceiling) {
       more.value = true
       rows.value = options.newestFirst

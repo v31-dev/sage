@@ -147,4 +147,47 @@ describe('useFeedList', () => {
       false,
     ])
   })
+
+  it('adds pushed rows that come after the newest at that end, and others in order, each once', async () => {
+    const topics = followTopics()
+    const { list } = mountList<{ id: number }>({
+      topic: 'task-logs:t1',
+      order: (a, b) => a.id - b.id,
+      newestFirst: false,
+      key: row => row.id,
+      load: vi.fn(async () => ({ rows: [{ id: 1 }, { id: 2 }] })),
+      ceiling: 4,
+    })
+    const feed = topics.topic('task-logs:t1')
+    await feed.load()
+    await flushPromises()
+
+    feed.push([{ id: 4 }, { id: 3 }])
+    expect(list.rows.value.map(row => row.id)).toEqual([1, 2, 3, 4])
+    feed.push([{ id: 2 }, { id: 0 }])
+    expect([list.rows.value.map(row => row.id), list.more.value]).toEqual([[1, 2, 3, 4], true])
+    feed.push([{ id: 4 }, { id: 5 }])
+    expect(list.rows.value.map(row => row.id)).toEqual([2, 3, 4, 5])
+  })
+
+  it('keeps a pushed row that sorts level with the newest held, newest first', async () => {
+    const topics = followTopics()
+    const { list } = mountList<{ key: string; at: number }>({
+      topic: 'task-history',
+      order: (a, b) => b.at - a.at,
+      newestFirst: true,
+      key: row => row.key,
+      load: vi.fn(async () => ({ rows: [{ key: 'a', at: 2 }] })),
+      ceiling: 3,
+    })
+    const feed = topics.topic('task-history')
+    await feed.load()
+    await flushPromises()
+
+    feed.push([{ key: 'b', at: 2 }])
+    expect(list.rows.value.map(row => row.key)).toEqual(['a', 'b'])
+    feed.push([{ key: 'c', at: 3 }])
+    feed.push([{ key: 'd', at: 4 }])
+    expect([list.rows.value.map(row => row.key), list.more.value]).toEqual([['d', 'c', 'a'], true])
+  })
 })

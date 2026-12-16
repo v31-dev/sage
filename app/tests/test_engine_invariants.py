@@ -10,9 +10,11 @@ from services.containers.decisions import PRECEDENCE
 from services.manager.queue import TASK_NAMES
 from services.manager.settings import SETTING_SECTIONS
 from services.settings import SETTING_DEFINITIONS
+from services.updates import UpdateFeed, UpdateTopic
 
 APP_DIR = Path(__file__).resolve().parents[1]
 OPERATIONS_DOC = APP_DIR.parent / "docs" / "operations.md"
+BACKEND_DOC = APP_DIR.parent / "docs" / "backend.md"
 
 SKIP_PARTS = {"tests", ".venv", "__pycache__", "site-packages"}
 CLIENT_LIBS = {"httpx", "requests", "boto3", "asyncssh", "acme", "dns", "socket", "subprocess"}
@@ -330,6 +332,17 @@ def test_task_catalog_matches_task_names():
       f"  Missing from catalog: {sorted(TASK_NAMES - documented)}\n"
       f"  Extra in catalog:     {sorted(documented - TASK_NAMES)}"
   )
+
+
+def test_pushed_updates_doc_names_every_topic_and_feed():
+  """Every topic and feed is listed under Pushed Updates' Topics in docs/backend.md, by the name a page follows (a
+  source's name after `→` doesn't count)."""
+  section = BACKEND_DOC.read_text().split("## Pushed Updates", 1)[1]
+  listing = section.split("- **Topics**", 1)[1].split("- **Sources**", 1)[0]
+  documented = {name for line in listing.splitlines()
+                for name in re.findall(r"`([a-z][a-z-]*)(?::<[^`]+)?`", line.split("→", 1)[0])}
+  names = {str(name) for name in (*UpdateTopic, *UpdateFeed)}
+  assert names <= documented, f"docs/backend.md Pushed Updates misses: {sorted(names - documented)}"
 
 
 def test_scoped_tasks_use_main_lane():
