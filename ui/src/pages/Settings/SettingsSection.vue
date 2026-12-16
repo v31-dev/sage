@@ -28,6 +28,7 @@ import { FieldGroup, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Spinner } from '@/components/ui/spinner'
+import ActionButton from '@/components/ActionButton.vue'
 import PageShell from '@/components/PageShell.vue'
 import CopyButton from '@/components/CopyButton.vue'
 import CustomInput from '@/components/CustomInput.vue'
@@ -307,10 +308,15 @@ onUnmounted(() => {
               <Spinner v-if="testing" class="animate-spin" />
               {{ testLabel }}
             </Button>
-            <Button :disabled="saving || isLoading" @click="save()">
+            <ActionButton
+              size="default"
+              :disabled="saving || isLoading || !dirty"
+              :reason="dirty || isLoading ? undefined : 'Nothing has changed.'"
+              @click="save()"
+            >
               <Spinner v-if="saving" class="animate-spin" />
               Save changes
-            </Button>
+            </ActionButton>
           </div>
         </CardFooter>
       </Card>

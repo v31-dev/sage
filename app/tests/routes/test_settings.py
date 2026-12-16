@@ -35,6 +35,11 @@ class TestSave:
     assert response.json()["value"] == {**STORE, "bucket": "other"} == settings.get("s3")
     assert manager.called("settings_saved") == [(("s3",), {})]
 
+  def test_a_save_that_changes_nothing_hands_nothing_on_and_answers_the_row(self, client, settings, manager):
+    settings.set("s3", STORE)
+    assert client.put(f"{URL}/s3", json={"value": {"bucket": "b"}}).json()["value"] == STORE
+    assert manager.calls == []
+
   @pytest.mark.parametrize("section, value, status", [
       ("s3", {"bucket": "b"}, 400), ("s3", {**STORE, "region": "eu"}, 400), ("s3", {"bucket": 5}, 400),
       ("s3", None, 400), ("s3", "bucket", 400), ("cloudflare", {"zone": "z"}, 404)])

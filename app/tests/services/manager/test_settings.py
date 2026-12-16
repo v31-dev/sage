@@ -19,7 +19,7 @@ from services.notification import ChannelCheckFailed, Notifications
 from services.s3 import S3
 from services.settings import SettingCheck, Settings
 from services.tailscale import Tailscale
-from services.updates import UpdateFeed, Updates
+from services.updates import UpdateFeed, Updates, UpdateSource
 from tests.services.test_certs import write_certificate
 from tests.services.test_cloudflare import ACCOUNT, INGRESS, MANAGER_RECORD, TUNNELS, ZONE, Api, fail, ok, zone
 from utils.errors import Conflict
@@ -373,9 +373,10 @@ class TestCheck:
 
   async def test_a_check_of_values_saved_over_meanwhile_is_dropped(self, settled, register, signals):
     Settings().set("s3", STORE)
+    signals.clear()
     register(S3, SimpleNamespace(check_config=lambda values, write: Settings().set("s3", {**STORE, "bucket": "b"})))
     await settled.check_setting("s3")
-    assert (Settings().check("s3"), signals) == (None, [])
+    assert (Settings().check("s3"), signals) == (None, [(UpdateSource.CHECKS, None)])
 
 
 @pytest.fixture

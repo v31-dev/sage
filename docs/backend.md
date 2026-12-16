@@ -789,9 +789,10 @@ the UI. A database, or a restored backup, can hold rows for keys that aren't def
 are dropped whenever the settings load (`Settings.load_all`), and `routes/settings.py` only
 serves defined keys. A Save (`PUT /settings/{section}`) passes the submitted fields to `Settings().set`, which merges
 them over the saved values, checks the merged section locally (`validate_section`: only the section's fields, text or
-nothing in each, S3's all or none), and persists atomically under `Settings.lock` and a write transaction, then hands on
-to `settings_saved`, which installs the consumer from the saved snapshot, asks a saved store for its backup discovery
-and queues a visible check.
+nothing in each, S3's all or none), and, when a field differs, persists atomically under `Settings.lock` and a write
+transaction, moves the section's revision (dropping its current check) and tells the `info` topic; then, only when a
+field changed, the route hands on to `settings_saved`, which installs the consumer from the saved snapshot, asks a
+saved store for its backup discovery and queues a visible check. A Save that changes nothing does none of this.
 
 A worker's resync is its forced setup (`converge_worker` with `force`, its own visible task), one worker at a time.
 It is the one manual repair, for what Sage keeps on the worker that looks right to its stamps
