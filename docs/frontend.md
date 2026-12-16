@@ -105,7 +105,7 @@ Routes in `ui/src/router/index.ts` currently cover:
 
 - Home dashboard for platform posture, recent activity, and critical events
 - Applications overview: each project with its applications, and their active counts
-- Application containers, domains, and volumes
+- Application containers, domains, volumes, and files (mounted read-only; an edit applies at the next deploy)
 - Application logs and metrics
 - Worker inventory and worker metrics
 - Requests view (Traefik's access lines on every worker)

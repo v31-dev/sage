@@ -91,7 +91,7 @@ describe('the export dialog', () => {
   it('says what is left out of the file', async () => {
     const wrapper = await open({})
     expect(wrapper.text()).toContain(
-      "Variables, build arguments and build secrets are exported as names only, leaving out everything after the =, references too. Volume data isn't included."
+      "Variables, build arguments and build secrets are exported as names only, leaving out everything after the =, references too. Files are exported as written. Volume data isn't included."
     )
   })
 
