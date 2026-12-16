@@ -94,10 +94,10 @@ class DomainsMixin:
   async def apply_domain(self, domain_id: str, worker: str, workers: list[str]):
     """Writes the domain's file on each of `workers` that is reachable and set up, whether its container runs or not
     (Traefik answers for one that doesn't): on its own worker its route with its callers there, on a caller's worker
-    their passthrough, from the networks it lists there. Then makes
-    its DNS records what its configuration gives. Holds the outcome for the fingerprint it applied, a success only when
-    every file was applied too. An edit during the apply queues another; discovery, whose availability follows the
-    outcome, is published again."""
+    their passthrough, from the networks it lists there. A failure on one worker does not keep the others on their old
+    file. Unless a file failed, makes its DNS records what its configuration gives. Holds the outcome for the fingerprint
+    it applied, a success only when every file was applied too. An edit during the apply queues another; discovery,
+    whose availability follows the outcome, is published again."""
     domain = Domain.get_or_none(Domain.id == domain_id)
     if domain is None:
       Domains().forget(domain_id)
@@ -115,9 +115,9 @@ class DomainsMixin:
       logger.info(f"Writing its files on {', '.join(reachable)}.")
     address = Tailscale().address(worker)
     path = f"{config.WORKER_HOME_DIR}/traefik/dynamic/{snapshot.filename}"
-    phase, failure = "route", None
-    try:
-      for hostname in reachable:
+    phase, failures = "route", []
+    for hostname in reachable:
+      try:
         networks = {}
         if any(caller[0] == hostname for caller in snapshot.callers):
           listed_at = utcnow()
@@ -132,20 +132,25 @@ class DomainsMixin:
         written, content = rendered
         await Tailscale().sync_file(hostname, config.TEMPLATES_DIR / "worker/file", path, {"CONTENT": content})
         Domains().record_route(domain, hostname, RouteObservation("present", written))
+      except Exception as error:
+        failures.append(str(error) or type(error).__name__)
+    if not failures:
       phase = "dns"
-      cloudflare = Cloudflare()
-      tunnel = None
-      if snapshot.type == "public":
-        tunnel = await run_in_executor_with_context(cloudflare.find_tunnel, cloudflare.worker_tunnel_name(worker))
-      await run_in_executor_with_context(cloudflare.sync_dns_records, {snapshot.dns_comment: snapshot.dns_records(tunnel)},
-                                         type="CNAME", proxied=True)
-      Domains().record_dns(domain, fingerprint, True)
-    except Exception as error:
-      failure = str(error) or type(error).__name__
+      try:
+        cloudflare = Cloudflare()
+        tunnel = None
+        if snapshot.type == "public":
+          tunnel = await run_in_executor_with_context(cloudflare.find_tunnel, cloudflare.worker_tunnel_name(worker))
+        await run_in_executor_with_context(cloudflare.sync_dns_records, {snapshot.dns_comment: snapshot.dns_records(tunnel)},
+                                           type="CNAME", proxied=True)
+        Domains().record_dns(domain, fingerprint, True)
+      except Exception as error:
+        failures.append(str(error) or type(error).__name__)
+    failure = "; ".join(failures) or None
+    if failure is not None:
       Domains().record_outcome(domain, ApplyOutcome(fingerprint, False, phase, failure))
-    else:
-      if routed:
-        Domains().record_outcome(domain, ApplyOutcome(fingerprint, True))
+    elif routed:
+      Domains().record_outcome(domain, ApplyOutcome(fingerprint, True))
 
     current = Domain.get_or_none(Domain.id == domain_id)
     if current is None:

@@ -569,7 +569,7 @@ reads back, and has router/service identity `domain_<id>`, the current host and 
 reaches the application. `sync_file` writes through a temporary name in the worker's temp folder and renames it, and Traefik's file
 provider reloads the directory.
 
-Routing is applied before DNS. Each Domain owns the exact comment `sage-domain-<id>`: a public name points at its
+Routing is applied before DNS, and DNS is left alone when a file failed to be written. Each Domain owns the exact comment `sage-domain-<id>`: a public name points at its
 worker's tunnel (`<tunnel id>.cfargotunnel.com`), and a stopped container keeps it to avoid negative caching.
 Internal and TCP Domains have no record under their comment. Grouped DNS sync removes obsolete names and
 corrects the requested fields, including proxy mode. Worker wildcard records belong to worker setup.
@@ -586,7 +586,7 @@ where their containers run, and the routing templates, not whether the container
 not change it. The fingerprint a file carries is the configuration's on the Domain's own worker with no callers there;
 elsewhere it also covers the callers' subnets on that worker and, on a caller's worker, the Domain's worker's address,
 so a caller redeployed onto a new subnet shows the Domain drifted until it is applied. A change to what a Domain allows
-shows it syncing like any edit, and a failure to write a caller's file is the Domain's apply failure. A Deploy, a
+shows it syncing like any edit, and a failure to write a caller's file is the Domain's apply failure. A failure on one worker does not stop the apply writing the others; their errors are reported together. A Deploy, a
 Stop, a lifecycle failure and a Delete of a container request the applies of the Domains allowing its application
 (`allowing`), so a subnet freed with its network never stays in a router. `Workers` tells the pages of the Domains
 concerned when a worker's networks change. A result of a configuration edited during the apply counts only for the fingerprint

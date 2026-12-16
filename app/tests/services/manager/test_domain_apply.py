@@ -28,7 +28,7 @@ MANAGER = "https://manager.core.example.test"
 
 class Hosts:
   """The workers as an apply sees them: each one's SSH fact, its files by path, the commands run on it, and a command
-  that fails (`fails`, a part of it); `during` runs once, at the first write."""
+  that fails (`fails`, a part of `<hostname>:<command or path>`); `during` runs once, at the first write."""
 
   def __init__(self):
     self.found, self.files, self.commands, self.fails, self.during = {}, {}, [], None, None
@@ -43,7 +43,7 @@ class Hosts:
 
   async def exec_command(self, hostname, command, timeout=300, listing=False):
     self.commands.append((hostname, command))
-    if self.fails and self.fails in command:
+    if self.fails and self.fails in f"{hostname}:{command}":
       raise Exception(f"Error executing command on {hostname}: exit code 1")
     if command.startswith("rm -f "):
       self.files.pop((hostname, command[len("rm -f "):]), None)
@@ -53,7 +53,7 @@ class Hosts:
 
   async def sync_file(self, hostname, src, dst, keys=None, formatter=None, timeout=120, mode=0o644):
     self.commands.append((hostname, f"write {dst}"))
-    if self.fails and self.fails in dst:
+    if self.fails and self.fails in f"{hostname}:{dst}":
       raise Exception(f"Error writing {dst} on {hostname}")
     if self.during:
       during, self.during = self.during, None
@@ -417,6 +417,27 @@ class TestCallers:
     await manager.run()
     assert {hostname for hostname, _ in hosts.commands} == {"w1", "w2"}
     assert self.file(hosts, "w2", internal) is not None
+
+  @pytest.mark.parametrize("failing, step", [("w1", "write"), ("w2", "write"), ("w1", "networks"), ("w2", "networks")])
+  async def test_a_failure_on_one_worker_still_writes_the_others_and_is_the_routes_error(
+          self, manager, called, hosts, provider, notices, failing, step):
+    await applied(manager, called.domain)
+    DomainCaller.delete().where(DomainCaller.domain == called.domain.id).execute()
+    other = Application.create(project=called.app.project, name="other", label="Other", image="x")
+    DomainCaller.create(domain=called.domain, application=other)
+    for worker in ("w1", "w2"):
+      Container.create(application=other, worker=worker)
+    before = {worker: self.file(hosts, worker, called.domain) for worker in ("w1", "w2")}
+    hosts.fails = f"{failing}:{DYNAMIC}/domain-" if step == "write" else f"{failing}:ids=$(docker network ls"
+    view = (await applied(manager, called.domain)).view
+    [healthy] = {"w1", "w2"} - {failing}
+    assert self.file(hosts, failing, called.domain) == before[failing]
+    assert self.file(hosts, healthy, called.domain) != before[healthy]
+    assert Domains().route(called.domain.id, healthy).fingerprint == hosts.route(healthy, called.domain)
+    [(level, content, _)] = notices()
+    assert level == "error" and content.startswith("Domain api.red.int.example.test: its routing could not be updated: ")
+    assert (view.status, view.reason) == ("error", "route") and failing in view.error
+    assert provider.calls[1:] == []
 
   async def test_a_container_no_longer_serving_keeps_its_file_on_every_worker(self, manager, called, hosts):
     await applied(manager, called.domain)
