@@ -2,6 +2,7 @@
 worker whose commands run in a local shell (`test_containers.Worker`)."""
 import asyncio
 import base64
+import json
 import time
 from pathlib import Path
 
@@ -168,6 +169,24 @@ class TestDeploy:
         f"GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=http.extraHeader\nGIT_CONFIG_VALUE_0=Authorization: basic {token}\n")
     assert [(worker_host.state / f"secret-{name}").read_text() for name in ("GIT_AUTH_TOKEN", "NPM")] == ["s3cr3t-t0ken", "abc"]
     assert not any(Path(config.WORKER_TMP_DIR).glob("build-*"))
+
+  async def test_a_docker_auth_config_pulls_its_base_images_keeping_buildx_state_and_plugins_in_the_workers_folder(
+          self, manager, worker_host, container, git, builder):
+    Application.update(env='DOCKER_AUTH_CONFIG={"auths":{"ghcr.io":{"auth":"eA=="}}}').where(Application.id == git.id).execute()
+    manager.request_deploy(container.id)
+    await drain(manager)
+    content, mode = (worker_host.state / "build-config").read_text().splitlines()
+    assert (json.loads(content), mode) == (
+        {"auths": {"ghcr.io": {"auth": "eA=="}}, "cliPluginsExtraDirs": ["/root/.docker/cli-plugins"]}, "600")
+    assert (worker_host.state / "build-buildx-config").read_text() == "/root/.docker/buildx\n"
+    assert not (worker_host.state / "pull-config").exists()
+    assert not any(Path(config.WORKER_TMP_DIR).glob("build-*"))
+
+  async def test_a_build_without_a_docker_auth_config_uses_the_workers_own_login(self, manager, worker_host, container, git,
+                                                                                 builder):
+    manager.request_deploy(container.id)
+    await drain(manager)
+    assert not (worker_host.state / "build-config").exists()
 
 
 class TestFailures:

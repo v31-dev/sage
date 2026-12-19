@@ -1,9 +1,9 @@
 """The file a project or an application is exported to and imported from: its configuration with its variables' keys
-and no values, and its volumes, without containers, Domains or volume data. A file is read in the shape this release
+and no values, its volumes and its files as written, without containers, Domains or volume data. A file is read in the shape this release
 writes, less the fields an older release didn't write."""
 import config
 from services.applications.lookup import find_application
-from services.db.models import Application, Project, Volume, db
+from services.db.models import Application, File, Project, Volume, db
 from values.key_values import keys_only
 
 _TEXT = (str,)
@@ -16,9 +16,11 @@ FIELDS = {
                     "image": _OPTIONAL_TEXT, "repo": _OPTIONAL_TEXT, "path": _TEXT, "env": _OPTIONAL_TEXT,
                     "args": _OPTIONAL_TEXT, "build_secrets": _OPTIONAL_TEXT, "command": _OPTIONAL_TEXT,
                     "response_headers": (dict, type(None)), "health_check": (dict, type(None)),
-                    "memory_limit_mb": (int, type(None)), "cpu_limit": (int, float, type(None)), "volumes": (list,)},
+                    "memory_limit_mb": (int, type(None)), "cpu_limit": (int, float, type(None)), "volumes": (list,),
+                    "files": (list, type(None))},
     "volume": {"name": _TEXT, "path": _TEXT, "backup_schedule": (dict, type(None)), "backup_command": _OPTIONAL_TEXT,
                "restore_command": _OPTIONAL_TEXT},
+    "file": {"path": _TEXT, "content": _TEXT},
 }
 # Exported with their keys and no values.
 VARIABLES = ("env", "args", "build_secrets")
@@ -32,7 +34,9 @@ def _exported(level: str, row, **nested) -> dict:
 
 def _application(application: Application) -> dict:
   volumes = Volume.select().where(Volume.application == application.id).order_by(Volume.name)
-  return _exported("application", application, volumes=[_exported("volume", volume) for volume in volumes])
+  files = File.select().where(File.application == application.id).order_by(File.path)
+  return _exported("application", application, volumes=[_exported("volume", volume) for volume in volumes],
+                   files=[_exported("file", file) for file in files])
 
 
 def project_export(project_name: str, application_names: list[str]) -> dict:
@@ -89,4 +93,6 @@ def read_file(data, kind: str) -> dict:
     _checked("application", application, "An application in the file")
     for volume in application["volumes"]:
       _checked("volume", volume, f"A volume of application '{application['name']}' in the file")
+    for file in application["files"] or []:
+      _checked("file", file, f"A file of application '{application['name']}' in the file")
   return data[kind]

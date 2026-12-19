@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import json
 import os
 import stat
 import subprocess
@@ -15,15 +16,16 @@ import pytest
 import config
 from services.applications.commands import delete_volume
 from services.applications.commands import patch_application as commands_patch
+from services.applications.commands import patch_global_env
 from services.applications.deploy_input import capture_deploy_config
 from services.backups.commands import add_backups, settle_backups
 from services.containers import commands
-from services.containers.placement import placement_dir, placement_scope, placement_unit, record_path, runtime_name
+from services.containers.placement import placement_dir, placement_scope, placement_unit, record_path, runtime_name, volume_dir
 from services.containers.record import (Applied, Authority, Baseline, Operation, Recovery, Settled, TargetRead, TargetRecord, decode_record,
                                         encode_record)
 from services.containers.rendering import deployment_hash
 from services.containers.targets import Containers
-from services.db.models import Application, Container, ContainerEvent, Domain, Instance, Volume
+from services.db.models import Application, Container, ContainerEvent, Domain, File, Instance, Volume
 from services.logs import Logs
 from services.manager.builds import BuildsMixin
 from services.manager.containers import ContainersMixin
@@ -48,7 +50,9 @@ DOCKER = """#!/bin/sh
 # The worker's Docker: one runtime file per Compose project under $FAKE_DOCKER, and flags there that make it fail. A
 # runtime's Docker container is `id-<project>` until it is recreated (`replaced`). A command exec'd in a running one
 # runs here with the environment it is given; the host process ids of a container's processes are in `processes-<name>`.
-# A pull prints `PULLED`'s digest, and one from a build worker's registry fails unless the registry holds it. A build keeps its arguments, its secrets and the units active as it runs, pushes its
+# A pull prints `PULLED`'s digest, and one from a build worker's registry fails unless the registry holds it. A pull or
+# a build given a DOCKER_CONFIG keeps its config.json and that file's mode (`pull-config`, `build-config`), and a build its
+# BUILDX_CONFIG. A build keeps its arguments, its secrets and the units active as it runs, pushes its
 # image as `BUILT` into `registry/<repository>/<tag>` and writes its metadata file; `build-fails` holds what a failed
 # build prints.
 state="$FAKE_DOCKER"
@@ -56,6 +60,7 @@ for last; do :; done
 case "$1 $2 $4" in
   "pull "*)
     echo "$2" >> "$state/pulled"
+    [ -n "$DOCKER_CONFIG" ] && { { cat "$DOCKER_CONFIG/config.json"; echo; } > "$state/pull-config"; stat -c %a "$DOCKER_CONFIG/config.json" >> "$state/pull-config"; }
     [ -e "$state/pull-fails" ] && { echo "Error response from daemon: manifest unknown"; exit 1; }
     case "$2" in
       *.int.*/*@sha256:*|127.0.0.1:5000/*@sha256:*)
@@ -67,6 +72,7 @@ case "$1 $2 $4" in
     ;;
   "buildx build"*)
     echo "$@" > "$state/build-arguments"
+    [ -n "$DOCKER_CONFIG" ] && { { cat "$DOCKER_CONFIG/config.json"; echo; } > "$state/build-config"; stat -c %a "$DOCKER_CONFIG/config.json" >> "$state/build-config"; echo "$BUILDX_CONFIG" > "$state/build-buildx-config"; }
     ls "$state" | grep '^unit-' > "$state/units-at-build"
     previous=
     for argument; do
@@ -256,9 +262,12 @@ class Worker:
       content = content.replace("${" + key + "}", str(value))
     if formatter:
       content = formatter(content)
-    Path(dst).parent.mkdir(parents=True, exist_ok=True)
-    Path(dst).write_text(content)
-    Path(dst).chmod(mode)
+    # Written aside and renamed over `dst`, as the real copy is, so a read-only file is replaced too.
+    temporary = Path(f"{dst}.tmp")
+    temporary.parent.mkdir(parents=True, exist_ok=True)
+    temporary.write_text(content)
+    temporary.chmod(mode)
+    temporary.replace(dst)
 
 
 class Lifecycle(ContainersMixin, BuildsMixin, LifecycleMixin, QueueMixin):
@@ -387,6 +396,18 @@ class TestDeploy:
     assert (env.read_text(), stat.S_IMODE(env.stat().st_mode)) == ("GREETING=hi", 0o600)
     assert f'sage.deployment: "{worker_record(container).operation.id}"' in placement_file(container, "docker-compose.yml").read_text()
 
+  async def test_a_deploy_keeps_the_folder_of_a_volume_configured_since_its_request_and_prunes_a_deleted_ones(
+          self, manager, worker_host, container, application):
+    requested = capture_deploy_config(application.id)
+    added = Volume.create(application=application, name="data", path="/data")
+    restored = Path(volume_dir(config.WORKER_HOME_DIR, container.id, added.id)) / "restored"
+    deleted = Path(volume_dir(config.WORKER_HOME_DIR, container.id, "0123456789abcdef"))
+    for path in (restored, deleted / "old"):
+      path.parent.mkdir(parents=True, exist_ok=True)
+      path.write_text("data\n")
+    await manager.deploy_container(container.id, requested)
+    assert (restored.read_text(), deleted.exists()) == ("data\n", False)
+
   async def test_a_deploy_in_emergency_mode_records_it_and_shows_the_container_in_it_not_routed(
           self, manager, worker_host, container, application):
     Application.update(emergency_mode=True).where(Application.id == application.id).execute()
@@ -414,6 +435,20 @@ class TestDeploy:
         "Deployed in Emergency mode (task t1)", "Deployed (task t1)"]
     assert caplog.messages.count("Deploys in Emergency mode: `sleep` runs in place of the application, with no health check.") == 1
 
+  async def test_a_deploy_writes_its_files_filled_in_and_read_only_and_drops_those_deleted_since(
+          self, manager, worker_host, container, application):
+    Application.update(env="PORT=8080").where(Application.id == application.id).execute()
+    kept = File.create(application=application, path="/etc/app.conf", content="port ${app.PORT}\n")
+    dropped = File.create(application=application, path="/etc/old.conf", content="old")
+    await deploy(manager, container)
+    files = placement_file(container, "files")
+    assert ((files / kept.id).read_text(), stat.S_IMODE((files / kept.id).stat().st_mode)) == ("port 8080\n", 0o444)
+    assert f"files/{kept.id}:/etc/app.conf:ro" in placement_file(container, "docker-compose.yml").read_text()
+
+    dropped.delete_instance()
+    await deploy(manager, container)
+    assert sorted(path.name for path in files.iterdir()) == [kept.id]
+
   async def test_a_redeploy_replaces_the_running_deployment(self, manager, worker_host, container):
     await deploy(manager, container)
     first = worker_record(container).operation.id
@@ -438,6 +473,21 @@ class TestDeploy:
     assert worker_record(container).applied.image == f"nginx@{PULLED}"
     assert f'image: "nginx@{PULLED}"' in placement_file(container, "docker-compose.yml").read_text()
     assert not (worker_host.state / "build-arguments").exists()
+
+  async def test_a_docker_auth_config_pulls_with_a_private_config_removed_after_and_never_reaches_the_container(
+          self, manager, worker_host, container, application):
+    auth = '{"auths":{"ghcr.io":{"auth":"dXNlcjp0b2tlbg=="}}}'
+    patch_global_env({"env": f"REGISTRY={auth}"})
+    commands_patch(application.id, {"env": "A=1\nDOCKER_AUTH_CONFIG=${global.REGISTRY}\nGIT_AUTH_TOKEN=t0ken"})
+    await deploy(manager, container)
+    content, mode = (worker_host.state / "pull-config").read_text().splitlines()
+    assert (json.loads(content), mode) == (json.loads(auth), "600")
+    assert not any(Path(config.WORKER_TMP_DIR).glob("pull-*"))
+    assert placement_file(container, ".env").read_text() == "A=1"
+
+  async def test_a_pull_without_a_docker_auth_config_uses_the_workers_own_login(self, manager, worker_host, container):
+    await deploy(manager, container)
+    assert not (worker_host.state / "pull-config").exists()
 
   async def test_a_deploy_that_fails_again_is_noticed_again_only_after_one_succeeded_between(
           self, manager, worker_host, container, notices):

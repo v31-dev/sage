@@ -10,9 +10,8 @@ import yaml
 
 import config
 from services.applications.deploy_input import DeployConfig
-from services.containers.placement import bridge_name, runtime_name, volume_dir
+from services.containers.placement import bridge_name, file_path, placement_dir, runtime_name, volume_dir
 from services.containers.record import Authority
-from values.key_values import parse_multiline_kv
 
 COMPOSE_TEMPLATE = config.TEMPLATES_DIR / "worker/application/compose.yml"
 # The Compose template's digest, part of every deployment's hash: it ships in the image, so it is worked out once.
@@ -33,12 +32,23 @@ def deployment_hash(deploy: DeployConfig) -> str:
   return hashlib.sha256(f"{deploy.content_hash}:{COMPOSE_DIGEST}".encode()).hexdigest()
 
 
-def with_project_env(deploy: DeployConfig) -> tuple[str, str, str, str]:
-  """The env, build args, build secrets and command, with the project's env filling their `${KEY}` references."""
-  texts = (deploy.env, deploy.args, deploy.build_secrets, deploy.command)
-  for key, value in parse_multiline_kv(deploy.project_env, lambda key, value: (key, value)):
-    texts = tuple(text.replace("${" + key + "}", value) for text in texts)
-  return texts
+def docker_config(auth_config: str, plugin_dirs: tuple[str, ...] = ()) -> str:
+  """The application's `DOCKER_AUTH_CONFIG` as the `config.json` Sage points `DOCKER_CONFIG` at, with `plugin_dirs`
+  first in its `cliPluginsExtraDirs`: the CLI looks for its plugins in its config folder, so a plugin installed in the
+  worker's own one would not be found otherwise."""
+  content = json.loads(auth_config)
+  if plugin_dirs:
+    content["cliPluginsExtraDirs"] = [*plugin_dirs, *content.get("cliPluginsExtraDirs", [])]
+  return json.dumps(content)
+
+
+def pull_command(image: str, config_dir: str | None = None) -> str:
+  """Pulls `image`; with `config_dir`, the folder of the application's `config.json`, with its credentials, removing
+  the folder as it ends whatever the pull did."""
+  pull = f"docker pull {shlex.quote(image)}"
+  if config_dir is None:
+    return pull
+  return f"chmod 700 {config_dir} && DOCKER_CONFIG={config_dir} {pull}; status=$?; rm -rf {config_dir}; exit $status"
 
 
 def pinned_image(image: str, pulled: list[str]) -> str:
@@ -51,8 +61,8 @@ def pinned_image(image: str, pulled: list[str]) -> str:
 
 
 def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: str, home: str, image: str) -> tuple[PlacementFile, ...]:
-  """The env file and the Compose file, which runs `image`, already on the worker."""
-  env, _, _, command = with_project_env(deploy)
+  """The env file, the Compose file, which runs `image`, already on the worker, and the files it mounts read-only,
+  readable by whatever user the image runs as."""
   check = dict(deploy.health_check) if deploy.health_check is not None else None
   if deploy.emergency_mode or (check is not None and check["mode"] == "none"):
     healthcheck = "    healthcheck:\n      disable: true"
@@ -76,8 +86,8 @@ def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: 
       IMAGE=json.dumps(image),
       # Exec form passes each token literally. Blank leaves `command:` null, so the image's CMD runs; an empty
       # string would replace it with nothing.
-      COMMAND=f"[{', '.join(json.dumps(token) for token in shlex.split(command))}]"
-      if command.strip() and not deploy.emergency_mode else "",
+      COMMAND=f"[{', '.join(json.dumps(token) for token in shlex.split(deploy.command))}]"
+      if deploy.command.strip() and not deploy.emergency_mode else "",
       # `sleep` as PID 1 ignores SIGTERM, so `init` stops it at once rather than after Docker's grace period. An
       # entrypoint drops the image's CMD, and the application's command is left out, so `sleep` gets no arguments.
       EMERGENCY_MODE='    entrypoint: ["sleep", "infinity"]\n    init: true' if deploy.emergency_mode else "",
@@ -87,10 +97,13 @@ def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: 
           ([f"    mem_limit: {deploy.memory_limit_mb}m", f"    memswap_limit: {deploy.memory_limit_mb}m"]
            if deploy.memory_limit_mb is not None else [])
           + ([f"    cpus: {deploy.cpu_limit}"] if deploy.cpu_limit is not None else [])),
-      VOLUMES=", ".join(json.dumps(f"{volume_dir(home, authority.container_id, volume_id)}:{path}")
-                        for volume_id, path in deploy.volumes),
+      VOLUMES=", ".join([json.dumps(f"{volume_dir(home, authority.container_id, volume_id)}:{path}")
+                         for volume_id, path in deploy.volumes]
+                        + [json.dumps(f"{placement_dir(home, authority.container_id)}/{file_path(file_id)}:{path}:ro")
+                           for file_id, path, _ in deploy.files]),
   )
   # Parsed only to refuse a malformed file: dumping it again would drop the template's quotes, and Compose reads YAML
   # 1.2, where an unquoted id such as 5555555555555e55 is a number.
   yaml.safe_load(compose)
-  return PlacementFile(".env", env, 0o600), PlacementFile("docker-compose.yml", compose, 0o644)
+  return (PlacementFile(".env", deploy.env, 0o600), PlacementFile("docker-compose.yml", compose, 0o644),
+          *(PlacementFile(file_path(file_id), content, 0o444) for file_id, _, content in deploy.files))

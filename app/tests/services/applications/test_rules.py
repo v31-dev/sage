@@ -1,12 +1,14 @@
+import re
 from datetime import datetime
 from itertools import islice
 
 import pytest
 from croniter import croniter
 
-from services.applications.rules import (MAX_RESPONSE_HEADERS, apply_type, backup_schedule_cron, response_headers, validate_backup_schedule,
-                                         validate_cpu_limit, validate_health_check, validate_image, validate_memory_limit, validate_repo,
-                                         validate_response_headers, validate_volume_path)
+from services.applications.rules import (MAX_RESPONSE_HEADERS, apply_type, backup_schedule_cron, check_mounts, response_headers,
+                                         validate_backup_schedule, validate_cpu_limit, validate_file_content, validate_file_path,
+                                         validate_health_check, validate_image, validate_memory_limit, validate_repo, validate_response_headers,
+                                         validate_volume_path)
 from values.headers import APPLICATION_OWN_HEADERS, SECURITY_HEADERS
 
 
@@ -76,6 +78,53 @@ def test_an_absolute_path_is_accepted(path):
 def test_a_relative_path_or_one_with_a_colon_quote_or_line_break_is_refused(path):
   with pytest.raises(ValueError, match="Invalid volume path"):
     validate_volume_path(path)
+
+
+@pytest.mark.parametrize("path", ["/app.conf", "/etc/nginx/nginx.conf", "/var/lib/my app/.env", "/a/b..c"])
+def test_an_absolute_path_to_a_file_is_accepted(path):
+  assert validate_file_path(path) == path
+
+
+@pytest.mark.parametrize("path", ["app.conf", "", None, "/", "/etc/", "/etc//app.conf", "//app.conf", "/etc/./app.conf",
+                                  "/etc/../app.conf", "/etc/..", "/app.conf:ro", '/a"b', "/a\nb"])
+def test_a_file_path_that_isnt_absolute_or_as_it_resolves_is_refused(path):
+  with pytest.raises(ValueError, match="Invalid file path"):
+    validate_file_path(path)
+
+
+@pytest.mark.parametrize("content", ["", "  kept as written \n", "é" * (128 * 1024)])
+def test_text_up_to_256_kib_is_a_files_content(content):
+  assert validate_file_content(content) == content
+
+
+@pytest.mark.parametrize("content, message", [
+    (None, "must be text"), (1, "must be text"), ("\ud800", "must be UTF-8 text"),
+    ("é" * (128 * 1024) + "x", "at most 256 KiB"),
+])
+def test_other_content_is_refused(content, message):
+  with pytest.raises(ValueError, match=message):
+    validate_file_content(content)
+
+
+@pytest.mark.parametrize("volumes, files", [
+    (["/data"], [("/data/app.conf", "")]),
+    (["/data", "/"], [("/etc/app.conf", ""), ("/etc/app.conf.d", "")]),
+    ([], [("/a", "x" * 512 * 1024), ("/b", "x" * 512 * 1024)]),
+])
+def test_files_beside_or_under_volumes_within_1_mib_can_all_be_mounted(volumes, files):
+  check_mounts(volumes, files)
+
+
+@pytest.mark.parametrize("volumes, files, message", [
+    (["/etc/app.conf"], [("/etc/app.conf", "")], "A file and a volume can't both be mounted at /etc/app.conf."),
+    (["/etc/app.conf/"], [("/etc/app.conf", "")], "Nothing can be mounted under the file /etc/app.conf."),
+    (["/etc/app.conf/x"], [("/etc/app.conf", "")], "Nothing can be mounted under the file /etc/app.conf."),
+    ([], [("/etc/app.conf", ""), ("/etc/app.conf/x", "")], "Nothing can be mounted under the file /etc/app.conf."),
+    ([], [("/a", "x" * 512 * 1024), ("/b", "x" * 512 * 1024 + "x")], "at most 1 MiB together"),
+])
+def test_a_mount_at_or_under_a_file_or_files_over_1_mib_are_refused(volumes, files, message):
+  with pytest.raises(ValueError, match=re.escape(message)):
+    check_mounts(volumes, files)
 
 
 class TestBackupSchedule:

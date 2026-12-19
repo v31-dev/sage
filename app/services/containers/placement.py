@@ -64,6 +64,11 @@ def volume_dir(home: str, container_id: str, volume_id: str) -> str:
   return f"{placement_dir(home, container_id)}/volumes/{volume_id}"
 
 
+def file_path(file_id: str) -> str:
+  """Where a deployment writes a file it mounts, in its placement's folder."""
+  return f"files/{file_id}"
+
+
 def records_command(home: str, container_id: str = "*") -> str:
   """Lists the container's record, or every record on the worker, for `record.parse_record_listing`."""
   return f"grep -H . {placements_dir(home)}/{container_id}/record.json 2>/dev/null || true"

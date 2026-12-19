@@ -103,7 +103,7 @@ async function onClickClone() {
           />
           <Field>
             <p class="text-sm text-muted-foreground">
-              Variables come without their values, and volumes start empty.
+              Variables come without their values, files come as written, and volumes start empty.
             </p>
           </Field>
           <Field v-if="error">

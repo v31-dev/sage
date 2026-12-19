@@ -57,15 +57,21 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {})
 
+const referencesTooltip =
+  '${global.KEY}, ${project.KEY} and ${app.KEY} read the global, project and application environment'
 const commonTooltip =
   'KEY=VALUE pairs, one per line\nComments with # are allowed\nVALUE can be string quoted\n' +
-  '${KEY} resolves to project env values\n'
-const envTooltip = commonTooltip
+  referencesTooltip
+const envTooltip =
+  'KEY=VALUE pairs, one per line\nComments with # are allowed\nVALUE can be string quoted\n' +
+  '${global.KEY} and ${project.KEY} read the global and project environment, ${app.KEY} a line above\n' +
+  "DOCKER_AUTH_CONFIG=<a Docker config.json on one line> signs in to the image's registries, " +
+  'never passed to the container'
 const commandTooltip =
-  "Overrides the image's default command, e.g. python -m http.server 8000\n" +
-  '${KEY} resolves to project env values'
+  "Overrides the image's default command, e.g. python -m http.server 8000\n" + referencesTooltip
 const buildSecretsTooltip =
-  commonTooltip + 'Set GIT_AUTH_TOKEN=<token> to build a private repository'
+  commonTooltip +
+  '\nGIT_AUTH_TOKEN=<token>, e.g. ${global.GITHUB_TOKEN}, builds a private repository'
 const healthCommandTooltip =
   'Runs in a shell inside the container, e.g. curl -f http://localhost:8000/health || exit 1\n' +
   "Exits 0 when healthy\n$KEY reads the container's environment"
@@ -245,7 +251,7 @@ async function handleUpdateApplication() {
             />
           </Field>
           <Field v-if="editFormData.type == 'git'">
-            <FieldLabelHelp for="args" :help="envTooltip">
+            <FieldLabelHelp for="args" :help="commonTooltip">
               Build Arguments (optional)
             </FieldLabelHelp>
             <CustomInput

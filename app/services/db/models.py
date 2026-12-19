@@ -1,8 +1,8 @@
 from peewee import SQL, BooleanField, CharField, Check, DateTimeField, FloatField, ForeignKeyField, IntegerField, Model, SqliteDatabase
 from playhouse.sqlite_ext import AutoIncrementField
 
-from services.db.fields import (AlphaNumericField, ChoiceField, CleanCharField, EncryptedJSONField, EncryptedKeyValueField, JSONField, LabelField,
-                                OriginListField)
+from services.db.fields import (AlphaNumericField, ChoiceField, CleanCharField, EncryptedJSONField, EncryptedKeyValueField, EncryptedTextField,
+                                JSONField, LabelField, OriginListField)
 from utils.common import new_id, utcnow
 
 # Deferred: opened by Database at startup.
@@ -47,6 +47,12 @@ class Worker(BaseModel):
 
   class Meta:
     indexes = ((("subdomain",), True),)
+
+
+class GlobalEnv(BaseModel):
+  """The env every project and application can refer to (`values/references.py`): one row."""
+  id = IntegerField(primary_key=True, default=1, constraints=[Check("id = 1")])
+  env = EncryptedKeyValueField(null=True, verbose_name="Environment variables")
 
 
 class Project(BaseModel):
@@ -156,6 +162,17 @@ class Volume(BaseModel):
 
   class Meta:
     indexes = ((("application", "name"), True),)
+
+
+class File(BaseModel):
+  """A file the application's containers mount read-only at `path`, its content's references filled in at each deploy."""
+  id = CharField(primary_key=True, default=new_id)
+  path = CharField()
+  content = EncryptedTextField()
+  application = ForeignKeyField(Application, backref="files", on_delete="CASCADE")
+
+  class Meta:
+    indexes = ((("application", "path"), True),)
 
 
 EVENT_TRANSITIONS = ("admitted", "rejected", "succeeded", "failed", "interrupted", "recovered", "recovery_failed",

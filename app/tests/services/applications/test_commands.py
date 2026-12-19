@@ -3,12 +3,12 @@ import re
 import pytest
 
 from services.applications import commands
-from services.applications.commands import (attach_container, check_application_deletion, create_application, create_project, create_volume,
-                                            delete_application, delete_project, delete_volume, detach_container, patch_application, patch_project,
-                                            patch_volume)
+from services.applications.commands import (attach_container, check_application_deletion, create_application, create_file, create_project,
+                                            create_volume, delete_application, delete_file, delete_project, delete_volume, detach_container,
+                                            patch_application, patch_file, patch_global_env, patch_project, patch_volume)
 from services.applications.transfer import application_export, project_export
 from services.builds.commands import begin_build
-from services.db.models import Application, Backup, Build, Container, ContainerEvent, Domain, DomainCaller, Project, Volume, Worker
+from services.db.models import Application, Backup, Build, Container, ContainerEvent, Domain, DomainCaller, File, GlobalEnv, Project, Volume, Worker
 from services.updates import UpdateSource
 from utils.errors import Conflict
 
@@ -24,6 +24,31 @@ def stored(row):
 
 def fields(row, names):
   return tuple(getattr(row, name) for name in names)
+
+
+class TestGlobalEnv:
+  def test_it_is_one_row_saved_encrypted_and_empty_at_first(self, db):
+    assert (GlobalEnv.select().count(), GlobalEnv.get_by_id(1).env) == (1, None)
+    patch_global_env({"env": " A=1\nB=2 "})
+    assert stored(GlobalEnv.get_by_id(1)).env == "A=1\nB=2"
+    assert "A=1" not in db.execute_sql('SELECT "env" FROM "globalenv"').fetchone()[0]
+
+  def test_an_invalid_env_or_another_field_is_refused(self, db, signals):
+    with pytest.raises(ValueError, match="^Environment variables must contain lines in KEY=value format"):
+      patch_global_env({"env": "9BAD=1"})
+    with pytest.raises(ValueError, match="Unknown fields: id."):
+      patch_global_env({"id": 2})
+    assert (GlobalEnv.get_by_id(1).env, signals) == (None, [])
+
+  def test_a_change_tells_the_page_of_every_application_and_no_change_says_nothing(self, application, signals):
+    other = create_project("Other")
+    Application.create(project=other, name="api", label="API", image="nginx")
+    patch_global_env({"env": "A=1"})
+    assert {signal for signal in signals if signal[0] == UpdateSource.APPLICATION} == {
+        (UpdateSource.APPLICATION, "demo/web"), (UpdateSource.APPLICATION, "other/api")}
+    signals.clear()
+    patch_global_env({"env": "A=1 "})
+    assert signals == []
 
 
 class TestProject:
@@ -458,6 +483,91 @@ class TestTransaction:
     assert Worker.select().count() == 1
 
 
+class TestFile:
+  def test_it_is_created_with_its_path_trimmed_and_its_content_as_written_and_encrypted(self, application, signals, db):
+    file = create_file(application.id, " /etc/app.conf ", "  key: ${app.KEY}\n\n")
+    assert (stored(file).path, stored(file).content) == ("/etc/app.conf", "  key: ${app.KEY}\n\n")
+    assert "key:" not in db.execute_sql('SELECT "content" FROM "file"').fetchone()[0]
+    assert signals == [(UpdateSource.APPLICATION, "demo/web")]
+
+  @pytest.mark.parametrize("path, content, message", [
+      ("etc/app.conf", "", "Invalid file path"),
+      ("/etc/", "", "Invalid file path"),
+      (None, "", "Invalid file path"),
+      ("/app.conf", None, "must be text"),
+      ("/app.conf", "x" * (256 * 1024 + 1), "at most 256 KiB"),
+  ])
+  def test_an_invalid_file_is_refused(self, application, signals, path, content, message):
+    with pytest.raises(ValueError, match=message):
+      create_file(application.id, path, content)
+    assert not File.select().exists()
+    assert signals == []
+
+  def test_a_second_file_at_the_same_path_is_refused_on_create_and_on_move(self, application):
+    create_file(application.id, "/a.conf", "")
+    other = create_file(application.id, "/b.conf", "")
+
+    with pytest.raises(Conflict, match="A file at /a.conf already exists in this application."):
+      create_file(application.id, "/a.conf", "x")
+    with pytest.raises(Conflict, match="A file at /a.conf already exists in this application."):
+      patch_file(other.id, {"path": "/a.conf"})
+
+  def test_a_file_and_a_volume_cant_share_a_path_or_go_under_a_file_whichever_comes_second(self, application):
+    file = create_file(application.id, "/etc/app.conf", "")
+    volume = create_volume(application.id, "data", "/data")
+
+    for refused in (lambda: create_volume(application.id, "conf", "/etc/app.conf"),
+                    lambda: patch_volume(volume.id, {"path": "/etc/app.conf/"}),
+                    lambda: create_file(application.id, "/data", ""),
+                    lambda: patch_file(file.id, {"path": "/data"})):
+      with pytest.raises(ValueError, match="mounted"):
+        refused()
+    assert ([stored(row).path for row in (file, volume)], Volume.select().count(), File.select().count()) == (
+        ["/etc/app.conf", "/data"], 1, 1)
+    create_file(application.id, "/data/app.conf", "")
+
+  def test_an_applications_files_hold_at_most_1_mib_together(self, application):
+    file = create_file(application.id, "/a", "x" * 128 * 1024)
+    for path in ("/b", "/c", "/d"):
+      create_file(application.id, path, "x" * 256 * 1024)
+    with pytest.raises(ValueError, match="at most 1 MiB together"):
+      create_file(application.id, "/e", "x" * (128 * 1024 + 1))
+    patch_file(file.id, {"content": "x" * 256 * 1024})
+    with pytest.raises(ValueError, match="at most 1 MiB together"):
+      create_file(application.id, "/e", "x")
+    create_file(application.id, "/e", "")
+    assert (File.select().count(), len(stored(file).content)) == (5, 256 * 1024)
+
+  def test_a_patch_keeps_its_identity_and_one_that_changes_nothing_tells_no_page(self, application, signals):
+    file = create_file(application.id, "/app.conf", "a")
+    signals.clear()
+
+    patch_file(file.id, {"path": "/app.conf", "content": "a"})
+    assert signals == []
+    patch_file(file.id, {"content": " b "})
+    patch_file(file.id, {"path": " /other.conf "})
+    assert (stored(file).id, stored(file).path, stored(file).content) == (file.id, "/other.conf", " b ")
+    assert signals == [(UpdateSource.APPLICATION, "demo/web")] * 2
+
+  def test_a_patch_of_another_field_is_refused(self, application):
+    file = create_file(application.id, "/app.conf", "a")
+    with pytest.raises(ValueError, match="Unknown fields: mode."):
+      patch_file(file.id, {"mode": 0o644})
+
+  def test_it_is_deleted_even_while_a_deploy_is_requested_and_goes_with_its_application(self, application, worker, signals):
+    Container.create(application=application, worker=worker, intent="deploy")
+    file = create_file(application.id, "/app.conf", "a")
+    signals.clear()
+    delete_file(file.id)
+    assert not File.select().exists()
+    assert (UpdateSource.APPLICATION, "demo/web") in signals
+
+    create_file(application.id, "/app.conf", "a")
+    Container.delete().execute()
+    delete_application(application.id)
+    assert not File.select().exists()
+
+
 class TestImport:
   @pytest.fixture
   def shop(self, db):
@@ -468,15 +578,17 @@ class TestImport:
     Application.create(project=project, name="web", label="Web", image="nginx")
     Volume.create(application=api, name="db", path="/var/lib/db", backup_schedule={"every": "day", "hour": 3, "minute": 0},
                   backup_command="pg_dump", restore_command="psql")
+    File.create(application=api, path="/etc/api.conf", content="db: ${project.DB}\n")
     Container.create(application=api, worker=Worker.create(hostname="w1", subdomain="red"))
     return project
 
   @staticmethod
   def rows(project_name):
-    """Each application of the project with its volumes, as an export file holds them."""
+    """Each application of the project with its volumes and files, as an export file holds them."""
     return [(fields(application, ("name", "label", "description", *commands.IMPORTED_FIELDS, "response_headers")),
              [fields(volume, ("name", "path", "backup_schedule", "backup_command", "restore_command"))
-              for volume in application.volumes.order_by(Volume.name)])
+              for volume in application.volumes.order_by(Volume.name)],
+             [fields(file, ("path", "content")) for file in application.files.order_by(File.path)])
             for application in Application.select().join(Project).where(Project.name == project_name).order_by(Application.name)]
 
   def test_a_project_comes_back_under_its_new_label_with_its_description_applications_and_keys_only(self, shop, signals):
@@ -488,7 +600,8 @@ class TestImport:
     assert [row[0][0] for row in imported] == ["api", "web"]
     assert imported[0][0][5:] == ("https://github.com/user/api.git#main", "build/Dockerfile", "A=", "V=", "T=", "serve",
                                   {"X-App": "v1"})
-    assert [row[1] for row in imported] == [row[1] for row in self.rows("shop")]
+    assert [row[1:] for row in imported] == [row[1:] for row in self.rows("shop")]
+    assert imported[0][2] == [("/etc/api.conf", "db: ${project.DB}\n")]
     assert Container.select().join(Application).where(Application.project == "shopcopy").count() == 0
     assert signals == [(UpdateSource.APPLICATION, "shopcopy/api"), (UpdateSource.APPLICATION, "shopcopy/web")]
 
@@ -497,7 +610,7 @@ class TestImport:
     data["application"]["description"] = "The API"
     application = commands.import_application("demo", "Api Copy", data)
     assert (stored(application).name, stored(application).label, stored(application).description) == ("apicopy", "Api Copy", "The API")
-    assert self.rows("demo")[0][1] == self.rows("shop")[0][1]
+    assert self.rows("demo")[0][1:] == self.rows("shop")[0][1:]
     assert (stored(project).application_count, stored(application).container_count) == (1, 0)
     assert signals == [(UpdateSource.APPLICATION, "demo/apicopy")]
 
@@ -522,6 +635,11 @@ class TestImport:
        "Application 'api' in the file: A restore command needs a backup command."),
       (lambda f: f["project"]["applications"][0]["volumes"].append(dict(f["project"]["applications"][0]["volumes"][0])),
        "Application 'api' in the file: two volumes are named 'db'."),
+      (lambda f: f["project"]["applications"][0]["files"][0].update(path="relative"), "Application 'api' in the file: Invalid file path"),
+      (lambda f: f["project"]["applications"][0]["files"].append(dict(f["project"]["applications"][0]["files"][0])),
+       "Application 'api' in the file: two files are at /etc/api.conf."),
+      (lambda f: f["project"]["applications"][0]["files"][0].update(path="/var/lib/db"),
+       "Application 'api' in the file: A file and a volume can't both be mounted at /var/lib/db."),
       (lambda f: f["project"]["applications"][1].update(name="api"), "More than one application in the file is named api."),
       (lambda f: f["project"].update(env="9BAD=1"), "Environment variables must contain"),
       (lambda f: f["project"]["applications"][0].update(extra=1), "An application in the file has unknown fields: extra."),
@@ -534,8 +652,14 @@ class TestImport:
     change(data)
     with pytest.raises(ValueError, match=re.escape(refusal)):
       commands.import_project("Copy", data)
-    assert (Project.select().count(), Application.select().count(), Volume.select().count()) == (1, 2, 1)
+    assert (Project.select().count(), Application.select().count(), Volume.select().count(), File.select().count()) == (1, 2, 1, 1)
     assert signals == []
+
+  def test_a_file_from_before_files_imports_without_any(self, shop, project):
+    data = application_export("shop", "api")
+    del data["application"]["files"]
+    application = commands.import_application("demo", "Api Copy", data)
+    assert not application.files.exists()
 
   def test_a_file_of_the_other_kind_is_refused(self, shop, project):
     with pytest.raises(ValueError, match="This file holds a project, not an application."):

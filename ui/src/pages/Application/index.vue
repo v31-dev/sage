@@ -7,9 +7,11 @@ import SectionTitle from '@/components/SectionTitle.vue'
 import { useWatchedState } from '@/composables/useWatchedState'
 import { fetchApplication, type Application } from '@/services/api'
 import AddContainerButton from './AddContainerButton.vue'
+import AddFileButton from './AddFileButton.vue'
 import AddVolumeButton from './AddVolumeButton.vue'
 import ApplicationHeader from './ApplicationHeader.vue'
 import ContainerCard from './ContainerCard.vue'
+import FileCard from './FileCard.vue'
 import ResponseHeadersCard from './ResponseHeadersCard.vue'
 import VolumeCard from './VolumeCard.vue'
 
@@ -105,6 +107,32 @@ const {
             :key="volume.name"
             :application="application"
             :volume="volume"
+            :loadApplication="loadApplication"
+          />
+        </div>
+      </section>
+
+      <!-- Files -->
+      <section class="space-y-4">
+        <div class="flex items-center justify-between">
+          <SectionTitle
+            title="Files"
+            :size="4"
+            tooltip="Mounted read-only in each container. Application needs to be deployed again if a file is modified."
+          />
+          <AddFileButton :application="application" :loadApplication="loadApplication" />
+        </div>
+
+        <p v-if="application.files.length === 0" class="text-sm text-muted-foreground">
+          No files configured.
+        </p>
+
+        <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+          <FileCard
+            v-for="file in application.files"
+            :key="file.id"
+            :application="application"
+            :file="file"
             :loadApplication="loadApplication"
           />
         </div>

@@ -4,6 +4,7 @@ import AddApplicationButton from '@/pages/Applications/AddApplicationButton.vue'
 import AddProjectButton from '@/pages/Applications/AddProjectButton.vue'
 import DeleteProjectButton from '@/pages/Applications/DeleteProjectButton.vue'
 import EditProjectButton from '@/pages/Applications/EditProjectButton.vue'
+import GlobalEnvDialog from '@/pages/Applications/GlobalEnvDialog.vue'
 import ProjectMenu from '@/pages/Applications/ProjectMenu.vue'
 import ProjectsMenu from '@/pages/Applications/ProjectsMenu.vue'
 import {
@@ -12,8 +13,10 @@ import {
   createProject,
   deleteProject,
   exportProject,
+  fetchGlobalEnv,
   importApplication,
   importProject,
+  updateGlobalEnv,
   updateProject,
   type ProjectPage,
 } from '@/services/api'
@@ -29,6 +32,8 @@ vi.mock('@/services/api', async importOriginal => ({
   importApplication: vi.fn(),
   cloneProject: vi.fn(),
   exportProject: vi.fn(),
+  fetchGlobalEnv: vi.fn(),
+  updateGlobalEnv: vi.fn(),
 }))
 
 const sampleProject: ProjectPage = {
@@ -278,6 +283,52 @@ describe('DeleteProjectButton with applications', () => {
     expect(wrapper.get('button').attributes('data-reason')).toBe(
       "A project with applications can't be deleted."
     )
+  })
+})
+
+describe('GlobalEnvDialog', () => {
+  const stubs = { ...dialogStubs, DialogDescription: { template: '<div><slot /></div>' } }
+
+  it('reads the global env each time it opens and saves it, blank as none', async () => {
+    vi.mocked(fetchGlobalEnv).mockResolvedValue({ env: 'A=1', updated_at: '2026-01-01T12:00:00' })
+    vi.mocked(updateGlobalEnv).mockResolvedValue({} as never)
+    const wrapper = mount(GlobalEnvDialog, { props: { open: false }, global: { stubs } })
+
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    const textarea = wrapper.get('textarea#global-env')
+    expect((textarea.element as HTMLTextAreaElement).value).toBe('A=1')
+
+    await textarea.setValue('')
+    await wrapper
+      .findAll('button')
+      .find(button => button.text() === 'Save')!
+      .trigger('click')
+    await flushPromises()
+
+    expect(fetchGlobalEnv).toHaveBeenCalledTimes(1)
+    expect(updateGlobalEnv).toHaveBeenCalledWith({ env: null })
+    expect(wrapper.emitted('update:open')).toEqual([[false]])
+  })
+
+  it('keeps the dialog open with the reason when the save is refused', async () => {
+    vi.mocked(fetchGlobalEnv).mockResolvedValue({ env: null, updated_at: '2026-01-01T12:00:00' })
+    vi.mocked(updateGlobalEnv).mockRejectedValue(
+      new Error('Environment variables must contain lines')
+    )
+    const wrapper = mount(GlobalEnvDialog, { props: { open: false }, global: { stubs } })
+
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    await wrapper.get('textarea#global-env').setValue('9BAD=1')
+    await wrapper
+      .findAll('button')
+      .find(button => button.text() === 'Save')!
+      .trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Environment variables must contain lines')
+    expect(wrapper.emitted('update:open')).toBeUndefined()
   })
 })
 
