@@ -1255,3 +1255,16 @@ def test_deployment_authority_is_checked_by_the_container_owner():
           if any(isinstance(operand, ast.Attribute) and operand.attr == "deployment_id" for operand in (node.left, *node.comparators)):
             violations.append(f"{m.path}:{node.lineno}: {ast.unparse(node)}")
   assert not violations, "Route applied-build reads and deployment_id checks through services/containers/decisions.py:\n" + "\n".join(violations)
+
+
+def test_commit_links_come_from_build_rows():
+  """Build commit links read `row.repo` from the Build row, never mutable `application.repo`."""
+  modules, *_ = _codebase()
+  violations = []
+  for m in modules:
+    for node in ast.walk(m.tree):
+      if isinstance(node, ast.Call) and (_dotted(node.func) or [""])[-1] == "commit_url" and node.args:
+        repo_arg = ast.unparse(node.args[0])
+        if "row.repo" not in repo_arg:
+          violations.append(f"{m.path}:{node.lineno}: commit_url({repo_arg}, ...)")
+  assert not violations, "Pass build-owned row.repo to commit_url:\n" + "\n".join(violations)

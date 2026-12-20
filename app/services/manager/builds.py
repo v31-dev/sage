@@ -82,11 +82,11 @@ class BuildsMixin:
     active = [build for build in active_builds(self.task_snapshot()) if build["application_id"] == application.id]
     if active:
       row = Build.get_or_none(Build.task_id == active[0]["task_id"])
-      return queued_build(active[0], row, application.repo)
+      return queued_build(active[0], row)
     newest_first = (Build.started_at.desc(), Build.task_id.desc())
     row = (Build.select().where((Build.application == application.id) & (Build.status != "running"))
            .order_by(*newest_first).first())
-    return finished_build(row, application.repo) if row else None
+    return finished_build(row) if row else None
 
   def application_builds(self, project: str, name: str) -> dict:
     """The application's builds: those running and queued in their turn, each with the Deploys waiting on it, and
@@ -107,8 +107,8 @@ class BuildsMixin:
                 .order_by(*newest_first).limit(config.LIST_MAX_ROWS))
     return {
         "application": application_reference(application),
-        "active": [queued_build(build, rows.get(build["task_id"]), application.repo) for build in active],
-        "finished": [finished_build(row, application.repo, deployed_on.get(row.task_id, ())) for row in finished],
+        "active": [queued_build(build, rows.get(build["task_id"])) for build in active],
+        "finished": [finished_build(row, deployed_on.get(row.task_id, ())) for row in finished],
     }
 
   def worker_registry(self, worker: Worker) -> dict | None:
@@ -196,7 +196,7 @@ class BuildsMixin:
     once, for the Deploys it holds back, which are refused."""
     url, ref, folder = parse_repo(deploy.repo)
     hash_, build_id = build_hash(deploy), task_id.get()
-    refusal = commands.begin_build(build_id, application_id, hostname, ref, hash_) if is_workable(hostname) else "offline"
+    refusal = commands.begin_build(build_id, application_id, hostname, ref, hash_, url) if is_workable(hostname) else "offline"
     if refusal == "application":
       logger.info(f"Application {application_id} was deleted before its build; nothing to do.")
       return

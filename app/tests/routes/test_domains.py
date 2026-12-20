@@ -77,3 +77,12 @@ class TestDelete:
   def test_an_unknown_domain_is_a_404_and_asks_for_nothing(self, client, domain, manager):
     assert client.delete(f"{URL}/missing").status_code == 404
     assert manager.calls == []
+
+
+@pytest.mark.parametrize("domain_type", ["public", "internal"])
+@pytest.mark.parametrize("bad_name", [[], {}, 123])
+def test_a_non_string_domain_name_returns_400_without_persisting(client, container, manager, domain_type, bad_name):
+  response = client.post(f"{URL}/", json={"container": container.id, "name": bad_name, "type": domain_type, "port": 80})
+  assert response.status_code == 400
+  assert Domain.select().count() == 0
+  assert manager.calls == []

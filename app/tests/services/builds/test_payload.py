@@ -39,7 +39,15 @@ class TestActiveBuilds:
     active = [{"task_id": task_id, "status": status, "application_id": application_id, "worker": "w1", "queued_at": AT,
                "started_at": None, "deploys": []}
               for task_id, status, application_id in (("b1", "running", 1), ("b2", "queued", 2), ("b3", "queued", 9))]
-    listed = registry_active_builds(active, {"b1": Build(task_id="b1", ref="main", sha="a" * 40)}, {1: WEB, 2: API})
+    listed = registry_active_builds(
+        active,
+        {"b1": Build(task_id="b1", ref="main", sha="a" * 40, repo="https://github.com/user/web.git")},
+        {1: WEB, 2: API},
+    )
     assert [(build["task_id"], build["sha"], build["application"]["name"]) for build in listed] == [
         ("b1", "a" * 40, "web"), ("b2", None, "api")]
     assert listed[0]["commit_url"] == f"https://github.com/user/web/commit/{'a' * 40}"
+
+  def test_a_build_without_a_stored_repo_omits_its_commit_link(self):
+    [image] = registry_images([succeeded("b1", WEB, "sha256:x")], (), 10)
+    assert image["commit_url"] is None

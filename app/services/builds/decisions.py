@@ -22,9 +22,15 @@ REPOSITORY = re.compile(r"[0-9]+")
 TAG = re.compile(r"[0-9a-f]+-[0-9a-f]+")
 
 
+# A Git application's repository: `<url>.git[#<ref>][:<folder>]`.
+REPO = re.compile(r"(?P<url>https?://[\w.-]+/[\w.-]+/[\w.-]+\.git)(?:#(?P<ref>[\w.-]+))?(?::(?P<folder>[\w./-]+))?")
+
+
 def parse_repo(repo: str) -> tuple[str, str, str]:
   """A Git application's repository (`<url>[#<ref>][:<folder>]`, `rules.validate_repo`) as its URL, the ref asked for
   (empty for the default branch) and the folder of its build context (empty for its root)."""
+  if match := REPO.fullmatch(repo):
+    return match["url"], match["ref"] or "", match["folder"] or ""
   url, _, fragment = repo.partition("#")
   ref, _, folder = fragment.partition(":")
   return url, ref, folder

@@ -880,3 +880,33 @@ class TestApplicationBuilds:
     manager.request_deploy(container.id)
     await drain(manager)
     assert worker_record(container).settled.result == "failed"
+
+  async def test_editing_the_repository_keeps_existing_and_active_build_links_on_the_original_repo(
+          self, manager, worker_host, container, git, builder, monkeypatch):
+    monkeypatch.setattr(manager, "domain_payloads", lambda _domains: [], raising=False)
+    old_repo = "https://github.com/user/old.git#main"
+    new_repo = "https://github.com/user/new.git#main"
+    expected_url = f"https://github.com/user/old/commit/{SHA}"
+    Application.update(repo=old_repo).where(Application.id == git.id).execute()
+
+    manager.request_deploy(container.id)
+    await drain(manager)
+
+    Application.update(args="VERSION=2").where(Application.id == git.id).execute()
+    release = hold_builds(worker_host, monkeypatch)
+    manager.add_task(**manager.build_request(git, "w1", capture_deploy_config(git.id), "b-active"))
+    await until_resolved(manager, "b-active")
+
+    Application.update(repo=new_repo).where(Application.id == git.id).execute()
+    app_builds = manager.application_builds("demo", "web")
+    registry = manager.worker_registry(Worker.get_by_id("w1"))
+    [payload] = manager.container_payloads([container])
+
+    assert app_builds["active"][0]["commit_url"] == expected_url
+    assert app_builds["finished"][0]["commit_url"] == expected_url
+    assert registry["active_builds"][0]["commit_url"] == expected_url
+    assert registry["images"][0]["commit_url"] == expected_url
+    assert payload["build"]["commit_url"] == expected_url
+
+    release.set()
+    await drain(manager)

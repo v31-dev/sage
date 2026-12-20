@@ -81,7 +81,7 @@ def _checked(level: str, value, where: str):
 def read_file(data, kind: str) -> dict:
   """The project or the application (`kind`) an export file holds, its every level checked against `FIELDS`; a
   ValueError naming what doesn't fit."""
-  if not isinstance(data, dict) or data.get("kind") not in KINDS:
+  if not isinstance(data, dict) or not isinstance(data.get("kind"), str) or data["kind"] not in KINDS:
     raise ValueError("The file isn't a Sage export.")
   if data["kind"] != kind:
     raise ValueError(f"This file holds {KINDS[data['kind']]}, not {KINDS[kind]}.")

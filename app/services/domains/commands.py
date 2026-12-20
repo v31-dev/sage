@@ -22,6 +22,8 @@ def _settle(config: dict, sent: set[str], domain_id: str, container_worker: str)
     config["namespace_worker_id"] = None if config["type"] == "public" else container_worker
   if sent & {"name", "type"}:
     name, namespace = config["name"], config["namespace_worker_id"]
+    if not isinstance(name, str):
+      raise ValueError("Domain name must be a string.")
     if config["type"] == "public" and name in RESERVED_DOMAIN_NAMES:
       raise ValueError(f"'{name}' is reserved for Sage's own addresses.")
     if config["type"] != "public" and name in RESERVED_INTERNAL_NAMES:

@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from services.applications.deploy_input import DeployConfig
+from services.applications.rules import validate_repo
 from services.builds.decisions import (build_context, build_failure, build_hash, build_tag, build_worker, commit_url, manifest_answer, parse_catalog,
                                        parse_digests, parse_repo, parse_tags, pushed_digest, resolved_sha, unused_digests, used_digests, vanished)
 
@@ -19,10 +20,14 @@ GIT = DeployConfig(
     ("https://github.com/user/api.git", ("https://github.com/user/api.git", "", "")),
     ("https://github.com/user/api.git#main", ("https://github.com/user/api.git", "main", "")),
     ("https://github.com/user/api.git#v1.2:services/api", ("https://github.com/user/api.git", "v1.2", "services/api")),
-    ("https://github.com/user/api.git:services/api", ("https://github.com/user/api.git:services/api", "", "")),
+    ("https://github.com/user/api.git:services/api", ("https://github.com/user/api.git", "", "services/api")),
 ])
 def test_a_repository_is_its_url_its_ref_and_its_folder(repo, expected):
+  assert validate_repo(repo) == repo
   assert parse_repo(repo) == expected
+  url, _, folder = expected
+  assert build_context(url, SHA, folder) == (f"{url}#{SHA}:{folder}" if folder else f"{url}#{SHA}")
+  assert commit_url(repo, SHA) == f"https://github.com/user/api/commit/{SHA}"
 
 
 @pytest.mark.parametrize("repo, sha, expected", [

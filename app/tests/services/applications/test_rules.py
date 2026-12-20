@@ -17,7 +17,7 @@ def test_an_image_reference_is_accepted(image):
   assert validate_image(image) == image
 
 
-@pytest.mark.parametrize("image", ["-nginx", "nginx latest", "nginx;rm -rf /", "$(whoami)", "nginx\nlatest", "image`id`", "nginx'"])
+@pytest.mark.parametrize("image", ["-nginx", "nginx latest", "nginx;rm -rf /", "$(whoami)", "nginx\nlatest", "image`id`", "nginx'", 123, [], {}])
 def test_an_image_reference_with_odd_characters_is_refused(image):
   with pytest.raises(ValueError, match="Invalid image reference"):
     validate_image(image)
@@ -47,6 +47,9 @@ def test_a_repository_url_in_the_documented_format_is_accepted(repo):
     "https://github.com/user/repo.git\n--evil",
     "https://github.com/user/repo.git\n",
     "https://github.com/user/repo.git#main\n",
+    123,
+    [],
+    {},
 ])
 def test_any_other_repository_url_is_refused(repo):
   with pytest.raises(ValueError, match="Invalid Git repository URL"):
@@ -144,6 +147,9 @@ class TestBackupSchedule:
   @pytest.mark.parametrize("value, message", [
       ("0 3 * * *", "every few hours, every day"),
       ({"every": "minutes", "interval": 5, "minute": 0}, "every few hours, every day"),
+      ({"every": [], "hour": 3, "minute": 0}, "every few hours, every day"),
+      ({"every": {}, "hour": 3, "minute": 0}, "every few hours, every day"),
+      ({"every": 1, "hour": 3, "minute": 0}, "every few hours, every day"),
       ({"hour": 3, "minute": 0}, "every few hours, every day"),
       ({"every": "day", "hour": 3, "minute": 0, "weekday": 1}, "Unknown fields: weekday"),
       ({"every": "hours", "interval": 5, "minute": 0}, "every 1, 2, 3, 4, 6, 8 or 12 hours"),

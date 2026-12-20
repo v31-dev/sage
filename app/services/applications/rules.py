@@ -2,6 +2,7 @@ import math
 import posixpath
 import re
 
+from services.builds.decisions import REPO
 from values.headers import APPLICATION_OWN_HEADERS, SECURITY_HEADERS
 
 MAX_RESPONSE_HEADERS = 50
@@ -25,13 +26,13 @@ BACKUP_SCHEDULES = {
 
 
 def validate_image(image: str | None) -> str | None:
-  if image and not re.fullmatch(r"[A-Za-z0-9][\w.\-/:@]*", image):
+  if image is not None and (not isinstance(image, str) or (image and not re.fullmatch(r"[A-Za-z0-9][\w.\-/:@]*", image))):
     raise ValueError(f"Invalid image reference: {image!r}. Allowed characters: letters, digits, and . _ - / : @")
   return image
 
 
 def validate_repo(repo: str | None) -> str | None:
-  if repo and not re.fullmatch(r"https?://[\w.-]+/[\w.-]+/[\w.-]+\.git(?:#[\w.-]+)?(?::[\w./-]+)?", repo):
+  if repo is not None and (not isinstance(repo, str) or (repo and not REPO.fullmatch(repo))):
     raise ValueError(
         f"Invalid Git repository URL: {repo}. Should be in format 'https://github.com/user/repo.git<?#branch><?:sub-directory>'")
   return repo
@@ -101,7 +102,7 @@ def validate_backup_schedule(value) -> dict | None:
   """The schedule with its kind and then its fields in `BACKUP_SCHEDULES`' order, or None for no scheduled backup."""
   if value is None:
     return None
-  if not isinstance(value, dict) or value.get("every") not in BACKUP_SCHEDULES:
+  if not isinstance(value, dict) or not isinstance(value.get("every"), str) or value["every"] not in BACKUP_SCHEDULES:
     raise ValueError("A backup schedule runs every few hours, every day, every week or every month.")
   fields = BACKUP_SCHEDULES[value["every"]]
   if unknown := set(value) - {"every", *fields}:

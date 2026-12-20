@@ -81,7 +81,7 @@ class ContainersMixin:
     builds = {row.task_id: row for row in Build.select().where(Build.task_id.in_(build_ids))} if build_ids else {}
     return [container_payload(
         container, states[container.id], linked.get(container.id, []),
-        deployed_build(build_id := states[container.id].applied_build, builds.get(build_id), container.application.repo))
+        deployed_build(build_id := states[container.id].applied_build, builds.get(build_id)))
         for container in containers]
 
   def application_page(self, project: str, name: str) -> dict:
