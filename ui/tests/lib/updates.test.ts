@@ -345,6 +345,90 @@ describe('loading', () => {
     await expect(info.first).rejects.toThrow('Network error')
   })
 
+  it('delivers the first load when a reconnect load starts before it finishes and then fails', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { client, sockets } = setup()
+    const { load, finish, pending } = slowLoad<string>()
+    const info = followingState(client, 'info', load)
+    sockets[0]!.serverConnects()
+    sockets[0]!.acknowledgesSubscriptions()
+
+    finish('initial', 0)
+    await expect(info.first).resolves.toBeUndefined()
+    expect(info.onData.mock.calls).toEqual([['initial']])
+
+    pending[1]!.reject(new Error('transient'))
+    await settle()
+
+    expect(info.onData.mock.calls).toEqual([['initial']])
+    expect(error).toHaveBeenCalledWith("Failed to load 'info' again:", expect.any(Error))
+  })
+
+  it('delivers both overlapping loads in order when the first finishes before the reconnect load succeeds', async () => {
+    const { client, sockets } = setup()
+    const { load, finish } = slowLoad<string>()
+    const info = followingState(client, 'info', load)
+    sockets[0]!.serverConnects()
+    sockets[0]!.acknowledgesSubscriptions()
+
+    finish('initial', 0)
+    await expect(info.first).resolves.toBeUndefined()
+    finish('reconnected', 1)
+    await settle()
+
+    expect(info.onData.mock.calls).toEqual([['initial'], ['reconnected']])
+  })
+
+  it('drops the older initial load when the reconnect load already delivered a 404', async () => {
+    const { client, sockets } = setup()
+    const { load, finish, pending } = slowLoad<string>()
+    const worker = followingResource(client, 'worker:w1', load)
+    sockets[0]!.serverConnects()
+    sockets[0]!.acknowledgesSubscriptions()
+
+    pending[1]!.reject(Object.assign(new Error('Gone'), { status: 404 }))
+    await settle()
+    expect(worker.onNotFound).toHaveBeenCalledOnce()
+
+    finish('stale', 0)
+    await expect(worker.first).resolves.toBeUndefined()
+
+    expect(worker.onData).not.toHaveBeenCalled()
+  })
+
+  it('still delivers a newer reconnect 404 after the older initial load succeeded', async () => {
+    const { client, sockets } = setup()
+    const { load, finish, pending } = slowLoad<string>()
+    const worker = followingResource(client, 'worker:w1', load)
+    sockets[0]!.serverConnects()
+    sockets[0]!.acknowledgesSubscriptions()
+
+    finish('initial', 0)
+    await expect(worker.first).resolves.toBeUndefined()
+    expect(worker.onData.mock.calls).toEqual([['initial']])
+
+    pending[1]!.reject(Object.assign(new Error('Gone'), { status: 404 }))
+    await settle()
+
+    expect(worker.onNotFound).toHaveBeenCalledOnce()
+  })
+
+  it('still drops both overlapping loads when a newer push arrives before either settles', async () => {
+    const { client, sockets } = setup()
+    const { load, finish } = slowLoad<string>()
+    const info = followingState(client, 'info', load)
+    sockets[0]!.serverConnects()
+    sockets[0]!.acknowledgesSubscriptions()
+
+    sockets[0]!.state('info', 'pushed')
+    finish('initial', 0)
+    finish('reconnected', 1)
+    await expect(info.first).resolves.toBeUndefined()
+    await settle()
+
+    expect(info.onData.mock.calls).toEqual([['pushed']])
+  })
+
   it('settles first quietly when its load fails after the watcher stopped', async () => {
     const { client } = setup()
     const { load, pending } = slowLoad<string>()
