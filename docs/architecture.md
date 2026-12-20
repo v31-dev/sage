@@ -627,7 +627,8 @@ In the UI, Export is in the … menu of a project's card, which lists its applic
 first, and of an application's page. The browser saves the file as `<project>.json` or
 `<project>-<application>.json`. Import project is in the … menu beside New Project, and Import application in a
 project's … menu: the dialog takes the file and a label, prefilled with the file's, and nothing else; the browser
-only checks that the file is JSON. Clone is in the … menu of a project's card, with its applications to choose from as for
+only checks that the file is JSON. Choosing another file clears the old contents and label immediately. Only the
+latest selection in the open dialog can fill the label and enable Import. Clone is in the … menu of a project's card, with its applications to choose from as for
 Export, and of an application's page, with the project it goes into; its label starts as the source's. The page stays
 where it is after an import or a clone.
 

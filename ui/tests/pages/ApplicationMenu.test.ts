@@ -80,6 +80,32 @@ describe('ApplicationMenu', () => {
     expect(toast.success).toHaveBeenCalledWith('Application cloned')
   })
 
+  it('allows only one pending Clone request so dismissal is final', async () => {
+    let finish!: () => void
+    vi.mocked(fetchProjects).mockImplementation(
+      () =>
+        new Promise(resolve => {
+          finish = () => resolve([])
+        })
+    )
+    const wrapper = mount(ApplicationMenu, {
+      props: { application: sampleApplication },
+      global: { stubs: menuStubs },
+    })
+    const clone = wrapper.findAll('[data-menu-item]').find(b => b.text() === 'Clone')!
+    await clone.trigger('click')
+    expect(clone.attributes('disabled')).toBeDefined()
+    await clone.trigger('click')
+    expect(fetchProjects).toHaveBeenCalledOnce()
+    finish()
+    await flushPromises()
+    expect(clone.attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('[data-clone]').attributes('data-open')).toBe('true')
+    wrapper.getComponent(menuStubs.CloneDialog).vm.$emit('update:open', false)
+    await flushPromises()
+    expect(wrapper.get('[data-clone]').attributes('data-open')).toBe('false')
+  })
+
   it('toasts an error when loading projects for clone fails', async () => {
     vi.mocked(fetchProjects).mockRejectedValueOnce(new Error('Network error'))
     const wrapper = mount(ApplicationMenu, {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
-import { Clock, Edit, Trash } from '@lucide/vue'
+import { Clock, Trash } from '@lucide/vue'
 import {
   Card,
   CardHeader,
@@ -36,7 +36,7 @@ import {
 } from '@/services/api'
 import SectionTitle from '@/components/SectionTitle.vue'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
-import IconButton from '@/components/IconButton.vue'
+import EditButton from '@/components/EditButton.vue'
 import VolumeBackupButton from './VolumeBackupButton.vue'
 import VolumeRestoreDialog from './VolumeRestoreDialog.vue'
 import BackupScheduleField, {
@@ -140,7 +140,7 @@ async function onClickConfirmDelete() {
       </CardDescription>
       <CardAction>
         <div class="flex items-center gap-1">
-          <IconButton :icon="Edit" label="Edit" @click="openEditVolumeDialog" />
+          <EditButton :saving="isClickedEditVolumeConfirm" @click="openEditVolumeDialog" />
           <ConfirmationButton
             triggerText="Delete"
             title="Delete Volume"

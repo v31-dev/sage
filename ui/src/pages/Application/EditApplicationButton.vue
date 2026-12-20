@@ -39,10 +39,9 @@ import {
 } from '@/components/ui/select'
 import CustomInput from '@/components/CustomInput.vue'
 import FieldLabelHelp from '@/components/FieldLabelHelp.vue'
-import IconButton from '@/components/IconButton.vue'
+import EditButton from '@/components/EditButton.vue'
 
 import { type Application, updateApplication } from '@/services/api'
-import { Edit } from '@lucide/vue'
 import {
   applicationToForm,
   emptyApplicationForm,
@@ -117,7 +116,7 @@ async function handleUpdateApplication() {
 <template>
   <Dialog v-model:open="isEditDialogOpen">
     <DialogTrigger asChild>
-      <IconButton :icon="Edit" label="Edit" @click="openEditDialog" />
+      <EditButton :saving="isClickedEditConfirm" @click="openEditDialog" />
     </DialogTrigger>
     <DialogContent class="sm:max-w-[600px]">
       <DialogHeader>

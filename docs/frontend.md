@@ -39,6 +39,13 @@ The shell is assembled in `ui/src/App.vue`:
 Initial app boot fetches `GET /api` through the Pinia store in `ui/src/stores/app.ts`. That store owns the manager's status and follows its `info` topic: the version and whether a newer one is out (`updateAvailable`, for the sidebar and the Upgrade page), the queue state (the pause banner and the restore overlay) and the settings status (the sidebar indicators and the settings pages). It also follows the `workers` topic (`workers`, null until loaded, and `workersError` if the first load fails) without holding the app back: the sidebar count (`workersIndicator`), the Workers page, the worker dot of an application's container cards (`workerStatus(hostname)`) and the Add Container dialog (the workers without a container of the application) all read that one list. The manager pushes each change (see Pushed Updates below). After an action the page updates shared manager state at once (`pause()` and `resume()`, which set the state when the
 manager answers and pass a refusal on to show, `setState` after starting a restore, `setSettingApplying` after a
 settings save, or `refresh()` after emptying a section); the next push confirms it.
+Global Environment, S3 and Notifications show their editable fields and form actions only after loading the saved values.
+A failed read shows an inline error and Retry. Global Environment reads afresh each time it opens and ignores replies
+from earlier openings. Clone Application accepts one request for destination projects at a time.
+
+Dismissing an edit dialog during Save leaves its Edit button or Global Environment menu item busy and disabled
+until the save handler finishes, including any refresh it awaits. The dialog tracks this locally.
+
 Resource actions spin while the request runs, then reload their own page's resource. Applications show active/total
 container counts, and each container owns its headline, runtime details and queued requests. A part the manager couldn't build comes as `null` and the store keeps the last value. The metrics views poll while they are open; the log views follow feeds (below).
 

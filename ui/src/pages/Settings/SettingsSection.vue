@@ -110,6 +110,7 @@ function errorMessage(err: unknown, fallback: string) {
 const values = ref<SettingValues>(valuesFrom(null))
 const saved = ref<SettingValues>(valuesFrom(null))
 const isLoading = ref(editable.value)
+const loadError = ref<string | null>(null)
 const saving = ref(false)
 const requesting = ref(false)
 const testing = computed(() => requesting.value || Boolean(status.value?.testing))
@@ -133,13 +134,15 @@ function updateField(key: string, value: string | number | undefined) {
 
 async function load() {
   isLoading.value = true
+  loadError.value = null
   error.value = ''
   try {
     const data = await fetchSetting(props.section)
     saved.value = valuesFrom(data.value)
     values.value = { ...saved.value }
   } catch (err) {
-    error.value = errorMessage(err, `Failed to load ${props.title} settings`)
+    loadError.value =
+      (err instanceof Error && err.message) || `Failed to load ${props.title} settings`
   } finally {
     isLoading.value = false
   }
@@ -249,6 +252,10 @@ onUnmounted(() => {
             <Spinner class="animate-spin" />
             Loading settings...
           </div>
+          <Alert v-else-if="loadError" variant="destructive">
+            <OctagonX />
+            <AlertDescription>{{ loadError }}</AlertDescription>
+          </Alert>
           <FieldSet v-else :disabled="saving">
             <FieldGroup>
               <SettingField
@@ -293,10 +300,14 @@ onUnmounted(() => {
         </CardContent>
 
         <!-- Places elsewhere on the left; the form's own buttons on the right, saving last. -->
-        <CardFooter v-if="editable || $slots.links" class="flex flex-wrap items-center gap-2">
+        <CardFooter
+          v-if="(editable && !isLoading) || $slots.links"
+          class="flex flex-wrap items-center gap-2"
+        >
           <slot name="links" />
+          <Button v-if="loadError" class="ml-auto max-sm:w-full" @click="load">Retry</Button>
           <div
-            v-if="editable"
+            v-else-if="editable && !isLoading"
             class="ml-auto flex flex-col-reverse gap-2 max-sm:w-full sm:flex-row sm:flex-wrap sm:justify-end"
             data-form-actions
           >
@@ -304,14 +315,14 @@ onUnmounted(() => {
               <Undo2 />
               Reset
             </Button>
-            <Button variant="outline" :disabled="testing || isLoading" @click="test()">
+            <Button variant="outline" :disabled="testing" @click="test()">
               <Spinner v-if="testing" class="animate-spin" />
               {{ testLabel }}
             </Button>
             <ActionButton
               size="default"
-              :disabled="saving || isLoading || !dirty"
-              :reason="dirty || isLoading ? undefined : 'Nothing has changed.'"
+              :disabled="saving || !dirty"
+              :reason="dirty ? undefined : 'Nothing has changed.'"
               @click="save()"
             >
               <Spinner v-if="saving" class="animate-spin" />

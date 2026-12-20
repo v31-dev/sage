@@ -41,7 +41,7 @@ const contentHelp =
 const id = props.file ? `edit-file-${props.file.id}` : 'file'
 const form = ref({ path: '', content: '' })
 const error = ref('')
-const submitting = ref(false)
+const submitting = defineModel<boolean>('saving', { default: false })
 
 watch(
   open,

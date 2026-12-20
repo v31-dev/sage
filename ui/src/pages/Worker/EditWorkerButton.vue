@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { toast } from 'vue-sonner'
-import { Edit } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -24,7 +23,7 @@ import {
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
-import IconButton from '@/components/IconButton.vue'
+import EditButton from '@/components/EditButton.vue'
 import { type Worker, updateWorker } from '@/services/api'
 
 interface Props {
@@ -69,11 +68,9 @@ async function onConfirm() {
 <template>
   <Dialog v-model:open="isOpen">
     <DialogTrigger asChild>
-      <IconButton
-        :icon="Edit"
-        label="Edit"
-        :disabled="props.worker.view.status === 'removing'"
-        :tooltip="
+      <EditButton
+        :saving="isSubmitting"
+        :disabled-reason="
           props.worker.view.status === 'removing' ? 'This worker is being removed.' : undefined
         "
         @click="openDialog"

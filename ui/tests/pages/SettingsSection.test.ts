@@ -92,6 +92,38 @@ const testingIn = (sections: Record<string, boolean>) => {
     settings[key as keyof typeof settings] = { ...section('ok'), testing }
 }
 
+it.each(['s3', 'notifications'] as const)(
+  'requires a successful read before editing %s',
+  async section => {
+    const key = section === 's3' ? 'bucket' : 'discord_webhook'
+    vi.mocked(fetchSetting)
+      .mockRejectedValueOnce(new Error('Read failed'))
+      .mockResolvedValueOnce({
+        key: section,
+        value: { [key]: 'saved' },
+        created_at: '',
+        updated_at: '',
+      })
+    const wrapper = mount(SettingsSection, {
+      props: { title: section, description: '', section, fields: [{ key, label: key }] },
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Read failed')
+    expect(wrapper.find('input').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Save changes')
+    expect(wrapper.text()).not.toContain('Test')
+    await wrapper
+      .findAll('button')
+      .find(b => b.text() === 'Retry')!
+      .trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Read failed')
+    expect(wrapper.get('input').element.value).toBe('saved')
+    expect(wrapper.text()).toContain('Save changes')
+    expect(wrapper.text()).toContain('Test')
+  }
+)
+
 describe('the buttons', () => {
   it("put the form's own on the right, saving last, with Reset only once something changed", async () => {
     vi.mocked(fetchSetting).mockResolvedValue({ key: 's3', value: { bucket: 'b' } } as never)

@@ -289,6 +289,48 @@ describe('DeleteProjectButton with applications', () => {
 describe('GlobalEnvDialog', () => {
   const stubs = { ...dialogStubs, DialogDescription: { template: '<div><slot /></div>' } }
 
+  it('offers retry instead of a blank editor after a failed read', async () => {
+    vi.mocked(fetchGlobalEnv)
+      .mockRejectedValueOnce(new Error('Read failed'))
+      .mockResolvedValueOnce({ env: 'A=1', updated_at: '2026-01-01T12:00:00' })
+    const wrapper = mount(GlobalEnvDialog, { props: { open: false }, global: { stubs } })
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Read failed')
+    expect(wrapper.find('textarea').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Save')
+    await wrapper
+      .findAll('button')
+      .find(b => b.text() === 'Retry')!
+      .trigger('click')
+    await flushPromises()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('A=1')
+    expect(wrapper.text()).not.toContain('Read failed')
+    expect(wrapper.text()).toContain('Save')
+  })
+
+  it.each(['success', 'failure'])('ignores a late %s from a previous opening', async outcome => {
+    const data = { env: 'A=1', updated_at: '2026-01-01T12:00:00' }
+    let finish!: () => void
+    vi.mocked(fetchGlobalEnv)
+      .mockReturnValueOnce(
+        new Promise((resolve, reject) => {
+          finish = () => (outcome === 'success' ? resolve(data) : reject(new Error('Old error')))
+        })
+      )
+      .mockResolvedValueOnce(data)
+    const wrapper = mount(GlobalEnvDialog, { props: { open: false }, global: { stubs } })
+    await wrapper.setProps({ open: true })
+    await wrapper.setProps({ open: false })
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    await wrapper.get('textarea').setValue('A=edited')
+    finish()
+    await flushPromises()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('A=edited')
+    expect(wrapper.text()).not.toContain('Old error')
+  })
+
   it('reads the global env each time it opens and saves it, blank as none', async () => {
     vi.mocked(fetchGlobalEnv).mockResolvedValue({ env: 'A=1', updated_at: '2026-01-01T12:00:00' })
     vi.mocked(updateGlobalEnv).mockResolvedValue({} as never)

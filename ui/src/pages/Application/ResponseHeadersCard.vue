@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
-import { ChevronDown, Edit, Plus, Trash } from '@lucide/vue'
+import { ChevronDown, Plus, Trash } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -30,6 +30,7 @@ import {
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import FieldLabelHelp from '@/components/FieldLabelHelp.vue'
+import EditButton from '@/components/EditButton.vue'
 import IconButton from '@/components/IconButton.vue'
 import SectionTitle from '@/components/SectionTitle.vue'
 import { type Application, updateApplication } from '@/services/api'
@@ -151,7 +152,7 @@ async function save() {
         </CollapsibleTrigger>
         <Dialog v-model:open="isOpen">
           <DialogTrigger asChild>
-            <IconButton :icon="Edit" label="Edit" @click="open" />
+            <EditButton :saving="isSaving" @click="open" />
           </DialogTrigger>
           <DialogContent class="sm:max-w-[720px] max-h-[90vh] overflow-y-auto">
             <DialogHeader>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
-import { ChevronDown, Edit, Plus } from '@lucide/vue'
+import { ChevronDown, Plus } from '@lucide/vue'
 import {
   Dialog,
   DialogContent,
@@ -43,6 +43,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Spinner } from '@/components/ui/spinner'
+import EditButton from '@/components/EditButton.vue'
 import IconButton from '@/components/IconButton.vue'
 import { useAppStore } from '@/stores/app'
 import {
@@ -171,7 +172,7 @@ async function onConfirm() {
 <template>
   <Dialog v-model:open="open">
     <DialogTrigger v-if="props.domain" as-child>
-      <IconButton :icon="Edit" label="Edit" @click="openDialog" />
+      <EditButton :saving="submitting" @click="openDialog" />
     </DialogTrigger>
     <DialogTrigger v-else as-child>
       <IconButton :icon="Plus" label="Add domain" @click="openDialog" />

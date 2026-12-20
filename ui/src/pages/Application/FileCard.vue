@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
-import { Edit, Trash } from '@lucide/vue'
+import { Trash } from '@lucide/vue'
 import {
   Card,
   CardHeader,
@@ -14,7 +14,7 @@ import {
 import { type Application, type ApplicationFile, deleteApplicationFile } from '@/services/api'
 import SectionTitle from '@/components/SectionTitle.vue'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
-import IconButton from '@/components/IconButton.vue'
+import EditButton from '@/components/EditButton.vue'
 import FileDialog from './FileDialog.vue'
 
 interface Props {
@@ -27,6 +27,7 @@ const props = defineProps<Props>()
 
 const name = computed(() => props.file.path.split('/').pop())
 const isEditOpen = ref(false)
+const saving = ref(false)
 
 async function onConfirmDelete() {
   await deleteApplicationFile(props.application.project.name, props.application.name, props.file.id)
@@ -46,7 +47,7 @@ async function onConfirmDelete() {
       </CardDescription>
       <CardAction>
         <div class="flex items-center gap-1">
-          <IconButton :icon="Edit" label="Edit" @click="isEditOpen = true" />
+          <EditButton :saving="saving" @click="isEditOpen = true" />
           <ConfirmationButton
             triggerText="Delete"
             title="Delete File"
@@ -72,6 +73,7 @@ async function onConfirmDelete() {
 
   <FileDialog
     v-model:open="isEditOpen"
+    v-model:saving="saving"
     :application="props.application"
     :file="props.file"
     :loadApplication="props.loadApplication"

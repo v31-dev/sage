@@ -21,16 +21,21 @@ import {
 const props = defineProps<{ application: Application }>()
 
 const exportOpen = ref(false)
+const loadingProjects = ref(false)
 const cloneOpen = ref(false)
 const projects = ref<{ name: string; label: string }[]>([])
 
 // The projects it can go into, loaded as the clone opens.
 async function onSelectClone() {
+  if (loadingProjects.value) return
+  loadingProjects.value = true
   try {
     projects.value = (await fetchProjects()).map(({ name, label }) => ({ name, label }))
     cloneOpen.value = true
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Failed to load projects')
+  } finally {
+    loadingProjects.value = false
   }
 }
 
@@ -50,7 +55,9 @@ async function onClone(fields: { label: string; project: string }) {
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end">
       <DropdownMenuItem @select="exportOpen = true"><Download />Export</DropdownMenuItem>
-      <DropdownMenuItem @select="onSelectClone"><Copy />Clone</DropdownMenuItem>
+      <DropdownMenuItem :disabled="loadingProjects" @select="onSelectClone"
+        ><Copy />{{ loadingProjects ? 'Loading projects…' : 'Clone' }}</DropdownMenuItem
+      >
     </DropdownMenuContent>
   </DropdownMenu>
   <ExportDialog

@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Edit } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import {
@@ -17,7 +16,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import CustomInput from '@/components/CustomInput.vue'
 import FieldLabelHelp from '@/components/FieldLabelHelp.vue'
-import IconButton from '@/components/IconButton.vue'
+import EditButton from '@/components/EditButton.vue'
 import { type Project, updateProject } from '@/services/api'
 
 const props = defineProps<{
@@ -79,7 +78,7 @@ async function handleUpdate() {
 <template>
   <Dialog v-model:open="isOpen">
     <DialogTrigger asChild>
-      <IconButton :icon="Edit" label="Edit" @click="openDialog" />
+      <EditButton :saving="isSubmitting" @click="openDialog" />
     </DialogTrigger>
     <DialogContent class="sm:max-w-[600px]">
       <DialogHeader>

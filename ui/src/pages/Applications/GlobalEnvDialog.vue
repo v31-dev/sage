@@ -24,23 +24,38 @@ const envHelp =
   '${global.KEY} reads a line above\n' +
   "Keep tokens here for an application's GIT_AUTH_TOKEN or DOCKER_AUTH_CONFIG to refer to"
 const env = ref('')
-const loading = ref(false)
-const saving = ref(false)
+const loading = ref(true)
+const loadError = ref<string | null>(null)
+const saving = defineModel<boolean>('saving', { default: false })
 const error = ref('')
 
-watch(open, async value => {
-  if (!value) return
-  env.value = ''
-  error.value = ''
+let openings = 0
+
+watch(
+  open,
+  value => {
+    if (value) load()
+  },
+  { immediate: true }
+)
+
+async function load() {
+  const opening = ++openings
+  const current = () => opening === openings && open.value
   loading.value = true
+  loadError.value = null
+  error.value = ''
   try {
-    env.value = (await fetchGlobalEnv()).env || ''
+    const data = await fetchGlobalEnv()
+    if (current()) env.value = data.env ?? ''
   } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Failed to load the global environment'
+    if (current())
+      loadError.value =
+        (err instanceof Error && err.message) || 'Failed to load the global environment'
   } finally {
-    loading.value = false
+    if (current()) loading.value = false
   }
-})
+}
 
 async function onSave() {
   error.value = ''
@@ -66,7 +81,12 @@ async function onSave() {
           Every project and application can refer to these as ${global.KEY}.
         </DialogDescription>
       </DialogHeader>
-      <FieldSet>
+      <div v-if="loading" class="flex items-center gap-3 text-sm text-muted-foreground">
+        <Spinner class="animate-spin" />
+        Loading global environment…
+      </div>
+      <FieldError v-else-if="loadError">{{ loadError }}</FieldError>
+      <FieldSet v-else>
         <FieldGroup>
           <Field>
             <FieldLabelHelp for="global-env" :help="envHelp">
@@ -79,7 +99,6 @@ async function onSave() {
               secret
               placeholder="e.g. LOG_LEVEL=info"
               class="resize-none"
-              :disabled="loading"
             />
           </Field>
           <Field v-if="error">
@@ -91,7 +110,8 @@ async function onSave() {
         <Button size="sm" type="button" variant="outline" :disabled="saving" @click="open = false">
           Cancel
         </Button>
-        <Button size="sm" :disabled="loading || saving" @click="onSave">
+        <Button v-if="loadError" size="sm" @click="load">Retry</Button>
+        <Button v-else-if="!loading" size="sm" :disabled="saving" @click="onSave">
           <Spinner v-if="saving" class="animate-spin" />
           Save
         </Button>

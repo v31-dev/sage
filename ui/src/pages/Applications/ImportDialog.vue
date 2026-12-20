@@ -30,15 +30,23 @@ const picker = ref<HTMLInputElement>()
 const file = ref<unknown>(null)
 const fileName = ref('')
 const label = ref('')
+const reading = ref(false)
 const importing = ref(false)
 const error = ref('')
 
-watch(open, value => {
-  if (!value) return
+let selection = 0
+
+function resetSelection(name = '') {
+  ++selection
   file.value = null
-  fileName.value = ''
+  fileName.value = name
   label.value = ''
   error.value = ''
+  reading.value = false
+}
+
+watch(open, value => {
+  if (!value) resetSelection()
 })
 
 async function onPick(event: Event) {
@@ -46,14 +54,19 @@ async function onPick(event: Event) {
   const picked = input.files?.[0]
   input.value = ''
   if (!picked) return
-  error.value = ''
-  fileName.value = picked.name
+  resetSelection(picked.name)
+  const current = selection
+  reading.value = true
   try {
-    file.value = JSON.parse(await picked.text())
-  } catch {
-    file.value = null
-    error.value = "The file isn't JSON."
+    const text = await picked.text()
+    if (current !== selection) return
+    file.value = JSON.parse(text)
+  } catch (err) {
+    if (current === selection)
+      error.value = err instanceof SyntaxError ? "The file isn't JSON." : 'Failed to read the file.'
     return
+  } finally {
+    if (current === selection) reading.value = false
   }
   const content = (file.value as Record<string, unknown> | null)?.[props.kind] as
     { label?: unknown } | undefined
@@ -89,6 +102,7 @@ async function onClickImport() {
               <Button size="sm" variant="outline" @click="picker?.click()">
                 <FileUp />Choose file
               </Button>
+              <Spinner v-if="reading" class="animate-spin" aria-label="Reading file" />
               <span class="truncate text-sm text-muted-foreground">
                 {{ fileName || 'No file chosen' }}
               </span>
@@ -104,7 +118,7 @@ async function onClickImport() {
           </Field>
           <Field>
             <FieldLabel for="import-label">Label</FieldLabel>
-            <Input id="import-label" v-model="label" />
+            <Input id="import-label" v-model="label" :disabled="reading" />
           </Field>
           <Field>
             <p class="text-sm text-muted-foreground">
