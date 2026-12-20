@@ -138,9 +138,9 @@ class PlatformMixin:
     else:
       at = slot.replace(second=0, microsecond=0).isoformat()
       key, on_conflict, timing = ("backup_platform", at), OnConflict.DEDUP, {"slot": at}
-    params = {"storage_id": session.identity, **timing, **({"note": cleaned} if cleaned is not None else {})}
+    params = {"storage_id": session.identity, **timing}
     return self.add_task(task=self.backup_platform, key=key, scopes={archive_write_scope(session.identity, "platform")},
-                         executor="main", params=params, on_conflict=on_conflict).task_id
+                         executor="main", params=params, inputs={"note": cleaned}, on_conflict=on_conflict).task_id
 
   def request_backup_catch_up(self, platform_cron: str):
     """Requests, once after the Manager starts, each backup schedule's most recent slot before the start that no

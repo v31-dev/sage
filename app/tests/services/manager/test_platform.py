@@ -20,9 +20,10 @@ from services.containers.targets import Containers
 from services.db import migrations
 from services.db.database import Database
 from services.db.migration_log import record
-from services.db.models import Backup, Build, ContainerEvent, Instance, Notification, Worker, db
+from services.db.models import Backup, Build, ContainerEvent, Instance, Notification, Task, Worker, db
 from services.domains.decisions import ApplyOutcome
 from services.domains.state import Domains
+from services.history import record_task
 from services.logs import Logs
 from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.platform import PlatformMixin
@@ -293,13 +294,17 @@ class TestBackup:
     assert (held["worker"], held["notification"], held["backup"]) == (1, 0, 0)
     assert manager.notices == [("Platform backup created.", "success", "/backups")]
 
-  async def test_a_note_writes_a_sidecar_and_sidecar_failure_rolls_back_the_archive(self, manager, stores):
+  async def test_a_note_writes_a_sidecar_and_sidecar_failure_rolls_back_the_archive(self, manager, stores, monkeypatch):
+    monkeypatch.setattr(manager.task_queue, "_record", record_task)
     manager.request_platform_backup(note="Before release")
+    queued = manager.task_queue.snapshot()["queued"]
+    assert len(queued) == 1 and "note" not in queued[0]["params"]
     await manager.run()
     [row] = Backup.select()
     assert (row.status, row.note) == ("succeeded", "Before release")
     assert stores.a.keys() == {row.s3_path, metadata_key(row.s3_path)}
     assert (stores.a.root / metadata_key(row.s3_path)).read_bytes() == b'{"note": "Before release"}'
+    assert "note" not in Task.select().where(Task.name == "backup_platform").get().params
 
     stores.a.meta_fails = "QuotaExceeded"
     manager.notices.clear()

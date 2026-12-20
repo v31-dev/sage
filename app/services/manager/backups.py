@@ -77,10 +77,10 @@ class BackupsMixin:
     if refusal is not None:
       raise Conflict(f"A container of this application can't be backed up: {REFUSALS[refusal]}.")
     asked = [volume.id for volume in volumes]
-    params = {"volume_ids": asked, "storage_id": session.identity, "requested_at": utcnow().isoformat(),
-              **({"note": cleaned} if cleaned is not None else {})}
+    params = {"volume_ids": asked, "storage_id": session.identity, "requested_at": utcnow().isoformat()}
+    inputs = {"note": cleaned}
     return self.admitted_task_ids(self.add_tasks(*(
-        self.lifecycle_request(container, "backup", self.backup_volumes, {}, params,
+        self.lifecycle_request(container, "backup", self.backup_volumes, inputs, params,
                                (archive_write_scope(session.identity, container.id),),
                                {"Volumes": ", ".join(volume.name for volume in volumes)}, intent=("backup", *sorted(asked)),
                                checked=True)

@@ -31,6 +31,15 @@ SYNC_IO_ALLOWLIST = {
     # GET .../download intentionally checks archive existence and signs a presigned S3 URL inline.
     ("services/backups/download.py", "download_link"),
 }
+# Operational keys allowed in recorded task `params` (IDs, flags, timing, causes). Editable user content, secrets, and
+# frozen snapshots belong in `inputs` so they are never recorded in task history or pushed in queue snapshots.
+TASK_PARAM_KEYS = {
+    "application_id", "backup_id", "build", "cause", "container_id", "container_ids", "domain_id", "force",
+    "hostname", "incident", "key", "requested_at", "s3_path", "section", "slot", "storage_id", "volume_id",
+    "volume_ids", "worker", "workers",
+}
+# Dynamic `params` spreads that intentionally record non-secret operational summaries of what was tested.
+DYNAMIC_PARAM_SPREAD_ALLOWLIST = {("services/manager/settings.py", "TESTED")}
 # Settings read at import because what they build is built there: the Socket.IO server's pings, whether the UI is
 # served, and the digests and path of templates shipped with the code.
 IMPORT_CONFIG_ALLOWLIST = {
@@ -618,6 +627,203 @@ def test_tasks_a_request_cancels_are_coroutines():
   missing = cancellable - found
   assert not missing, f"No enqueue site found for tasks PRECEDENCE cancels: {sorted(missing)}"
   assert not violations, "Tasks a Stop or Delete cancels must be coroutines:\n" + "\n".join(violations)
+
+
+def _model_locals(fn: _Function, model_classes: set[str], return_models: dict[str, set[str]]) -> set[str]:
+  """Local and parameter names in `fn` (and enclosing scopes) that hold an ORM model instance."""
+  held = _model_locals(fn.parent, model_classes, return_models) if fn.parent is not None else set()
+  arguments = fn.node.args
+  for arg in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs):
+    if arg.annotation is not None:
+      ann = ast.parse(arg.annotation.value, mode="eval").body if (
+          isinstance(arg.annotation, ast.Constant) and isinstance(arg.annotation.value, str)) else arg.annotation
+      if any(isinstance(n, ast.Name) and n.id in model_classes for n in ast.walk(ann)):
+        held.add(arg.arg)
+  model_collections: set[str] = set()
+  for node in _own_nodes(fn.node):
+    if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+      target, val = node.targets[0].id, node.value
+      if isinstance(val, ast.Call):
+        parts = _dotted(val.func)
+        if parts and parts[0] in model_classes and (len(parts) == 1 or parts[-1] in ("get", "get_or_none", "get_by_id", "create")):
+          held.add(target)
+        elif parts and parts[-1] in return_models:
+          held.add(target)
+        elif any(isinstance(n, ast.Call) and (_dotted(n.func) or [""])[0] in model_classes
+                 and (_dotted(n.func) or [""])[-1] == "select" for n in ast.walk(val)):
+          model_collections.add(target)
+    elif isinstance(node, ast.For) and isinstance(node.target, ast.Name):
+      if ((isinstance(node.iter, ast.Name) and node.iter.id in model_collections)
+              or any(isinstance(n, ast.Call) and (_dotted(n.func) or [""])[0] in model_classes
+                     and (_dotted(n.func) or [""])[-1] == "select" for n in ast.walk(node.iter))):
+        held.add(node.target.id)
+  return held
+
+
+def _free_names(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> set[str]:
+  """Names loaded in `node` that are neither parameters nor assigned locally inside it."""
+  arguments = node.args
+  bound = {arg.arg for arg in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)}
+  if arguments.vararg:
+    bound.add(arguments.vararg.arg)
+  if arguments.kwarg:
+    bound.add(arguments.kwarg.arg)
+  loaded: set[str] = set()
+  body = [node.body] if isinstance(node, ast.Lambda) else list(node.body)
+  for root in body:
+    for child in ast.walk(root):
+      if isinstance(child, ast.Name):
+        if isinstance(child.ctx, ast.Store):
+          bound.add(child.id)
+        elif isinstance(child.ctx, ast.Load):
+          loaded.add(child.id)
+      elif isinstance(child, ast.ExceptHandler) and child.name:
+        bound.add(child.name)
+      elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        bound.add(child.name)
+  return loaded - bound
+
+
+def _dict_entries(fn: _Function, expr: ast.AST | None, seen: frozenset[str] = frozenset()
+                  ) -> tuple[list[str], list[ast.AST], list[ast.AST]]:
+  """Literal string keys, value expressions, and unresolved dynamic spreads of a dict expression in `fn`."""
+  if expr is None or (isinstance(expr, ast.Constant) and expr.value is None):
+    return [], [], []
+  if isinstance(expr, ast.Name):
+    if expr.id in seen:
+      return [], [], []
+    resolved = _assigned(fn, expr)
+    if resolved is expr:
+      return [], [], []
+    return _dict_entries(fn, resolved, seen | {expr.id})
+  keys: list[str] = []
+  values: list[ast.AST] = []
+  dynamic: list[ast.AST] = []
+  if isinstance(expr, ast.Dict):
+    for k, v in zip(expr.keys, expr.values):
+      if k is None:
+        sub_keys, sub_values, sub_dynamic = _dict_entries(fn, v, seen)
+        keys.extend(sub_keys)
+        values.extend(sub_values)
+        dynamic.extend(sub_dynamic)
+        if not sub_keys and not sub_values and not sub_dynamic and not (isinstance(v, ast.Dict) and not v.keys):
+          if not (isinstance(v, ast.Name) and _assigned(fn, v) is v):
+            dynamic.append(v)
+      elif isinstance(k, ast.Constant) and isinstance(k.value, str):
+        keys.append(k.value)
+        values.append(v)
+      else:
+        dynamic.append(k)
+        values.append(v)
+  elif isinstance(expr, ast.IfExp):
+    for branch in (expr.body, expr.orelse):
+      sub_keys, sub_values, sub_dynamic = _dict_entries(fn, branch, seen)
+      keys.extend(sub_keys)
+      values.extend(sub_values)
+      dynamic.extend(sub_dynamic)
+  elif isinstance(expr, ast.BoolOp):
+    for branch in expr.values:
+      sub_keys, sub_values, sub_dynamic = _dict_entries(fn, branch, seen)
+      keys.extend(sub_keys)
+      values.extend(sub_values)
+      dynamic.extend(sub_dynamic)
+  elif isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "dict":
+    for kw in expr.keywords:
+      if kw.arg is not None:
+        keys.append(kw.arg)
+        values.append(kw.value)
+      else:
+        sub_keys, sub_values, sub_dynamic = _dict_entries(fn, kw.value, seen)
+        keys.extend(sub_keys)
+        values.extend(sub_values)
+        dynamic.extend(sub_dynamic)
+  return keys, values, dynamic
+
+
+def test_task_closures_and_params_carry_no_orm_models_or_content():
+  """Tasks receive IDs and operational flags in `params` and frozen snapshots or editable content in `inputs`, never
+  ORM model instances in `params`, `inputs`, or a nested task closure."""
+  modules, functions, _, _, nested = _codebase()
+  models_module = next(m for m in modules if m.path == "services/db/models.py")
+  model_classes = {node.name for node in models_module.tree.body if isinstance(node, ast.ClassDef)}
+  return_models: dict[str, set[str]] = {}
+  for fn in functions:
+    if fn.module.manager and fn.node.returns is not None:
+      ann = ast.parse(fn.node.returns.value, mode="eval").body if (
+          isinstance(fn.node.returns, ast.Constant) and isinstance(fn.node.returns.value, str)) else fn.node.returns
+      found = {n.id for n in ast.walk(ann) if isinstance(n, ast.Name) and n.id in model_classes}
+      if found:
+        return_models[fn.node.name] = found
+
+  builders: dict[str, list[str]] = {}
+  for fn in functions:
+    if not fn.module.manager:
+      continue
+    parameters = [arg.arg for arg in fn.node.args.args][1 if fn.owner else 0:]
+    for node in _own_nodes(fn.node):
+      if (isinstance(node, ast.Return) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)
+              and node.value.func.id == "dict"):
+        keywords = {k.arg: k.value for k in node.value.keywords if k.arg}
+        task, name = keywords.get("task"), keywords.get("name")
+        if (isinstance(task, ast.Name) and task.id in parameters and isinstance(name, ast.Name)
+                and name.id in parameters and "key" in keywords):
+          builders[fn.node.name] = parameters
+
+  checked_sites = 0
+  violations: list[str] = []
+  for fn in functions:
+    if not fn.module.manager:
+      continue
+    model_vars = _model_locals(fn, model_classes, return_models)
+    for node in _own_nodes(fn.node):
+      if not isinstance(node, ast.Call):
+        continue
+      called = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id if isinstance(node.func, ast.Name) else ""
+      keywords = {k.arg: k.value for k in node.keywords if k.arg}
+      if (called in ENQUEUE_CALLS or (called == "dict" and "key" in keywords)) and "task" in keywords:
+        task_expr, params_expr, inputs_expr = keywords.get("task"), keywords.get("params"), keywords.get("inputs")
+      elif called in builders:
+        bound = {**dict(zip(builders[called], node.args)), **keywords}
+        task_expr, params_expr, inputs_expr = bound.get("task"), bound.get("params"), bound.get("inputs")
+      else:
+        continue
+
+      checked_sites += 1
+      where = f"{fn.module.path}:{node.lineno}"
+      if isinstance(task_expr, ast.Lambda):
+        captured = _free_names(task_expr) & model_vars
+        if captured:
+          violations.append(f"{where}: task lambda captures ORM model(s) {sorted(captured)}")
+      elif isinstance(task_expr, ast.Name):
+        scope = fn
+        while scope is not None:
+          if (scope, task_expr.id) in nested:
+            captured = _free_names(nested[(scope, task_expr.id)].node) & model_vars
+            if captured:
+              violations.append(f"{where}: nested task `{task_expr.id}` captures ORM model(s) {sorted(captured)}")
+            break
+          scope = scope.parent
+
+      param_keys, param_values, dynamic_spreads = _dict_entries(fn, params_expr)
+      for key in param_keys:
+        if key not in TASK_PARAM_KEYS:
+          violations.append(f"{where}: non-operational task param key {key!r} (move editable content/snapshots to inputs "
+                            "or register an operational ID/flag in TASK_PARAM_KEYS)")
+      for spread in dynamic_spreads:
+        if (fn.module.path, _root_name(spread)) in DYNAMIC_PARAM_SPREAD_ALLOWLIST:
+          continue
+        if (fn.node.name in builders and isinstance(spread, ast.BoolOp)
+                and all((isinstance(v, ast.Name) and v.id in builders[fn.node.name])
+                        or (isinstance(v, ast.Dict) and not v.keys) for v in spread.values)):
+          continue
+        violations.append(f"{where}: dynamic task params spread `{ast.unparse(spread)}`")
+      for label, values in (("params", param_values), ("inputs", _dict_entries(fn, inputs_expr)[1])):
+        for val in values:
+          if isinstance(val, ast.Name) and val.id in model_vars:
+            violations.append(f"{where}: task {label} passes ORM model `{val.id}`")
+
+  assert checked_sites > 0, "No manager enqueue sites found."
+  assert not violations, "Task closures, params, and inputs must not carry ORM models or non-operational content:\n" + "\n".join(violations)
 
 
 def _unit_stops(body: _Function) -> tuple[list[str], set[str], bool]:

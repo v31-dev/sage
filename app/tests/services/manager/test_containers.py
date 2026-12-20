@@ -25,7 +25,7 @@ from services.containers.record import (Applied, Authority, Baseline, Operation,
                                         encode_record)
 from services.containers.rendering import deployment_hash
 from services.containers.targets import Containers
-from services.db.models import Application, Container, ContainerEvent, Domain, File, Instance, Volume
+from services.db.models import Application, BaseModel, Container, ContainerEvent, Domain, File, Instance, Volume
 from services.logs import Logs
 from services.manager.builds import BuildsMixin
 from services.manager.containers import ContainersMixin
@@ -1990,3 +1990,16 @@ class TestStopPrecedence:
       manager.lifecycle_request(container, name, body, {})
     assert manager.request_stop(container.id) == stop
     assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [stop]
+
+  async def test_lifecycle_request_closure_retains_no_orm_model_and_tracks_intent(self, manager, container):
+    seen = []
+
+    async def body(container_id):
+      seen.append((container_id, Container.get_by_id(container_id).intent))
+
+    request = manager.lifecycle_request(container, "stop", body, {})
+    captured = [cell.cell_contents for cell in (request["task"].__closure__ or ())]
+    assert not any(isinstance(value, BaseModel) for value in captured)
+    await request["task"](**request["params"], **request["inputs"])
+    assert seen == [(container.id, "stop")]
+    assert Container.get_by_id(container.id).intent is None

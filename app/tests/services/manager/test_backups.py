@@ -19,7 +19,8 @@ from services.backups.commands import add_backups, settle_backups
 from services.backups.keys import APPLICATIONS_PREFIX, archive_name, metadata_key, parse_volume_archive, taken_at, volume_archive_key
 from services.containers.placement import record_path, runtime_name, stop_leftovers_command, volume_dir
 from services.containers.record import Applied, Baseline, Operation, Settled, TargetRecord
-from services.db.models import Backup, Container, Volume
+from services.db.models import Backup, Container, Task, Volume
+from services.history import record_task
 from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.backups import BackupsMixin, failing
 from services.manager.lifecycle import REFUSALS, Rejected
@@ -2013,3 +2014,21 @@ class TestVolumeBackupNotes:
     assert not (store.root / failed.s3_path).exists()
     assert not (store.root / metadata_key(failed.s3_path)).exists()
     assert worker_record(container).settled.result == "succeeded"
+
+  async def test_manual_volume_backup_keeps_note_out_of_active_and_recorded_params(
+          self, manager, worker_host, store, container, volumes, monkeypatch):
+    from services.containers.targets import Containers
+    place(container, stopped(container))
+    await Containers().read(container)
+    Path(volume_dir(config.WORKER_HOME_DIR, container.id, volumes[0].id)).mkdir(parents=True, exist_ok=True)
+    (Path(volume_dir(config.WORKER_HOME_DIR, container.id, volumes[0].id)) / "a.txt").write_text("hello")
+    monkeypatch.setattr(manager.task_queue, "_record", record_task)
+    manager.request_backup(container.application_id, [volumes[0].id], note="Before fix")
+    queued = manager.task_queue.snapshot()["queued"]
+    assert len(queued) == 1 and "note" not in queued[0]["params"]
+    await drain(manager)
+    row = Backup.get()
+    assert (row.status, row.note) == ("succeeded", "Before fix")
+    assert (store.root / metadata_key(row.s3_path)).read_bytes() == b'{"note": "Before fix"}'
+    recorded = Task.select().where(Task.name == "backup").get()
+    assert "note" not in recorded.params

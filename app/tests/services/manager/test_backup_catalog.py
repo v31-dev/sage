@@ -11,7 +11,8 @@ import config
 from services.backups.catalog import CatalogRow, reconcile_catalog
 from services.backups.commands import apply_catalog
 from services.backups.keys import APPLICATIONS_PREFIX, BACKUP_TIMESTAMP_FORMAT, archive_write_scope, full_key, metadata_key, volume_archive_key
-from services.db.models import Backup, Volume
+from services.db.models import Backup, Task, Volume
+from services.history import record_task
 from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.builds import BuildsMixin
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
@@ -770,13 +771,15 @@ class TestMetadataAndNotes:
     notes = {b.s3_path: b.note for b in Backup.select()}
     assert notes == {plat: None, vol: "Volume note", corrupt: None}
 
-  async def test_request_and_update_backup_note_writes_clears_and_replaces(self, db, manager, stores):
+  async def test_request_and_update_backup_note_writes_clears_and_replaces(self, db, manager, stores, monkeypatch):
+    monkeypatch.setattr(manager.task_queue, "_record", record_task)
     key = f"backups/platform/{named()}_0.2.0_1.db.enc"
     backup = row(stores.a, key)
     stores.a.put(backup.s3_path, full=True)
     manager.request_backup_note(backup.id, "  First note  ")
     manager.request_backup_note(backup.id, "Latest note")
-    assert len(manager.task_queue.snapshot()["queued"]) == 1
+    queued = manager.task_queue.snapshot()["queued"]
+    assert len(queued) == 1 and "note" not in queued[0]["params"]
     assert manager.platform_backup_list()[0]["saving_note"] is True
     await manager.run()
     assert Backup.get_by_id(backup.id).note == "Latest note"
@@ -784,9 +787,13 @@ class TestMetadataAndNotes:
     assert manager.platform_backup_list()[0]["saving_note"] is False
 
     manager.request_backup_note(backup.id, "   ")
+    queued = manager.task_queue.snapshot()["queued"]
+    assert len(queued) == 1 and "note" not in queued[0]["params"]
     await manager.run()
     assert Backup.get_by_id(backup.id).note is None
     assert metadata_key(backup.s3_path) not in stores.a.keys()
+    recorded = list(Task.select().where(Task.name == "update_backup_note"))
+    assert len(recorded) == 3 and all("note" not in entry.params for entry in recorded)
 
   async def test_request_backup_note_refusals(self, db, manager, stores):
     key = f"backups/platform/{named()}_0.2.0_1.db.enc"

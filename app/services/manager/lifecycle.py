@@ -183,17 +183,18 @@ class LifecycleMixin:
     # that cancelled it to replace as it starts. Its end checks the containers' state, so whether it serves reaches
     # discovery at once rather than at the next report or minutely check.
     async def task(**arguments):
+      container_id = arguments["container_id"]
       if intended is not None:
-        commands.record_intent(container.id, intended, intent_params)
+        commands.record_intent(container_id, intended, intent_params)
       try:
         await body(**arguments)
       except Exception:
         if intended is not None and intended not in TAKE_OVER:
-          commands.settle_intent(container.id, intended)
+          commands.settle_intent(container_id, intended)
         raise
       else:
         if intended is not None:
-          commands.settle_intent(container.id, intended)
+          commands.settle_intent(container_id, intended)
       finally:
         self.container_state.check()
 

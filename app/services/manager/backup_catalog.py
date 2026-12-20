@@ -111,7 +111,7 @@ class BackupCatalogMixin:
         task=self.update_backup_note, key=("update_backup_note", backup.storage_id, backup.s3_path),
         scopes={archive_scope(backup.storage_id, backup.s3_path)}, executor="main", on_conflict=OnConflict.REPLACE,
         refused_by=(("delete_archive", ("delete_archive", backup.storage_id, backup.s3_path)),),
-        params={"s3_path": backup.s3_path, "storage_id": backup.storage_id, "note": cleaned},
+        params={"s3_path": backup.s3_path, "storage_id": backup.storage_id}, inputs={"note": cleaned},
         labels={"Backup of": backup.source_volume_name if backup.type == "application" else "the platform"})
     if added.outcome == Outcome.BLOCKED:
       raise Conflict("A backup that is being deleted can't be edited.")
