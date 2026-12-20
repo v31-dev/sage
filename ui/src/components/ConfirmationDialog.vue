@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Field, FieldGroup, FieldSet, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
+import { useAppStore } from '@/stores/app'
 
 // Asks before an action: opened by its `trigger` slot, or by `open` from a menu item.
 const props = withDefaults(
@@ -31,14 +32,16 @@ const props = withDefaults(
 )
 
 const open = defineModel<boolean>('open', { default: false })
+const appStore = useAppStore()
 
 const typedPhrase = ref('')
 const isClickedConfirm = ref(false)
 const dialogErrorMessage = ref('')
+const effectiveRefusal = computed(() => appStore.changesRefusal || props.refusal)
 const confirmDisabled = computed(
   () =>
     isClickedConfirm.value ||
-    !!props.refusal ||
+    !!effectiveRefusal.value ||
     (props.confirmPhrase !== undefined && typedPhrase.value !== props.confirmPhrase)
 )
 
@@ -85,10 +88,15 @@ async function onClickConfirm() {
             <FieldLabel for="confirm-phrase"
               >Type “{{ props.confirmPhrase }}” to confirm</FieldLabel
             >
-            <Input id="confirm-phrase" v-model="typedPhrase" autocomplete="off" />
+            <Input
+              id="confirm-phrase"
+              v-model="typedPhrase"
+              :disabled="isClickedConfirm || !!appStore.changesRefusal"
+              autocomplete="off"
+            />
           </Field>
-          <Field v-if="!isClickedConfirm && (props.refusal || dialogErrorMessage)">
-            <FieldError>{{ props.refusal || dialogErrorMessage }}</FieldError>
+          <Field v-if="!isClickedConfirm && (effectiveRefusal || dialogErrorMessage)">
+            <FieldError>{{ effectiveRefusal || dialogErrorMessage }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>

@@ -45,6 +45,7 @@ const availableWorkers = computed(() =>
 const selectedWorker = ref('')
 const addContainerErrorMessage = ref('')
 const isClickedAddContainerConfirm = ref(false)
+const readOnly = computed(() => isClickedAddContainerConfirm.value || !!appStore.changesRefusal)
 
 function openAddContainerDialog() {
   addContainerErrorMessage.value = appStore.workersError ? 'Failed to load available workers' : ''
@@ -53,6 +54,7 @@ function openAddContainerDialog() {
 }
 
 async function onClickAddContainerConfirm() {
+  if (readOnly.value) return
   addContainerErrorMessage.value = ''
 
   if (!selectedWorker.value) {
@@ -91,11 +93,11 @@ async function onClickAddContainerConfirm() {
           {{ props.application.name }}
         </DialogDescription>
       </DialogHeader>
-      <FieldSet>
+      <FieldSet :disabled="readOnly">
         <FieldGroup>
           <Field>
             <FieldLabel for="worker-select"> Select Worker </FieldLabel>
-            <Select v-model="selectedWorker" :disabled="availableWorkers.length === 0">
+            <Select v-model="selectedWorker" :disabled="readOnly || availableWorkers.length === 0">
               <SelectTrigger id="worker-select">
                 <SelectValue
                   :placeholder="
@@ -114,8 +116,12 @@ async function onClickAddContainerConfirm() {
               </SelectContent>
             </Select>
           </Field>
-          <Field>
-            <FieldError v-if="addContainerErrorMessage">{{ addContainerErrorMessage }}</FieldError>
+          <Field
+            v-if="
+              !isClickedAddContainerConfirm && (appStore.changesRefusal || addContainerErrorMessage)
+            "
+          >
+            <FieldError>{{ appStore.changesRefusal || addContainerErrorMessage }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -131,7 +137,7 @@ async function onClickAddContainerConfirm() {
         </Button>
         <Button
           size="sm"
-          :disabled="isClickedAddContainerConfirm || !selectedWorker"
+          :disabled="readOnly || !selectedWorker"
           @click="onClickAddContainerConfirm"
         >
           <Spinner v-if="isClickedAddContainerConfirm" class="animate-spin" />

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Plus } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
@@ -25,6 +25,7 @@ import { Textarea } from '@/components/ui/textarea'
 import FieldLabelHelp from '@/components/FieldLabelHelp.vue'
 import IconButton from '@/components/IconButton.vue'
 import { createApplication, type Project } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 
 const props = defineProps<{
   project: Project
@@ -33,6 +34,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   changed: []
 }>()
+
+const appStore = useAppStore()
 
 // What it runs comes with it, so it can be deployed as soon as it has a container.
 const blank = () => ({
@@ -48,6 +51,7 @@ const isOpen = ref(false)
 const formData = ref(blank())
 const errorMessage = ref('')
 const isSubmitting = ref(false)
+const readOnly = computed(() => isSubmitting.value || !!appStore.changesRefusal)
 
 function openDialog() {
   formData.value = blank()
@@ -56,6 +60,7 @@ function openDialog() {
 }
 
 async function handleCreate() {
+  if (readOnly.value) return
   errorMessage.value = ''
 
   const { label, description, type, image, repo, path } = formData.value
@@ -100,7 +105,7 @@ async function handleCreate() {
       <DialogHeader>
         <DialogTitle>New Application</DialogTitle>
       </DialogHeader>
-      <FieldSet>
+      <FieldSet :disabled="readOnly">
         <FieldGroup>
           <Field>
             <FieldLabel :for="`add-app-label-${props.project.name}`">Label</FieldLabel>
@@ -123,7 +128,7 @@ async function handleCreate() {
           </Field>
           <Field>
             <FieldLabel :for="`add-app-type-${props.project.name}`">Type</FieldLabel>
-            <Select v-model="formData.type">
+            <Select v-model="formData.type" :disabled="readOnly">
               <SelectTrigger :id="`add-app-type-${props.project.name}`">
                 <SelectValue />
               </SelectTrigger>
@@ -162,8 +167,8 @@ async function handleCreate() {
               <Input :id="`add-app-path-${props.project.name}`" v-model="formData.path" />
             </Field>
           </template>
-          <Field v-if="errorMessage">
-            <FieldError>{{ errorMessage }}</FieldError>
+          <Field v-if="!isSubmitting && (appStore.changesRefusal || errorMessage)">
+            <FieldError>{{ appStore.changesRefusal || errorMessage }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -177,7 +182,7 @@ async function handleCreate() {
         >
           Cancel
         </Button>
-        <Button size="sm" :disabled="isSubmitting" @click="handleCreate">
+        <Button size="sm" :disabled="readOnly" @click="handleCreate">
           <Spinner v-if="isSubmitting" class="animate-spin" />
           Create
         </Button>

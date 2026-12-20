@@ -1,8 +1,11 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'vue-sonner'
 import BackupRow from '@/components/BackupRow.vue'
-import type { Backup } from '@/services/api'
+import type { AppInfo, Backup } from '@/services/api'
+import { useAppStore } from '@/stores/app'
+import { itWhileBlocked } from '../helpers/admission'
 import { menuStubs } from '../helpers/menus'
 
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -54,6 +57,7 @@ const menuItem = (wrapper: Wrapper, text: string) =>
   wrapper.findAll('[data-menu-item]').find(item => item.text() === text)!
 
 beforeEach(() => {
+  setActivePinia(createPinia())
   copy.mockClear()
   vi.mocked(toast.success).mockReset()
 })
@@ -142,4 +146,42 @@ describe('a backup row', () => {
     expect(wrapper.text()).toContain('Saving note')
     expect(wrapper.get('[data-edit-note]').attributes('disabled')).toBeDefined()
   })
+
+  itWhileBlocked(
+    'disables Edit note, Delete, and an open note editor while %s, while keeping Copy S3 path available',
+    async state => {
+      const store = useAppStore()
+      store.info = { state: 'running' } as AppInfo
+      const { wrapper, onSaveNote } = shown()
+
+      await menuItem(wrapper, 'Add note').trigger('click')
+      expect(wrapper.find('[data-note-editor]').exists()).toBe(true)
+
+      store.setState(state)
+      await flushPromises()
+
+      expect(wrapper.get('[data-edit-note]').attributes('disabled')).toBeDefined()
+      expect(wrapper.get('[data-edit-note]').text()).toContain(`Sage is ${state}.`)
+      expect(wrapper.get('[data-delete]').attributes('disabled')).toBeDefined()
+      expect(wrapper.get('[data-delete]').text()).toContain(`Sage is ${state}.`)
+      expect(wrapper.get('[data-copy-path]').attributes('disabled')).toBeUndefined()
+
+      const editor = wrapper.get('[data-note-editor]')
+      expect(editor.get('input').attributes('disabled')).toBeDefined()
+      expect(editor.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+      expect(editor.text()).toContain(`Sage is ${state}.`)
+      await editor.get('form').trigger('submit')
+      expect(onSaveNote).not.toHaveBeenCalled()
+      store.setState('running')
+      await flushPromises()
+      for (const selector of [
+        '[data-edit-note]',
+        '[data-delete]',
+        '[data-note-editor] input',
+        '[data-note-editor] button[type="submit"]',
+      ]) {
+        expect(wrapper.get(selector).attributes('disabled')).toBeUndefined()
+      }
+    }
+  )
 })

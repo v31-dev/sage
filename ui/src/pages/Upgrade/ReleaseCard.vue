@@ -12,6 +12,7 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
+import ActionButton from '@/components/ActionButton.vue'
 import { formatDate } from '@/lib/utils'
 import { useWatchedState } from '@/composables/useWatchedState'
 import { fetchRelease, refreshRelease, type Release } from '@/services/api'
@@ -54,6 +55,7 @@ function finishRefresh(next: Release) {
 }
 
 async function onRefresh() {
+  if (refreshing.value || appStore.changesRefusal) return
   clearTimeout(refreshTimer)
   const current = ++refreshGeneration
   refreshing.value = true
@@ -98,10 +100,15 @@ onUnmounted(() => {
         <template v-else>You're on the latest version (v{{ appStore.info?.version }}).</template>
       </CardDescription>
       <CardAction>
-        <Button variant="outline" size="sm" :disabled="refreshing" @click="onRefresh">
+        <ActionButton
+          variant="outline"
+          :disabled="refreshing || !!appStore.changesRefusal"
+          :reason="appStore.changesRefusal"
+          @click="onRefresh"
+        >
           <RefreshCw :class="['h-3.5 w-3.5', refreshing && 'animate-spin']" />
           Check for updates
-        </Button>
+        </ActionButton>
       </CardAction>
     </CardHeader>
     <CardContent class="space-y-4">

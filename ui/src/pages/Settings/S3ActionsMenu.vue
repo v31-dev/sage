@@ -10,6 +10,7 @@ import {
 import ConfirmationDialog from '@/components/ConfirmationDialog.vue'
 import IconButton from '@/components/IconButton.vue'
 import type { BackupStore } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 
 const props = defineProps<{
   configured: boolean
@@ -17,6 +18,7 @@ const props = defineProps<{
   saved: Record<string, string>
   onClear: (store: BackupStore) => Promise<void>
 }>()
+const appStore = useAppStore()
 
 const store = computed(() => {
   const { endpoint, bucket, path } = props.saved
@@ -25,6 +27,7 @@ const store = computed(() => {
 })
 
 const refusal = computed(() => {
+  if (appStore.changesRefusal) return appStore.changesRefusal
   if (!props.configured) return 'S3 is not configured.'
   if (props.clearing) return 'Backups are being deleted.'
   if (!store.value) return 'The saved S3 location is unavailable.'
@@ -57,7 +60,13 @@ function openConfirmation() {
         data-delete-backups
         @select="openConfirmation"
       >
-        <Trash />Delete all backups
+        <Trash />
+        <div>
+          <div>Delete all backups</div>
+          <div v-if="appStore.changesRefusal" class="text-xs text-muted-foreground">
+            {{ appStore.changesRefusal }}
+          </div>
+        </div>
       </DropdownMenuItem>
     </DropdownMenuContent>
   </DropdownMenu>

@@ -482,4 +482,25 @@ describe('the changes an action makes at once', () => {
     store.setSettingApplying('s3')
     expect(store.info).toBeNull()
   })
+
+  it('changesRefusal explains non-running states and clears when running', async () => {
+    const store = useAppStore()
+    expect(store.changesRefusal).toBeUndefined()
+
+    fetchInfo.mockResolvedValue(appInfo({ state: 'running' }))
+    await store.init()
+    expect(store.changesRefusal).toBeUndefined()
+
+    store.setState('paused')
+    expect(store.changesRefusal).toBe('Sage is paused.')
+
+    store.setState('stopping')
+    expect(store.changesRefusal).toBe('Sage is stopping.')
+
+    store.setState('restoring')
+    expect(store.changesRefusal).toBe('Sage is restoring a backup.')
+
+    store.setState('running')
+    expect(store.changesRefusal).toBeUndefined()
+  })
 })

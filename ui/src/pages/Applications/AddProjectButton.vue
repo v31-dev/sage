@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Plus } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
@@ -16,13 +16,16 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { createProject } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 
 const emit = defineEmits<{
   changed: []
 }>()
+const appStore = useAppStore()
 
 const isOpen = ref(false)
 const isSubmitting = ref(false)
+const readOnly = computed(() => isSubmitting.value || !!appStore.changesRefusal)
 const formData = ref({
   label: '',
   description: '',
@@ -36,6 +39,7 @@ function openDialog() {
 }
 
 async function handleCreate() {
+  if (readOnly.value) return
   errorMessage.value = ''
   if (!formData.value.label.trim()) {
     errorMessage.value = 'Project label is required'
@@ -71,7 +75,7 @@ async function handleCreate() {
       <DialogHeader>
         <DialogTitle>New Project</DialogTitle>
       </DialogHeader>
-      <FieldSet>
+      <FieldSet :disabled="readOnly">
         <FieldGroup>
           <Field>
             <FieldLabel for="create-project-label">Label</FieldLabel>
@@ -90,8 +94,8 @@ async function handleCreate() {
               class="resize-none"
             />
           </Field>
-          <Field v-if="errorMessage">
-            <FieldError>{{ errorMessage }}</FieldError>
+          <Field v-if="!isSubmitting && (appStore.changesRefusal || errorMessage)">
+            <FieldError>{{ appStore.changesRefusal || errorMessage }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -105,7 +109,7 @@ async function handleCreate() {
         >
           Cancel
         </Button>
-        <Button size="sm" :disabled="isSubmitting" @click="handleCreate">
+        <Button size="sm" :disabled="readOnly" @click="handleCreate">
           <Spinner v-if="isSubmitting" class="animate-spin" />
           Create
         </Button>

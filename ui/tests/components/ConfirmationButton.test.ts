@@ -1,8 +1,12 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Trash } from '@lucide/vue'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import IconButton from '@/components/IconButton.vue'
+import type { AppInfo } from '@/services/api'
+import { useAppStore } from '@/stores/app'
+import { itWhileBlocked } from '../helpers/admission'
 
 function mountButton(
   props: {
@@ -27,6 +31,10 @@ function mountButton(
 }
 
 describe('ConfirmationButton', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    document.body.innerHTML = ''
+  })
   it('shows the icon alone, named by its trigger text', () => {
     const wrapper = mountButton({ iconOnly: true })
     const button = wrapper.get('button')
@@ -135,6 +143,36 @@ describe('ConfirmationButton', () => {
     await flushPromises()
     expect(document.body.querySelector('[role=dialog]')).toBeNull()
   })
+
+  itWhileBlocked(
+    'blocks triggers and open confirmations while Sage is %s and recovers on resume',
+    async state => {
+      const store = useAppStore()
+      store.info = { state: 'running' } as AppInfo
+      const wrapper = mountButton({ iconOnly: true })
+
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      expect(confirm().disabled).toBe(false)
+
+      store.setState(state)
+      await flushPromises()
+      expect(wrapper.findComponent(IconButton).props('disabled')).toBe(true)
+      expect(wrapper.findComponent(IconButton).props('tooltip')).toBe(`Sage is ${state}.`)
+      expect(confirm().disabled).toBe(true)
+      expect(dialog()!.textContent).toContain(`Sage is ${state}.`)
+      confirm().click()
+      expect(wrapper.props('onConfirm')).not.toHaveBeenCalled()
+
+      store.setState('running')
+      await flushPromises()
+      expect(wrapper.findComponent(IconButton).props('disabled')).toBe(false)
+      expect(confirm().disabled).toBe(false)
+      confirm().click()
+      expect(wrapper.props('onConfirm')).toHaveBeenCalledOnce()
+      wrapper.unmount()
+    }
+  )
 
   describe('with a phrase to type', () => {
     beforeEach(() => {

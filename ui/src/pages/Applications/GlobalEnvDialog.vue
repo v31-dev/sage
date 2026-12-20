@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import {
@@ -15,9 +15,11 @@ import { Spinner } from '@/components/ui/spinner'
 import CustomInput from '@/components/CustomInput.vue'
 import FieldLabelHelp from '@/components/FieldLabelHelp.vue'
 import { fetchGlobalEnv, updateGlobalEnv } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 
 // The global env, read each time the dialog opens.
 const open = defineModel<boolean>('open', { required: true })
+const appStore = useAppStore()
 
 const envHelp =
   'KEY=VALUE pairs, one per line\nComments with # are allowed\nVALUE can be string quoted\n' +
@@ -28,6 +30,7 @@ const loading = ref(true)
 const loadError = ref<string | null>(null)
 const saving = defineModel<boolean>('saving', { default: false })
 const error = ref('')
+const readOnly = computed(() => saving.value || !!appStore.changesRefusal)
 
 let openings = 0
 
@@ -58,6 +61,7 @@ async function load() {
 }
 
 async function onSave() {
+  if (readOnly.value) return
   error.value = ''
   saving.value = true
   try {
@@ -95,14 +99,15 @@ async function onSave() {
             <CustomInput
               id="global-env"
               v-model="env"
+              :readonly="readOnly"
               type="textarea"
               secret
               placeholder="e.g. LOG_LEVEL=info"
               class="resize-none"
             />
           </Field>
-          <Field v-if="error">
-            <FieldError>{{ error }}</FieldError>
+          <Field v-if="!saving && (appStore.changesRefusal || error)">
+            <FieldError>{{ appStore.changesRefusal || error }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -111,7 +116,7 @@ async function onSave() {
           Cancel
         </Button>
         <Button v-if="loadError" size="sm" @click="load">Retry</Button>
-        <Button v-else-if="!loading" size="sm" :disabled="saving" @click="onSave">
+        <Button v-else-if="!loading" size="sm" :disabled="readOnly" @click="onSave">
           <Spinner v-if="saving" class="animate-spin" />
           Save
         </Button>

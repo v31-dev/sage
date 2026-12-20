@@ -95,6 +95,7 @@ const suffix = computed(() => {
   return `.${subdomain.value}.int.${base}${type.value === 'tcp' ? ':8443' : ''}`
 })
 const ready = computed(() => !!type.value && !!name.value.trim())
+const readOnly = computed(() => submitting.value || !!appStore.changesRefusal)
 const callable = computed(() => type.value === 'internal' || type.value === 'tcp')
 // The chosen applications as "Project / Application", from the domain's own until the applications have loaded.
 const chosen = computed(() => {
@@ -111,6 +112,7 @@ const chosen = computed(() => {
 })
 
 function toggleCaller(id: number, allowed: boolean | 'indeterminate') {
+  if (readOnly.value) return
   callers.value = allowed === true ? [...callers.value, id] : callers.value.filter(c => c !== id)
 }
 
@@ -138,6 +140,7 @@ function openDialog() {
 }
 
 async function onConfirm() {
+  if (readOnly.value) return
   errorMessage.value = ''
   submitting.value = true
   try {
@@ -184,11 +187,11 @@ async function onConfirm() {
           props.domain?.host ?? `A name for this container on ${props.container.worker}`
         }}</DialogDescription>
       </DialogHeader>
-      <FieldSet>
+      <FieldSet :disabled="readOnly">
         <FieldGroup>
           <Field>
             <FieldLabel for="domain-type"> Type </FieldLabel>
-            <Select v-model="type">
+            <Select v-model="type" :disabled="readOnly">
               <SelectTrigger id="domain-type">
                 <SelectValue placeholder="Choose a type" />
               </SelectTrigger>
@@ -230,7 +233,12 @@ async function onConfirm() {
             </FieldLabel>
             <DropdownMenu>
               <DropdownMenuTrigger as-child>
-                <Button id="domain-callers" variant="outline" class="justify-between font-normal">
+                <Button
+                  id="domain-callers"
+                  variant="outline"
+                  class="justify-between font-normal"
+                  :disabled="readOnly"
+                >
                   <span class="truncate">{{ chosen || 'None' }}</span>
                   <ChevronDown class="text-muted-foreground" />
                 </Button>
@@ -246,6 +254,7 @@ async function onConfirm() {
                   <DropdownMenuCheckboxItem
                     v-for="application in project.applications"
                     :key="application.id"
+                    :disabled="readOnly"
                     :model-value="callers.includes(application.id)"
                     @update:model-value="toggleCaller(application.id, $event)"
                     @select.prevent
@@ -287,8 +296,8 @@ async function onConfirm() {
             <Input id="domain-pool" v-model="pool" placeholder="e.g. eu" />
             <FieldDescription>A group within the service.</FieldDescription>
           </Field>
-          <Field>
-            <FieldError v-if="errorMessage">{{ errorMessage }}</FieldError>
+          <Field v-if="!submitting && (appStore.changesRefusal || errorMessage)">
+            <FieldError>{{ appStore.changesRefusal || errorMessage }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -296,7 +305,7 @@ async function onConfirm() {
         <Button size="sm" variant="outline" :disabled="submitting" @click="open = false">
           Cancel
         </Button>
-        <Button size="sm" :disabled="submitting || !ready" @click="onConfirm">
+        <Button size="sm" :disabled="readOnly || !ready" @click="onConfirm">
           <Spinner v-if="submitting" class="animate-spin" />
           {{ props.domain ? 'Save' : 'Add' }}
         </Button>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import {
   Dialog,
@@ -22,6 +22,7 @@ import {
   createApplicationFile,
   updateApplicationFile,
 } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 
 // Adds a file to the application, or edits `file` when given.
 interface Props {
@@ -32,6 +33,7 @@ interface Props {
 
 const props = defineProps<Props>()
 const open = defineModel<boolean>('open', { required: true })
+const appStore = useAppStore()
 
 const contentHelp =
   'Mounted read-only in each container, readable by any user\n' +
@@ -42,6 +44,7 @@ const id = props.file ? `edit-file-${props.file.id}` : 'file'
 const form = ref({ path: '', content: '' })
 const error = ref('')
 const submitting = defineModel<boolean>('saving', { default: false })
+const readOnly = computed(() => submitting.value || !!appStore.changesRefusal)
 
 watch(
   open,
@@ -54,6 +57,7 @@ watch(
 )
 
 async function save() {
+  if (readOnly.value) return
   error.value = ''
   const { project, name } = props.application
   try {
@@ -81,7 +85,7 @@ async function save() {
         <DialogTitle>{{ props.file ? 'Edit File' : 'Add File' }}</DialogTitle>
         <DialogDescription>{{ props.application.name }}</DialogDescription>
       </DialogHeader>
-      <FieldSet>
+      <FieldSet :disabled="readOnly">
         <FieldGroup>
           <Field>
             <FieldLabel :for="`${id}-path`">Path</FieldLabel>
@@ -101,8 +105,8 @@ async function save() {
               spellcheck="false"
             />
           </Field>
-          <Field v-if="error">
-            <FieldError>{{ error }}</FieldError>
+          <Field v-if="!submitting && (appStore.changesRefusal || error)">
+            <FieldError>{{ appStore.changesRefusal || error }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -116,7 +120,7 @@ async function save() {
         >
           Cancel
         </Button>
-        <Button size="sm" :disabled="submitting || !form.path.trim()" @click="save">
+        <Button size="sm" :disabled="readOnly || !form.path.trim()" @click="save">
           <Spinner v-if="submitting" class="animate-spin" />
           {{ props.file ? 'Save' : 'Add' }}
         </Button>

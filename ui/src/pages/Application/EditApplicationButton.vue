@@ -5,7 +5,7 @@ export const EMERGENCY_MODE_DESCRIPTION =
 </script>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import {
@@ -42,6 +42,7 @@ import FieldLabelHelp from '@/components/FieldLabelHelp.vue'
 import EditButton from '@/components/EditButton.vue'
 
 import { type Application, updateApplication } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 import {
   applicationToForm,
   emptyApplicationForm,
@@ -55,6 +56,7 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {})
+const appStore = useAppStore()
 
 const referencesTooltip =
   '${global.KEY}, ${project.KEY} and ${app.KEY} read the global, project and application environment'
@@ -80,6 +82,7 @@ const isEditDialogOpen = ref(false)
 const editFormData = ref(emptyApplicationForm())
 const editDialogErrorMessage = ref('')
 const isClickedEditConfirm = ref(false)
+const readOnly = computed(() => isClickedEditConfirm.value || !!appStore.changesRefusal)
 
 function openEditDialog() {
   editFormData.value = applicationToForm(props.application)
@@ -88,6 +91,7 @@ function openEditDialog() {
 }
 
 async function handleUpdateApplication() {
+  if (readOnly.value) return
   editDialogErrorMessage.value = ''
   if (!editFormData.value.label.trim()) {
     editDialogErrorMessage.value = 'Application label is required'
@@ -127,15 +131,20 @@ async function handleUpdateApplication() {
         <FieldGroup>
           <Field>
             <FieldLabel for="label"> Label </FieldLabel>
-            <Input id="label" v-model="editFormData.label" />
+            <Input id="label" v-model="editFormData.label" :readonly="readOnly" />
           </Field>
           <Field>
             <FieldLabel for="description"> Description (optional) </FieldLabel>
-            <Textarea id="description" v-model="editFormData.description" class="resize-none" />
+            <Textarea
+              id="description"
+              v-model="editFormData.description"
+              :readonly="readOnly"
+              class="resize-none"
+            />
           </Field>
           <Field>
             <FieldLabel for="type"> Type </FieldLabel>
-            <Select v-model="editFormData.type">
+            <Select v-model="editFormData.type" :disabled="readOnly">
               <SelectTrigger id="type">
                 <SelectValue />
               </SelectTrigger>
@@ -147,7 +156,7 @@ async function handleUpdateApplication() {
           </Field>
           <Field v-if="editFormData.type == 'docker'">
             <FieldLabel for="image"> Image </FieldLabel>
-            <Input id="image" v-model="editFormData.image" />
+            <Input id="image" v-model="editFormData.image" :readonly="readOnly" />
           </Field>
           <Field v-if="editFormData.type == 'git'">
             <FieldLabelHelp
@@ -156,19 +165,19 @@ async function handleUpdateApplication() {
             >
               Repository
             </FieldLabelHelp>
-            <Input id="repo" v-model="editFormData.repo" />
+            <Input id="repo" v-model="editFormData.repo" :readonly="readOnly" />
           </Field>
           <Field v-if="editFormData.type == 'git'">
             <FieldLabelHelp for="path" help="Dockerfile">Path</FieldLabelHelp>
-            <Input id="path" v-model="editFormData.path" />
+            <Input id="path" v-model="editFormData.path" :readonly="readOnly" />
           </Field>
           <Field>
             <FieldLabelHelp for="command" :help="commandTooltip">Command (optional)</FieldLabelHelp>
-            <Input id="command" v-model="editFormData.command" />
+            <Input id="command" v-model="editFormData.command" :readonly="readOnly" />
           </Field>
           <Field>
             <FieldLabel for="health"> Health Check </FieldLabel>
-            <Select v-model="editFormData.health">
+            <Select v-model="editFormData.health" :disabled="readOnly">
               <SelectTrigger id="health">
                 <SelectValue />
               </SelectTrigger>
@@ -184,7 +193,11 @@ async function handleUpdateApplication() {
               <FieldLabelHelp for="health-command" :help="healthCommandTooltip">
                 Health Check Command
               </FieldLabelHelp>
-              <Input id="health-command" v-model="editFormData.healthCheck.command" />
+              <Input
+                id="health-command"
+                v-model="editFormData.healthCheck.command"
+                :readonly="readOnly"
+              />
             </Field>
             <div class="grid grid-cols-2 gap-3">
               <Field v-for="number in HEALTH_NUMBERS" :key="number.key">
@@ -192,6 +205,7 @@ async function handleUpdateApplication() {
                 <Input
                   :id="`health-${number.key}`"
                   v-model="editFormData.healthCheck[number.key]"
+                  :readonly="readOnly"
                   type="number"
                   :min="number.key == 'start_period' ? 0 : 1"
                 />
@@ -207,12 +221,13 @@ async function handleUpdateApplication() {
                 <Input
                   id="memory-limit"
                   v-model="editFormData.memory"
+                  :readonly="readOnly"
                   type="number"
                   min="0"
                   step="any"
                   placeholder="e.g. 512"
                 />
-                <Select v-model="editFormData.memoryUnit">
+                <Select v-model="editFormData.memoryUnit" :disabled="readOnly">
                   <SelectTrigger class="w-24" aria-label="Memory unit">
                     <SelectValue />
                   </SelectTrigger>
@@ -230,6 +245,7 @@ async function handleUpdateApplication() {
               <Input
                 id="cpu-limit"
                 v-model="editFormData.cpus"
+                :readonly="readOnly"
                 type="number"
                 min="0.1"
                 step="0.1"
@@ -244,6 +260,7 @@ async function handleUpdateApplication() {
             <CustomInput
               id="env"
               v-model="editFormData.env"
+              :readonly="readOnly"
               type="textarea"
               secret
               class="resize-none"
@@ -256,6 +273,7 @@ async function handleUpdateApplication() {
             <CustomInput
               id="args"
               v-model="editFormData.args"
+              :readonly="readOnly"
               type="textarea"
               secret
               class="resize-none"
@@ -268,20 +286,27 @@ async function handleUpdateApplication() {
             <CustomInput
               id="build_secrets"
               v-model="editFormData.build_secrets"
+              :readonly="readOnly"
               type="textarea"
               secret
               class="resize-none"
             />
           </Field>
           <Field orientation="horizontal" data-emergency-mode>
-            <Checkbox id="emergency-mode" v-model="editFormData.emergency_mode" />
+            <Checkbox
+              id="emergency-mode"
+              v-model="editFormData.emergency_mode"
+              :disabled="readOnly"
+            />
             <FieldContent>
               <FieldLabel for="emergency-mode">Emergency mode</FieldLabel>
               <FieldDescription>{{ EMERGENCY_MODE_DESCRIPTION }}</FieldDescription>
             </FieldContent>
           </Field>
-          <Field>
-            <FieldError v-if="editDialogErrorMessage">{{ editDialogErrorMessage }}</FieldError>
+          <Field
+            v-if="!isClickedEditConfirm && (appStore.changesRefusal || editDialogErrorMessage)"
+          >
+            <FieldError>{{ appStore.changesRefusal || editDialogErrorMessage }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -295,7 +320,7 @@ async function handleUpdateApplication() {
         >
           Cancel
         </Button>
-        <Button size="sm" :disabled="isClickedEditConfirm" @click="handleUpdateApplication">
+        <Button size="sm" :disabled="readOnly" @click="handleUpdateApplication">
           <Spinner v-if="isClickedEditConfirm" class="animate-spin" />
           Save
         </Button>

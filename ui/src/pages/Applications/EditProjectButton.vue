@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import {
@@ -18,6 +18,7 @@ import CustomInput from '@/components/CustomInput.vue'
 import FieldLabelHelp from '@/components/FieldLabelHelp.vue'
 import EditButton from '@/components/EditButton.vue'
 import { type Project, updateProject } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 
 const props = defineProps<{
   project: Project
@@ -26,6 +27,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   changed: []
 }>()
+const appStore = useAppStore()
 
 const isOpen = ref(false)
 const envHelp =
@@ -39,6 +41,7 @@ const editForm = ref({
 })
 const errorMessage = ref('')
 const isSubmitting = ref(false)
+const readOnly = computed(() => isSubmitting.value || !!appStore.changesRefusal)
 
 function openDialog() {
   editForm.value = {
@@ -51,6 +54,7 @@ function openDialog() {
 }
 
 async function handleUpdate() {
+  if (readOnly.value) return
   errorMessage.value = ''
   if (!editForm.value.label.trim()) {
     errorMessage.value = 'Project label is required'
@@ -91,6 +95,7 @@ async function handleUpdate() {
             <Input
               :id="`edit-project-label-${props.project.name}`"
               v-model="editForm.label"
+              :readonly="readOnly"
               placeholder="e.g. Storefront"
             />
           </Field>
@@ -101,6 +106,7 @@ async function handleUpdate() {
             <Textarea
               :id="`edit-project-description-${props.project.name}`"
               v-model="editForm.description"
+              :readonly="readOnly"
               placeholder="e.g. Customer-facing web apps and APIs"
               class="resize-none"
             />
@@ -112,14 +118,15 @@ async function handleUpdate() {
             <CustomInput
               :id="`edit-project-env-${props.project.name}`"
               v-model="editForm.env"
+              :readonly="readOnly"
               type="textarea"
               secret
               placeholder="e.g. LOG_LEVEL=info"
               class="resize-none"
             />
           </Field>
-          <Field v-if="errorMessage">
-            <FieldError>{{ errorMessage }}</FieldError>
+          <Field v-if="!isSubmitting && (appStore.changesRefusal || errorMessage)">
+            <FieldError>{{ appStore.changesRefusal || errorMessage }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -133,7 +140,7 @@ async function handleUpdate() {
         >
           Cancel
         </Button>
-        <Button size="sm" :disabled="isSubmitting" @click="handleUpdate">
+        <Button size="sm" :disabled="readOnly" @click="handleUpdate">
           <Spinner v-if="isSubmitting" class="animate-spin" />
           Save
         </Button>

@@ -26,6 +26,7 @@ const props = defineProps<{
 const appStore = useAppStore()
 const restoreOpen = ref(false)
 const restoreRefusal = computed(() => {
+  if (appStore.changesRefusal) return appStore.changesRefusal
   const backup = props.backup
   return (
     backupBusyReason(backup) ??
@@ -107,7 +108,13 @@ async function onConfirmRestore() {
         data-restore
         @select="restoreOpen = true"
       >
-        <ArchiveRestore />Restore
+        <ArchiveRestore />
+        <div>
+          <div>Restore</div>
+          <div v-if="appStore.changesRefusal" class="text-xs text-muted-foreground">
+            {{ appStore.changesRefusal }}
+          </div>
+        </div>
       </DropdownMenuItem>
     </template>
   </BackupRow>

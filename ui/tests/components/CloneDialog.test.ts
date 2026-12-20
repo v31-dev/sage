@@ -1,6 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import CloneDialog from '@/components/CloneDialog.vue'
+import type { AppInfo } from '@/services/api'
+import { useAppStore } from '@/stores/app'
+import { itWhileBlocked } from '../helpers/admission'
 
 const inline = { template: '<div><slot /></div>' }
 
@@ -51,6 +55,10 @@ const applications = [
   { name: 'api', label: 'API' },
   { name: 'web', label: 'Web' },
 ]
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+})
 
 describe('the clone dialog', () => {
   it("starts with the source's label and every application, and sends those left checked", async () => {
@@ -121,6 +129,29 @@ describe('the clone dialog', () => {
       'Variables come without their values, files come as written, and volumes start empty.'
     )
   })
+
+  itWhileBlocked(
+    'becomes read-only with the refusal while Sage is %s, and recovers on resume',
+    async state => {
+      const store = useAppStore()
+      store.info = { state } as AppInfo
+      const onClone = vi.fn(async () => {})
+      const wrapper = await open({ applications, onClone })
+
+      expect(wrapper.get('fieldset').attributes('disabled')).toBeDefined()
+      expect(button(wrapper).attributes('disabled')).toBeDefined()
+      expect(wrapper.text()).toContain(`Sage is ${state}.`)
+      await clone(wrapper)
+      expect(onClone).not.toHaveBeenCalled()
+
+      store.setState('running')
+      await flushPromises()
+      expect(wrapper.get('fieldset').attributes('disabled')).toBeUndefined()
+      expect(button(wrapper).attributes('disabled')).toBeUndefined()
+      await clone(wrapper)
+      expect(onClone).toHaveBeenCalledOnce()
+    }
+  )
 })
 
 it('closes on Cancel without cloning', async () => {

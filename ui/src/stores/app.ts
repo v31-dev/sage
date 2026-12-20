@@ -16,6 +16,12 @@ import {
 import { settingIndicator } from '@/lib/indicators'
 import { watchState, type WatchHandle } from '@/lib/updates'
 
+const NON_RUNNING_REFUSALS: Record<Exclude<AppInfo['state'], 'running'>, string> = {
+  paused: 'Sage is paused.',
+  restoring: 'Sage is restoring a backup.',
+  stopping: 'Sage is stopping.',
+}
+
 // The manager's status, which the sidebar, the banner, the restore overlay and the
 // settings pages read, and the workers, which the sidebar and the pages of workers and
 // applications read. The store follows the manager's `info` and `workers` topics.
@@ -42,6 +48,12 @@ export const useAppStore = defineStore('app', () => {
   const s3Configured = computed(() => {
     const state = info.value?.settings?.s3?.state
     return state !== undefined && state !== 'not_configured'
+  })
+
+  // Why the manager refuses mutations now (app/api.py); undefined while running or before info loads.
+  const changesRefusal = computed<string | undefined>(() => {
+    const state = info.value?.state
+    return state && state !== 'running' ? NON_RUNNING_REFUSALS[state] : undefined
   })
 
   // The status of the worker in the list, undefined before the list has loaded or for a name that is not in it.
@@ -141,6 +153,7 @@ export const useAppStore = defineStore('app', () => {
     workersIndicator,
     updateAvailable,
     s3Configured,
+    changesRefusal,
     workerStatus,
     workerCertificate,
     sectionIndicator,

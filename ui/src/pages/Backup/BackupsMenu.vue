@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Ellipsis, ScanSearch } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import {
@@ -18,6 +18,9 @@ const props = defineProps<{ status: BackupStatus | null }>()
 
 const appStore = useAppStore()
 const isDiscovering = ref(false)
+const discoverReason = computed(
+  () => appStore.changesRefusal || (appStore.s3Configured ? undefined : 'S3 is not set up.')
+)
 
 watch(
   () => props.status,
@@ -26,6 +29,7 @@ watch(
 )
 
 async function onClickDiscover() {
+  if (isDiscovering.value || discoverReason.value) return
   isDiscovering.value = true
   try {
     await discoverBackups()
@@ -49,7 +53,7 @@ async function onClickDiscover() {
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end">
       <DropdownMenuItem
-        :disabled="isDiscovering || !appStore.s3Configured"
+        :disabled="isDiscovering || !!discoverReason"
         data-discover-backups
         @select="onClickDiscover"
       >
@@ -57,8 +61,8 @@ async function onClickDiscover() {
         <ScanSearch v-else />
         <div>
           <div>Discover backups</div>
-          <div v-if="!appStore.s3Configured" class="text-xs text-muted-foreground">
-            S3 is not set up.
+          <div v-if="discoverReason" class="text-xs text-muted-foreground">
+            {{ discoverReason }}
           </div>
         </div>
       </DropdownMenuItem>

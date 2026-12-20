@@ -20,6 +20,7 @@ import { backupIndicator } from '@/lib/indicators'
 import { TONES } from '@/lib/tone'
 import { formatDate } from '@/lib/utils'
 import { backupBusyReason, type Backup } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 
 // One backup in a list: when it was taken and its state, one line of `details` (or why it was not taken), its note,
 // the list's own visible `action`, and a ⋯ menu with the note, the list's `menu` items, the S3 path, then the list's
@@ -42,6 +43,7 @@ defineSlots<{
 }>()
 
 const editingNote = defineModel<boolean>('editingNote', { default: false })
+const appStore = useAppStore()
 
 const taken = computed(() => props.backup.status === 'succeeded')
 const busyReason = computed(() => backupBusyReason(props.backup))
@@ -97,11 +99,17 @@ async function copyPath() {
           <DropdownMenuContent align="end">
             <template v-if="taken">
               <DropdownMenuItem
-                :disabled="props.backup.saving_note"
+                :disabled="props.backup.saving_note || !!appStore.changesRefusal"
                 data-edit-note
                 @select="editingNote = true"
               >
-                <Pencil />{{ props.backup.note ? 'Edit note' : 'Add note' }}
+                <Pencil />
+                <div>
+                  <div>{{ props.backup.note ? 'Edit note' : 'Add note' }}</div>
+                  <div v-if="appStore.changesRefusal" class="text-xs text-muted-foreground">
+                    {{ appStore.changesRefusal }}
+                  </div>
+                </div>
               </DropdownMenuItem>
               <slot name="menu" />
               <DropdownMenuItem v-if="canCopy" data-copy-path @select="copyPath">
@@ -110,8 +118,19 @@ async function copyPath() {
               <DropdownMenuSeparator />
               <slot name="danger" />
             </template>
-            <DropdownMenuItem variant="destructive" data-delete @select="deleteOpen = true">
-              <Trash />Delete
+            <DropdownMenuItem
+              variant="destructive"
+              :disabled="!!appStore.changesRefusal"
+              data-delete
+              @select="deleteOpen = true"
+            >
+              <Trash />
+              <div>
+                <div>Delete</div>
+                <div v-if="appStore.changesRefusal" class="text-xs text-muted-foreground">
+                  {{ appStore.changesRefusal }}
+                </div>
+              </div>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

@@ -118,6 +118,10 @@ const error = ref('')
 const dirty = computed(() =>
   keys.value.some(key => (values.value[key] ?? '').trim() !== (saved.value[key] ?? '').trim())
 )
+const readOnly = computed(() => saving.value || !!appStore.changesRefusal)
+const saveReason = computed(
+  () => appStore.changesRefusal || (dirty.value ? undefined : 'Nothing has changed.')
+)
 
 // Empty fields are sent as null.
 const outgoingValue = computed(() => {
@@ -151,6 +155,7 @@ async function load() {
 }
 
 async function save() {
+  if (readOnly.value || !dirty.value) return
   saving.value = true
   error.value = ''
   const before = appStore.infoVersion
@@ -170,6 +175,7 @@ async function save() {
 }
 
 async function test() {
+  if (testing.value || appStore.changesRefusal) return
   requesting.value = true
   error.value = ''
   const before = appStore.infoVersion
@@ -260,7 +266,7 @@ onUnmounted(() => {
             <OctagonX />
             <AlertDescription>{{ loadError }}</AlertDescription>
           </Alert>
-          <FieldSet v-else :disabled="saving">
+          <FieldSet v-else>
             <FieldGroup>
               <SettingField
                 v-for="field in fields"
@@ -280,6 +286,7 @@ onUnmounted(() => {
                 <CustomInput
                   v-else-if="field.secret"
                   :id="fieldId(field.key)"
+                  :readonly="readOnly"
                   secret
                   :model-value="values[field.key]"
                   :placeholder="field.placeholder"
@@ -288,6 +295,7 @@ onUnmounted(() => {
                 <Input
                   v-else
                   :id="fieldId(field.key)"
+                  :readonly="readOnly"
                   :type="field.type"
                   :model-value="values[field.key]"
                   :placeholder="field.placeholder"
@@ -315,18 +323,24 @@ onUnmounted(() => {
             class="ml-auto flex flex-col-reverse gap-2 max-sm:w-full sm:flex-row sm:flex-wrap sm:justify-end"
             data-form-actions
           >
-            <Button v-if="dirty" variant="ghost" :disabled="saving" @click="reset()">
+            <Button v-if="dirty" variant="ghost" :disabled="readOnly" @click="reset()">
               <Undo2 />
               Reset
             </Button>
-            <Button variant="outline" :disabled="testing" @click="test()">
+            <ActionButton
+              variant="outline"
+              size="default"
+              :disabled="testing || !!appStore.changesRefusal"
+              :reason="appStore.changesRefusal"
+              @click="test()"
+            >
               <Spinner v-if="testing" class="animate-spin" />
               {{ testLabel }}
-            </Button>
+            </ActionButton>
             <ActionButton
               size="default"
-              :disabled="saving || !dirty"
-              :reason="dirty ? undefined : 'Nothing has changed.'"
+              :disabled="saving || !!saveReason"
+              :reason="saveReason"
               @click="save()"
             >
               <Spinner v-if="saving" class="animate-spin" />

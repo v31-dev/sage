@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -25,6 +25,7 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import EditButton from '@/components/EditButton.vue'
 import { type Worker, updateWorker } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 
 interface Props {
   worker: Worker
@@ -32,12 +33,14 @@ interface Props {
 }
 
 const props = defineProps<Props>()
+const appStore = useAppStore()
 
 const isOpen = ref(false)
 const subdomain = ref('')
 const builds = ref(false)
 const errorMessage = ref('')
 const isSubmitting = ref(false)
+const readOnly = computed(() => isSubmitting.value || !!appStore.changesRefusal)
 
 function openDialog() {
   subdomain.value = props.worker.subdomain ?? ''
@@ -47,6 +50,7 @@ function openDialog() {
 }
 
 async function onConfirm() {
+  if (readOnly.value) return
   errorMessage.value = ''
   try {
     isSubmitting.value = true
@@ -81,7 +85,7 @@ async function onConfirm() {
         <DialogTitle>Edit Worker</DialogTitle>
         <DialogDescription>{{ props.worker.hostname }}</DialogDescription>
       </DialogHeader>
-      <FieldSet>
+      <FieldSet :disabled="readOnly">
         <FieldGroup>
           <Field>
             <FieldLabel for="worker-edit-subdomain"> Subdomain </FieldLabel>
@@ -96,7 +100,7 @@ async function onConfirm() {
             </FieldDescription>
           </Field>
           <Field orientation="horizontal" data-builds>
-            <Checkbox id="worker-edit-builds" v-model="builds" />
+            <Checkbox id="worker-edit-builds" v-model="builds" :disabled="readOnly" />
             <FieldContent>
               <FieldLabel for="worker-edit-builds">Builds</FieldLabel>
               <FieldDescription>
@@ -105,8 +109,8 @@ async function onConfirm() {
               </FieldDescription>
             </FieldContent>
           </Field>
-          <Field>
-            <FieldError v-if="errorMessage">{{ errorMessage }}</FieldError>
+          <Field v-if="!isSubmitting && (appStore.changesRefusal || errorMessage)">
+            <FieldError>{{ appStore.changesRefusal || errorMessage }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -120,7 +124,7 @@ async function onConfirm() {
         >
           Cancel
         </Button>
-        <Button size="sm" :disabled="isSubmitting" @click="onConfirm">
+        <Button size="sm" :disabled="readOnly" @click="onConfirm">
           <Spinner v-if="isSubmitting" class="animate-spin" />
           Save
         </Button>

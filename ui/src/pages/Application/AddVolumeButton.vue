@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Plus } from '@lucide/vue'
 import {
@@ -17,6 +17,7 @@ import { Field, FieldGroup, FieldLabel, FieldSet, FieldError } from '@/component
 import { Spinner } from '@/components/ui/spinner'
 
 import { type Application, type BackupSchedule, createVolume } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 import BackupScheduleField from './BackupScheduleField.vue'
 import VolumeCommandFields from './VolumeCommandFields.vue'
 
@@ -26,6 +27,7 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {})
+const appStore = useAppStore()
 
 const isAddVolumeDialogOpen = ref(false)
 const volume = ref({
@@ -37,6 +39,7 @@ const volume = ref({
 })
 const addVolumeErrorMessage = ref('')
 const isClickedAddVolumeConfirm = ref(false)
+const readOnly = computed(() => isClickedAddVolumeConfirm.value || !!appStore.changesRefusal)
 
 function openAddVolumeDialog() {
   addVolumeErrorMessage.value = ''
@@ -51,6 +54,7 @@ function openAddVolumeDialog() {
 }
 
 async function onClickAddVolumeConfirm() {
+  if (readOnly.value) return
   addVolumeErrorMessage.value = ''
 
   if (!volume.value.name.trim()) {
@@ -96,7 +100,7 @@ async function onClickAddVolumeConfirm() {
           {{ props.application.name }}
         </DialogDescription>
       </DialogHeader>
-      <FieldSet>
+      <FieldSet :disabled="readOnly">
         <FieldGroup>
           <Field>
             <FieldLabel for="volume-name"> Name </FieldLabel>
@@ -106,14 +110,20 @@ async function onClickAddVolumeConfirm() {
             <FieldLabel for="volume-path"> Path </FieldLabel>
             <Input id="volume-path" v-model="volume.path" placeholder="e.g. /var/lib/postgresql" />
           </Field>
-          <BackupScheduleField id="volume-backup" v-model="volume.backup_schedule" />
+          <BackupScheduleField
+            id="volume-backup"
+            v-model="volume.backup_schedule"
+            :disabled="readOnly"
+          />
           <VolumeCommandFields
             id="volume"
             v-model:backup-command="volume.backup_command"
             v-model:restore-command="volume.restore_command"
           />
-          <Field>
-            <FieldError v-if="addVolumeErrorMessage">{{ addVolumeErrorMessage }}</FieldError>
+          <Field
+            v-if="!isClickedAddVolumeConfirm && (appStore.changesRefusal || addVolumeErrorMessage)"
+          >
+            <FieldError>{{ appStore.changesRefusal || addVolumeErrorMessage }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -129,7 +139,7 @@ async function onClickAddVolumeConfirm() {
         </Button>
         <Button
           size="sm"
-          :disabled="isClickedAddVolumeConfirm || !volume.name.trim() || !volume.path.trim()"
+          :disabled="readOnly || !volume.name.trim() || !volume.path.trim()"
           @click="onClickAddVolumeConfirm"
         >
           <Spinner v-if="isClickedAddVolumeConfirm" class="animate-spin" />

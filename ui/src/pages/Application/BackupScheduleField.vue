@@ -63,7 +63,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 
-const props = defineProps<{ id: string }>()
+const props = defineProps<{ id: string; disabled?: boolean }>()
 const schedule = defineModel<BackupSchedule | null>({ required: true })
 
 const kind = computed({
@@ -103,7 +103,7 @@ const local = computed(() => localBackupSchedule(schedule.value))
 <template>
   <Field>
     <FieldLabel :for="`${props.id}-repeat`"> Backup Schedule (optional) </FieldLabel>
-    <Select v-model="kind">
+    <Select v-model="kind" :disabled="props.disabled">
       <SelectTrigger :id="`${props.id}-repeat`">
         <SelectValue />
       </SelectTrigger>
@@ -120,6 +120,7 @@ const local = computed(() => localBackupSchedule(schedule.value))
         <FieldLabel :for="`${props.id}-interval`"> Every </FieldLabel>
         <Select
           :model-value="String(schedule.interval)"
+          :disabled="props.disabled"
           @update:model-value="value => change({ interval: Number(value) })"
         >
           <SelectTrigger :id="`${props.id}-interval`">
@@ -149,6 +150,7 @@ const local = computed(() => localBackupSchedule(schedule.value))
         <FieldLabel :for="`${props.id}-weekday`"> Day </FieldLabel>
         <Select
           :model-value="String(schedule.weekday)"
+          :disabled="props.disabled"
           @update:model-value="value => change({ weekday: Number(value) })"
         >
           <SelectTrigger :id="`${props.id}-weekday`">
@@ -165,6 +167,7 @@ const local = computed(() => localBackupSchedule(schedule.value))
         <FieldLabel :for="`${props.id}-day`"> Day of the month </FieldLabel>
         <Select
           :model-value="String(schedule.day)"
+          :disabled="props.disabled"
           @update:model-value="value => change({ day: Number(value) })"
         >
           <SelectTrigger :id="`${props.id}-day`">

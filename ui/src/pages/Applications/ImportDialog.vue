@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { FileUp } from '@lucide/vue'
 import {
   Dialog,
@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Field, FieldError, FieldGroup, FieldLabel, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
+import { useAppStore } from '@/stores/app'
 
 // Imports an export file of a project or an application (`kind`) under a label, prefilled with the file's; the rest,
 // its description included, comes from the file. The file is only parsed here; the manager checks what it holds.
@@ -25,6 +26,7 @@ interface Props {
 
 const props = defineProps<Props>()
 const open = defineModel<boolean>('open', { required: true })
+const appStore = useAppStore()
 
 const picker = ref<HTMLInputElement>()
 const file = ref<unknown>(null)
@@ -33,6 +35,7 @@ const label = ref('')
 const reading = ref(false)
 const importing = ref(false)
 const error = ref('')
+const readOnly = computed(() => importing.value || !!appStore.changesRefusal)
 
 let selection = 0
 
@@ -74,6 +77,7 @@ async function onPick(event: Event) {
 }
 
 async function onClickImport() {
+  if (readOnly.value) return
   importing.value = true
   error.value = ''
   try {
@@ -94,12 +98,12 @@ async function onClickImport() {
         <DialogTitle>{{ props.title }}</DialogTitle>
         <DialogDescription v-if="props.description">{{ props.description }}</DialogDescription>
       </DialogHeader>
-      <FieldSet>
+      <FieldSet :disabled="readOnly">
         <FieldGroup>
           <Field>
             <FieldLabel>File</FieldLabel>
             <div class="flex items-center gap-3">
-              <Button size="sm" variant="outline" @click="picker?.click()">
+              <Button size="sm" variant="outline" :disabled="readOnly" @click="picker?.click()">
                 <FileUp />Choose file
               </Button>
               <Spinner v-if="reading" class="animate-spin" aria-label="Reading file" />
@@ -118,15 +122,15 @@ async function onClickImport() {
           </Field>
           <Field>
             <FieldLabel for="import-label">Label</FieldLabel>
-            <Input id="import-label" v-model="label" :disabled="reading" />
+            <Input id="import-label" v-model="label" :disabled="reading || readOnly" />
           </Field>
           <Field>
             <p class="text-sm text-muted-foreground">
               Variables come without their values, files come as written, and volumes start empty.
             </p>
           </Field>
-          <Field v-if="error">
-            <FieldError>{{ error }}</FieldError>
+          <Field v-if="!importing && (appStore.changesRefusal || error)">
+            <FieldError>{{ appStore.changesRefusal || error }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -140,7 +144,7 @@ async function onClickImport() {
         >
           Cancel
         </Button>
-        <Button size="sm" :disabled="importing || !file || !label.trim()" @click="onClickImport">
+        <Button size="sm" :disabled="readOnly || !file || !label.trim()" @click="onClickImport">
           <Spinner v-if="importing" class="animate-spin" />
           Import
         </Button>
