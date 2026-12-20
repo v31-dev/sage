@@ -1,6 +1,7 @@
 import logging
 import os
 import secrets
+import shlex
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -27,6 +28,24 @@ def fill(text: str, values: dict) -> str:
   for key, value in values.items():
     text = text.replace("${" + key + "}", str(value))
   return text
+
+
+def enter_dir_or_absent(directory: str) -> str:
+  """POSIX shell snippet (for `set -e`) that enters `directory`, exits 0 only when a readable ancestor proves it is
+  absent, and fails non-zero when it or an ancestor cannot be opened."""
+  target = shlex.quote(directory.rstrip("/") or "/")
+  return (f"dir={target}\n"
+          'while ! test -d "$dir"; do\n'
+          '  parent=${dir%/*}\n'
+          '  if test -d "${parent:-/}"; then\n'
+          '    entry=$(find "${parent:-/}" -maxdepth 1 -name "${dir##*/}" -print)\n'
+          '    test -z "$entry" && exit 0\n'
+          '    echo "Cannot open worker directory $dir" >&2\n'
+          '    exit 1\n'
+          '  fi\n'
+          '  dir=$parent\n'
+          'done\n'
+          'cd "$dir"')
 
 
 def dict_to_obj(data):

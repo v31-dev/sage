@@ -1474,3 +1474,26 @@ def test_commit_links_come_from_build_rows():
         if "row.repo" not in repo_arg:
           violations.append(f"{m.path}:{node.lineno}: commit_url({repo_arg}, ...)")
   assert not violations, "Pass build-owned row.repo to commit_url:\n" + "\n".join(violations)
+
+
+SUPPRESSED_SHELL_ERROR = re.compile(r"2>/dev/null|\|\|\s*true\b|;\s*true\b|\|\|\s*echo\b")
+# Cleanup and optional stray-file listings where a suppressed failure cannot misclassify presence as absence.
+SUPPRESSED_SHELL_ALLOWED = {
+    ("services/containers/placement.py", "stop_leftovers_command"),
+    ("services/manager/workers.py", "WorkersMixin._attach_traefik"),
+    ("services/workers/rendering.py", "traefik_files_command"),
+}
+
+
+def test_worker_reads_do_not_suppress_failures():
+  """Worker shell reads must not swallow stderr or force exit 0 / sentinel output (`2>/dev/null`, `|| true`,
+  `; true`, `|| echo`), which turns read failures into silent absence."""
+  _, functions, *_ = _codebase()
+  violations = []
+  for fn in functions:
+    if (fn.module.path, fn.name) in SUPPRESSED_SHELL_ALLOWED:
+      continue
+    for node in _own_nodes(fn.node):
+      if isinstance(node, ast.Constant) and isinstance(node.value, str) and SUPPRESSED_SHELL_ERROR.search(node.value):
+        violations.append(f"{fn.module.path}:{node.lineno} ({fn.name}): {node.value.strip()!r}")
+  assert not violations, "Worker commands must not suppress read failures:\n" + "\n".join(violations)

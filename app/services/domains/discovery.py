@@ -8,7 +8,7 @@ from datetime import datetime
 
 import config
 from services.workers.rendering import worker_scope
-from utils.common import fill
+from utils.common import enter_dir_or_absent, fill
 
 TEMPLATES = {"public": "discovery_public.yml", "internal": "discovery_internal.yml"}
 # The discovery templates' digest, part of every fingerprint: they ship in the image, so it is worked out once.
@@ -86,8 +86,13 @@ def discovery_files(services: list, base_domain: str) -> dict[str, tuple[str, st
 def files_command(dynamic: str) -> str:
   """Lists the first line and the `Sage-Endpoints` line of every discovery file in the worker's dynamic directory for
   `parse_file_listing`."""
-  files = f"{dynamic}/{PREFIX}*{SUFFIX}"
-  return f"grep -H -m1 '' {files} 2>/dev/null; grep -H '{ENDPOINTS}: ' {files} 2>/dev/null; true"
+  pattern = f"{PREFIX}*{SUFFIX}"
+  return (f"(set -e\n{enter_dir_or_absent(dynamic)}\n"
+          f"files=$(find . -mindepth 1 -maxdepth 1 -name '{pattern}' -print)\n"
+          'printf \'%s\\n\' "$files" | while IFS= read -r f; do\n'
+          '  test -n "$f" && test -f "$f" || continue\n'
+          f'  awk \'FNR == 1 || index($0, "{ENDPOINTS}: ") {{ print FILENAME ":" $0 }}\' "$f"\n'
+          'done)')
 
 
 def parse_file_listing(lines: list[str]) -> dict[str, Published]:

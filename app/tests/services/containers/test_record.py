@@ -222,3 +222,33 @@ def test_the_listing_command_reads_the_records_of_a_real_placements_directory(tm
 def test_the_listing_command_lists_nothing_when_there_are_no_placements(tmp_path):
   result = subprocess.run(["sh", "-c", records_command(str(tmp_path))], capture_output=True, text=True)
   assert (result.returncode, result.stdout) == (0, "")
+
+
+def test_the_single_record_command_reads_present_missing_empty_and_fails_on_unreadable(tmp_path):
+  home = str(tmp_path)
+  present = "2222222222222222"
+  empty = "3333333333333333"
+  unreadable = "4444444444444444"
+  for cid, content in ((present, encode_record(FULL)), (empty, ""), (unreadable, encode_record(FULL))):
+    directory = tmp_path / placement_dir(home, cid).removeprefix(home + "/")
+    directory.mkdir(parents=True)
+    (directory / "record.json").write_text(content)
+
+  out = subprocess.run(["sh", "-c", records_command(home, present)], capture_output=True, text=True, check=True).stdout
+  assert parse_record_listing(out.splitlines()) == {present: TargetRead("present", FULL)}
+
+  out_empty = subprocess.run(["sh", "-c", records_command(home, empty)], capture_output=True, text=True, check=True).stdout
+  assert parse_record_listing(out_empty.splitlines()) == {empty: TargetRead("invalid")}
+
+  missing = subprocess.run(["sh", "-c", records_command(home, "5555555555555555")], capture_output=True, text=True)
+  assert (missing.returncode, missing.stdout) == (0, "")
+
+  locked = tmp_path / placement_dir(home, unreadable).removeprefix(home + "/") / "record.json"
+  locked.chmod(0o000)
+  try:
+    failed_single = subprocess.run(["sh", "-c", records_command(home, unreadable)], capture_output=True, text=True)
+    failed_all = subprocess.run(["sh", "-c", records_command(home)], capture_output=True, text=True)
+  finally:
+    locked.chmod(0o600)
+  assert failed_single.returncode != 0
+  assert failed_all.returncode != 0

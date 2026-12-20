@@ -166,6 +166,27 @@ def test_the_listing_command_lists_nothing_in_an_empty_directory(tmp_path):
   assert (result.returncode, result.stdout) == (0, "")
 
 
+def test_the_listing_command_lists_nothing_when_missing_and_fails_when_unreadable(tmp_path):
+  missing = subprocess.run(["sh", "-c", routes_command(str(tmp_path / "missing"))], capture_output=True, text=True)
+  assert (missing.returncode, missing.stdout) == (0, "")
+
+  route = tmp_path / domain_artifact_name("file", ID)
+  route.write_text(f"{header(ID, NOW_HASH)}\n")
+  route.chmod(0o000)
+  try:
+    failed_file = subprocess.run(["sh", "-c", routes_command(str(tmp_path))], capture_output=True, text=True)
+  finally:
+    route.chmod(0o600)
+  assert failed_file.returncode != 0
+
+  tmp_path.chmod(0o000)
+  try:
+    failed_dir = subprocess.run(["sh", "-c", routes_command(str(tmp_path))], capture_output=True, text=True)
+  finally:
+    tmp_path.chmod(0o700)
+  assert failed_dir.returncode != 0
+
+
 @pytest.mark.parametrize("template", sorted(set(ROUTING_TEMPLATES.values())))
 def test_every_routing_template_starts_with_the_header_the_listing_reads(template):
   first = (TEMPLATES / template).read_text().splitlines()[0]

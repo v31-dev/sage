@@ -5,7 +5,7 @@ import shlex
 import config
 from services.containers.record import Authority, TargetRead, parse_record_listing
 from services.workers.rendering import APPLICATION_BRIDGE_PREFIX, worker_scope
-from utils.common import OPAQUE_ID
+from utils.common import OPAQUE_ID, enter_dir_or_absent
 
 LABEL_INSTANCE = "sage.instance"
 LABEL_GENERATION = "sage.generation"
@@ -71,7 +71,30 @@ def file_path(file_id: str) -> str:
 
 def records_command(home: str, container_id: str = "*") -> str:
   """Lists the container's record, or every record on the worker, for `record.parse_record_listing`."""
-  return f"grep -H . {placements_dir(home)}/{container_id}/record.json 2>/dev/null || true"
+  if container_id == "*":
+    return (f"(set -e\n{enter_dir_or_absent(placements_dir(home))}\n"
+            'entries=$(find . -mindepth 1 -maxdepth 1 -print)\n'
+            'printf \'%s\\n\' "$entries" | while IFS= read -r d; do\n'
+            '  test -n "$d" && test -d "$d" || continue\n'
+            '  f="$d/record.json"\n'
+            '  if ! test -f "$f"; then\n'
+            '    entry=$(find "$d" -maxdepth 1 -name record.json -print)\n'
+            '    test -z "$entry" && continue\n'
+            '    echo "Cannot read $f" >&2\n'
+            '    exit 1\n'
+            '  fi\n'
+            '  awk \'BEGIN { seen = 0 } { seen = 1; print FILENAME ":" $0 } END { if (!seen) print FILENAME ":" }\' "$f"\n'
+            'done)')
+  directory = placement_dir(home, container_id)
+  quoted = shlex.quote(f"{directory}/record.json")
+  return (f"(set -e\n{enter_dir_or_absent(directory)}\n"
+          'if ! test -f record.json; then\n'
+          '  entry=$(find . -maxdepth 1 -name record.json -print)\n'
+          '  test -z "$entry" && exit 0\n'
+          '  echo "Cannot read record.json" >&2\n'
+          '  exit 1\n'
+          'fi\n'
+          f'awk -v p={quoted} \'BEGIN {{ seen = 0 }} {{ seen = 1; print p ":" $0 }} END {{ if (!seen) print p ":" }}\' record.json)')
 
 
 # Between the directories and the records in a listing of placements.
@@ -80,7 +103,10 @@ PLACEMENTS_END = "--- records"
 
 def placements_command(home: str) -> str:
   """Lists the worker's placement directories, then every record, for `parse_placements`."""
-  return f"ls -1 {placements_dir(home)} 2>/dev/null; echo '{PLACEMENTS_END}'; {records_command(home)}"
+  return (f"(set -e\n{enter_dir_or_absent(placements_dir(home))}\n"
+          'entries=$(find . -mindepth 1 -maxdepth 1 -print)\n'
+          'test -z "$entries" || printf \'%s\\n\' "$entries" | sed \'s|^\\./||\') '
+          f"&& echo '{PLACEMENTS_END}' && {records_command(home)}")
 
 
 def parse_placements(lines: list[str]) -> tuple[set[str], dict[str, TargetRead]]:

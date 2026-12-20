@@ -13,7 +13,7 @@ from services.tailscale import Tailscale
 from services.worker_reports import WorkerReports
 from services.workers.decisions import WorkerFacts, WorkerReport, WorkerView, addressable, decide_worker, report_of, workable
 from services.workers.rendering import applications_memory_mb
-from utils.common import utcnow
+from utils.common import enter_dir_or_absent, utcnow
 
 
 class Workers(Base):
@@ -35,25 +35,13 @@ class Workers(Base):
   async def read_revisions(self, hostname: str) -> dict[str, str]:
     """The worker's stamps by name; none when it has none yet."""
     # Only a successful parent listing can establish that a directory is missing.
-    command = f"""set -e
-dir={config.WORKER_HOME_DIR}/revisions
-while ! test -d "$dir"; do
-  parent=${{dir%/*}}
-  if test -d "${{parent:-/}}"; then
-    entry=$(find "${{parent:-/}}" -maxdepth 1 -name "${{dir##*/}}" -print)
-    test -z "$entry" && exit 0
-    echo "Cannot open worker directory $dir" >&2
-    exit 1
-  fi
-  dir=$parent
-done
-cd "$dir"
-stamps=$(find . -mindepth 1 -maxdepth 1 -print)
-printf '%s\\n' "$stamps" | while IFS= read -r stamp; do
-  test -n "$stamp" || continue
-  value=$(cat "$stamp")
-  printf '%s:%s\\n' "$stamp" "$value"
-done"""
+    command = (f"set -e\n{enter_dir_or_absent(f'{config.WORKER_HOME_DIR}/revisions')}\n"
+               'stamps=$(find . -mindepth 1 -maxdepth 1 -print)\n'
+               'printf \'%s\\n\' "$stamps" | while IFS= read -r stamp; do\n'
+               '  test -n "$stamp" || continue\n'
+               '  value=$(cat "$stamp")\n'
+               '  printf \'%s:%s\\n\' "$stamp" "$value"\n'
+               'done')
     _, lines = await Tailscale().exec_command(hostname, command, timeout=30, listing=True)
     revisions = {}
     for line in lines:

@@ -74,6 +74,18 @@ def test_a_worker_without_placements_lists_none(tmp_path):
   assert parse_placements(output.splitlines()) == (set(), {})
 
 
+def test_a_listing_of_placements_fails_when_the_directory_is_unreadable(tmp_path):
+  home = str(tmp_path)
+  placements = tmp_path / "containers"
+  placements.mkdir()
+  placements.chmod(0o000)
+  try:
+    result = subprocess.run(["sh", "-c", placements_command(home)], capture_output=True, text=True)
+  finally:
+    placements.chmod(0o700)
+  assert result.returncode != 0
+
+
 def test_an_answer_that_is_not_a_listing_is_refused():
   with pytest.raises(ValueError):
     parse_placements(["0123456789abcdef"])

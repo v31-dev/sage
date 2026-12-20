@@ -166,6 +166,23 @@ class TestFilesCommand:
     result = subprocess.run(["sh", "-c", files_command(str(tmp_path / "missing"))], capture_output=True, text=True)
     assert (result.returncode, result.stdout) == (0, "")
 
+  def test_unreadable_discovery_file_or_directory_fails(self, tmp_path):
+    entry = tmp_path / "_discovery-public-shop.yml"
+    entry.write_text("# sage-discovery 0123456789abcdef\n")
+    entry.chmod(0o000)
+    try:
+      failed_file = subprocess.run(["sh", "-c", files_command(str(tmp_path))], capture_output=True, text=True)
+    finally:
+      entry.chmod(0o600)
+    assert failed_file.returncode != 0
+
+    tmp_path.chmod(0o000)
+    try:
+      failed_dir = subprocess.run(["sh", "-c", files_command(str(tmp_path))], capture_output=True, text=True)
+    finally:
+      tmp_path.chmod(0o700)
+    assert failed_dir.returncode != 0
+
   @pytest.mark.parametrize("first", ["# sage-discovery", "# sage-discovery 0123", "# sage-discovery 0123456789ABCDEF",
                                      "# sage-domain 0123456789abcdef"])
   def test_a_first_line_that_is_not_a_header_has_no_fingerprint(self, first):
