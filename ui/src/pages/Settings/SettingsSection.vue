@@ -115,7 +115,9 @@ const saving = ref(false)
 const requesting = ref(false)
 const testing = computed(() => requesting.value || Boolean(status.value?.testing))
 const error = ref('')
-const dirty = computed(() => keys.value.some(key => values.value[key] !== saved.value[key]))
+const dirty = computed(() =>
+  keys.value.some(key => (values.value[key] ?? '').trim() !== (saved.value[key] ?? '').trim())
+)
 
 // Empty fields are sent as null.
 const outgoingValue = computed(() => {
@@ -151,15 +153,15 @@ async function load() {
 async function save() {
   saving.value = true
   error.value = ''
+  const before = appStore.infoVersion
   try {
     const data = await updateSetting(props.section, outgoingValue.value)
     saved.value = valuesFrom(data.value)
     values.value = { ...saved.value }
     toast.success(`${props.title} settings saved`)
-    // A saved section is checked again, unless it was emptied. Nothing is checked for an emptied one, so its state is
-    // read back.
-    if (keys.value.some(key => saved.value[key] !== '')) appStore.setSettingApplying(props.section)
-    else await appStore.refresh()
+    if (keys.value.some(key => saved.value[key] !== ''))
+      appStore.setSettingApplying(props.section, before)
+    await appStore.refresh()
   } catch (err) {
     error.value = errorMessage(err, `Failed to save ${props.title} settings`)
   } finally {
@@ -170,9 +172,11 @@ async function save() {
 async function test() {
   requesting.value = true
   error.value = ''
+  const before = appStore.infoVersion
   try {
     await testSetting(props.section, outgoingValue.value)
-    appStore.setSettingTesting(props.section)
+    appStore.setSettingTesting(props.section, before)
+    await appStore.refresh()
   } catch (err) {
     error.value = errorMessage(err, `${props.title} test failed`)
   } finally {

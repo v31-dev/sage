@@ -370,8 +370,11 @@ describe('whether S3 is configured', () => {
 })
 
 describe('pausing and resuming', () => {
-  it('shows the new state as soon as the manager answers', async () => {
-    fetchInfo.mockResolvedValue(appInfo())
+  it('shows the new state as soon as the manager answers and reconciles via refresh', async () => {
+    fetchInfo
+      .mockResolvedValueOnce(appInfo())
+      .mockResolvedValueOnce(appInfo({ state: 'paused' }))
+      .mockResolvedValueOnce(appInfo({ state: 'running' }))
     vi.mocked(pauseSage).mockResolvedValue({ state: 'paused' })
     vi.mocked(resumeSage).mockResolvedValue({ state: 'running' })
     const store = useAppStore()
@@ -381,6 +384,51 @@ describe('pausing and resuming', () => {
     expect(store.info?.state).toBe('paused')
     await store.resume()
     expect(store.info?.state).toBe('running')
+  })
+
+  it('keeps a newer pushed state when pause or resume resolves late', async () => {
+    fetchInfo.mockResolvedValueOnce(appInfo({ state: 'running' }))
+    let resolvePause!: (value: { state: 'paused' }) => void
+    vi.mocked(pauseSage).mockReturnValue(
+      new Promise<{ state: 'paused' }>(resolve => {
+        resolvePause = resolve
+      })
+    )
+    let resolveRefresh!: (value: AppInfo) => void
+    fetchInfo.mockReturnValueOnce(
+      new Promise<AppInfo>(resolve => {
+        resolveRefresh = resolve
+      })
+    )
+    const store = useAppStore()
+    await store.init()
+
+    const pausing = store.pause()
+    // Another tab already resumed (or manager transitioned to stopping) before pause() answered.
+    onData()(appInfo({ state: 'stopping' }))
+    resolvePause({ state: 'paused' })
+    await Promise.resolve()
+    // Late pause reply must not regress the pushed state while refresh is pending.
+    expect(store.info?.state).toBe('stopping')
+
+    resolveRefresh(appInfo({ state: 'stopping' }))
+    await pausing
+    expect(store.info?.state).toBe('stopping')
+
+    // Same for resume when a newer paused push arrived before resume() answered.
+    let resolveResume!: (value: { state: 'running' }) => void
+    vi.mocked(resumeSage).mockReturnValue(
+      new Promise<{ state: 'running' }>(resolve => {
+        resolveResume = resolve
+      })
+    )
+    fetchInfo.mockResolvedValueOnce(appInfo({ state: 'paused' }))
+
+    const resuming = store.resume()
+    onData()(appInfo({ state: 'paused' }))
+    resolveResume({ state: 'running' })
+    await resuming
+    expect(store.info?.state).toBe('paused')
   })
 
   it('keeps the state and passes the refusal on when the manager refuses', async () => {

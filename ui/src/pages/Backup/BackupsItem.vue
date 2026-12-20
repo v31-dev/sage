@@ -68,10 +68,11 @@ async function onConfirmDelete() {
 }
 
 async function onConfirmRestore() {
+  const before = appStore.infoVersion
   try {
     await restoreBackup(props.backup.id)
     toast.success('Restoring the backup')
-    appStore.setState('restoring')
+    appStore.setState('restoring', before)
     await appStore.refresh()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Failed to restore backup')
