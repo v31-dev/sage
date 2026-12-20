@@ -863,6 +863,15 @@ class TestAutomaticBackup:
     assert record.settled == deployed(container).settled and worker_host.runtime(container) == "running d0"
     assert events(container)[-1][:2] == ("backup_preserve", "failed")
 
+  async def test_an_unverified_pause_skips_the_archive_and_resumes_the_runtime(self, manager, worker_host, container, volumes):
+    running(container, worker_host)
+    worker_host.flag("fail-when-paused")
+    log = steps(worker_host)
+    with pytest.raises(TaskFailed):
+      await take(manager.backup_automatic, container, volumes[:1])
+    assert "archive" not in log and rows() == []
+    assert worker_host.runtime(container) == "running d0" and worker_record(container).operation.outcome == "failed"
+
   async def test_a_failed_stop_still_brings_the_runtime_back(self, manager, worker_host, container, volumes):
     running(container, worker_host)
     worker_host.flag("stop-fails")

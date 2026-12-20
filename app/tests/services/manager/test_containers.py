@@ -114,9 +114,16 @@ case "$1 $2 $4" in
     [ -e "$state/up-fails" ] && { echo "pull access denied"; exit 1; }
     [ -e "$state/exits" ] && echo "exited|$labels" > "$state/runtime-$name"
     ;;
-  inspect*)
-    [ -e "$state/runtime-$last" ] || { echo; echo "Error: No such object: $last" >&2; exit 1; }
-    cat "$state/runtime-$last"
+  "ps -a "*)
+    if [ -e "$state/daemon-down" ] || { [ -e "$state/fail-when-paused" ] && grep -qs '^exited|' "$state"/runtime-*; }; then
+      echo "Cannot connect to Docker" >&2
+      exit 1
+    fi
+    for file in "$state"/runtime-*; do
+      [ -f "$file" ] || continue
+      printf '%s|' "${file##*/runtime-}"
+      cat "$file"
+    done
     ;;
   exec*)
     grep -qs '^running|' "$state/runtime-$5" || { echo "Error response from daemon: container $5 is not running"; exit 1; }
@@ -534,6 +541,16 @@ class TestDeploy:
     assert detail in record.settled.reason and record.settled.result == "failed" and record.applied is None
     assert worker_host.runtime(container) is None
 
+  async def test_a_deploy_cannot_replace_files_when_stop_verification_fails(self, manager, worker_host, container):
+    place(container, deployed(container))
+    worker_host.run(container, "running d0")
+    worker_host.flag("daemon-down")
+    with pytest.raises(TaskFailed):
+      await deploy(manager, container)
+    assert worker_host.runtime(container) is None
+    assert not placement_file(container, ".env").exists() and not placement_file(container, "docker-compose.yml").exists()
+    assert worker_record(container).operation.phase == "recovering"
+
   async def test_a_deploy_whose_stop_fails_changes_no_file_and_is_left_recovering(self, manager, worker_host, container):
     place(container, deployed(container))
     worker_host.run(container, "running d0")
@@ -585,6 +602,16 @@ class TestDeploy:
     await deploy(manager, container)
     assert [line["message"] for line in Logs().query_application_lines("demo-web")["lines"]] == [
         "Deployed (task t1)"]
+
+  async def test_a_failed_runtime_lookup_does_not_confirm_absence(self, manager, worker_host, container):
+    worker_host.flag("daemon-down")
+    with pytest.raises(CommandError):
+      await manager.inspect_runtime(container.worker_id, container.id)
+
+  async def test_a_similarly_named_runtime_is_not_the_target(self, manager, worker_host, container):
+    (worker_host.state / f"runtime-{runtime_name(container.id)}-other").write_text("running|d0|||\n")
+    reading, _, _ = await manager.inspect_runtime(container.worker_id, container.id)
+    assert reading.state == "absent"
 
   async def test_inspect_runtime_reads_the_workers_boot_id_and_refuses_an_answer_without_one(self, manager, worker_host, container):
     reading, verified_at, boot_id = await manager.inspect_runtime(container.worker_id, container.id)

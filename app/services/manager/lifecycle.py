@@ -390,18 +390,21 @@ class LifecycleMixin:
     the worker's time just before it looked (rounded up to the second so a report gathered before the look never counts
     as after it), and the worker's boot id."""
     labels = (LABEL_DEPLOYMENT, LABEL_INSTANCE, LABEL_GENERATION, LABEL_CONTAINER)
-    fields = "|".join(["{{.State.Status}}", *(f'{{{{index .Config.Labels "{label}"}}}}' for label in labels)])
-    _, answer = await Tailscale().exec_command(
-        hostname, f"date -u +%s; cat /proc/sys/kernel/random/boot_id; "
-        f"docker inspect --format '{fields}' {runtime_name(container_id)} 2>/dev/null || echo absent",
+    name = runtime_name(container_id)
+    fields = "|".join(["{{.Names}}", "{{.State}}", *(f'{{{{.Label "{label}"}}}}' for label in labels)])
+    _, lines = await Tailscale().exec_command(
+        hostname, f"date -u +%s && cat /proc/sys/kernel/random/boot_id && docker ps -a --filter name={name} --format '{fields}'",
         timeout=30, listing=True)
-    # Docker prints an empty line for a missing object before it fails.
-    lines = [line for line in answer if line.strip()]
-    parts = lines[2].strip().split("|") if len(lines) == 3 else []
-    if len(lines) != 3 or not lines[0].strip().isdigit() or not lines[1].strip() or len(parts) not in (1, len(labels) + 1) or not parts[0]:
+    if len(lines) < 2 or not lines[0].strip().isdigit() or not lines[1].strip():
       raise Exception(f"Unexpected answer from the worker: {lines}")
     verified_at, boot_id = datetime(1970, 1, 1) + timedelta(seconds=int(lines[0]) + 1), lines[1].strip()
-    if parts == ["absent"]:
-      return RuntimeReading("absent"), verified_at, boot_id
-    values = dict(zip(labels, (None if value in ("", "<no value>") else value for value in parts[1:])))
-    return RuntimeReading(parts[0], values[LABEL_DEPLOYMENT], authority=labels_authority(values)), verified_at, boot_id
+    # Docker's name filter also matches substrings. Only a successful listing can establish absence.
+    reading = RuntimeReading("absent")
+    for line in lines[2:]:
+      parts = line.strip().split("|")
+      if len(parts) != len(labels) + 2 or not parts[0] or not parts[1]:
+        raise Exception(f"Unexpected answer from the worker: {lines}")
+      if name in parts[0].split(","):
+        values = dict(zip(labels, (value or None for value in parts[2:])))
+        reading = RuntimeReading(parts[1], values[LABEL_DEPLOYMENT], authority=labels_authority(values))
+    return reading, verified_at, boot_id

@@ -92,7 +92,7 @@ class Hosts:
       if self.on_boot:
         self.on_boot(boot)
       return 0, [boot]
-    if command.startswith("grep -H . "):
+    if f"{HOME}/revisions" in command:
       prefix = f"{hostname}:{HOME}/revisions/"
       return 0, [f"{path[len(hostname) + 1:]}:{content}" for path, (content, _) in self.files.items() if path.startswith(prefix)]
     if command.startswith('cat "$(docker inspect -f '):
@@ -459,6 +459,32 @@ class TestConvergence:
     with pytest.raises(TaskFailed):
       await manager.converge_worker("w1")
     assert (Workers().setup("w1"), hosts.stamp("w1", "infra"), hosts.stack("w1")) == ("failed", None, {})
+
+  @pytest.mark.parametrize("problem", ["unreadable", "empty", "broken directory"])
+  async def test_inconclusive_ownership_blocks_setup(self, manager, hosts, provider, worker, tmp_path, monkeypatch, problem):
+    shell = ShellWorker(tmp_path)
+    home = tmp_path / "home"
+    monkeypatch.setattr(config, "WORKER_HOME_DIR", str(home))
+    stamps = home / "revisions"
+    stamps.mkdir(parents=True)
+    (stamps / "infra").write_text("old")
+    if problem == "broken directory":
+      stamps.rename(home / "old")
+      stamps.symlink_to(home / "missing")
+    elif problem == "unreadable":
+      (stamps / "owner").mkdir()
+    else:
+      (stamps / "owner").touch()
+
+    async def read(hostname, command, timeout, listing=False, unit=None):
+      if not listing:
+        pytest.fail(f"Setup ran {command} without establishing ownership")
+      return await shell.exec_command(hostname, command, timeout, listing=listing)
+
+    monkeypatch.setattr(hosts, "exec_command", read)
+    with pytest.raises(TaskFailed):
+      await manager.converge_worker("w1")
+    assert (Workers().setup("w1"), hosts.files, provider.tunnels) == ("failed", {}, [])
 
   async def test_another_sages_worker_is_refused_and_left_as_it_is(self, manager, hosts, provider, worker):
     hosts.files[f"w1:{HOME}/revisions/owner"] = ("ffffffffffffffff other.test", 0o644)
@@ -921,7 +947,7 @@ class TestLeftovers:
     hosts.fails = LEFTOVERS
     with pytest.raises(TaskFailed):
       await manager.converge_worker("w1")
-    assert hosts.commands[1:] == [LEFTOVERS] and hosts.commands[0].startswith("grep -H . ")
+    assert hosts.commands[1:] == [LEFTOVERS] and f"{HOME}/revisions" in hosts.commands[0]
     assert (hosts.stamp("w1", "owner"), hosts.stack("w1"), provider.tunnels, Workers().setup("w1")) == (None, {}, [], "failed")
 
   async def test_a_setup_stops_placement_leftovers_and_touches_no_network_when_that_fails(

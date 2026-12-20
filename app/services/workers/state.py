@@ -34,13 +34,34 @@ class Workers(Base):
 
   async def read_revisions(self, hostname: str) -> dict[str, str]:
     """The worker's stamps by name; none when it has none yet."""
-    _, lines = await Tailscale().exec_command(
-        hostname, f"grep -H . {config.WORKER_HOME_DIR}/revisions/* 2>/dev/null || true", timeout=30, listing=True)
+    # Only a successful parent listing can establish that a directory is missing.
+    command = f"""set -e
+dir={config.WORKER_HOME_DIR}/revisions
+while ! test -d "$dir"; do
+  parent=${{dir%/*}}
+  if test -d "${{parent:-/}}"; then
+    entry=$(find "${{parent:-/}}" -maxdepth 1 -name "${{dir##*/}}" -print)
+    test -z "$entry" && exit 0
+    echo "Cannot open worker directory $dir" >&2
+    exit 1
+  fi
+  dir=$parent
+done
+cd "$dir"
+stamps=$(find . -mindepth 1 -maxdepth 1 -print)
+printf '%s\\n' "$stamps" | while IFS= read -r stamp; do
+  test -n "$stamp" || continue
+  value=$(cat "$stamp")
+  printf '%s:%s\\n' "$stamp" "$value"
+done"""
+    _, lines = await Tailscale().exec_command(hostname, command, timeout=30, listing=True)
     revisions = {}
     for line in lines:
       path, separator, value = line.partition(":")
-      if separator and value.strip():
-        revisions[path.rsplit("/", 1)[-1]] = value.strip()
+      name = path.rsplit("/", 1)[-1]
+      if not separator or not value.strip() or name in revisions:
+        raise ValueError(f"Invalid worker stamp: {name}")
+      revisions[name] = value.strip()
     return revisions
 
   async def write_revision(self, hostname: str, name: str, value: str):
