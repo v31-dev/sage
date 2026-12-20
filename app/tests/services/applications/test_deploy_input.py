@@ -197,3 +197,12 @@ def test_a_snapshot_keeps_its_inputs_after_a_later_edit(application):
 def test_a_missing_application_is_not_found(db):
   with pytest.raises(LookupError, match="Application not found"):
     capture_deploy_config(1)
+
+
+def test_check_deployable_accepts_null_and_rejects_invalid_plugin_folders(application):
+  patch_application(application.id, {"env": 'DOCKER_AUTH_CONFIG={"auths":{},"cliPluginsExtraDirs":null}'})
+  capture_deploy_config(application.id).check_deployable()
+
+  patch_application(application.id, {"env": 'DOCKER_AUTH_CONFIG={"auths":{},"cliPluginsExtraDirs":"/opt/plugins"}'})
+  with pytest.raises(ValueError, match="cliPluginsExtraDirs"):
+    capture_deploy_config(application.id).check_deployable()

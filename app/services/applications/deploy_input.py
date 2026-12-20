@@ -48,11 +48,19 @@ def resolve_fields(env: str, args: str, build_secrets: str, command: str, projec
                         docker_auth_config, tuple((file_id, path, content) for file_id, path, (content, _) in filled))
 
 
-def is_json_object(text: str) -> bool:
+def parse_docker_auth_config(text: str) -> dict:
+  """Parses and validates `DOCKER_AUTH_CONFIG` as a Docker `config.json` object, checking `cliPluginsExtraDirs` when
+  present."""
   try:
-    return isinstance(json.loads(text), dict)
-  except ValueError:
-    return False
+    content = json.loads(text)
+  except ValueError as error:
+    raise ValueError("DOCKER_AUTH_CONFIG must be a Docker config.json: one JSON object on one line.") from error
+  if not isinstance(content, dict):
+    raise ValueError("DOCKER_AUTH_CONFIG must be a Docker config.json: one JSON object on one line.")
+  extra = content.get("cliPluginsExtraDirs")
+  if extra is not None and (not isinstance(extra, list) or not all(isinstance(item, str) for item in extra)):
+    raise ValueError("DOCKER_AUTH_CONFIG cliPluginsExtraDirs must be a list of paths.")
+  return content
 
 
 @dataclass(frozen=True)
@@ -115,8 +123,8 @@ class DeployConfig:
       raise ValueError("Git applications must have a repo & path specified.")
     if self.missing:
       raise ValueError(f"These references aren't set: {', '.join(self.missing)}.")
-    if self.docker_auth_config is not None and not is_json_object(self.docker_auth_config):
-      raise ValueError("DOCKER_AUTH_CONFIG must be a Docker config.json: one JSON object on one line.")
+    if self.docker_auth_config is not None:
+      parse_docker_auth_config(self.docker_auth_config)
 
 
 def capture_deploy_config(application_id: int) -> DeployConfig:

@@ -198,10 +198,11 @@ class BuildsMixin:
     if refusal is not None:
       self._build_failed(application_id, hostname, f"worker {hostname} {'is not online' if refusal == 'offline' else 'no longer runs builds'}")
     # The folder holds the secrets written so far until the build script, which removes it as it ends, takes it over.
-    run, left = f"{config.WORKER_TMP_DIR}/build-{new_id()}", True
-    files = render_run_files(deploy)
+    run, left = f"{config.WORKER_TMP_DIR}/build-{new_id()}", False
     try:
+      files = render_run_files(deploy)
       await self.stop_build_leftovers(hostname)
+      left = True
       for file in files:
         await Tailscale().sync_file(hostname, config.TEMPLATES_DIR / "worker/file", f"{run}/{file.path}",
                                     {"CONTENT": file.content}, mode=file.mode)

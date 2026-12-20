@@ -9,7 +9,7 @@ from string import Template
 import yaml
 
 import config
-from services.applications.deploy_input import DeployConfig
+from services.applications.deploy_input import DeployConfig, parse_docker_auth_config
 from services.containers.placement import bridge_name, file_path, placement_dir, runtime_name, volume_dir
 from services.containers.record import Authority
 
@@ -36,9 +36,9 @@ def docker_config(auth_config: str, plugin_dirs: tuple[str, ...] = ()) -> str:
   """The application's `DOCKER_AUTH_CONFIG` as the `config.json` Sage points `DOCKER_CONFIG` at, with `plugin_dirs`
   first in its `cliPluginsExtraDirs`: the CLI looks for its plugins in its config folder, so a plugin installed in the
   worker's own one would not be found otherwise."""
-  content = json.loads(auth_config)
+  content = parse_docker_auth_config(auth_config)
   if plugin_dirs:
-    content["cliPluginsExtraDirs"] = [*plugin_dirs, *content.get("cliPluginsExtraDirs", [])]
+    content["cliPluginsExtraDirs"] = [*plugin_dirs, *(content.get("cliPluginsExtraDirs") or ())]
   return json.dumps(content)
 
 

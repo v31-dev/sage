@@ -188,8 +188,50 @@ class TestDeploy:
     await drain(manager)
     assert not (worker_host.state / "build-config").exists()
 
+  async def test_a_build_with_null_plugin_folders_in_docker_auth_config_succeeds(self, manager, worker_host, container,
+                                                                                 git, builder):
+    Application.update(env='DOCKER_AUTH_CONFIG={"auths":{"ghcr.io":{"auth":"eA=="}},"cliPluginsExtraDirs":null}').where(
+        Application.id == git.id).execute()
+    manager.request_deploy(container.id)
+    await drain(manager)
+    [build] = Build.select()
+    assert build.status == "succeeded"
+    config_text, mode = (worker_host.state / "build-config").read_text().splitlines()
+    assert (json.loads(config_text), mode) == (
+        {"auths": {"ghcr.io": {"auth": "eA=="}}, "cliPluginsExtraDirs": ["/root/.docker/cli-plugins"]}, "600")
+
 
 class TestFailures:
+  async def test_a_rendering_failure_after_begin_build_settles_the_row_and_refuses_the_deploy(
+          self, manager, worker_host, container, git, builder, running, notices, monkeypatch):
+    from dataclasses import replace
+
+    from services.applications.deploy_input import capture_deploy_config
+
+    bad = replace(capture_deploy_config(git.id), docker_auth_config='{"cliPluginsExtraDirs":123}')
+    remote_calls = []
+    real_exec = worker_host.exec_command
+
+    async def tracked_exec(*args, **kwargs):
+      remote_calls.append(args)
+      return await real_exec(*args, **kwargs)
+
+    monkeypatch.setattr(worker_host, "exec_command", tracked_exec)
+    build_id = "b-render-fail"
+    manager.add_tasks(
+        manager.build_request(git, "w1", bad, build_id),
+        manager.lifecycle_request(container, "deploy", manager.deploy_container, {"deploy": bad}, {"build": build_id},
+                                  after=build_id, intent_params={"build": build_id}))
+    await drain(manager)
+    build = build_of(build_id)
+    assert build.status == "failed" and "cliPluginsExtraDirs" in build.reason
+    assert Build.select().where(Build.status == "running").count() == 0
+    assert not any("rm -rf" in cmd or "build" in cmd for _, cmd in remote_calls)
+    assert (worker_record(container), worker_host.runtime(container), intent(container)) == (deployed(container), running, None)
+    [(action, transition, reason)] = events(container)
+    assert (action, transition, reason["refusal"]) == ("deploy", "rejected", "build_failed")
+    assert len(notices()) == 1
+
   async def test_a_failed_build_is_noticed_once_and_its_deploys_are_refused_untouched_without_their_own(
           self, manager, worker_host, container, git, builder, running, notices):
     (worker_host.state / "build-fails").write_text("ERROR: failed to solve: failed to read dockerfile\n")
