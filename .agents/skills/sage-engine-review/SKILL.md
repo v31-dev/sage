@@ -28,6 +28,15 @@ Reference contract (treat docs as claims to verify against source, not proof):
   - Declared exceptions in [Writers without a scope](../../../docs/operations.md#writers-without-a-scope) within their stated bound (verify the bound itself).
 - State the subject (whole engine, change vs. baseline commit, or planned design) and commit SHA upfront. Leave a planned design's open choices open.
 
+## Run the review
+
+Run change reviews and planned designs inline. For an explicitly requested whole-engine review, use the following split when delegation is authorized and available. Otherwise cover all four questions inline.
+
+1. **Parent prepares once.** Create the run directory described in Record and hand off, establish the subject and tree state, and complete Ground it. Share the inventory read-only.
+2. **Investigate in parallel.** Start one independent subagent per question (Q1, Q2, Q3). Give each only this assignment with the values filled in:
+   > Follow `.agents/skills/sage-engine-review/SKILL.md` as the investigator for Q<number> across the whole working tree at <full SHA>. Read the engine and references in full. Use <run dir>/evidence/inventory.txt. The parent ran the suite and inventory. Apply Scope, Ground it and Judge with evidence to your question only. Write only under <run dir>/evidence/q<number>/, including any probes. Return the path to your notes covering candidate findings with cited evidence and limits, verified paths, coverage gaps and leads for other questions. Do not delegate, read other investigations, consult the tracker or write the final report.
+3. **Parent verifies and integrates.** Complete Q4 and take over any unfinished investigation inline. Re-read the source behind every candidate and test its reachability and impact. Follow leads across questions, including how work that outlives a scope affects later writers and recovery, and how blocked work affects settlement. Merge common causes, assign final grades and priorities, and carry unresolved gaps into `Not verified`. Only the parent performs Record and hand off, including the final tracker cross-check.
+
 ## Ground it
 
 - Initialize the memory repo via [AGENTS.md](../../../AGENTS.md#agent-memory) (read global rules and memory index only — skip todos, backlog, and prior reviews until the final tracker cross-check).
@@ -55,7 +64,7 @@ Treat Questions 1–3 as **adversarial failure-mode investigations** — activel
 - Verify no task body waits on another queued task, and inspect manual `.acquire()`/`.release()` or cross-service lock paths that static AST checks cannot see.
 
 ### 3. Consistency & liveness over time (P0–P2)
-- Trace **enqueue → start → result** for TOCTOU, staleness, and lost updates: frozen `inputs`, start-time re-reads/re-verifications, result authority (fingerprint/generation/revision), conflict policy (`DEDUP` vs. `REPLACE`), concurrent direct route CRUD crossing an `await`, and shared in-memory state written without a common scope.
+- Trace **enqueue → start → result** for TOCTOU, staleness, and lost updates: frozen `inputs`, start-time re-reads/re-verifications, result authority (fingerprint/generation/revision), conflict policy for pending and running tasks (`DEDUP`, `REPLACE`, `REVISE`), concurrent direct route CRUD crossing an `await`, and shared in-memory state written without a common scope.
 - Verify task-tracked rows (intents, queued markers) settle on every exit path (outcome, refusal, cancel, supersede, absorb, restore), that admission cancellation cannot drop unrelated or shared tasks, and that `Fact` baselines advance only after effects succeed.
 - Check direct mutating routes for suspension points or external I/O between their admission/mode gate and DB commit where a concurrent restore could intervene.
 - Verify unknown-state bounds on decision tables actually resolve for every waiting consumer (no permanently wedged state).
