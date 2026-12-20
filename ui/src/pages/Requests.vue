@@ -15,7 +15,7 @@ import PageShell from '@/components/PageShell.vue'
 import PageState from '@/components/PageState.vue'
 import { useDesktop } from '@/composables/useDesktop'
 import { useFeedList } from '@/composables/useFeedList'
-import { formatDate, localTimeToUTC } from '@/lib/utils'
+import { formatBytes, formatDate, formatDurationMs, localTimeToUTC } from '@/lib/utils'
 import { TONES, type Tone } from '@/lib/tone'
 import {
   fetchRequests,
@@ -87,16 +87,6 @@ function statusClass(status: number) {
   return TONES[STATUS_TONES[String(status)[0]!] ?? 'neutral'].text
 }
 
-function formatDuration(ms: number) {
-  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`
-}
-
-function formatSize(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KiB`
-  return `${(bytes / 1024 ** 2).toFixed(1)} MiB`
-}
-
 const {
   rows: requests,
   more,
@@ -159,10 +149,10 @@ const {
                 <TableCell class="break-all whitespace-normal">{{ row.path }}</TableCell>
                 <TableCell :class="statusClass(row.status)">{{ row.status }}</TableCell>
                 <TableCell class="text-right whitespace-nowrap">
-                  {{ formatDuration(row.duration_ms) }}
+                  {{ formatDurationMs(row.duration_ms) }}
                 </TableCell>
                 <TableCell class="text-right whitespace-nowrap">{{
-                  formatSize(row.size)
+                  formatBytes(row.size)
                 }}</TableCell>
                 <TableCell class="whitespace-nowrap">{{ row.client }}</TableCell>
               </TableRow>
@@ -183,7 +173,7 @@ const {
                 <span :class="statusClass(row.status)">{{ row.status }}</span>
               </p>
               <p class="text-muted-foreground">
-                {{ formatDuration(row.duration_ms) }} · {{ formatSize(row.size) }}
+                {{ formatDurationMs(row.duration_ms) }} · {{ formatBytes(row.size) }}
               </p>
             </CardContent>
           </Card>

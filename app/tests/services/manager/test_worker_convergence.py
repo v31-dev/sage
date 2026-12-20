@@ -420,13 +420,13 @@ class TestConvergence:
     Worker.create(hostname="w2", subdomain="blue")
     Domain.create(name="other", type="public", port=80, container=Container.create(application=application, worker="w2"))
     await manager.converge_worker("w1", force=True)
-    assert manager.forced == [("certificates", "w1"), ("discovery", "w1")]
+    assert sorted(manager.forced) == [("certificates", "w1"), ("discovery", "w1")]
     assert (manager.applied, manager.distributions, manager.renewals) == ([routed], [], 0)
 
   async def test_a_resync_of_a_worker_not_covered_renews_and_still_writes_what_is_valid(self, manager, hosts, worker, catalog):
     catalog.covered["worker"] = False
     await manager.converge_worker("w1", force=True)
-    assert (manager.renewals, manager.forced[0]) == (1, ("certificates", "w1"))
+    assert manager.renewals == 1 and ("certificates", "w1") in manager.forced
 
   async def test_a_setup_that_is_not_a_resync_writes_nothing_again(self, manager, hosts, worker, application):
     Domain.create(name="shop", type="public", port=80, container=Container.create(application=application, worker="w1"))

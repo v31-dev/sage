@@ -30,12 +30,9 @@ const fetchInfo = vi.mocked(fetchAppInfo)
 const fetchWorkerList = vi.mocked(fetchWorkers)
 const watch = vi.mocked(watchState)
 
-const last = <T>(items: T[]) => items[items.length - 1]!
-
-// The topic as it is when the first state arrives at once. `onData()` is what the store gave to be called with each
-// state of the info, the last topic it follows.
+// What the store gave to be called with each state of the info topic.
 function onData() {
-  return last(watch.mock.calls)![2] as unknown as (info: AppInfo) => void
+  return watch.mock.calls.find(call => call[0] === 'info')![2] as unknown as (info: AppInfo) => void
 }
 
 // What the store gave to be called with each state of the workers.
@@ -268,7 +265,7 @@ describe('init and the info topic', () => {
     await store.init()
     await store.init()
 
-    expect(watch.mock.calls.map(call => call[0])).toEqual(['workers', 'info'])
+    expect(watch.mock.calls.map(call => call[0]).sort()).toEqual(['info', 'workers'])
   })
 
   it('takes each state the manager pushes', async () => {

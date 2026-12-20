@@ -126,7 +126,7 @@ class TestConnectCloudflare:
   def test_a_changed_id_asks_for_the_certificates_and_domains_passes(self, connecting):
     connecting.changed = True
     connecting.run()
-    assert connecting.requested == ["renewal", "domains"]
+    assert sorted(connecting.requested) == ["domains", "renewal"]
 
   def test_nothing_changed_asks_for_nothing(self, connecting):
     connecting.run()

@@ -82,6 +82,18 @@ export function plural(count: number, singular: string, pluralWord = `${singular
   return `${count} ${count === 1 ? singular : pluralWord}`
 }
 
+// A duration in milliseconds, shown in ms below 1s and seconds with two decimals from 1s on.
+export function formatDurationMs(ms: number): string {
+  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`
+}
+
+// A byte count in binary units (B, KiB, MiB).
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KiB`
+  return `${(bytes / 1024 ** 2).toFixed(1)} MiB`
+}
+
 export function levelClass(level: string): string {
   const l = level.toUpperCase()
   if (l.startsWith('ERROR') || l.startsWith('CRIT')) return `${TONES.error.text} font-semibold`

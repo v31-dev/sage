@@ -3,8 +3,10 @@ import { TONES } from '@/lib/tone'
 import {
   cn,
   colors,
+  formatBytes,
   formatDate,
   formatDateStringAgo,
+  formatDurationMs,
   formatTime,
   levelClass,
   localTimeToUTC,
@@ -275,5 +277,32 @@ describe('plural', () => {
     expect(plural(0, 'image')).toBe('0 images')
     expect(plural(3, 'running action')).toBe('3 running actions')
     expect(plural(2, 'entry', 'entries')).toBe('2 entries')
+  })
+})
+
+describe('formatDurationMs', () => {
+  it.each([
+    [0, '0 ms'],
+    [12.4, '12 ms'],
+    [12.6, '13 ms'],
+    [999.4, '999 ms'],
+    [1000, '1.00 s'],
+    [1250, '1.25 s'],
+  ])('formats %d ms as %s', (ms, expected) => {
+    expect(formatDurationMs(ms)).toBe(expected)
+  })
+})
+
+describe('formatBytes', () => {
+  it.each([
+    [0, '0 B'],
+    [1023, '1023 B'],
+    [1024, '1.0 KiB'],
+    [1536, '1.5 KiB'],
+    [1024 ** 2 - 1, '1024.0 KiB'],
+    [1024 ** 2, '1.0 MiB'],
+    [2.5 * 1024 ** 2, '2.5 MiB'],
+  ])('formats %d bytes as %s', (bytes, expected) => {
+    expect(formatBytes(bytes)).toBe(expected)
   })
 })

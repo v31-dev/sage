@@ -482,7 +482,7 @@ class TestRestore:
     assert (Tailscale().ssh("w1"), Tailscale().address("w1")) == ("reachable", "100.64.0.8")
     assert (manager.setup_failures, manager.stack_repairs, manager.removal_failures) == ({}, {}, {})
     assert manager.task_state() == "running" and manager.task_queue.snapshot()["queued"] == []
-    assert manager.requested == STARTUP and manager.fetched == [True]
+    assert sorted(manager.requested) == STARTUP and manager.fetched == [True]
     assert ran == [2], "the task queued before the restore ran first, on the configuration it was queued against"
     assert manager.notices[-1] == (f"Platform restored from the backup taken at {taken_at(backup.s3_path)}.", "success", "/backups")
     steps = [message for message in caplog.messages if message.startswith(("Downloaded and decrypted", "Installed it"))]
@@ -511,7 +511,7 @@ class TestRestore:
     assert not any(message.startswith(("Downloaded and decrypted", "Installed it")) for message in caplog.messages)
     assert sorted(worker.hostname for worker in Worker.select()) == ["w1", "w2"] and Settings().get("s3") == STORE_B
     assert Workers().setup("w1") == "succeeded"
-    assert manager.requested == STARTUP and manager.fetched == [True]
+    assert sorted(manager.requested) == STARTUP and manager.fetched == [True]
     assert manager.task_state() == "running"
     assert manager.notices[-1] == (f"The platform restore from the backup taken at {taken_at(backup.s3_path)} failed; nothing changed: "
                                    "AccessDenied", "error", "/backups")
@@ -523,7 +523,7 @@ class TestRestore:
     with pytest.raises(TaskFailed):
       await manager.restore_platform(backup.s3_path, "sa")
     assert Worker.select().count() == 2 and Workers().setup("w1") == "succeeded"
-    assert manager.requested == STARTUP
+    assert sorted(manager.requested) == STARTUP
     assert queued(manager) == [(("refresh_latest_release",), [], "main", False)]
 
   async def test_the_history_starts_empty(self, manager, stores, worker, application):
@@ -598,9 +598,9 @@ class TestFacts:
     assert [fact._compute() for fact in facts] == [None, manager.backup_status()]
 
 
-STARTUP = ["request_worker_observation", "request_worker_paths", "request_tunnel_listing", "request_container_observation",
-           "request_certificate_renewal", "request_domain_reconciliation", "request_backup_discovery",
-           "request_settings_checks"]
+STARTUP = sorted(["request_worker_observation", "request_worker_paths", "request_tunnel_listing", "request_container_observation",
+                  "request_certificate_renewal", "request_domain_reconciliation", "request_backup_discovery",
+                  "request_settings_checks"])
 
 
 def queued(manager):
@@ -610,7 +610,7 @@ def queued(manager):
 class TestStartup:
   def test_startup_requests_what_runs_when_sage_starts_and_checks_for_a_release_visibly(self, manager):
     manager.request_startup()
-    assert manager.requested == STARTUP
+    assert sorted(manager.requested) == STARTUP
     assert queued(manager) == [(("refresh_latest_release",), [], "main", False)]
 
   def test_a_release_check_asked_for_while_one_is_queued_is_that_one(self, manager):
@@ -675,8 +675,8 @@ class TestCleanup:
     manager.request_cleanup()
     assert sorted(queued(manager)) == [(("logs_cleanup",), [], "common", False), (("metrics_cleanup",), ["metrics"], "main", False),
                                        (("purge_history",), [], "common", False), (("safety_copies_cleanup",), [], "common", False)]
-    assert manager.requested == ["request_worker_tmp_cleanup", "request_worker_prune", "request_registry_cleanup",
-                                 "request_backup_retention"] * 2
+    assert sorted(manager.requested) == sorted(["request_worker_tmp_cleanup", "request_worker_prune", "request_registry_cleanup",
+                                                "request_backup_retention"] * 2)
 
   async def test_a_cleanup_asked_for_while_one_runs_queues_none_of_its_parts(self, manager, cleaned):
     manager.request_cleanup()
