@@ -2,6 +2,7 @@ import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, expect, it, vi } from 'vitest'
 import ApplicationHeader from '@/pages/Application/ApplicationHeader.vue'
+import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import IconButton from '@/components/IconButton.vue'
 import {
   deleteApplication,
@@ -10,6 +11,7 @@ import {
   type Build,
   type HealthCheck,
 } from '@/services/api'
+import { setS3State } from '../helpers/app'
 
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
@@ -75,6 +77,20 @@ it('allows deleting only an application with no containers, and says why', () =>
   expect(deleteButton(0).attributes('disabled')).toBeUndefined()
   expect(deleteTooltip(1)).toBe("An application with containers can't be deleted.")
   expect(deleteTooltip(0)).toBeUndefined()
+})
+
+it('scopes the application deletion prompt to the configured S3 store when present, and notes archives stay untouched otherwise', async () => {
+  setS3State('not_configured')
+  const wrapper = mountHeader(0)
+  const confirm = () => wrapper.getComponent(ConfirmationButton)
+
+  expect(confirm().props('body')).toContain('No S3 store is configured')
+  expect(confirm().props('body')).not.toContain('all their backups')
+
+  setS3State('ok')
+  await flushPromises()
+  expect(confirm().props('body')).toContain('configured S3 store')
+  expect(confirm().props('body')).not.toContain('all their backups')
 })
 
 it('blocks an open deletion when the application gains a container', async () => {

@@ -56,15 +56,14 @@ function openConfirmation() {
       <DropdownMenuItem
         variant="destructive"
         :disabled="!!refusal"
-        :title="refusal"
         data-delete-backups
         @select="openConfirmation"
       >
         <Trash />
         <div>
           <div>Delete all backups</div>
-          <div v-if="appStore.changesRefusal" class="text-xs text-muted-foreground">
-            {{ appStore.changesRefusal }}
+          <div v-if="refusal" class="text-xs text-muted-foreground">
+            {{ refusal }}
           </div>
         </div>
       </DropdownMenuItem>

@@ -88,18 +88,24 @@ describe('a platform backup', () => {
     expect(menuItem(wrapper, 'Restore')!.attributes('data-variant')).toBe('destructive')
   })
 
-  it('that the manager would refuse to restore says why and cannot be restored', () => {
+  it('that the manager would refuse to restore says why on the row and in the menu, and re-enables once cleared', async () => {
     const { wrapper } = mountItem({
       release: '9.0.0',
       schema_version: 9,
       restore_refusal: "A backup from a later version of Sage can't be restored.",
     })
 
-    expect(menuItem(wrapper, 'Restore')!.attributes('disabled')).toBeDefined()
+    const restore = wrapper.get('[data-restore]')
+    expect(restore.attributes('disabled')).toBeDefined()
+    expect(restore.text()).toContain("A backup from a later version of Sage can't be restored.")
     expect(wrapper.get('[data-restore-refusal]').text()).toBe(
       "A backup from a later version of Sage can't be restored."
     )
     expect(mountItem().wrapper.find('[data-restore-refusal]').exists()).toBe(false)
+
+    await wrapper.setProps({ backup: backup({ restore_refusal: null }) })
+    expect(wrapper.get('[data-restore]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('[data-restore]').text()).not.toContain("can't be restored")
   })
 })
 

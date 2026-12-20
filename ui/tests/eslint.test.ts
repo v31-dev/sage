@@ -102,6 +102,10 @@ describe('the lint boundaries', () => {
     ['a link', '<a href="/x" :disabled="true">Go</a>'],
     ['a RouterLink', '<RouterLink to="/x" :disabled="true">Go</RouterLink>'],
     ['a Button rendered as a link', '<Button as="a" href="/x" :disabled="true">Go</Button>'],
+    [
+      'ActionButton whose reason is only on a nested child',
+      '<ActionButton :disabled="true"><ActionButton reason="Nested">Go</ActionButton></ActionButton>',
+    ],
   ])('refuse a disabled %s that does not say why', async (_name, template) => {
     const code = `<script setup lang="ts">\nconst go = async () => {}\n</script>\n\n<template>${template}</template>`
     expect(await restricted('src/pages/X/A.vue', code)).toEqual(['vue/no-restricted-syntax'])
@@ -212,6 +216,12 @@ describe('the lint boundaries', () => {
       'a placeholder that is no example',
       'src/pages/X/A.vue',
       '<script setup lang="ts">\nimport { Input } from \'@/components/ui/input\'\n</script>\n\n<template><Input placeholder="Name" /></template>',
+      'vue/no-restricted-syntax',
+    ],
+    [
+      'a placeholder that is no example even with a nested search child',
+      'src/pages/X/A.vue',
+      '<script setup lang="ts">\nimport { Input } from \'@/components/ui/input\'\n</script>\n\n<template><Input placeholder="Name"><Input type="search" /></Input></template>',
       'vue/no-restricted-syntax',
     ],
     [
@@ -337,6 +347,11 @@ describe('the lint boundaries', () => {
       'a disabled action saying why',
       'src/pages/X/A.vue',
       '<script setup lang="ts">\nimport ActionButton from \'@/components/ActionButton.vue\'\n</script>\n\n<template><ActionButton :disabled="true" reason="Not now.">Go</ActionButton></template>',
+    ],
+    [
+      'a link wrapping a disabled child action',
+      'src/pages/X/A.vue',
+      '<script setup lang="ts">\nimport ActionButton from \'@/components/ActionButton.vue\'\n</script>\n\n<template><a href="/x"><ActionButton :disabled="true" reason="Not now.">Go</ActionButton></a></template>',
     ],
   ])('allow %s', async (_name, file, code) => {
     expect(await restricted(file, code)).toEqual([])

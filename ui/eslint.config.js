@@ -291,19 +291,19 @@ export default defineConfigWithVueTs(
       'vue/no-restricted-syntax': [
         'error',
         ...Object.entries(REASON_PROPS).map(([element, props]) => ({
-          selector: `VElement[rawName='${element}']:has(${attribute('disabled')}):not(:has(${props.map(attribute).join(', ')}))`,
+          selector: `VElement[rawName='${element}'] > VStartTag:has(${attribute('disabled')}):not(:has(${props.map(attribute).join(', ')}))`,
           message: DISABLED_REASON,
         })),
         {
-          selector: `VElement[rawName=/^(Input|InputGroupInput|Textarea|CustomInput)$/]:has(VAttribute[key.name='placeholder'][value.value!=/^e\\.g\\. /]):not(:has(VAttribute[key.name='type'][value.value='search']))`,
+          selector: `VElement[rawName=/^(Input|InputGroupInput|Textarea|CustomInput)$/] > VStartTag:has(VAttribute[key.name='placeholder'][value.value!=/^e\\.g\\. /]):not(:has(VAttribute[key.name='type'][value.value='search']))`,
           message: 'A placeholder is an example: "e.g. …"; a search box says so with type="search".',
         },
         {
-          selector: `VElement[rawName=/^(a|RouterLink|router-link)$/]:has(${attribute('disabled')})`,
+          selector: `VElement[rawName=/^(a|RouterLink|router-link)$/] > VStartTag:has(${attribute('disabled')})`,
           message: LINK_DISABLED,
         },
         {
-          selector: `VElement[rawName='Button']:has(VAttribute[key.rawName='as'][value.value='a']):has(${attribute('disabled')})`,
+          selector: `VElement[rawName='Button'] > VStartTag:has(VAttribute[key.rawName='as'][value.value='a']):has(${attribute('disabled')})`,
           message: LINK_DISABLED,
         },
       ],

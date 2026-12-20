@@ -124,9 +124,11 @@ describe('deleting all backups', () => {
     vi.mocked(fetchSetting).mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
     const { wrapper } = await setup()
     expect(available(wrapper)).toBe(false)
+    expect(item(wrapper).text()).toContain('The saved S3 location is unavailable.')
     fail(new Error('Unavailable'))
     await flushPromises()
     expect(available(wrapper)).toBe(false)
+    expect(item(wrapper).text()).toContain('The saved S3 location is unavailable.')
     await item(wrapper).trigger('click')
     expect(dialog()).toBeNull()
   })
@@ -134,9 +136,13 @@ describe('deleting all backups', () => {
   it('is available only while S3 is configured', async () => {
     expect(available((await setup('ok')).wrapper)).toBe(true)
     expect(available((await setup('error')).wrapper)).toBe(true)
-    expect(available((await setup('not_configured')).wrapper)).toBe(false)
+    const unconfigured = (await setup('not_configured')).wrapper
+    expect(available(unconfigured)).toBe(false)
+    expect(item(unconfigured).text()).toContain('S3 is not configured.')
     setActivePinia(createPinia())
-    expect(available((await setup(null)).wrapper)).toBe(false)
+    const unloaded = (await setup(null)).wrapper
+    expect(available(unloaded)).toBe(false)
+    expect(item(unloaded).text()).toContain('S3 is not configured.')
   })
 
   it('follows the backup status and shows a clear in progress, wherever it was started', async () => {
@@ -146,10 +152,12 @@ describe('deleting all backups', () => {
     backups.push(status(true))
     await flushPromises()
     expect([clearingShown(wrapper), available(wrapper)]).toEqual([true, false])
+    expect(item(wrapper).text()).toContain('Backups are being deleted.')
 
     backups.push(status(false))
     await flushPromises()
     expect([clearingShown(wrapper), available(wrapper)]).toEqual([false, true])
+    expect(item(wrapper).text()).toBe('Delete all backups')
   })
 
   it('blocks an open confirmation while another clear runs', async () => {

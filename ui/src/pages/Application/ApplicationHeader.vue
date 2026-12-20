@@ -19,6 +19,7 @@ import SectionTitle from '@/components/SectionTitle.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
 import { applicationIndicator, buildIndicator } from '@/lib/indicators'
 import { type Application, deleteApplication, isBuildActive } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 import ApplicationMenu from './ApplicationMenu.vue'
 import DeployApplicationButton from './DeployApplicationButton.vue'
 import EditApplicationButton, { EMERGENCY_MODE_DESCRIPTION } from './EditApplicationButton.vue'
@@ -33,6 +34,12 @@ interface Props {
 const props = withDefaults(defineProps<Props>(), {})
 
 const router = useRouter()
+const appStore = useAppStore()
+const deleteBody = computed(() =>
+  appStore.s3Configured
+    ? "The application, its volumes, and their backups in the configured S3 store are deleted. This can't be undone."
+    : "The application and its volumes are deleted. No S3 store is configured, so any existing backup archives are left untouched. This can't be undone."
+)
 const applicationPath = computed(
   () => `/applications/${props.application.project.name}/${props.application.name}`
 )
@@ -123,7 +130,7 @@ const repoURL = computed(() => {
           <ConfirmationButton
             triggerText="Delete"
             title="Delete Application"
-            body="The application, its volumes and all their backups are deleted. This can't be undone."
+            :body="deleteBody"
             :description="props.application.name"
             :icon="Trash"
             icon-only

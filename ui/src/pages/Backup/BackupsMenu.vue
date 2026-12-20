@@ -18,9 +18,12 @@ const props = defineProps<{ status: BackupStatus | null }>()
 
 const appStore = useAppStore()
 const isDiscovering = ref(false)
-const discoverReason = computed(
-  () => appStore.changesRefusal || (appStore.s3Configured ? undefined : 'S3 is not set up.')
-)
+const discoverReason = computed(() => {
+  if (appStore.changesRefusal) return appStore.changesRefusal
+  if (!appStore.s3Configured) return 'S3 is not set up.'
+  if (isDiscovering.value) return 'Looking for backups in S3.'
+  return undefined
+})
 
 watch(
   () => props.status,
@@ -29,7 +32,7 @@ watch(
 )
 
 async function onClickDiscover() {
-  if (isDiscovering.value || discoverReason.value) return
+  if (discoverReason.value) return
   isDiscovering.value = true
   try {
     await discoverBackups()
@@ -53,7 +56,7 @@ async function onClickDiscover() {
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end">
       <DropdownMenuItem
-        :disabled="isDiscovering || !!discoverReason"
+        :disabled="!!discoverReason"
         data-discover-backups
         @select="onClickDiscover"
       >

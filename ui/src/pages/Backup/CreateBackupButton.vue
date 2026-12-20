@@ -28,9 +28,12 @@ const isOpen = ref(false)
 const note = ref('')
 const isSubmitting = ref(false)
 const isBackupInProgress = ref(false)
-const reason = computed(
-  () => appStore.changesRefusal || (appStore.s3Configured ? undefined : 'S3 is not set up.')
-)
+const reason = computed(() => {
+  if (appStore.changesRefusal) return appStore.changesRefusal
+  if (!appStore.s3Configured) return 'S3 is not set up.'
+  if (isBackupInProgress.value) return 'A backup is already running.'
+  return undefined
+})
 
 watch(
   () => props.status,
@@ -43,7 +46,7 @@ function openDialog() {
 }
 
 async function onSubmit() {
-  if (isSubmitting.value || isBackupInProgress.value || reason.value) return
+  if (isSubmitting.value || reason.value) return
   isSubmitting.value = true
   isBackupInProgress.value = true
   const trimmed = note.value.trim()
@@ -64,12 +67,7 @@ async function onSubmit() {
 <template>
   <Dialog v-model:open="isOpen">
     <DialogTrigger asChild>
-      <ActionButton
-        size="default"
-        :disabled="isBackupInProgress || !!reason"
-        :reason="reason"
-        @click="openDialog"
-      >
+      <ActionButton size="default" :disabled="!!reason" :reason="reason" @click="openDialog">
         <CloudBackup />
         <Spinner v-if="isBackupInProgress" class="animate-spin" />
         Create Backup
@@ -105,11 +103,7 @@ async function onSubmit() {
           >
             Cancel
           </Button>
-          <Button
-            size="sm"
-            type="submit"
-            :disabled="isSubmitting || isBackupInProgress || !!reason"
-          >
+          <Button size="sm" type="submit" :disabled="isSubmitting || !!reason">
             <Spinner v-if="isSubmitting" class="animate-spin" />
             <CloudBackup v-else />
             Create Backup

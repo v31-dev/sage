@@ -115,19 +115,27 @@ describe('a backup row', () => {
     expect(toast.success).toHaveBeenCalledWith('S3 path copied')
   })
 
-  it('deletes it once confirmed, saying it is deleted from S3', async () => {
+  it('deletes a taken backup once confirmed, naming the configured S3 store', async () => {
     const { wrapper, onDelete } = shown()
     expect(wrapper.find('[data-confirm]').exists()).toBe(false)
 
     await menuItem(wrapper, 'Delete').trigger('click')
     const confirm = wrapper.get('[data-confirm]')
-    expect(confirm.attributes('data-body')).toBe(
-      "This backup is deleted from S3. This can't be undone."
-    )
+    expect(confirm.attributes('data-body')).toContain('configured S3 store')
     expect(confirm.attributes('data-description')).toBe('Platform backup')
     await confirm.trigger('click')
 
     expect(onDelete).toHaveBeenCalledOnce()
+  })
+
+  it('describes deleting a failed backup as removing the entry without an S3 archive', async () => {
+    const { wrapper } = shown({ status: 'failed', reason: 'S3 upload timed out' })
+
+    await menuItem(wrapper, 'Delete').trigger('click')
+    const body = wrapper.get('[data-confirm]').attributes('data-body')
+    expect(body).toContain('failed backup entry')
+    expect(body).not.toContain('deleted from S3')
+    expect(body).not.toContain('deleted from the configured S3 store')
   })
 
   it('edits its note below the row, and closes the editor once the backup is being deleted', async () => {
@@ -140,11 +148,16 @@ describe('a backup row', () => {
     expect(wrapper.find('[data-note-editor]').exists()).toBe(false)
   })
 
-  it('shows Saving note, with the note not editable meanwhile', () => {
+  it('shows Saving note and explains why editing is disabled until it finishes', async () => {
     const { wrapper } = shown({ saving_note: true })
 
     expect(wrapper.text()).toContain('Saving note')
     expect(wrapper.get('[data-edit-note]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-edit-note]').text()).toContain('Saving note')
+
+    await wrapper.setProps({ backup: backup({ saving_note: false }) })
+    expect(wrapper.get('[data-edit-note]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('[data-edit-note]').text()).not.toContain('Saving note')
   })
 
   itWhileBlocked(

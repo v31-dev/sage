@@ -47,6 +47,14 @@ const appStore = useAppStore()
 
 const taken = computed(() => props.backup.status === 'succeeded')
 const busyReason = computed(() => backupBusyReason(props.backup))
+const editNoteReason = computed(
+  () => appStore.changesRefusal || (props.backup.saving_note ? 'Saving note…' : undefined)
+)
+const deleteBody = computed(() =>
+  taken.value
+    ? "This backup is deleted from the configured S3 store. This can't be undone."
+    : "This failed backup entry is removed. No S3 archive was created. This can't be undone."
+)
 const reasonClass = computed(() =>
   props.backup.status === 'failed' ? TONES.error.text : TONES.neutral.text
 )
@@ -99,15 +107,15 @@ async function copyPath() {
           <DropdownMenuContent align="end">
             <template v-if="taken">
               <DropdownMenuItem
-                :disabled="props.backup.saving_note || !!appStore.changesRefusal"
+                :disabled="!!editNoteReason"
                 data-edit-note
                 @select="editingNote = true"
               >
                 <Pencil />
                 <div>
                   <div>{{ props.backup.note ? 'Edit note' : 'Add note' }}</div>
-                  <div v-if="appStore.changesRefusal" class="text-xs text-muted-foreground">
-                    {{ appStore.changesRefusal }}
+                  <div v-if="editNoteReason" class="text-xs text-muted-foreground">
+                    {{ editNoteReason }}
                   </div>
                 </div>
               </DropdownMenuItem>
@@ -152,7 +160,7 @@ async function copyPath() {
     v-model:open="deleteOpen"
     :title="`Delete backup ${formatDate(props.backup.created_at)}`"
     :description="props.deleteDescription"
-    body="This backup is deleted from S3. This can't be undone."
+    :body="deleteBody"
     confirm-text="Delete"
     :refusal="busyReason"
     destructive

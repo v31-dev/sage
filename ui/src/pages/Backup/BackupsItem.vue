@@ -111,8 +111,8 @@ async function onConfirmRestore() {
         <ArchiveRestore />
         <div>
           <div>Restore</div>
-          <div v-if="appStore.changesRefusal" class="text-xs text-muted-foreground">
-            {{ appStore.changesRefusal }}
+          <div v-if="restoreRefusal" class="text-xs text-muted-foreground">
+            {{ restoreRefusal }}
           </div>
         </div>
       </DropdownMenuItem>

@@ -67,10 +67,20 @@ const backupKind = computed(() =>
       }
 )
 
-const deleteDisabled = computed(() =>
-  props.application.containers.some(
-    container => container.view.headline !== 'inactive' || container.queued.length > 0
-  )
+const deleteReason = computed(() => {
+  if (props.application.containers.some(container => container.view.headline !== 'inactive')) {
+    return 'Deleting a volume needs every container stopped.'
+  }
+  if (props.application.containers.some(container => container.queued.length > 0)) {
+    return 'A container has a pending action.'
+  }
+  return undefined
+})
+
+const deleteBody = computed(() =>
+  appStore.s3Configured
+    ? "The volume and its backups in the configured S3 store are deleted. This can't be undone."
+    : "The volume is deleted. No S3 store is configured, so any existing backup archives are left untouched. This can't be undone."
 )
 
 const isEditVolumeDialogOpen = ref(false)
@@ -148,13 +158,13 @@ async function onClickConfirmDelete() {
           <ConfirmationButton
             triggerText="Delete"
             title="Delete Volume"
-            body="The volume and all its backups are deleted. This can't be undone."
+            :body="deleteBody"
             :description="props.volume.name"
             :icon="Trash"
             icon-only
             destructive
-            :disabled="deleteDisabled"
-            disabled-reason="Deleting a volume needs every container stopped."
+            :disabled="!!deleteReason"
+            :disabled-reason="deleteReason"
             :onConfirm="onClickConfirmDelete"
           />
         </div>
