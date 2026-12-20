@@ -45,6 +45,7 @@ const confirmLabel = computed(() => props.confirmText ?? props.triggerText)
     :body="body"
     :description="description"
     :confirm-text="confirmLabel"
+    :refusal="disabled ? disabledReason || 'This action is unavailable.' : undefined"
     :confirm-phrase="confirmPhrase"
     :destructive="destructive"
     :on-confirm="onConfirm"

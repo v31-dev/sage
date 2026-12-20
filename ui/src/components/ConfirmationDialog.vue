@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   Dialog,
   DialogContent,
@@ -21,6 +21,7 @@ const props = withDefaults(
     body: string
     description?: string
     confirmText: string
+    refusal?: string | null
     // The confirm button stays disabled until this is typed exactly.
     confirmPhrase?: string
     destructive?: boolean
@@ -34,6 +35,12 @@ const open = defineModel<boolean>('open', { default: false })
 const typedPhrase = ref('')
 const isClickedConfirm = ref(false)
 const dialogErrorMessage = ref('')
+const confirmDisabled = computed(
+  () =>
+    isClickedConfirm.value ||
+    !!props.refusal ||
+    (props.confirmPhrase !== undefined && typedPhrase.value !== props.confirmPhrase)
+)
 
 watch(open, shown => {
   if (!shown) return
@@ -43,6 +50,8 @@ watch(open, shown => {
 })
 
 async function onClickConfirm() {
+  if (confirmDisabled.value) return
+  dialogErrorMessage.value = ''
   isClickedConfirm.value = true
   try {
     await props.onConfirm()
@@ -78,8 +87,8 @@ async function onClickConfirm() {
             >
             <Input id="confirm-phrase" v-model="typedPhrase" autocomplete="off" />
           </Field>
-          <Field v-if="dialogErrorMessage">
-            <FieldError>{{ dialogErrorMessage }}</FieldError>
+          <Field v-if="!isClickedConfirm && (props.refusal || dialogErrorMessage)">
+            <FieldError>{{ props.refusal || dialogErrorMessage }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -90,10 +99,7 @@ async function onClickConfirm() {
         <Button
           size="sm"
           :variant="props.destructive ? 'destructive' : 'default'"
-          :disabled="
-            isClickedConfirm ||
-            (props.confirmPhrase !== undefined && typedPhrase !== props.confirmPhrase)
-          "
+          :disabled="confirmDisabled"
           @click="onClickConfirm"
         >
           <Spinner v-if="isClickedConfirm" class="animate-spin" />

@@ -19,7 +19,7 @@ import StateIndicator from '@/components/StateIndicator.vue'
 import { backupIndicator } from '@/lib/indicators'
 import { TONES } from '@/lib/tone'
 import { formatDate } from '@/lib/utils'
-import type { Backup } from '@/services/api'
+import { backupBusyReason, type Backup } from '@/services/api'
 
 // One backup in a list: when it was taken and its state, one line of `details` (or why it was not taken), its note,
 // the list's own visible `action`, and a ⋯ menu with the note, the list's `menu` items, the S3 path, then the list's
@@ -44,7 +44,7 @@ defineSlots<{
 const editingNote = defineModel<boolean>('editingNote', { default: false })
 
 const taken = computed(() => props.backup.status === 'succeeded')
-const actionable = computed(() => props.backup.status !== 'running' && !props.backup.deleting)
+const busyReason = computed(() => backupBusyReason(props.backup))
 const reasonClass = computed(() =>
   props.backup.status === 'failed' ? TONES.error.text : TONES.neutral.text
 )
@@ -88,7 +88,7 @@ async function copyPath() {
         </p>
       </ItemContent>
 
-      <ItemActions v-if="actionable" class="ml-auto flex-wrap gap-2">
+      <ItemActions v-if="!busyReason" class="ml-auto flex-wrap gap-2">
         <slot v-if="taken" name="action" />
         <DropdownMenu>
           <DropdownMenuTrigger as-child>
@@ -135,6 +135,7 @@ async function copyPath() {
     :description="props.deleteDescription"
     body="This backup is deleted from S3. This can't be undone."
     confirm-text="Delete"
+    :refusal="busyReason"
     destructive
     :on-confirm="props.onDelete"
   />

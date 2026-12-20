@@ -83,22 +83,63 @@ describe('ConfirmationButton', () => {
     wrapper.unmount()
   })
 
+  const dialog = () => document.body.querySelector('[role=dialog]')
+  const confirm = () =>
+    [...dialog()!.querySelectorAll('button')].find(
+      button => button.textContent?.trim() === 'Delete'
+    )!
+  const phrase = () => document.body.querySelector<HTMLInputElement>('#confirm-phrase')!
+  async function type(text: string) {
+    phrase().value = text
+    phrase().dispatchEvent(new Event('input'))
+    await flushPromises()
+  }
+
+  it('uses the current refusal and keeps the phrase requirement when eligibility returns', async () => {
+    const wrapper = mountButton({ confirmPhrase: 'delete' })
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    await wrapper.setProps({ disabled: true, disabledReason: 'The worker is busy.' })
+    expect(dialog()!.textContent).toContain('The worker is busy.')
+    await wrapper.setProps({ disabled: false })
+    expect(dialog()!.textContent).not.toContain('The worker is busy.')
+    expect(confirm().disabled).toBe(true)
+    await type('delete')
+    expect(confirm().disabled).toBe(false)
+    await wrapper.setProps({ disabled: true, disabledReason: 'The worker is offline.' })
+    expect(confirm().disabled).toBe(true)
+    expect(dialog()!.textContent).toContain('The worker is offline.')
+    confirm().click()
+    expect(wrapper.props('onConfirm')).not.toHaveBeenCalled()
+    await wrapper.setProps({ disabled: false })
+    expect(phrase().value).toBe('delete')
+    expect(confirm().disabled).toBe(false)
+    confirm().click()
+    expect(wrapper.props('onConfirm')).toHaveBeenCalledOnce()
+  })
+
+  it('keeps an in-flight confirmation pending when the action becomes unavailable', async () => {
+    const wrapper = mountButton()
+    let finish!: () => void
+    const onConfirm = vi.fn(() => new Promise<void>(resolve => (finish = resolve)))
+    await wrapper.setProps({ onConfirm })
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    confirm().click()
+    await wrapper.setProps({ disabled: true, disabledReason: 'Deletion in progress.' })
+    expect(dialog()!.textContent).not.toContain('Deletion in progress.')
+    await wrapper.setProps({ disabled: false })
+    expect(confirm().disabled).toBe(true)
+    expect(onConfirm).toHaveBeenCalledOnce()
+    finish()
+    await flushPromises()
+    expect(document.body.querySelector('[role=dialog]')).toBeNull()
+  })
+
   describe('with a phrase to type', () => {
     beforeEach(() => {
       document.body.innerHTML = ''
     })
-
-    const dialog = () => document.body.querySelector('[role=dialog]')
-    const confirm = () =>
-      [...dialog()!.querySelectorAll('button')].find(
-        button => button.textContent?.trim() === 'Delete'
-      )!
-    const phrase = () => document.body.querySelector<HTMLInputElement>('#confirm-phrase')!
-    async function type(text: string) {
-      phrase().value = text
-      phrase().dispatchEvent(new Event('input'))
-      await flushPromises()
-    }
 
     it('enables the confirmation only once the phrase is typed exactly', async () => {
       const wrapper = mountButton({ confirmPhrase: 'DELETE S3' })

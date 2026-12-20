@@ -47,6 +47,9 @@ client has no subagents, run the same phases inline, one after another.
      group's report; read the code behind any the group missed and add it as a finding if it holds.
    - For every `bug` finding, read the cited lines yourself and drop or downgrade any that don't hold; say which in
      the summary. Run its **Sweep** search yourself and add any instance the report missed.
+   - Suggest an `AGENTS.md` change alongside a finding only when a missing or unclear rule would let the same
+     class of mistake recur and code or tests alone cannot adequately prevent it. Prefer tightening an existing
+     rule in its owning file. Omit one-off lessons and duplicate guidance.
    - Tracker cross-check, last: read `sage/todos/todo.md`, its open detail files and `sage/todos/BACKLOG.md` in the
      memory repo (see `AGENTS.md` › Agent Memory), and mark each finding and check candidate as already tracked (with
      the item), related, or new. Don't change a finding to fit the tracker.

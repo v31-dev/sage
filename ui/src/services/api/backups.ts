@@ -34,6 +34,12 @@ export interface Backup {
   restore_refusal: string | null
 }
 
+export function backupBusyReason(backup: Backup) {
+  if (backup.deleting) return 'This backup is being deleted.'
+  if (backup.status === 'running') return 'This backup is still running.'
+  return undefined
+}
+
 export interface BackupStatus {
   platform_backup_in_progress: boolean
   discovery_in_progress: boolean

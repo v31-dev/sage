@@ -150,6 +150,9 @@ newest-first order supplied by the backend.
   (`DropdownMenu` with an `IconButton` trigger). A row with several actions of its own (a backup) keeps
   Delete in its ⋯ menu with them. A menu item that needs confirming opens `ConfirmationDialog` through
   its `open` model; elsewhere `ConfirmationButton` wraps the same dialog around its own trigger.
+  Both use the trigger's current refusal to disable Confirm and explain why inside the open dialog.
+  When the refusal clears, any required phrase still applies. While a request is pending the spinner
+  stays visible until the request settles.
 - An entity's everyday actions (Deploy, Stop, Resync, Restart) sit along its card's bottom left.
 - On a phone (below `sm`), a form's buttons stack full-width with the primary on top, a card's bottom actions
   fill the footer in equal columns (a narrow card in a grid, such as a container or a volume, at every width),

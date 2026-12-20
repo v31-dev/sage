@@ -673,8 +673,7 @@ describe('every call', () => {
     const calls = Object.entries(api)
       .filter(([, value]) => typeof value === 'function')
       .map(([name]) => name)
-      // The downloads and exports are tested below; `refuses`, `refusal`, `backsUpLive` and `restoreRule` above and a
-      // `matches` function (tests/services/api/) call nothing.
+      // Downloads and exports are tested separately. The remaining helpers make no requests.
       .filter(
         name =>
           ![
@@ -685,6 +684,7 @@ describe('every call', () => {
             'refuses',
             'refusal',
             'backsUpLive',
+            'backupBusyReason',
             'restoreRule',
             'settledState',
             'shortSha',

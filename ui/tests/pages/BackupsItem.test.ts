@@ -104,6 +104,28 @@ describe('a platform backup', () => {
 })
 
 describe('the actions on a platform backup', () => {
+  it.each(['Delete', 'Restore'])(
+    'blocks an open %s confirmation when deletion starts',
+    async action => {
+      const wrapper = mount(BackupsItem, {
+        props: { backup: backup(), loadBackups: vi.fn() },
+        global: { stubs: { ...menuStubs, ConfirmationDialog: false } },
+      })
+      await menuItem(wrapper, action)!.trigger('click')
+      await flushPromises()
+      await wrapper.setProps({ backup: backup({ deleting: true }) })
+      const dialog = document.body.querySelector('[role=dialog]')!
+      expect(dialog.textContent).toContain('This backup is being deleted.')
+      const confirm = [...dialog.querySelectorAll('button')].find(
+        button => button.textContent?.trim() === action
+      )!
+      expect(confirm.disabled).toBe(true)
+      confirm.click()
+      expect(deleteBackup).not.toHaveBeenCalled()
+      expect(restoreBackup).not.toHaveBeenCalled()
+    }
+  )
+
   it('downloads it, and says why a download failed', async () => {
     vi.mocked(downloadBackup).mockResolvedValueOnce(undefined)
     const { wrapper } = mountItem()

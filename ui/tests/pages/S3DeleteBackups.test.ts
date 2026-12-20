@@ -152,6 +152,20 @@ describe('deleting all backups', () => {
     expect([clearingShown(wrapper), available(wrapper)]).toEqual([false, true])
   })
 
+  it('blocks an open confirmation while another clear runs', async () => {
+    const { wrapper, backups } = await setup()
+    await item(wrapper).trigger('click')
+    await flushPromises()
+    backups.push(status(true))
+    await flushPromises()
+    await typeAndConfirm()
+    expect(clearBackups).not.toHaveBeenCalled()
+    expect(dialog()!.textContent).toContain('Backups are being deleted.')
+    backups.push(status(false))
+    await flushPromises()
+    expect(confirm().disabled).toBe(false)
+  })
+
   it('keeps the displayed and submitted store fixed while the dialog is open', async () => {
     const onClear = vi.fn().mockResolvedValue(undefined)
     const wrapper = mount(S3ActionsMenu, {

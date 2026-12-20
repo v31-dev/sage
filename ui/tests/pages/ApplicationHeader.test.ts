@@ -3,7 +3,13 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, expect, it, vi } from 'vitest'
 import ApplicationHeader from '@/pages/Application/ApplicationHeader.vue'
 import IconButton from '@/components/IconButton.vue'
-import { cancelBuild, type Application, type Build, type HealthCheck } from '@/services/api'
+import {
+  deleteApplication,
+  cancelBuild,
+  type Application,
+  type Build,
+  type HealthCheck,
+} from '@/services/api'
 
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
@@ -12,6 +18,7 @@ vi.mock('vue-router', async () => {
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/services/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
+  deleteApplication: vi.fn(),
   cancelBuild: vi.fn(async () => ({ outcome: 'cancelling' })),
 }))
 
@@ -33,22 +40,7 @@ const application = (containerCount: number, healthCheck: HealthCheck | null = n
 
 const linkStub = { props: ['to'], template: '<a :href="to"><slot /></a>' }
 
-function deleteButton(containerCount: number) {
-  const wrapper = mount(ApplicationHeader, {
-    props: { application: application(containerCount), loadApplication: async () => {} },
-    global: {
-      stubs: {
-        DeployApplicationButton: true,
-        StopApplicationButton: true,
-        EditApplicationButton: true,
-        RouterLink: linkStub,
-      },
-    },
-  })
-  return wrapper.findAll('button').find(button => button.attributes('aria-label') === 'Delete')!
-}
-
-function deleteTooltip(containerCount: number) {
+function mountHeader(containerCount: number) {
   return mount(ApplicationHeader, {
     props: { application: application(containerCount), loadApplication: async () => {} },
     global: {
@@ -60,6 +52,14 @@ function deleteTooltip(containerCount: number) {
       },
     },
   })
+}
+
+function deleteButton(containerCount: number) {
+  return mountHeader(containerCount).get('button[aria-label="Delete"]')
+}
+
+function deleteTooltip(containerCount: number) {
+  return mountHeader(containerCount)
     .findAllComponents(IconButton)
     .find(button => button.props('label') === 'Delete')!
     .props('tooltip')
@@ -75,6 +75,24 @@ it('allows deleting only an application with no containers, and says why', () =>
   expect(deleteButton(0).attributes('disabled')).toBeUndefined()
   expect(deleteTooltip(1)).toBe("An application with containers can't be deleted.")
   expect(deleteTooltip(0)).toBeUndefined()
+})
+
+it('blocks an open deletion when the application gains a container', async () => {
+  const wrapper = mountHeader(0)
+  await wrapper.get('button[aria-label="Delete"]').trigger('click')
+  await flushPromises()
+  await wrapper.setProps({ application: application(1) })
+  const dialog = document.body.querySelector('[role=dialog]')!
+  expect(dialog.textContent).toContain("An application with containers can't be deleted.")
+  const confirm = [...dialog.querySelectorAll('button')].find(
+    button => button.textContent?.trim() === 'Delete'
+  )!
+  expect(confirm.disabled).toBe(true)
+  confirm.click()
+  expect(deleteApplication).not.toHaveBeenCalled()
+  await wrapper.setProps({ application: application(0) })
+  expect(confirm.disabled).toBe(false)
+  expect(dialog.textContent).not.toContain("An application with containers can't be deleted.")
 })
 
 it("shows the header's Edit, Delete and more actions as icons", () => {

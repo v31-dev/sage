@@ -66,6 +66,7 @@ function openConfirmation() {
     open
     title="Delete all backups"
     :description="confirmation.location"
+    :refusal="refusal"
     body="Every object in this folder is deleted for good, including all platform and volume backups. Backups already running finish first. Your S3 settings stay."
     confirm-text="Delete all backups"
     confirm-phrase="delete all backups"
