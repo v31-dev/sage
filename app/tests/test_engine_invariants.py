@@ -1219,3 +1219,19 @@ def test_listen_addresses_are_configs_and_the_scheduler_tick_is_async():
   if not isinstance(tick, ast.AsyncFunctionDef):
     violations.append(f"scheduler.py:{tick.lineno}: dispatch_tick is not async")
   assert not violations, "Listen addresses belong to config.py and dispatch_tick stays async:\n" + "\n".join(violations)
+
+
+def test_random_ids_are_not_sliced():
+  """Durable random ids (`new_id`, `uuid4`) keep their full width — never slice them down to a shorter prefix."""
+  modules, *_ = _codebase()
+  violations = []
+  for m in modules:
+    for node in ast.walk(m.tree):
+      if isinstance(node, ast.Subscript):
+        for inner in ast.walk(node.value):
+          if isinstance(inner, ast.Call):
+            dotted = _dotted(inner.func)
+            if dotted and dotted[-1] in ("new_id", "uuid4"):
+              violations.append(f"{m.path}:{node.lineno}: {ast.unparse(node)}")
+              break
+  assert not violations, "Keep random ids at full width instead of slicing them:\n" + "\n".join(violations)

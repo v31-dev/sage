@@ -37,7 +37,7 @@ from services.workers.rendering import LOCAL_REGISTRY, registry_host
 from services.workers.state import is_workable
 from utils.common import OPAQUE_ID, get_env, new_id, utcnow
 from utils.errors import Conflict
-from utils.logging import TaskFailed, new_task_id, task_id
+from utils.logging import TaskFailed, task_id
 
 from .lifecycle import NAMES, REQUESTS, Prepared, Refused, mark, precedence
 
@@ -558,7 +558,7 @@ class ContainersMixin:
       return self.admitted_task_id(self.add_task(**self.lifecycle_request(
           container, "deploy", self.deploy_container, {"deploy": deploy}, {"build": build_id}, resume=True,
           intent_params={"build": build_id})))
-    build_id = new_task_id()
+    build_id = new_id()
     request = self.lifecycle_request(container, "deploy", self.deploy_container, {"deploy": deploy}, {"build": build_id},
                                      after=build_id, intent_params={"build": build_id})
     hostname = self.choose_build_worker([container.worker_id])
@@ -591,7 +591,7 @@ class ContainersMixin:
       return self.admitted_task_ids(self.add_tasks(*(
           self.lifecycle_request(container, "deploy", self.deploy_container, {"deploy": deploy}, checked=True)
           for container in containers)))
-    build_id = new_task_id()
+    build_id = new_id()
     hostname = self.choose_build_worker([container.worker_id for container in containers])
     return self.admitted_task_ids(self.add_tasks(self.build_request(containers[0].application, hostname, deploy, build_id), *(
         self.lifecycle_request(container, "deploy", self.deploy_container, {"deploy": deploy}, {"build": build_id},

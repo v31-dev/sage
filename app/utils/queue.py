@@ -9,9 +9,9 @@ from inspect import iscoroutinefunction
 from threading import Lock
 from typing import Callable
 
-from utils.common import utcnow
+from utils.common import new_id, utcnow
 from utils.executor import active_executor, run_in_executor_with_context
-from utils.logging import TaskFailed, TaskLines, new_task_id, task_id, task_lines, task_times
+from utils.logging import TaskFailed, TaskLines, task_id, task_lines, task_times
 
 logger = logging.getLogger(__name__)
 
@@ -315,7 +315,7 @@ class TaskQueue:
     key = tuple(key)
     new_task = QueuedTask(name=name or (key[0] if key else ""), key=key, scopes=frozenset(scopes), task=task,
                           executor=executor, params=params or {}, inputs=inputs or {}, labels=labels or {},
-                          task_id=task_id or new_task_id(), quiet=quiet, after=after)
+                          task_id=task_id or new_id(), quiet=quiet, after=after)
     self._validate(new_task)
     return (new_task, on_conflict, tuple((named, tuple(prefix)) for named, prefix in refused_by),
             tuple((named, tuple(prefix)) for named, prefix in cancels))
@@ -329,7 +329,7 @@ class TaskQueue:
     `end_restore`, whatever its outcome. Its key names what it restores, its name alone when omitted; no admission
     compares it."""
     restore = QueuedTask(name=name, key=tuple(key) if key else (name,), scopes=frozenset(), task=task, executor=executor, params=params or {},
-                         labels=labels or {}, task_id=task_id or new_task_id())
+                         labels=labels or {}, task_id=task_id or new_id())
     self._validate(restore)
     with self._lock:
       if self._state != QueueState.RUNNING:

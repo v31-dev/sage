@@ -1,10 +1,9 @@
 import logging
-import re
 
 import pytest
 from fastapi import APIRouter, FastAPI
 
-from utils.logging import NO_ACCESS_LOG, AccessLogFilter, TaskIdFilter, TaskLines, get_log_level, new_task_id, task_id, task_lines, unlogged_paths
+from utils.logging import NO_ACCESS_LOG, AccessLogFilter, TaskIdFilter, TaskLines, get_log_level, task_id, task_lines, unlogged_paths
 
 
 def access_record(path, method="GET"):
@@ -138,9 +137,3 @@ class TestGetLogLevel:
     else:
       monkeypatch.setenv("LOG_LEVEL", value)
     assert get_log_level() == logging.INFO
-
-
-def test_task_ids_are_eight_hex_characters_and_differ():
-  tokens = {new_task_id() for _ in range(50)}
-  assert len(tokens) == 50
-  assert all(re.fullmatch(r"[0-9a-f]{8}", token) for token in tokens)

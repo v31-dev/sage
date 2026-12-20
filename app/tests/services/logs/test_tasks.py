@@ -2,12 +2,15 @@ import asyncio
 import logging
 import queue
 import re
+import secrets
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 import config
+from services.db.models import Task
+from services.history import record_task
 from services.logs.tasks import _CaptureHandler
 from services.updates import UpdateFeed
 from utils.executor import run_in_executor_with_context
@@ -22,12 +25,13 @@ log = logging.getLogger("tests.task")
 class Tasks:
   """A queue whose tasks' lines are captured as the service captures them, and written once the tasks are done."""
 
-  def __init__(self, logs):
+  def __init__(self, logs, record=None):
     self.logs = logs
     self.captured = queue.SimpleQueue()
     self.handler = _CaptureHandler(self.captured)
     self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="lane")
-    self.queue = TaskQueue(frozenset(["app"]), {"app": self.pool}, record=lambda task, status: None, notify=lambda: None)
+    self.queue = TaskQueue(frozenset(["app"]), {"app": self.pool}, record=record or (lambda task, status: None),
+                           notify=lambda: None)
 
   def add(self, task, scope="app:a", key=None, **kwargs):
     return self.queue.add_task(task=task, key=key or (task.__name__,), scopes={scope}, executor="app", **kwargs)
@@ -263,6 +267,45 @@ class TestTaskLines:
     await tasks.run()
     stored = [line["ts"] for line in tasks.logs.query_task_logs("t1")["lines"]]
     assert stored and all(re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{9}Z", ts) for ts in stored)
+
+  async def test_tasks_sharing_an_eight_hex_prefix_keep_distinct_history_logs_and_cancellation(self, logs, db, caplog,
+                                                                                               monkeypatch):
+    caplog.set_level(logging.INFO)
+    generated = iter(["abcdef0100000001", "abcdef0100000002", "abcdef0100000003", "abcdef0100000004"])
+    monkeypatch.setattr(secrets, "token_hex", lambda _n: next(generated))
+    recorded = Tasks(logs, record=record_task)
+    logging.getLogger().addHandler(recorded.handler)
+    try:
+      async def first():
+        log.info("line from first")
+
+      async def second():
+        log.info("line from second")
+
+      one = recorded.add(first, scope="app:a", key=("first",))
+      two = recorded.add(second, scope="app:b", key=("second",))
+      await recorded.run()
+
+      assert (one.task_id, two.task_id) == ("abcdef0100000001", "abcdef0100000002")
+      assert {row.task_id: row.status for row in Task.select()} == {
+          "abcdef0100000001": "completed", "abcdef0100000002": "completed"}
+      assert "line from first" in recorded.messages(one.task_id)
+      assert "line from second" not in recorded.messages(one.task_id)
+      assert "line from second" in recorded.messages(two.task_id)
+      assert "line from first" not in recorded.messages(two.task_id)
+
+      third = recorded.add(first, scope="app:a", key=("third",))
+      fourth = recorded.add(second, scope="app:b", key=("fourth",))
+      assert (third.task_id, fourth.task_id) == ("abcdef0100000003", "abcdef0100000004")
+      assert recorded.queue.cancel(key=("third",)) == ["abcdef0100000003"]
+      await recorded.run()
+
+      assert {row.task_id: row.status for row in Task.select()} == {
+          "abcdef0100000001": "completed", "abcdef0100000002": "completed",
+          "abcdef0100000003": "cancelled", "abcdef0100000004": "completed"}
+    finally:
+      logging.getLogger().removeHandler(recorded.handler)
+      recorded.pool.shutdown(wait=False, cancel_futures=True)
 
 
 class TestFeeds:
