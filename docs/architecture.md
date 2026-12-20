@@ -612,11 +612,16 @@ route takes. Every value then goes through the rules a create or an edit applies
 it is about. A refused import writes nothing. What is imported has no containers, so nothing runs until containers
 are added, and its variables have no values until they are filled in.
 
-A clone is an export imported under a new label, in one request: `POST /projects/{project}/clone` with `label` and
-`applications` (every application when none is named), and `POST /projects/{project}/applications/{application}/clone`
-with `label` and `project`, the project it goes into (its own when none is named). It is what an import of that export
-gives: the source's description, variables with their keys and no values, volumes without their data, and no
-containers or Domains.
+A clone imports an export under a new label in one request.
+
+- `POST /projects/{project}/clone` takes `label` and an optional list of application names in `applications`.
+  Omitting the list or sending `[]` copies every application.
+- `POST /projects/{project}/applications/{application}/clone` takes `label` and an optional destination project
+  name in `project`. Omitting it keeps the copy in the original project.
+
+A selector of the wrong type returns 400. An unknown project or application returns 404.
+The copy includes the source's description, variables with their keys and no values, and volumes without their data.
+It has no containers or Domains.
 
 In the UI, Export is in the … menu of a project's card, which lists its applications to choose from, all chosen at
 first, and of an application's page. The browser saves the file as `<project>.json` or

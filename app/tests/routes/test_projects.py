@@ -1,3 +1,4 @@
+import pytest
 from fastapi.encoders import jsonable_encoder
 
 from services.applications.payload import project_payload
@@ -88,6 +89,19 @@ class TestImport:
 
 
 class TestClone:
+  @pytest.mark.parametrize("selection", [{}, {"applications": []}])
+  def test_omitted_or_empty_selection_clones_every_application(self, client, application, selection):
+    Application.create(project=application.project, name="api", label="Api")
+    response = client.post(f"{URL}/demo/clone", json={"label": "Copy", **selection})
+    assert response.status_code == 200
+    assert {app.name for app in Project.get_by_id("copy").applications} == {"web", "api"}
+
+  @pytest.mark.parametrize("selection", [False, 0, {}, "", None, [False]])
+  def test_an_invalid_selection_does_not_clone_the_project(self, client, application, selection):
+    response = client.post(f"{URL}/demo/clone", json={"label": "Copy", "applications": selection})
+    assert response.status_code == 400
+    assert Project.select().count() == 1 and Application.select().count() == 1
+
   def test_a_copy_is_answered_with_its_payload_and_a_name_taken_is_a_409(self, client, application):
     response = client.post(f"{URL}/demo/clone", json={"label": "Demo Copy", "applications": ["web"]})
     assert (response.status_code, response.json()["name"], response.json()["application_count"]) == (200, "democopy", 1)

@@ -8,7 +8,7 @@ from routes.containers import router as containers_router
 from routes.files import router as files_router
 from routes.volumes import router as volumes_router
 from services.applications import commands
-from services.applications.lookup import find_application
+from services.applications.lookup import find_application, selected_name
 from services.applications.transfer import application_export
 from services.logs import Logs
 from services.manager import Manager
@@ -69,7 +69,7 @@ def export_application(project: str, application: str):
 @router.post("/{application}/clone")
 def clone_application(project: str, application: str, data: dict = Body(...)):
   """A new application named from `label`, a copy of this one in the project `project`, or this one's when none is."""
-  clone = commands.clone_application(project, application, data.get("project") or project, data.get("label"))
+  clone = commands.clone_application(project, application, selected_name(data, "project", project), data.get("label"))
   return Manager().application_page(clone.project_id, clone.name)
 
 

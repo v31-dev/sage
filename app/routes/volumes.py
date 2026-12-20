@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Body
 
 from services.applications import commands
-from services.applications.lookup import find_application, find_container, find_volume
+from services.applications.lookup import find_application, find_container, find_volume, selected_name
 from services.applications.payload import volume_payload
 from services.backups.metadata import note_from
 from services.backups.payload import volume_backup
@@ -66,6 +66,7 @@ def restore_backup(project: str, application: str, volume: str, backup: str, dat
   defaulting to this one). The backup belongs to this volume, or to `source` (`project`, `application`, `volume`)
   when given."""
   owner = find_application(project, application)
+  target_name = selected_name(data, "volume", volume)
   own = find_volume(owner.id, volume)
   source = data.get("source")
   if source is None:
@@ -75,5 +76,5 @@ def restore_backup(project: str, application: str, volume: str, backup: str, dat
       raise ValueError("Specify the source volume's project, application and volume.")
     source_volume = find_volume(find_application(source.get("project"), source.get("application")).id, source.get("volume"))
   archived = volume_backup(source_volume.id, backup)
-  target = find_volume(owner.id, data.get("volume")) if data.get("volume") else own
+  target = own if target_name == volume else find_volume(owner.id, target_name)
   return {"task_id": Manager().request_restore(find_container(owner.id, data.get("container")).id, archived.id, target.id)}
