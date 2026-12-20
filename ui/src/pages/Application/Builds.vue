@@ -131,12 +131,12 @@ watch(
   }
 )
 
-function onCancelled(build: Build | null, outcome: 'removed' | 'cancelling') {
-  if (!build) return
+function onCancelled(taskId: string, outcome: 'removed' | 'cancelling') {
+  if (!state.value?.active.some(build => build.task_id === taskId)) return
   if (outcome === 'cancelling') {
-    cancelling.value = new Set([...cancelling.value, build.task_id])
-  } else if (state.value) {
-    const active = state.value.active.filter(each => each.task_id !== build.task_id)
+    cancelling.value = new Set([...cancelling.value, taskId])
+  } else {
+    const active = state.value.active.filter(build => build.task_id !== taskId)
     state.value = { ...state.value, active }
     syncSelection([...active, ...state.value.finished])
   }
@@ -249,7 +249,7 @@ function onCancelled(build: Build | null, outcome: 'removed' | 'cancelling') {
             :applicationLabel="state?.application.label ?? application"
             :build="selected"
             :cancelling="isCancelling(selected)"
-            @cancelled="outcome => onCancelled(selected, outcome)"
+            @cancelled="onCancelled"
           />
 
           <TaskLogs

@@ -64,10 +64,9 @@ watch(latestBuild, build => {
   if (!isBuildActive(build)) cancellingBuildId.value = null
 })
 
-async function onLatestBuildCancelled(outcome: 'removed' | 'cancelling') {
-  if (outcome === 'cancelling' && latestBuild.value) {
-    cancellingBuildId.value = latestBuild.value.task_id
-  }
+async function onLatestBuildCancelled(taskId: string, outcome: 'removed' | 'cancelling') {
+  if (latestBuild.value?.task_id !== taskId || !isBuildActive(latestBuild.value)) return
+  if (outcome === 'cancelling') cancellingBuildId.value = taskId
   await props.loadApplication()
 }
 

@@ -19,7 +19,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  cancelled: [outcome: 'removed' | 'cancelling']
+  cancelled: [taskId: string, outcome: 'removed' | 'cancelling']
 }>()
 
 const commit = computed(() => buildCommitLabel(props.build))
@@ -78,7 +78,7 @@ const active = computed(() => isBuildActive(props.build))
           :application="props.application"
           :applicationLabel="props.applicationLabel"
           :taskId="props.build.task_id"
-          @cancelled="outcome => emit('cancelled', outcome)"
+          @cancelled="(taskId, outcome) => emit('cancelled', taskId, outcome)"
         />
       </div>
     </div>

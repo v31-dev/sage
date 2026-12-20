@@ -21,7 +21,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  cancelled: [outcome: 'removed' | 'cancelling']
+  cancelled: [taskId: string, outcome: 'removed' | 'cancelling']
 }>()
 
 const indicator = computed(() =>
@@ -73,7 +73,7 @@ const times = computed(() => {
           :application="props.application"
           :applicationLabel="props.applicationLabel"
           :taskId="props.build.task_id"
-          @cancelled="outcome => emit('cancelled', outcome)"
+          @cancelled="(taskId, outcome) => emit('cancelled', taskId, outcome)"
         />
       </CardAction>
     </CardHeader>

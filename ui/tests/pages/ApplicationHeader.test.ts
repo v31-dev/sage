@@ -65,7 +65,10 @@ function deleteTooltip(containerCount: number) {
     .props('tooltip')
 }
 
-beforeEach(() => setActivePinia(createPinia()))
+beforeEach(() => {
+  setActivePinia(createPinia())
+  vi.mocked(cancelBuild).mockClear()
+})
 
 it('allows deleting only an application with no containers, and says why', () => {
   expect(deleteButton(1).attributes('disabled')).toBeDefined()
@@ -228,45 +231,77 @@ const sampleBuild = (overrides: Partial<Build> = {}): Build => ({
   ...overrides,
 })
 
+function mountGit(latest_build: Build | null, loadApplication = async () => {}) {
+  return mount(ApplicationHeader, {
+    props: { application: { ...application(0), type: 'git', latest_build }, loadApplication },
+    global: {
+      stubs: {
+        DeployApplicationButton: true,
+        StopApplicationButton: true,
+        EditApplicationButton: true,
+        RouterLink: RouterLinkStub,
+      },
+    },
+  })
+}
+
+const cancelButton = '[data-latest-build] button'
+const confirmCancel = () =>
+  [...document.querySelectorAll<HTMLButtonElement>('[role=dialog] button')].find(
+    button => button.textContent?.trim() === 'Cancel build'
+  )
+
+it('closes the banner confirmation when a queued build is replaced', async () => {
+  const wrapper = mountGit(sampleBuild({ status: 'queued' }))
+  await wrapper.get(cancelButton).trigger('click')
+  await flushPromises()
+  expect(confirmCancel()).toBeDefined()
+  await wrapper.setProps({
+    application: {
+      ...wrapper.props('application'),
+      latest_build: sampleBuild({ task_id: 'b2', status: 'queued' }),
+    },
+  })
+  await flushPromises()
+  expect(confirmCancel()).toBeUndefined()
+  expect(wrapper.get(cancelButton).text()).toBe('Cancel')
+  expect(cancelBuild).not.toHaveBeenCalled()
+})
+
+it('keeps the new banner cancellable when the previous cancellation returns', async () => {
+  let finish!: (result: { outcome: 'cancelling' }) => void
+  vi.mocked(cancelBuild).mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+  const wrapper = mountGit(sampleBuild())
+  await wrapper.get(cancelButton).trigger('click')
+  await flushPromises()
+  confirmCancel()!.click()
+  expect(cancelBuild).toHaveBeenCalledWith('demo', 'web', 'b1')
+  await wrapper.setProps({
+    application: { ...wrapper.props('application'), latest_build: sampleBuild({ task_id: 'b2' }) },
+  })
+  finish({ outcome: 'cancelling' })
+  await flushPromises()
+  expect(wrapper.get(cancelButton).text()).toBe('Cancel')
+  expect(wrapper.get('[data-latest-build]').text()).toContain('Building')
+})
+
 it('shows the latest build banner with logs link and cancel when building, and hides it on success', async () => {
   const loadApplication = vi.fn(async () => {})
-  const mountGit = (latest_build: Build | null) =>
-    mount(ApplicationHeader, {
-      props: {
-        application: {
-          ...application(0),
-          type: 'git',
-          latest_build,
-        },
-        loadApplication,
-      },
-      global: {
-        stubs: {
-          DeployApplicationButton: true,
-          StopApplicationButton: true,
-          EditApplicationButton: true,
-          RouterLink: RouterLinkStub,
-          ConfirmationButton: {
-            props: ['triggerText', 'onConfirm'],
-            template: '<button data-cancel-build @click="onConfirm()">{{ triggerText }}</button>',
-          },
-        },
-      },
-    })
-
   expect(
     mountGit(sampleBuild({ status: 'succeeded' }))
       .find('[data-latest-build]')
       .exists()
   ).toBe(false)
 
-  const running = mountGit(sampleBuild({ status: 'running' }))
+  const running = mountGit(sampleBuild({ status: 'running' }), loadApplication)
   expect(running.get('[data-latest-build]').text()).toContain('Building')
   expect(running.get('[data-latest-build]').text()).toContain(`main · ${'a'.repeat(7)}`)
   expect(running.get('[data-builds-button]').find('[role=img]').attributes('aria-label')).toBe(
     'Building'
   )
-  await running.get('[data-latest-build] [data-cancel-build]').trigger('click')
+  await running.get(cancelButton).trigger('click')
+  await flushPromises()
+  confirmCancel()!.click()
   await flushPromises()
   expect(cancelBuild).toHaveBeenCalledWith('demo', 'web', 'b1')
   expect(loadApplication).toHaveBeenCalledOnce()
@@ -280,7 +315,7 @@ it('shows the latest build banner with logs link and cancel when building, and h
   )
   expect(failed.get('[data-latest-build]').text()).toContain('Failed')
   expect(failed.get('[data-latest-build-reason]').text()).toBe('Dockerfile syntax error')
-  expect(failed.find('[data-latest-build] [data-cancel-build]').exists()).toBe(false)
+  expect(failed.find(cancelButton).exists()).toBe(false)
   expect(failed.get('[data-builds-button]').find('[role=img]').attributes('aria-label')).toBe(
     'Failed'
   )
