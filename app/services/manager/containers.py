@@ -18,7 +18,7 @@ from services.builds.decisions import build_hash, build_tag
 from services.builds.payload import deployed_build
 from services.containers.commands import settle_intent
 from services.containers.decisions import (PROGRESS, Runtime, correction, cpu_limit_refusal, deploy_details, health_change, outranked, reconciliation,
-                                           recovery_incident)
+                                           recovery_incident, runs_deployment)
 from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placement_unit,
                                            placements_command, records_command, runtime_name, runtime_owner, volume_dir)
 from services.containers.record import Applied, Authority, Operation, Recovery, Settled, TargetRead, TargetRecord, parse_record_listing
@@ -77,16 +77,12 @@ class ContainersMixin:
     linked = {}
     for domain, payload in zip(domains, self.domain_payloads(domains)):
       linked.setdefault(domain.container_id, []).append(payload)
-    build_ids = {state.target.record.applied.build for state in states.values()
-                 if state.target.record and state.target.record.applied and state.target.record.applied.build}
+    build_ids = {state.applied_build for state in states.values() if state.applied_build}
     builds = {row.task_id: row for row in Build.select().where(Build.task_id.in_(build_ids))} if build_ids else {}
     return [container_payload(
         container, states[container.id], linked.get(container.id, []),
-        deployed_build(
-            build_id := (states[container.id].target.record.applied.build
-                         if states[container.id].target.record and states[container.id].target.record.applied else None),
-            builds.get(build_id), container.application.repo))
-            for container in containers]
+        deployed_build(build_id := states[container.id].applied_build, builds.get(build_id), container.application.repo))
+        for container in containers]
 
   def application_page(self, project: str, name: str) -> dict:
     """The application's payload with its containers'; a LookupError when there is none."""
@@ -311,7 +307,7 @@ class ContainersMixin:
       await self.stop_leftovers(container.worker_id, container.id)
       if baseline is not None:
         try:
-          resumed_at, boot_id = await self.resume_runtime(container.worker_id, container.id, baseline)
+          resumed_at, boot_id = await self.resume_runtime(container.worker_id, container.id, baseline, authority)
         except Exception as error:
           if still_running(error):
             raise
@@ -425,7 +421,7 @@ class ContainersMixin:
       reading, verified_at, boot_id = await self.inspect_runtime(container.worker_id, container.id)
       if reading.state != "running":
         raise Exception(f"The container is {reading.state} after it was started.")
-      if reading.authority != authority or reading.deployment_id != record.applied.deployment_id:
+      if not runs_deployment(reading, authority, record.applied.deployment_id):
         raise Exception(f"The container runs deployment {reading.deployment_id}, not {record.applied.deployment_id}.")
       logger.info(f"Running deployment {record.applied.deployment_id} on boot {boot_id}, verified.")
       now = utcnow()
@@ -679,7 +675,7 @@ class ContainersMixin:
       reading, verified_at, boot_id = await self.inspect_runtime(container.worker_id, container.id)
       if reading.state != "running":
         raise Exception(f"The container is {reading.state} after the deploy.")
-      if reading.deployment_id != operation.id:
+      if not runs_deployment(reading, record.authority, operation.id):
         raise Exception(f"The container runs deployment {reading.deployment_id}, not {operation.id}.")
       logger.info(f"Running deployment {operation.id}, verified.")
       now = utcnow()

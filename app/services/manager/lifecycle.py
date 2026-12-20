@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 import config
 from services.containers import commands
 from services.containers.decisions import (BLOCKING, INTENTS, PRECEDENCE, RUNNING, TAKE_OVER, RuntimeReading, container_refusal, inherited_failure,
-                                           lifecycle_refusal)
+                                           lifecycle_refusal, runs_deployment)
 from services.containers.placement import (LABEL_CONTAINER, LABEL_DEPLOYMENT, LABEL_GENERATION, LABEL_INSTANCE, labels_authority, placement_scope,
                                            placement_unit, runtime_name, stop_leftovers_command, stop_units_command)
 from services.containers.record import Authority, Baseline, Operation, Settled, TargetRecord
@@ -359,7 +359,7 @@ class LifecycleMixin:
       raise Exception(f"The container is still {reading.state} after it was stopped.")
     logger.info("Paused for the backup.")
 
-  async def resume_runtime(self, hostname: str, container_id: str, baseline: Baseline) -> tuple[datetime, str]:
+  async def resume_runtime(self, hostname: str, container_id: str, baseline: Baseline, expected: Authority) -> tuple[datetime, str]:
     """Brings the container back to the runtime `baseline` holds: started again as it was, the same Docker containers
     running the same deployment, or still stopped. When the worker verified it, on the worker's clock, and the worker's
     boot id; raises when it is not that runtime."""
@@ -372,7 +372,7 @@ class LifecycleMixin:
         raise Exception(f"The container is {reading.state}, though it was stopped before the backup.")
       logger.info("Left stopped, as it was.")
       return verified_at, boot_id
-    if reading.state != "running" or reading.deployment_id != baseline.deployment_id:
+    if reading.state != "running" or not runs_deployment(reading, expected, baseline.deployment_id):
       raise Exception(f"The container is {reading.state} with deployment {reading.deployment_id} after it was started again, "
                       f"not running {baseline.deployment_id}.")
     if await self.runtime_ids(hostname, container_id) != baseline.docker_ids:

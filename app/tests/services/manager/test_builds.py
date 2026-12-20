@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,7 @@ import config
 from services.applications.deploy_input import capture_deploy_config
 from services.builds.commands import INTERRUPTED
 from services.builds.decisions import build_hash
-from services.db.models import Application, Build, Container, Worker
+from services.db.models import Application, Build, Container, Instance, Worker
 from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.lifecycle import Refused
 from services.tailscale import Tailscale
@@ -833,3 +834,49 @@ class TestApplicationBuilds:
     task_id = manager.request_worker_registry_cleanup("w1")
     assert task_id
     assert any(name == "clean_registry" and tuple(key) == ("clean_registry", "w1") for name, key, _, _ in queued(manager))
+
+  async def test_stale_generation_target_record_hides_deployed_build_across_all_projections(
+          self, manager, worker_host, container, git, builder, monkeypatch):
+    monkeypatch.setattr(manager, "domain_payloads", lambda _domains: [], raising=False)
+    manager.request_deploy(container.id)
+    await drain(manager)
+    build = Build.get()
+    assert manager.application_builds("demo", "web")["finished"][0]["deployed_on"] == ["w1"]
+    assert manager.worker_registry(Worker.get_by_id("w1"))["images"][0]["deployed_on"] == ["w1"]
+    assert manager.container_payloads([container])[0]["build"]["task_id"] == build.task_id
+
+    Instance.update(state_generation="0" * 16).execute()
+
+    assert manager.application_builds("demo", "web")["finished"][0]["deployed_on"] == []
+    assert manager.worker_registry(Worker.get_by_id("w1"))["images"][0]["deployed_on"] == []
+    [payload] = manager.container_payloads([container])
+    assert payload["build"] is None
+    assert payload["target"]["record"]["applied"]["build"] == build.task_id
+
+  async def test_runtime_verification_rejects_missing_or_stale_authority_with_matching_deployment(
+          self, manager, worker_host, container, git, builder, monkeypatch):
+    from services.containers.decisions import RuntimeReading
+    from services.containers.record import Authority, Baseline
+
+    instance = Instance.get()
+    expected = Authority(instance.id, instance.state_generation, container.id)
+    stale = Authority(instance.id, "0" * 16, container.id)
+    baseline = Baseline("op1", "running", "d1", ("cid-1",))
+    real_inspect = manager.inspect_runtime
+
+    for bad_authority in (None, stale):
+      async def bad_inspect(_host, _cid, auth=bad_authority):
+        return RuntimeReading("running", "d1", authority=auth), datetime(2026, 1, 1), "boot-1"
+
+      monkeypatch.setattr(manager, "inspect_runtime", bad_inspect)
+      with pytest.raises(Exception, match="not running d1"):
+        await manager.resume_runtime("w1", container.id, baseline, expected)
+
+    async def stripped_inspect(host, cid):
+      reading, verified_at, boot_id = await real_inspect(host, cid)
+      return RuntimeReading(reading.state, reading.deployment_id, authority=None), verified_at, boot_id
+
+    monkeypatch.setattr(manager, "inspect_runtime", stripped_inspect)
+    manager.request_deploy(container.id)
+    await drain(manager)
+    assert worker_record(container).settled.result == "failed"

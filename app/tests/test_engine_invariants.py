@@ -1235,3 +1235,23 @@ def test_random_ids_are_not_sliced():
               violations.append(f"{m.path}:{node.lineno}: {ast.unparse(node)}")
               break
   assert not violations, "Keep random ids at full width instead of slicing them:\n" + "\n".join(violations)
+
+
+def test_deployment_authority_is_checked_by_the_container_owner():
+  """Manager reads applied builds through the container owner (never `applied.build` directly), and runtime
+  `deployment_id` equality checks go through `runs_deployment` in `services/containers/decisions.py`."""
+  modules, *_ = _codebase()
+  violations = []
+  for m in modules:
+    if m.path.startswith("services/manager/"):
+      for node in ast.walk(m.tree):
+        if isinstance(node, ast.Attribute) and node.attr == "build" and isinstance(node.value, ast.Attribute) and node.value.attr == "applied":
+          violations.append(f"{m.path}:{node.lineno}: {ast.unparse(node)}")
+    for item in m.tree.body:
+      if m.path == "services/containers/decisions.py" and isinstance(item, ast.FunctionDef) and item.name == "runs_deployment":
+        continue
+      for node in ast.walk(item):
+        if isinstance(node, ast.Compare) and any(isinstance(op, (ast.Eq, ast.NotEq)) for op in node.ops):
+          if any(isinstance(operand, ast.Attribute) and operand.attr == "deployment_id" for operand in (node.left, *node.comparators)):
+            violations.append(f"{m.path}:{node.lineno}: {ast.unparse(node)}")
+  assert not violations, "Route applied-build reads and deployment_id checks through services/containers/decisions.py:\n" + "\n".join(violations)

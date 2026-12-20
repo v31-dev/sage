@@ -16,8 +16,10 @@ from services.builds.decisions import (build_context, build_failure, build_hash,
 from services.builds.payload import active_builds, application_reference, finished_build, queued_build, registry_active_builds, registry_images
 from services.builds.rendering import (catalog_command, collect_command, delete_command, digests_command, ls_remote_command, manifest_command,
                                        probe_command, registry_url, render_build, render_run_files, tags_command)
+from services.containers.decisions import applied_build
+from services.containers.record import Authority
 from services.containers.targets import Containers
-from services.db.models import Application, Build, Container, Project, Worker
+from services.db.models import Application, Build, Container, Instance, Project, Worker
 from services.history import record_worker_event
 from services.notification import Notifications
 from services.tailscale import Tailscale
@@ -93,12 +95,13 @@ class BuildsMixin:
     application = find_application(project, name)
     active = [build for build in active_builds(self.task_snapshot()) if build["application_id"] == application.id]
     rows = {row.task_id: row for row in Build.select().where(Build.task_id.in_([build["task_id"] for build in active]))}
+    instance = Instance.get()
     deployed_on = {}
     for container in (Container.select(Container.id, Container.worker)
                       .where(Container.application == application.id).order_by(Container.worker)):
-      target = Containers().target(container.id)
-      if target.record and target.record.applied and target.record.applied.build:
-        deployed_on.setdefault(target.record.applied.build, []).append(container.worker_id)
+      build_id = applied_build(Containers().target(container.id), Authority(instance.id, instance.state_generation, container.id))
+      if build_id:
+        deployed_on.setdefault(build_id, []).append(container.worker_id)
     newest_first = (Build.started_at.desc(), Build.task_id.desc())
     finished = (Build.select().where((Build.application == application.id) & (Build.status != "running"))
                 .order_by(*newest_first).limit(config.LIST_MAX_ROWS))
@@ -127,8 +130,10 @@ class BuildsMixin:
                   .order_by(Build.finished_at.desc(), Build.task_id.desc()))
     containers = (Container.select(Container.id, Container.worker).where(
         Container.application.in_({row.application_id for row in stored})).order_by(Container.worker)) if stored else ()
-    applied = [(container.worker_id, record.applied.build) for container in containers
-               if (record := Containers().target(container.id).record) and record.applied and record.applied.build]
+    instance = Instance.get()
+    applied = [(container.worker_id, build_id) for container in containers
+               if (build_id := applied_build(Containers().target(container.id),
+                                             Authority(instance.id, instance.state_generation, container.id)))]
     return {"host": registry_host(worker.subdomain, get_env("DOMAIN")), "cleaning": cleaning,
             "active_builds": registry_active_builds(active, active_rows, active_apps),
             "images": registry_images(stored, applied, config.LIST_MAX_ROWS)}
