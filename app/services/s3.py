@@ -16,6 +16,7 @@ from services.backups.keys import full_key
 from services.backups.updates import store_changed
 from services.base import Base
 from services.settings import SETTING_DEFINITIONS, fields_set, validate_section
+from utils.common import new_id
 from utils.errors import Conflict
 from utils.executor import run_in_executor_with_context
 from utils.retry import retry, retry_async
@@ -122,7 +123,7 @@ class S3(Base):
     retry(lambda: client.list_objects_v2(Bucket=values["bucket"], Prefix=prefix, MaxKeys=1),
           delays=config.SETTINGS_TEST_RETRY_DELAYS)
     if write:
-      marker = f"{prefix}/.sage-check"
+      marker = full_key(prefix, f".sage-check-{new_id()}")
       retry(lambda: client.put_object(Bucket=values["bucket"], Key=marker, Body=b""), delays=config.SETTINGS_TEST_RETRY_DELAYS)
       retry(lambda: client.delete_object(Bucket=values["bucket"], Key=marker), delays=config.SETTINGS_TEST_RETRY_DELAYS)
 
