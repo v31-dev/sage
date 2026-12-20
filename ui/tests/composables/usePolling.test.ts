@@ -88,6 +88,30 @@ describe('usePolling', () => {
     expect(state.data.value).toBe('24h-data')
   })
 
+  it('clears old data when deps change and the new load fails, but keeps data on same-key refresh errors', async () => {
+    const period = ref('1h')
+    const load = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce('1h-data')
+      .mockRejectedValueOnce(new Error('transient'))
+      .mockRejectedValueOnce(new Error('24h failed'))
+    const { state } = mountPolling(() => usePolling({ load, intervalMs: 1000, deps: period }))
+    await flushPromises()
+    expect(state.data.value).toBe('1h-data')
+
+    // Same-key background poll failure keeps existing data.
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(state.data.value).toBe('1h-data')
+    expect(state.error.value).toBe('transient')
+
+    // Switching deps clears old data so a failure never displays stale samples under the new selection.
+    period.value = '24h'
+    await flushPromises()
+    expect(state.data.value).toBeNull()
+    expect(state.error.value).toBe('24h failed')
+  })
+
   it('ignores late responses after unmount', async () => {
     let resolveLoad!: (v: string) => void
     const load = vi.fn(() => new Promise<string>(resolve => (resolveLoad = resolve)))

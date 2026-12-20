@@ -79,7 +79,7 @@ const checkButton = (wrapper: Awaited<ReturnType<typeof mountPage>>['wrapper']) 
 
 beforeEach(() => {
   setActivePinia(createPinia())
-  refresh.mockResolvedValue(undefined)
+  refresh.mockResolvedValue({ task_id: 't-refresh' })
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 })
 
@@ -268,6 +268,39 @@ describe('checking for updates', () => {
 
     expect(wrapper.text()).not.toContain('timed out')
     expect(checkButton(wrapper).attributes('disabled')).toBeDefined()
+  })
+
+  it('ignores a late rejection from a timed-out check and keeps the next check busy with its own deadline', async () => {
+    let rejectFirst!: (err: unknown) => void
+    refresh
+      .mockReturnValueOnce(
+        new Promise((_resolve, reject) => {
+          rejectFirst = reject
+        })
+      )
+      .mockReturnValueOnce(new Promise(() => {}))
+    const { wrapper } = await mountPage()
+
+    // Start check A and let it time out while its HTTP request is still pending.
+    await checkButton(wrapper).trigger('click')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(wrapper.text()).toContain('Refresh timed out. Please try again.')
+    expect(checkButton(wrapper).attributes('disabled')).toBeUndefined()
+
+    // Start check B, then reject A late — B must stay busy without A's error or losing its own deadline.
+    await checkButton(wrapper).trigger('click')
+    expect(checkButton(wrapper).attributes('disabled')).toBeDefined()
+    rejectFirst(new Error('Stale network failure'))
+    await flushPromises()
+
+    expect(checkButton(wrapper).attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).not.toContain('Stale network failure')
+
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(checkButton(wrapper).attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(wrapper.text()).toContain('Refresh timed out. Please try again.')
+    expect(checkButton(wrapper).attributes('disabled')).toBeUndefined()
   })
 
   it('leaves no timer behind when the page goes away', async () => {

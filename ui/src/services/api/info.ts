@@ -58,7 +58,7 @@ export const fetchRelease = () => request<Release>('GET', '/release')
 
 // Fire the refresh job (re-checks GitHub and updates the cache). Returns
 // immediately; the release topic pushes the result, with a new `fetched_at`.
-export const refreshRelease = () => request<void>('POST', '/release/refresh')
+export const refreshRelease = () => request<{ task_id: string }>('POST', '/release/refresh')
 
 export const fetchHomeSummary = () => request<HomeSummary>('GET', '/summary')
 

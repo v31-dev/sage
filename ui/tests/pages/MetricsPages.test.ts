@@ -80,6 +80,20 @@ describe('the application metrics page', () => {
 
     expect(wrapper.get('[data-page-state="error"]').text()).toContain('Application not found')
   })
+
+  it('shows the error instead of old samples when switching period fails', async () => {
+    vi.mocked(fetchApplicationMetrics)
+      .mockResolvedValueOnce([{ hostname: 'w1', metrics: [point] }] as never)
+      .mockRejectedValueOnce(new Error('Metrics unavailable'))
+    const wrapper = await shown()
+    expect(wrapper.findComponent(ContainerCharts).exists()).toBe(true)
+
+    wrapper.findComponent(MetricsHeader).vm.$emit('update:period', '24h')
+    await flushPromises()
+
+    expect(wrapper.findComponent(ContainerCharts).exists()).toBe(false)
+    expect(wrapper.get('[data-page-state="error"]').text()).toContain('Metrics unavailable')
+  })
 })
 
 describe('the machine metrics pages', () => {

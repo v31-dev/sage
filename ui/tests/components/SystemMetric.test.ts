@@ -142,4 +142,16 @@ describe('a machine metrics page', () => {
 
     expect(mounted.get('[data-page-state="error"]').text()).toContain('Worker not found')
   })
+
+  it('shows the error instead of the previous machine samples when switching hostname fails', async () => {
+    mounted = await shown()
+    expect(mounted.find('[data-host-charts]').exists()).toBe(true)
+
+    vi.mocked(fetchWorkerMetrics).mockRejectedValueOnce(new Error('Worker w2 offline'))
+    await mounted.setProps({ hostname: 'w2' })
+    await flushPromises()
+
+    expect(mounted.find('[data-host-charts]').exists()).toBe(false)
+    expect(mounted.get('[data-page-state="error"]').text()).toContain('Worker w2 offline')
+  })
 })

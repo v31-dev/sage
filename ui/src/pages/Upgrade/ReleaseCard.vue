@@ -41,34 +41,47 @@ const publishedDate = computed(() =>
 const REFRESH_TIMEOUT_MS = 60_000
 let fetchedBefore: string | null = null
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
+let refreshGeneration = 0
 
 // A refresh is over when a release fetched after the click is pushed.
 function finishRefresh(next: Release) {
   if (refreshing.value && next.fetched_at && next.fetched_at !== fetchedBefore) {
+    refreshGeneration++
     clearTimeout(refreshTimer)
+    refreshTimer = undefined
     refreshing.value = false
   }
 }
 
 async function onRefresh() {
+  clearTimeout(refreshTimer)
+  const current = ++refreshGeneration
   refreshing.value = true
   refreshError.value = ''
   fetchedBefore = release.value?.fetched_at ?? null
   refreshTimer = setTimeout(() => {
-    if (!refreshing.value) return
+    if (current !== refreshGeneration || !refreshing.value) return
+    refreshGeneration++
+    refreshTimer = undefined
     refreshing.value = false
     refreshError.value = 'Refresh timed out. Please try again.'
   }, REFRESH_TIMEOUT_MS)
   try {
     await refreshRelease()
   } catch (err) {
+    if (current !== refreshGeneration) return
     clearTimeout(refreshTimer)
+    refreshTimer = undefined
     refreshing.value = false
     refreshError.value = err instanceof Error ? err.message : 'Failed to refresh release'
   }
 }
 
-onUnmounted(() => clearTimeout(refreshTimer))
+onUnmounted(() => {
+  refreshGeneration++
+  clearTimeout(refreshTimer)
+  refreshTimer = undefined
+})
 </script>
 
 <template>
