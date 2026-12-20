@@ -689,6 +689,7 @@ describe('every call', () => {
             'settledState',
             'shortSha',
             'isBuildActive',
+            'isWorkerWorkable',
             'buildCommitLabel',
             'buildHeading',
           ].includes(name)

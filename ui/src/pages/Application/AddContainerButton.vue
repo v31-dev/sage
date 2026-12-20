@@ -43,6 +43,14 @@ const availableWorkers = computed(() =>
   )
 )
 const selectedWorker = ref('')
+const selectedIsAvailable = computed(() =>
+  availableWorkers.value.some(worker => worker.hostname === selectedWorker.value)
+)
+const selectionError = computed(() =>
+  selectedWorker.value && !selectedIsAvailable.value
+    ? 'The selected worker is no longer available.'
+    : ''
+)
 const addContainerErrorMessage = ref('')
 const isClickedAddContainerConfirm = ref(false)
 const readOnly = computed(() => isClickedAddContainerConfirm.value || !!appStore.changesRefusal)
@@ -57,8 +65,8 @@ async function onClickAddContainerConfirm() {
   if (readOnly.value) return
   addContainerErrorMessage.value = ''
 
-  if (!selectedWorker.value) {
-    addContainerErrorMessage.value = 'Please select a worker'
+  if (!selectedIsAvailable.value) {
+    if (!selectedWorker.value) addContainerErrorMessage.value = 'Please select a worker'
     return
   }
 
@@ -97,7 +105,13 @@ async function onClickAddContainerConfirm() {
         <FieldGroup>
           <Field>
             <FieldLabel for="worker-select"> Select Worker </FieldLabel>
-            <Select v-model="selectedWorker" :disabled="readOnly || availableWorkers.length === 0">
+            <Select
+              :model-value="selectedIsAvailable ? selectedWorker : ''"
+              :disabled="readOnly || availableWorkers.length === 0"
+              @update:model-value="
+                value => (selectedWorker = typeof value === 'string' ? value : '')
+              "
+            >
               <SelectTrigger id="worker-select">
                 <SelectValue
                   :placeholder="
@@ -118,10 +132,13 @@ async function onClickAddContainerConfirm() {
           </Field>
           <Field
             v-if="
-              !isClickedAddContainerConfirm && (appStore.changesRefusal || addContainerErrorMessage)
+              !isClickedAddContainerConfirm &&
+              (appStore.changesRefusal || selectionError || addContainerErrorMessage)
             "
           >
-            <FieldError>{{ appStore.changesRefusal || addContainerErrorMessage }}</FieldError>
+            <FieldError>{{
+              appStore.changesRefusal || selectionError || addContainerErrorMessage
+            }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -137,7 +154,7 @@ async function onClickAddContainerConfirm() {
         </Button>
         <Button
           size="sm"
-          :disabled="readOnly || !selectedWorker"
+          :disabled="readOnly || !selectedIsAvailable"
           @click="onClickAddContainerConfirm"
         >
           <Spinner v-if="isClickedAddContainerConfirm" class="animate-spin" />

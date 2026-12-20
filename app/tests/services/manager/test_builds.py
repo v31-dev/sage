@@ -18,7 +18,9 @@ from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.lifecycle import Refused
 from services.tailscale import Tailscale
 from services.updates import UpdateSource
+from services.worker_reports import HostReading, Snapshot, WorkerReports
 from services.workers import commands as worker_commands
+from services.workers.decisions import WorkerFacts, decide_worker, report_of
 from services.workers.rendering import BUILD_UNIT, LOCAL_REGISTRY, build_scope
 from services.workers.state import Workers
 from tests.services.manager.test_containers import BUILT, MANAGER, SHA, Lifecycle
@@ -821,7 +823,7 @@ class TestApplicationBuilds:
     manager.request_worker_registry_cleanup("w1")
     assert manager.worker_registry(Worker.get_by_id("w1"))["cleaning"] is True
 
-  def test_manual_registry_cleanup_validates_worker_builds_and_online_state(self, manager, worker, builder):
+  def test_manual_registry_cleanup_validates_worker_builds_and_online_state(self, manager, worker, worker_host, builder):
     with pytest.raises(LookupError):
       manager.request_worker_registry_cleanup("missing")
     Worker.create(hostname="w2", subdomain="blue", builds=False)
@@ -831,6 +833,20 @@ class TestApplicationBuilds:
     with pytest.raises(Conflict):
       manager.request_worker_registry_cleanup("w1")
     Workers().record_setup("w1", "succeeded")
+    worker_host.reachable = False
+    with pytest.raises(Conflict):
+      manager.request_worker_registry_cleanup("w1")
+    worker_host.reachable = True
+    Worker.update(removing=True).where(Worker.hostname == "w1").execute()
+    with pytest.raises(Conflict):
+      manager.request_worker_registry_cleanup("w1")
+    Worker.update(removing=False).where(Worker.hostname == "w1").execute()
+    # A workable builder with degraded reports (not ready) is still accepted for cleanup.
+    now = utcnow()
+    WorkerReports().accept("w1", [Snapshot(
+        at=now, host=HostReading(*([None] * 13)), containers={}, traefik_reachable=False)])
+    report = report_of(WorkerReports().latest("w1"), now, builds=True)
+    assert decide_worker(WorkerFacts("reachable", "succeeded", report, frozenset(), 0, "healthy")).status == "not ready"
     task_id = manager.request_worker_registry_cleanup("w1")
     assert task_id
     assert any(name == "clean_registry" and tuple(key) == ("clean_registry", "w1") for name, key, _, _ in queued(manager))

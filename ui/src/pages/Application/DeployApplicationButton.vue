@@ -12,6 +12,7 @@ import {
   deployApplication,
   deployContainer,
   isBuildActive,
+  isWorkerWorkable,
   refusal,
 } from '@/services/api'
 import { useAppStore } from '@/stores/app'
@@ -34,13 +35,7 @@ const containers = computed(() =>
 const noBuilder = computed(
   () =>
     props.application.type === 'git' &&
-    !(appStore.workers ?? []).some(
-      worker =>
-        worker.builds &&
-        worker.ssh === 'reachable' &&
-        worker.setup === 'succeeded' &&
-        worker.view.status !== 'removing'
-    )
+    !(appStore.workers ?? []).some(worker => worker.builds && isWorkerWorkable(worker))
 )
 // A Docker application deploys its image, a Git one builds its repository's Dockerfile, as the manager requires.
 const missingSource = computed(() => {

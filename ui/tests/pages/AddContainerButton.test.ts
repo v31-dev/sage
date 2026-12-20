@@ -63,8 +63,12 @@ const offered = (wrapper: ReturnType<typeof setup>['wrapper']) =>
 const chosen = (wrapper: ReturnType<typeof setup>['wrapper']) =>
   wrapper.get('[data-select]').attributes('data-value')
 
+const addButton = (wrapper: ReturnType<typeof setup>['wrapper']) =>
+  wrapper.findAll('button').find(button => button.text() === 'Add')!
+
 beforeEach(() => {
   setActivePinia(createPinia())
+  vi.mocked(createContainer).mockClear()
 })
 
 describe('the workers it offers', () => {
@@ -113,13 +117,59 @@ describe('adding', () => {
     await open(wrapper)
     wrapper.findComponent(select).vm.$emit('update:modelValue', 'w3')
 
-    await wrapper
-      .findAll('button')
-      .find(button => button.text() === 'Add')!
-      .trigger('click')
+    await addButton(wrapper).trigger('click')
     await flushPromises()
 
     expect(createContainer).toHaveBeenCalledWith('demo', 'web', { worker: 'w3' })
     expect(loadApplication).toHaveBeenCalledOnce()
+  })
+
+  it('blocks submission when a push removes, marks removing, or attaches the selected worker until eligible again', async () => {
+    const { wrapper } = setup([worker('w1'), worker('w2')])
+    await open(wrapper)
+    expect(chosen(wrapper)).toBe('w1')
+    expect(addButton(wrapper).attributes('disabled')).toBeUndefined()
+
+    // Worker removed by a push.
+    useAppStore().workers = [worker('w2')]
+    await flushPromises()
+    expect(chosen(wrapper)).toBe('')
+    expect(addButton(wrapper).attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('The selected worker is no longer available.')
+    await addButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(createContainer).not.toHaveBeenCalled()
+
+    // Worker returns as removing — still ineligible.
+    useAppStore().workers = [worker('w1', 'removing'), worker('w2')]
+    await flushPromises()
+    expect(addButton(wrapper).attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('The selected worker is no longer available.')
+
+    // Worker becomes eligible again — selection recovers and submission works.
+    useAppStore().workers = [worker('w1'), worker('w2')]
+    await flushPromises()
+    expect(chosen(wrapper)).toBe('w1')
+    expect(addButton(wrapper).attributes('disabled')).toBeUndefined()
+    expect(wrapper.text()).not.toContain('The selected worker is no longer available.')
+
+    // Another tab attaches the application to w1.
+    await wrapper.setProps({ application: application(['w1']) })
+    await flushPromises()
+    expect(chosen(wrapper)).toBe('')
+    expect(addButton(wrapper).attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('The selected worker is no longer available.')
+    await addButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(createContainer).not.toHaveBeenCalled()
+
+    // Picking an eligible worker clears the error and submits that worker.
+    wrapper.findComponent(select).vm.$emit('update:modelValue', 'w2')
+    await flushPromises()
+    expect(chosen(wrapper)).toBe('w2')
+    expect(addButton(wrapper).attributes('disabled')).toBeUndefined()
+    await addButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(createContainer).toHaveBeenCalledWith('demo', 'web', { worker: 'w2' })
   })
 })
