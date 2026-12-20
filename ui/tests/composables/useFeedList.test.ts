@@ -190,4 +190,117 @@ describe('useFeedList', () => {
     feed.push([{ key: 'd', at: 4 }])
     expect([list.rows.value.map(row => row.key), list.more.value]).toEqual([['d', 'c', 'a'], true])
   })
+
+  it('ignores a late failure from an earlier load after a reconnect load already succeeded', async () => {
+    const topics = followTopics({ pending: true })
+    const level = ref('all')
+    const pending: Array<{
+      resolve: (page: { rows: Array<{ id: number }>; total?: number }) => void
+      reject: (err: unknown) => void
+    }> = []
+    const load = vi.fn(
+      () =>
+        new Promise<{ rows: Array<{ id: number }>; total?: number }>((resolve, reject) => {
+          pending.push({ resolve, reject })
+        })
+    )
+    const { list } = mountList<{ id: number }, string>({
+      topic: 'tasks',
+      order: (a, b) => a.id - b.id,
+      newestFirst: false,
+      key: row => row.id,
+      load,
+      query: () => level.value,
+    })
+    const feed = topics.topic('tasks')
+
+    // Trigger filter-change load A, then overlap reconnect load B for the same generation.
+    level.value = 'errors'
+    await flushPromises()
+    const reconnect = feed.load()
+    expect(pending).toHaveLength(2)
+
+    // Reconnect load B succeeds first; earlier load A fails afterward.
+    pending[1]!.resolve({ rows: [{ id: 1 }, { id: 2 }], total: 2 })
+    await reconnect
+    pending[0]!.reject(new Error('stale network failure'))
+    await flushPromises()
+
+    expect(list.rows.value).toEqual([{ id: 1 }, { id: 2 }])
+    expect(list.total.value).toBe(2)
+    expect(list.error.value).toBe('')
+    expect(list.loading.value).toBe(false)
+  })
+
+  it('keeps the newer total when an older overlapping load finishes later', async () => {
+    const topics = followTopics({ pending: true })
+    const pending: Array<{
+      resolve: (page: { rows: Array<{ id: number }>; total: number }) => void
+      reject: (err: unknown) => void
+    }> = []
+    const load = vi.fn(
+      () =>
+        new Promise<{ rows: Array<{ id: number }>; total: number }>((resolve, reject) => {
+          pending.push({ resolve, reject })
+        })
+    )
+    const { list } = mountList<{ id: number }>({
+      topic: 'task-history',
+      order: (a, b) => b.id - a.id,
+      newestFirst: true,
+      key: row => row.id,
+      load,
+    })
+    const feed = topics.topic('task-history')
+
+    const first = feed.load()
+    const second = feed.load()
+
+    pending[1]!.resolve({ rows: [{ id: 3 }, { id: 2 }], total: 12 })
+    await second
+    feed.push([{ id: 4 }])
+    expect(list.total.value).toBe(13)
+
+    pending[0]!.resolve({ rows: [{ id: 2 }, { id: 1 }], total: 10 })
+    await first
+
+    expect(list.rows.value.map(row => row.id)).toEqual([4, 3, 2, 1])
+    expect(list.total.value).toBe(13)
+  })
+
+  it('counts pushes that arrive while two loads overlap even if the newer load fails', async () => {
+    const topics = followTopics({ pending: true })
+    const pending: Array<{
+      resolve: (page: { rows: Array<{ id: number }>; total: number }) => void
+      reject: (err: unknown) => void
+    }> = []
+    const load = vi.fn(
+      () =>
+        new Promise<{ rows: Array<{ id: number }>; total: number }>((resolve, reject) => {
+          pending.push({ resolve, reject })
+        })
+    )
+    const { list } = mountList<{ id: number }>({
+      topic: 'task-history',
+      order: (a, b) => b.id - a.id,
+      newestFirst: true,
+      key: row => row.id,
+      load,
+    })
+    const feed = topics.topic('task-history')
+
+    const first = feed.load()
+    const second = feed.load()
+
+    // Push arrives while both loads are in flight; newer load fails, older load succeeds.
+    feed.push([{ id: 99 }])
+    pending[1]!.reject(new Error('transient'))
+    await second.catch(() => {})
+
+    pending[0]!.resolve({ rows: [{ id: 2 }, { id: 1 }], total: 10 })
+    await first
+
+    expect(list.rows.value.map(row => row.id)).toEqual([99, 2, 1])
+    expect(list.total.value).toBe(11)
+  })
 })
