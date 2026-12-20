@@ -78,6 +78,8 @@ def update_application(project: str, application: str, data: dict = Body(...)):
   application_id = find_application(project, application).id
   if changed := commands.patch_application(application_id, data):
     Manager().application_edited(application_id, changed)
+    if "label" in changed:
+      Manager().build_labels_changed([application_id])
   return Manager().application_page(project, application)
 
 

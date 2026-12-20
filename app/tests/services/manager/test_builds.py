@@ -13,11 +13,11 @@ import config
 from services.applications.deploy_input import capture_deploy_config
 from services.builds.commands import INTERRUPTED
 from services.builds.decisions import build_hash
-from services.db.models import Application, Build, Container, Instance, Worker
+from services.db.models import Application, Build, Container, Instance, Project, Worker
 from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.lifecycle import Refused
 from services.tailscale import Tailscale
-from services.updates import UpdateSource
+from services.updates import Updates, UpdateSource
 from services.worker_reports import HostReading, Snapshot, WorkerReports
 from services.workers import commands as worker_commands
 from services.workers.decisions import WorkerFacts, decide_worker, report_of
@@ -923,6 +923,53 @@ class TestApplicationBuilds:
     assert registry["active_builds"][0]["commit_url"] == expected_url
     assert registry["images"][0]["commit_url"] == expected_url
     assert payload["build"]["commit_url"] == expected_url
+
+    release.set()
+    await drain(manager)
+
+  async def test_label_edits_notify_build_worker_with_a_queued_only_first_build(
+          self, manager, worker_host, git, builder, monkeypatch):
+    from services.applications.commands import patch_application, patch_project
+
+    runner = Worker.create(hostname="w2", subdomain="blue", builds=False)
+    Project.create(name="other", label="Other")
+    other = Application.create(project="other", name="api", label="API", type="git",
+                               repo="https://github.com/user/api.git#main", path="Dockerfile")
+    Container.create(id="c-other", application=other, worker=runner)
+
+    release = hold_builds(worker_host, monkeypatch)
+    manager.add_task(**manager.build_request(git, "w1", capture_deploy_config(git.id), "b-running"))
+    await until_resolved(manager, "b-running")
+    manager.add_task(**manager.build_request(other, "w1", capture_deploy_config(other.id), "b-queued"))
+    assert Build.select().where(Build.application == other.id).count() == 0
+
+    signals = []
+    monkeypatch.setattr(Updates(), "changed", lambda source, key=None: signals.append((source, key)))
+
+    # Non-label edits do not push worker updates to a queued-only builder.
+    changed = patch_application(other.id, {"description": "Backend API"})
+    if "label" in changed:
+      manager.build_labels_changed([other.id])
+    updated, project_changed = patch_project("other", {"description": "Other project"})
+    manager.project_edited(updated.name, project_changed)
+    assert (UpdateSource.WORKER_CONTAINERS, "w1") not in signals
+
+    # Application label edit notifies the queued-only builder and updates its registry payload.
+    signals.clear()
+    changed = patch_application(other.id, {"label": "Renamed API"})
+    assert "label" in changed
+    manager.build_labels_changed([other.id])
+    assert (UpdateSource.WORKER_CONTAINERS, "w1") in signals
+    active = {item["task_id"]: item for item in manager.worker_registry(Worker.get_by_id("w1"))["active_builds"]}
+    assert active["b-queued"]["application"]["label"] == "Renamed API"
+
+    # Project label edit notifies the queued-only builder and updates its registry payload.
+    signals.clear()
+    updated, changed = patch_project("other", {"label": "Renamed Other"})
+    manager.project_edited(updated.name, changed)
+    assert (UpdateSource.WORKER_CONTAINERS, "w1") in signals
+    active = {item["task_id"]: item for item in manager.worker_registry(Worker.get_by_id("w1"))["active_builds"]}
+    assert active["b-queued"]["application"]["project"]["label"] == "Renamed Other"
 
     release.set()
     await drain(manager)

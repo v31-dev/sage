@@ -2,6 +2,7 @@
 worker's build lock, and the discovery of the builds whose images a registry no longer holds."""
 import asyncio
 import logging
+from collections.abc import Iterable
 from datetime import timedelta
 
 from peewee import fn
@@ -110,6 +111,24 @@ class BuildsMixin:
         "active": [queued_build(build, rows.get(build["task_id"])) for build in active],
         "finished": [finished_build(row, deployed_on.get(row.task_id, ())) for row in finished],
     }
+
+  def build_labels_changed(self, application_ids: Iterable[int]):
+    """Notifies build workers whose registry currently lists a queued or running build of any application in
+    `application_ids`, so label edits reach queued builds that have no Build row yet."""
+    ids = set(application_ids)
+    if not ids:
+      return
+    workers = {build["worker"] for build in active_builds(self.task_snapshot())
+               if build["application_id"] in ids and build["worker"]}
+    for hostname in sorted(workers):
+      Updates().changed(UpdateSource.WORKER_CONTAINERS, hostname)
+
+  def project_edited(self, project: str, changed: set[str]):
+    """After a project's edit changed these fields: notifies build workers listing queued builds of its
+    applications when the project's label changed."""
+    if "label" not in changed:
+      return
+    self.build_labels_changed(app.id for app in Application.select(Application.id).where(Application.project == project))
 
   def worker_registry(self, worker: Worker) -> dict | None:
     """The build worker's registry as its Worker page shows it: its internal address, whether cleanup is queued or

@@ -41,7 +41,10 @@ def get_project(project: str):
 
 @router.put("/{project}")
 def update_project(project: str, data: dict = Body(...)):
-  return project_payload(commands.patch_project(project, data))
+  updated, changed = commands.patch_project(project, data)
+  if changed:
+    Manager().project_edited(updated.name, changed)
+  return project_payload(updated)
 
 
 @router.get("/{project}/export")
