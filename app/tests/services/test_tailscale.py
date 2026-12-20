@@ -56,6 +56,12 @@ class FakeConn:
   def is_closed(self):
     return self.closed
 
+  def close(self):
+    self.closed = True
+
+  async def wait_closed(self):
+    pass
+
   async def create_process(self, command, **kwargs):
     self.calls.append((command, kwargs))
     outcome = self.outcomes.pop(0)
@@ -449,6 +455,16 @@ async def test_a_unit_lost_twice_as_it_starts_is_stopped_each_time_and_fails_tra
   assert all(len(stop.calls) == 1 for stop in stops)
 
 
+async def test_a_timeout_while_starting_a_command_keeps_the_connection_and_does_not_retry(tailscale):
+  conn = FakeConn(TimeoutError("handshake stalled"), FakeProcess(["ok\n"]))
+  use(tailscale, conn, conn)
+
+  with pytest.raises(CommandError, match="handshake stalled") as raised:
+    await tailscale.exec_command(HOST, "docker compose up", unit="sage-run-c1")
+
+  assert raised.value.transient and len(conn.calls) == 1 and tailscale.evicted == []
+
+
 async def test_a_refused_channel_is_a_transient_failure_that_keeps_the_connection(tailscale):
   refusing = FakeConn(asyncssh.ChannelOpenError(2, "connect failed"))
   use(tailscale, refusing, FakeConn(FakeProcess(["ok\n"])))
@@ -524,6 +540,8 @@ class FakeSftpFile:
     return False
 
   async def write(self, data):
+    if self.sftp.write_gate is not None:
+      await self.sftp.write_gate.wait()
     if self.sftp.write_error is not None:
       raise self.sftp.write_error
     self.sftp.files[self.path]["data"] = data if isinstance(data, bytes) else data.encode()
@@ -537,6 +555,7 @@ class FakeSftp:
     self.directories = []
     self.renames = []
     self.write_error = None
+    self.write_gate = None
     self.rename_error = None
 
   async def __aenter__(self):
@@ -562,10 +581,25 @@ class FakeSftp:
 
 
 class FakeSftpConnection:
-  def __init__(self):
+  def __init__(self, closed=False, start_error=None):
     self.sftp = FakeSftp()
+    self.closed = closed
+    self.start_error = start_error
+    self.starts = 0
+
+  def is_closed(self):
+    return self.closed
+
+  def close(self):
+    self.closed = True
+
+  async def wait_closed(self):
+    pass
 
   def start_sftp_client(self):
+    self.starts += 1
+    if self.start_error is not None:
+      raise self.start_error
     return self.sftp
 
 
@@ -701,6 +735,85 @@ class TestSyncFailures:
       await tailscale.sync_file(HOST, template, DESTINATION, {"CONTENT": "new"})
 
     assert raised.value.transient and tailscale.evicted == [HOST, HOST]
+
+  async def test_a_closed_connection_while_opening_sftp_is_replaced_and_retried_once(self, tailscale, template):
+    stale = FakeSftpConnection(closed=True, start_error=closed_while_opening())
+    fresh = FakeSftpConnection()
+    use(tailscale, stale, fresh)
+
+    await tailscale.sync_file(HOST, template, DESTINATION, {"CONTENT": "new"})
+
+    assert stale.starts == 1 and fresh.starts == 1
+    assert tailscale.evicted == [HOST]
+    assert fresh.sftp.files[DESTINATION]["data"] == b"TOKEN=new"
+
+  async def test_a_refused_sftp_channel_keeps_the_connection_and_is_not_retried(self, tailscale, template):
+    refusing = FakeSftpConnection(start_error=asyncssh.ChannelOpenError(2, "connect failed"))
+    use(tailscale, refusing, FakeSftpConnection())
+
+    with pytest.raises(CommandError, match="connect failed") as raised:
+      await tailscale.sync_file(HOST, template, DESTINATION, {"CONTENT": "new"})
+
+    assert raised.value.transient and refusing.starts == 1 and tailscale.evicted == []
+
+  async def test_an_upload_timeout_keeps_the_connection_and_is_not_retried(self, tailscale, sftp, template):
+    sftp.write_gate = asyncio.Event()
+
+    with pytest.raises(Exception, match=f"Writing {DESTINATION} on {HOST} timed out after 0.05s."):
+      await tailscale.sync_file(HOST, template, DESTINATION, {"CONTENT": "new"}, timeout=0.05)
+
+    assert tailscale.evicted == []
+
+
+class TestPooledTimeouts:
+  async def test_timeouts_at_channel_creation_and_execution_let_other_commands_on_the_pool_continue(self, pool, monkeypatch):
+    monkeypatch.setattr(config, "COMMAND_WAIT_GRACE_SECONDS", 0)
+    gate = asyncio.Event()
+    other = FakeProcess(["ok\n"], gate=gate)
+    stalled = FakeProcess(gate=asyncio.Event())
+    conn = FakeConn(other, TimeoutError("open timed out"), stalled)
+    pool._conns[HOST] = conn
+
+    running = asyncio.create_task(pool.exec_command(HOST, "docker ps"))
+    while len(conn.calls) < 1:
+      await asyncio.sleep(0)
+
+    with pytest.raises(CommandError, match="open timed out"):
+      await pool.exec_command(HOST, "docker info")
+    with pytest.raises(Exception, match="timed out after 0.05s"):
+      await pool.exec_command(HOST, "docker stats", timeout=0.05)
+
+    assert pool._conns.get(HOST) is conn and not conn.closed
+    gate.set()
+    assert await running == (0, ["ok"])
+
+  async def test_an_upload_timeout_lets_a_concurrent_command_on_the_same_pooled_connection_continue(self, pool, template):
+    gate = asyncio.Event()
+    conn = FakeConn(FakeProcess(["ok\n"], gate=gate))
+    sftp = FakeSftp()
+    sftp.write_gate = asyncio.Event()
+    conn.start_sftp_client = lambda: sftp
+    pool._conns[HOST] = conn
+
+    running = asyncio.create_task(pool.exec_command(HOST, "docker ps"))
+    while len(conn.calls) < 1:
+      await asyncio.sleep(0)
+
+    with pytest.raises(Exception, match=f"Writing {DESTINATION} on {HOST} timed out after 0.05s."):
+      await pool.sync_file(HOST, template, DESTINATION, {"CONTENT": "new"}, timeout=0.05)
+
+    assert pool._conns.get(HOST) is conn and not conn.closed
+    gate.set()
+    assert await running == (0, ["ok"])
+
+  async def test_a_true_disconnect_still_evicts_the_pooled_connection(self, pool):
+    conn = FakeConn(FakeProcess(error=asyncssh.ConnectionLost("gone")))
+    pool._conns[HOST] = conn
+
+    with pytest.raises(CommandError, match="gone"):
+      await pool.exec_command(HOST, "docker ps")
+
+    assert HOST not in pool._conns and conn.closed
 
 
 class ClosableConnection:

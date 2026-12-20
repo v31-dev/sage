@@ -53,6 +53,16 @@ EX_TEMPFAIL = 75
 LOST = (OSError, asyncssh.DisconnectError, asyncssh.SFTPConnectionLost, asyncssh.SFTPNoConnection)
 
 
+def is_lost(error: BaseException, conn=None) -> bool:
+  """Whether `error` means the pooled SSH connection itself is gone and should be evicted. `TimeoutError` is an
+  `OSError` subclass, so it is excluded; `ChannelOpenError` only counts once the connection is closed."""
+  if isinstance(error, TimeoutError):
+    return False
+  if isinstance(error, asyncssh.ChannelOpenError):
+    return conn is not None and conn.is_closed()
+  return isinstance(error, LOST)
+
+
 class CommandError(Exception):
   """A worker could not be reached, or a command on it failed; `transient` when trying again can work: the connection
   failed, or the command exited with `EX_TEMPFAIL`; `running` when the command may still run on the worker: its
@@ -316,14 +326,10 @@ class Tailscale(Base):
       try:
         # stderr is merged into stdout so a failed command's output is captured
         return conn, await conn.create_process(command, stderr=asyncssh.STDOUT, errors="replace")
-      except asyncssh.ChannelOpenError as e:
-        if not conn.is_closed():
+      except (OSError, asyncssh.Error) as e:
+        if not is_lost(e, conn):
           raise CommandError(f"Error executing command on {hostname}: {e}", transient=True)
-        error, opened = e, False
-      except LOST as e:
-        error, opened = e, True
-      except asyncssh.Error as e:
-        raise CommandError(f"Error executing command on {hostname}: {e}", transient=True)
+        error, opened = e, not isinstance(e, asyncssh.ChannelOpenError)
       await self._evict(hostname, conn)
       lost = f"Error executing command on {hostname}: {error}"
       logger.warning(f"The connection to {hostname} was lost as the command started: {error}")
@@ -389,9 +395,8 @@ class Tailscale(Base):
               logger.info(f"[{hostname}] {line}")
         result = await process.wait()
     except (TimeoutError, OSError, asyncssh.Error) as e:
-      # Other tasks' commands share the connection: only a lost one goes, and the keepalive closes one that died. The
-      # deadline's TimeoutError is an OSError, which LOST counts.
-      if isinstance(e, LOST) and not isinstance(e, TimeoutError):
+      # Other tasks' commands share the connection: only a lost one goes, and the keepalive closes one that died.
+      if is_lost(e):
         await self._evict(hostname, conn)
       lost = (Exception(f"Command on {hostname} timed out after {timeout}s: {command}") if isinstance(e, TimeoutError)
               else CommandError(f"Error executing command on {hostname}: {e}", transient=True))
@@ -486,12 +491,14 @@ class Tailscale(Base):
       try:
         await asyncio.wait_for(_upload(conn), timeout)
         break
-      except asyncio.TimeoutError:
+      except TimeoutError:
         raise Exception(f"Writing {dst} on {hostname} timed out after {timeout}s.")
-      except LOST as e:
-        await self._evict(hostname, conn)
-        if attempt == 1:
-          raise CommandError(f"Error writing {dst} on {hostname}: {e}", transient=True)
-      except asyncssh.Error as e:
-        raise CommandError(f"Error writing {dst} on {hostname}: {e}", transient=isinstance(e, asyncssh.ChannelOpenError))
+      except (OSError, asyncssh.Error) as e:
+        if is_lost(e, conn):
+          await self._evict(hostname, conn)
+          if attempt == 1:
+            raise CommandError(f"Error writing {dst} on {hostname}: {e}", transient=True)
+        else:
+          raise CommandError(f"Error writing {dst} on {hostname}: {e}",
+                             transient=isinstance(e, asyncssh.ChannelOpenError))
     logger.info(f"Wrote {dst} on {hostname}.")
