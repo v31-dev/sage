@@ -118,7 +118,7 @@ describe('the clone dialog', () => {
   it('says what comes without the copy', async () => {
     const wrapper = await open({})
     expect(wrapper.text()).toContain(
-      'Variables come without their values, and volumes start empty.'
+      'Variables come without their values, files come as written, and volumes start empty.'
     )
   })
 })

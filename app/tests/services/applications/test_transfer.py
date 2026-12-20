@@ -5,7 +5,7 @@ import pytest
 
 import config
 from services.applications.transfer import application_export, project_export, read_file
-from services.db.models import Application, Container, Domain, Project, Volume, Worker
+from services.db.models import Application, Container, Domain, File, Project, Volume, Worker
 
 SECRETS = ("p-secret", "a-secret", "arg-secret", "token-secret")
 
@@ -26,6 +26,8 @@ def shop(db):
   Volume.create(application=api, name="uploads", path="/uploads")
   Volume.create(application=api, name="db", path="/var/lib/db", backup_schedule={"every": "day", "hour": 3, "minute": 0},
                 backup_command="pg_dump -U \"$POSTGRES_USER\"", restore_command="psql")
+  File.create(application=api, path="/etc/nginx/nginx.conf", content="user ${app.USER};\n  listen 80;\n")
+  File.create(application=api, path="/etc/app.pem", content="-----BEGIN-----\n")
   container = Container.create(application=web, worker=Worker.create(hostname="w1", subdomain="red"))
   Domain.create(name="shop", type="public", port=80, container=container)
   return project
@@ -47,6 +49,9 @@ def test_a_project_exports_its_configuration_and_its_applications_with_keys_and_
            "backup_command": "pg_dump -U \"$POSTGRES_USER\"", "restore_command": "psql"},
           {"name": "uploads", "path": "/uploads", "backup_schedule": None, "backup_command": None,
            "restore_command": None},
+      ], "files": [
+          {"path": "/etc/app.pem", "content": "-----BEGIN-----\n"},
+          {"path": "/etc/nginx/nginx.conf", "content": "user ${app.USER};\n  listen 80;\n"},
       ]}
   assert not any(secret in json.dumps(exported) for secret in SECRETS)
 
@@ -59,7 +64,7 @@ def test_a_project_exports_only_its_applications_named(shop):
 def test_an_export_carries_no_containers_or_domains(shop):
   web = project_export("shop", ["web"])["project"]["applications"][0]
   assert set(web) == {"name", "label", "description", "type", "image", "repo", "path", "env", "args", "build_secrets",
-                      "command", "response_headers", "health_check", "memory_limit_mb", "cpu_limit", "volumes"}
+                      "command", "response_headers", "health_check", "memory_limit_mb", "cpu_limit", "volumes", "files"}
 
 
 @pytest.mark.parametrize("project, applications", [("missing", []), ("shop", ["web", "missing"])])
@@ -82,7 +87,8 @@ def file_of(kind="project", **changes):
                  "path": "Dockerfile", "env": None, "args": None, "build_secrets": None, "command": None,
                  "response_headers": None, "health_check": None, "memory_limit_mb": None, "cpu_limit": None,
                  "volumes": [{"name": "data", "path": "/data", "backup_schedule": None, "backup_command": None,
-                              "restore_command": None}]}
+                              "restore_command": None}],
+                 "files": [{"path": "/etc/app.conf", "content": "a\n"}]}
   if kind == "application":
     return {"sage": "0.2.1", "kind": kind, "application": application, **changes}
   return {"sage": "0.2.1", "kind": kind, "project": {"name": "shop", "label": "Shop", "description": None, "env": None,
@@ -137,8 +143,23 @@ class TestReadFile:
                  "memory_limit_mb", "cpu_limit"):
       application.pop(name)
     application["volumes"][0].pop("backup_schedule")
+    application.pop("files")
+    expected = file_of()["project"]
+    expected["applications"][0]["files"] = None
 
-    assert read_file(data, "project") == file_of()["project"]
+    assert read_file(data, "project") == expected
+
+  def test_an_application_file_is_checked_to_its_files(self):
+    data = file_of("application")
+    data["application"]["files"][0]["mode"] = 1
+    with pytest.raises(ValueError, match="A file of application 'web' in the file has unknown fields: mode."):
+      read_file(data, "application")
+    data["application"]["files"][0] = {"path": "/etc/app.conf"}
+    with pytest.raises(ValueError, match="A file of application 'web' in the file is missing fields: content."):
+      read_file(data, "application")
+    data["application"]["files"][0] = {"path": "/etc/app.conf", "content": None}
+    with pytest.raises(ValueError, match="has fields of the wrong type: content."):
+      read_file(data, "application")
 
   def test_an_application_file_is_checked_to_its_volumes(self):
     data = file_of("application")

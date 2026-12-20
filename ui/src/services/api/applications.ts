@@ -52,6 +52,7 @@ export interface Application extends ApplicationSummary {
   }
   project: { name: string; label: string }
   volumes: Volume[]
+  files: ApplicationFile[]
   containers: Container[]
   // Its active build if queued or running (which a Deploy asked now cancels), else its newest finished build; null
   // for Docker apps or before any build.
@@ -278,8 +279,17 @@ export interface Volume {
   updated_at: string
 }
 
-// An application as an export file holds it: its configuration, its variables with their keys and no values, and its
-// volumes.
+// A file the application's containers mount read-only at `path`, its references filled in at each deploy.
+export interface ApplicationFile {
+  id: string
+  path: string
+  content: string
+  created_at: string
+  updated_at: string
+}
+
+// An application as an export file holds it: its configuration, its variables with their keys and no values, its
+// volumes, and its files as written (none from a release before files).
 export interface ApplicationExport {
   name: string
   label: string
@@ -300,6 +310,7 @@ export interface ApplicationExport {
     Volume,
     'name' | 'path' | 'backup_schedule' | 'backup_command' | 'restore_command'
   >[]
+  files?: Pick<ApplicationFile, 'path' | 'content'>[] | null
 }
 
 export interface ApplicationExportFile {
@@ -387,3 +398,21 @@ export const updateVolume = (project: string, application: string, name: string,
 
 export const deleteVolume = (project: string, application: string, name: string) =>
   request<unknown>('DELETE', `${applicationPath(project, application)}/volumes/${name}`)
+
+export const createApplicationFile = (project: string, application: string, data: Fields) =>
+  request<ApplicationFile>('POST', `${applicationPath(project, application)}/files/`, {
+    body: data,
+  })
+
+export const updateApplicationFile = (
+  project: string,
+  application: string,
+  id: string,
+  data: Fields
+) =>
+  request<ApplicationFile>('PUT', `${applicationPath(project, application)}/files/${id}`, {
+    body: data,
+  })
+
+export const deleteApplicationFile = (project: string, application: string, id: string) =>
+  request<unknown>('DELETE', `${applicationPath(project, application)}/files/${id}`)

@@ -5,7 +5,7 @@ import shlex
 
 import config
 from services.applications.deploy_input import DeployConfig
-from services.containers.rendering import PlacementFile, with_project_env
+from services.containers.rendering import PlacementFile, docker_config
 from services.workers.rendering import LOCAL_REGISTRY
 from values.key_values import parse_multiline_kv
 
@@ -14,6 +14,11 @@ MANIFEST_TYPES = ("application/vnd.oci.image.index.v1+json", "application/vnd.oc
                   "application/vnd.docker.distribution.manifest.list.v2+json",
                   "application/vnd.docker.distribution.manifest.v2+json")
 GIT_ENV = "git.env"
+# The folder of the application's `config.json` in a build's folder, with its `DOCKER_AUTH_CONFIG`.
+DOCKER_DIR = "docker"
+# The worker's own Docker config folder: commands run as root (`tailscale.SSH_USER`). A build pointed at the
+# application's config keeps Buildx's state and finds the plugins installed here.
+WORKER_DOCKER_DIR = "/root/.docker"
 NEEDS_CURL = 'command -v curl >/dev/null || { echo "curl is required on a worker that runs builds" >&2; exit 1; }'
 
 
@@ -24,15 +29,14 @@ def slice_path(name: str) -> str:
 
 
 def build_secrets(deploy: DeployConfig) -> list[tuple[str, str]]:
-  """The application's build secrets, the project's env filled in."""
-  _, _, secrets, _ = with_project_env(deploy)
-  return parse_multiline_kv(secrets, lambda key, value: (key, value), strip_quotes=True)
+  """The application's build secrets."""
+  return parse_multiline_kv(deploy.build_secrets, lambda key, value: (key, value), strip_quotes=True)
 
 
 def render_run_files(deploy: DeployConfig) -> tuple[PlacementFile, ...]:
-  """The private files of a build's folder: each build secret's, and with a `GIT_AUTH_TOKEN` among them, the env of its
+  """The private files of a build's folder: each build secret's, with a `GIT_AUTH_TOKEN` among them the env of its
   ref's resolution, sourced by its shell, which sends the token as BuildKit does (Basic, user `x-access-token`)
-  without it on a command line."""
+  without it on a command line, and with a `DOCKER_AUTH_CONFIG` the `config.json` its build reads it from."""
   secrets = build_secrets(deploy)
   files = [PlacementFile(f"secrets/{name}", value, 0o600) for name, value in secrets]
   token = dict(secrets).get("GIT_AUTH_TOKEN")
@@ -40,6 +44,9 @@ def render_run_files(deploy: DeployConfig) -> tuple[PlacementFile, ...]:
     header = "Authorization: basic " + base64.b64encode(f"x-access-token:{token}".encode()).decode()
     files.append(PlacementFile(GIT_ENV, f"GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=http.extraHeader\n"
                                f"GIT_CONFIG_VALUE_0={shlex.quote(header)}\n", 0o600))
+  if deploy.docker_auth_config is not None:
+    files.append(PlacementFile(f"{DOCKER_DIR}/config.json",
+                               docker_config(deploy.docker_auth_config, (f"{WORKER_DOCKER_DIR}/cli-plugins",)), 0o600))
   return tuple(files)
 
 
@@ -77,15 +84,17 @@ def probe_command(urls: list[str]) -> str:
 def render_build(deploy: DeployConfig, context: str, image: str, run: str) -> str:
   """The command that builds the repository's Dockerfile in `context` with the build args and the build secrets
   written in the folder `run` (`render_run_files`), its `RUN` steps in the applications' slice so they share its memory
-  limit, and pushes it as `image`, then prints the metadata that names what it pushed (`decisions.pushed_digest`)."""
-  _, args, _, _ = with_project_env(deploy)
+  limit, and pushes it as `image`, then prints the metadata that names what it pushed (`decisions.pushed_digest`). With a
+  `DOCKER_AUTH_CONFIG`, it pulls its base images with it, Buildx's state staying in the worker's own folder."""
   command = ["docker", "buildx", "build", "--progress", "plain", "--cgroup-parent", slice_path(config.APPLICATIONS_SLICE),
              "--file", deploy.path, "--tag", image, "--push", "--metadata-file", f"{run}/metadata.json"]
-  for argument in parse_multiline_kv(args, lambda key, value: f"{key}={value}", strip_quotes=True):
+  for argument in parse_multiline_kv(deploy.args, lambda key, value: f"{key}={value}", strip_quotes=True):
     command += ["--build-arg", argument]
   for name, _ in build_secrets(deploy):
     command += ["--secret", f"id={name},src={run}/secrets/{name}"]
-  return f"{shlex.join([*command, context])} && cat {run}/metadata.json"
+  auth = (f"DOCKER_CONFIG={run}/{DOCKER_DIR} BUILDX_CONFIG={WORKER_DOCKER_DIR}/buildx "
+          if deploy.docker_auth_config is not None else "")
+  return f"{auth}{shlex.join([*command, context])} && cat {run}/metadata.json"
 
 
 def catalog_command() -> str:

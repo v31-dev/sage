@@ -150,7 +150,7 @@ def test_the_actions_go_worker_by_worker_then_cloudflare_the_store_and_the_domai
   volumes = {volume.name: volume.id for volume in Volume.select()}
   steps = [(action["where"], action["command"] or "", action["why"]) for action in actions()]
 
-  assert [where for where, _, _ in steps] == ["Worker [w1]"] * 4 + ["Worker [w2]"] * 4 + ["Cloudflare", "S3 store"] + ["Sage"] * 3
+  assert [where for where, _, _ in steps] == ["Worker [w1]"] * 4 + ["Worker [w2]"] * 4 + ["Cloudflare", "S3 store"] + ["Sage"] * 4
   assert "docker compose -f /opt/sage/applications/shop-web/docker-compose.yml down" in steps[0][1]
   assert (f"mv /opt/sage/applications/shop-web/volumes/cache /opt/sage/containers/{web['w1']}/volumes/{volumes['cache']}"
           in steps[1][1])
@@ -166,7 +166,10 @@ def test_the_actions_go_worker_by_worker_then_cloudflare_the_store_and_the_domai
       "The public domain [shop] (port [80]) of [shop-web] was removed by this upgrade. Add it again on the card of "
       "the [shop-web] container that should serve it, on its application's page.",
       "The backup schedule [0 3 * * *] of volume [data] of [shop-web] was cleared by this upgrade, which offers set "
-      "schedules instead of a cron. Choose a schedule again on the volume's card, on its application's page."]
+      "schedules instead of a cron. Choose a schedule again on the volume's card, on its application's page.",
+      "References now name their level, and a `${KEY}` is plain text from this version on. In [shop-web], rewrite "
+      "each in the env, build args, build secrets and command as `${project.KEY}` for a key of the project's env, or "
+      "`${app.KEY}` for a key of the application's own env above it."]
 
 
 def test_a_move_puts_the_data_in_its_new_place_and_never_over_data_already_there(migrated, tmp_path, monkeypatch):
@@ -209,5 +212,6 @@ def test_its_log_says_what_it_did_with_the_old_and_new_ids_then_what_to_do_by_ha
                                     "this version doesn't manage 0.1.3's containers.\n###\n"
                                     "[ ! -f /opt/sage/applications/shop-web/docker-compose.yml ] || docker compose -f "
                                     "/opt/sage/applications/shop-web/docker-compose.yml down\n###")
-  assert actions[-1][1].startswith("Sage - The backup schedule [0 3 * * *] of volume [data] of [shop-web] was cleared")
+  assert actions[-2][1].startswith("Sage - The backup schedule [0 3 * * *] of volume [data] of [shop-web] was cleared")
+  assert actions[-1][1].startswith("Sage - References now name their level")
   assert lines[-len(actions):] == actions

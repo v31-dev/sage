@@ -9,7 +9,7 @@ from services.applications.deploy_input import DeployConfig
 from services.containers import rendering
 from services.containers.placement import LABELS
 from services.containers.record import Authority
-from services.containers.rendering import deployment_hash, pinned_image, render_placement
+from services.containers.rendering import deployment_hash, docker_config, pinned_image, pull_command, render_placement
 
 RENDERED = Path(__file__).parent / "rendered"
 # Ids that YAML 1.2, which Compose reads, takes for numbers unless they are quoted.
@@ -20,13 +20,13 @@ IMAGES = {"docker": f"nginx:1.27@{DIGEST}", "git": "sage-2222222222222222:t1"}
 
 DOCKER = DeployConfig(
     qualified_name="shop-web", type="docker", image="nginx:1.27", repo=None, path="Dockerfile",
-    env="DB=${DATABASE_URL}\nHOST=${SAGE_WORKER_HOSTNAME}\nKEEP=${UNKNOWN}", args="", build_secrets="",
-    command='python -m app --name "a b" ${PORT}', project_env="DATABASE_URL=postgres://db\nPORT=8080",
+    env="DB=postgres://db\nHOST=${SAGE_WORKER_HOSTNAME}\nKEEP=${UNKNOWN}", args="", build_secrets="",
+    command='python -m app --name "a b" 8080',
     volumes=(("3333333333333333", "/data"), ("4444444444444444", "/var/cache")))
 GIT = DeployConfig(
     qualified_name="shop-api", type="git", image=None, repo="https://github.com/user/api.git#main",
-    path="docker/Dockerfile", env="TOKEN=${TOKEN}", args='VERSION=${VERSION}\nQUOTED="x y"',
-    build_secrets="NPM_TOKEN=${TOKEN}\nOTHER='s3cr3t'", command="", project_env="TOKEN=abc\nVERSION=1.2", volumes=())
+    path="docker/Dockerfile", env="TOKEN=abc", args='VERSION=1.2\nQUOTED="x y"',
+    build_secrets="NPM_TOKEN=abc\nOTHER='s3cr3t'", command="", volumes=())
 
 
 def render(deploy):
@@ -59,6 +59,20 @@ def test_a_git_deployment_runs_its_built_image_and_keeps_no_build_secret():
   assert list(files) == [".env", "docker-compose.yml"]
   assert files[".env"] == ("TOKEN=abc", 0o600)
   assert files["docker-compose.yml"] == ((RENDERED / "git.yml").read_text(), 0o644)
+
+
+def test_each_file_is_written_readable_by_any_user_and_mounted_read_only_after_the_volumes():
+  content = "listen ${PORT};\n  $host: x\n"
+  files = render(dataclasses.replace(DOCKER, files=(("5555555555555555", "/etc/nginx/nginx.conf", content),
+                                                    ("6666666666666666", "/data/app.conf", ""))))
+  assert list(files) == [".env", "docker-compose.yml", "files/5555555555555555", "files/6666666666666666"]
+  assert (files["files/5555555555555555"], files["files/6666666666666666"]) == ((content, 0o444), ("", 0o444))
+  [service] = yaml.safe_load(files["docker-compose.yml"][0])["services"].values()
+  assert service["volumes"] == [
+      "/opt/sage/containers/2222222222222222/volumes/3333333333333333:/data",
+      "/opt/sage/containers/2222222222222222/volumes/4444444444444444:/var/cache",
+      "/opt/sage/containers/2222222222222222/files/5555555555555555:/etc/nginx/nginx.conf:ro",
+      "/opt/sage/containers/2222222222222222/files/6666666666666666:/data/app.conf:ro"]
 
 
 @pytest.mark.parametrize("deploy", [DOCKER, GIT], ids=["docker", "git"])
@@ -167,3 +181,16 @@ def test_inputs_that_break_the_compose_file_are_refused():
   with pytest.raises(yaml.YAMLError):
     render_placement(dataclasses.replace(DOCKER, health_check=tuple(check.items())), AUTHORITY, DEPLOYMENT, "/opt/sage",
                      IMAGES["docker"])
+
+
+def test_a_pull_with_a_config_folder_reads_it_and_removes_it_whatever_the_pull_did():
+  assert pull_command("ghcr.io/org/app:1") == "docker pull ghcr.io/org/app:1"
+  assert pull_command("ghcr.io/org/app:1", "/opt/sage/tmp/pull-1") == (
+      "chmod 700 /opt/sage/tmp/pull-1 && DOCKER_CONFIG=/opt/sage/tmp/pull-1 docker pull ghcr.io/org/app:1; status=$?; "
+      "rm -rf /opt/sage/tmp/pull-1; exit $status")
+
+
+def test_a_docker_config_puts_the_plugin_folders_before_its_own():
+  assert docker_config('{"auths":{}}') == '{"auths": {}}'
+  assert docker_config('{"auths":{},"cliPluginsExtraDirs":["/opt/plugins"]}', ("/root/.docker/cli-plugins",)) == (
+      '{"auths": {}, "cliPluginsExtraDirs": ["/root/.docker/cli-plugins", "/opt/plugins"]}')

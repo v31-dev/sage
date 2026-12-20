@@ -26,8 +26,8 @@ const header = {
     '<button data-header @click="loadApplication()">{{ application.name }}:{{ application.active_count }}/{{ application.container_count }}</button>',
 }
 const list = (attribute: string, path: string) => ({
-  props: ['container', 'volume'],
-  template: `<div ${attribute}>{{ ($props.container ?? $props.volume).${path} }}</div>`,
+  props: ['container', 'volume', 'file'],
+  template: `<div ${attribute}>{{ ($props.container ?? $props.volume ?? $props.file).${path} }}</div>`,
 })
 
 // The fields the page shows; the rest of an application is left out.
@@ -39,6 +39,7 @@ const application = (overrides: Record<string, unknown> = {}) =>
     updated_at: '2026-10-29T10:00:00',
     containers: [],
     volumes: [{ name: 'data' }],
+    files: [{ id: 'f1', path: '/etc/app.conf' }],
     ...overrides,
   }) as unknown as ApplicationState
 
@@ -47,10 +48,12 @@ const stubs = {
   ApplicationHeader: header,
   AddContainerButton: true,
   AddVolumeButton: true,
+  AddFileButton: true,
   ResponseHeadersCard: true,
   SectionTitle: true,
   ContainerCard: list('data-container', 'view.headline'),
   VolumeCard: list('data-volume', 'name'),
+  FileCard: list('data-file', 'path'),
 }
 
 async function mountPage() {
@@ -109,7 +112,7 @@ describe('what the page follows', () => {
 })
 
 describe('loading', () => {
-  it('shows a spinner until the application has loaded, then it with its volumes', async () => {
+  it('shows a spinner until the application has loaded, then it with its volumes and files', async () => {
     const { wrapper, topics } = await mountPage()
     expect(wrapper.text()).toContain('Loading application...')
 
@@ -118,6 +121,7 @@ describe('loading', () => {
     expect(wrapper.text()).not.toContain('Loading application...')
     expect(wrapper.find('[data-header]').text()).toBe('web:0/0')
     expect(texts(wrapper, 'data-volume')).toEqual(['data'])
+    expect(texts(wrapper, 'data-file')).toEqual(['/etc/app.conf'])
   })
 
   it('says an application that is not there is not found, and why any other failure happened', async () => {
@@ -160,14 +164,15 @@ describe('what the manager pushes', () => {
     expect(texts(wrapper, 'data-container')).toEqual(['active'])
   })
 
-  it('shows the volumes it pushes, changed elsewhere', async () => {
+  it('shows the volumes and files it pushes, changed elsewhere', async () => {
     const { wrapper, topics } = await mountPage()
     await loaded(topics)
 
-    topics.topic('application:demo/web').push(application({ volumes: [] }))
+    topics.topic('application:demo/web').push(application({ volumes: [], files: [] }))
     await flushPromises()
 
     expect(texts(wrapper, 'data-volume')).toEqual([])
+    expect(wrapper.text()).toContain('No files configured.')
   })
 
   it('reloads all of it after an action, keeping the page shown while it loads', async () => {

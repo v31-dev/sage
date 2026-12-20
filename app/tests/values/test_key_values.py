@@ -1,6 +1,6 @@
 import pytest
 
-from values.key_values import keys_only, parse_multiline_kv, strip_env_comment, validate_multiline_kv
+from values.key_values import keys_only, parse_multiline_kv, strip_env_comment, validate_multiline_kv, without_keys
 
 
 def pairs(config, **kwargs):
@@ -174,3 +174,13 @@ class TestKeysOnly:
 
   def test_nothing_stays_nothing(self):
     assert keys_only(None) is None
+
+
+class TestWithoutKeys:
+  def test_drops_only_the_lines_that_set_a_key_named(self):
+    text = "A=1\n# GIT_AUTH_TOKEN=kept\nGIT_AUTH_TOKEN=t  # a comment\nGIT_AUTH_TOKEN_2=kept\n\nB=2"
+    assert without_keys(text, ("GIT_AUTH_TOKEN",)) == "A=1\n# GIT_AUTH_TOKEN=kept\nGIT_AUTH_TOKEN_2=kept\n\nB=2"
+
+  def test_dropping_the_last_line_leaves_no_line_break_behind(self):
+    assert without_keys("A=1\nGIT_AUTH_TOKEN=t", ("GIT_AUTH_TOKEN",)) == "A=1"
+    assert without_keys("A=1\nGIT_AUTH_TOKEN=t\n", ("GIT_AUTH_TOKEN",)) == "A=1\n"

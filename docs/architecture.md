@@ -461,6 +461,7 @@ Core entities:
 
 - `Setting`
 - `Instance`
+- `GlobalEnv` (one row: the env every project and application can refer to)
 - `Worker`
 - `Project`
 - `Application`
@@ -468,6 +469,7 @@ Core entities:
 - `Domain`
 - `DomainCaller` (an application allowed to call an internal or TCP domain)
 - `Volume`
+- `File` (a file the application's containers mount read-only)
 - `ContainerEvent`
 - `WorkerEvent`
 - `Notification`
@@ -487,13 +489,73 @@ later one, so a different key stops startup (`main.py`).
 Relationships are centered on:
 
 - project -> applications
-- application -> containers, volumes, backups
+- application -> containers, volumes, files, backups
 - container -> domains, events
 - domain -> the applications allowed to call it
 - worker -> containers, internal/TCP domains, events
 
 The [model writer index](operations.md#model-writer-index) lists every model's direct, queued and implicit
 writers. The [flow diagrams](operations.md) show how scheduler, route and startup work reach them.
+
+### Env References
+
+An application's env, build args, build secrets, command and [files](#application-files) can refer to env values by level: `${global.KEY}` (the
+global env, set from the Applications page), `${project.KEY}` (its project's env) and `${app.KEY}` (the application's
+own env). The level's name is read in any case (`${APP.KEY}`), the key as written. Any other `${…}` is plain text, so
+shell, Compose and config syntaxes pass through (`values/references.py`).
+
+Each level's lines are read top to bottom, a line able to refer to the levels above its own and to its own lines above
+it:
+
+| Text | Refers to |
+| --- | --- |
+| The global env | its lines above |
+| A project's env | the global env, its lines above |
+| An application's env | the global and project envs, its lines above |
+| Build args, build secrets, command, files | all three |
+
+A value is used without its surrounding quotes. A reference that isn't set (a key its level lacks, a line below, a
+level the text can't refer to) refuses the Deploy, naming it, while a missing reference inside the global or project
+env counts only for the applications that use its key. The project's and global env are never passed into a container
+by themselves: only what refers to them. A Deploy fills them in as it captures its snapshot, in the
+same read as the application (`resolve_fields`), so the snapshot holds only what is deployed and never the global or
+project env, and the config-changed hash covers the filled-in fields: an edit of the global or project env marks only
+the containers whose fields use what changed.
+
+**Credentials** are kept under any name at any level (`GITHUB_TOKEN=…` in the global env) and reach only the
+applications that refer to them, by two names Sage takes from an application's fields for itself (`CREDENTIALS` in
+`app/services/applications/deploy_input.py`) and never passes into its container:
+
+- `GIT_AUTH_TOKEN`, a build secret (`GIT_AUTH_TOKEN=${global.GITHUB_TOKEN}`): BuildKit fetches a private repository
+  with it, and `git ls-remote` resolves its ref with it. It isn't part of the build hash, so a new token rebuilds
+  nothing.
+- `DOCKER_AUTH_CONFIG`, in the application's env: a Docker `config.json` on one line, whose `auths` sign in to any
+  number of registries. A Docker application's pull and a Git application's build (its base images) read it from a
+  private `config.json` that `DOCKER_CONFIG` points at, removed when the command ends. The build keeps Buildx's
+  state in the worker's own folder (`BUILDX_CONFIG`) and lists that folder's `cli-plugins` first in the written
+  file's `cliPluginsExtraDirs`, since the CLI looks for its plugins in its config folder. A value that isn't a JSON
+  object refuses the Deploy. Without it, a pull or a build signs in with the worker's own `docker login`.
+
+Both are taken out of the container's env file, and the config-changed hash leaves them out, so a new credential marks
+no container as changed.
+
+### Application Files
+
+An application's files (`File`) are text it gives its containers at a path, such as a server's config, a certificate
+or an init script, written on its page and part of its configuration like its env: in the deploy snapshot and the
+config-changed hash, in its export, and in the platform backup, with no backups of their own. Each deploy fills in its
+content's references and writes it beside the container's env file on its worker, at `containers/<id>/files/<file
+id>`, mode `0444` so whatever user the image runs as can read it, and mounts it read-only (`:ro`); the folder is
+emptied first, so a file deleted since is gone. An edit applies at the next Deploy.
+
+They stay read-only because a single-file mount can't serve an application that writes its own config: such an
+application saves by writing a new file and renaming it over the old one, which fails over a mounted file. It keeps
+that config in a volume instead.
+
+A file's path is absolute and written as it resolves (no `.` or `..` part, doubled or trailing `/`), one file to a
+path. A file can't share a volume's path and nothing can be mounted under a file's path, while a file under a
+volume's path is mounted over it (leaving an empty file of that name in the volume). A file holds at most 256 KiB of
+UTF-8 text and an application's files 1 MiB together (`services/applications/rules.py`).
 
 ## Platform Backup And Restore
 
@@ -528,17 +590,18 @@ A project, with the applications chosen, or one application exports to a JSON fi
 (`services/applications/transfer.py`; `GET /projects/{project}/export?applications=…`, every application when none
 is named, and `GET /projects/{project}/applications/{application}/export`). The file holds the configuration a
 landscape needs to run it: a project's label, description and variables, and each application's settings, variables,
-build arguments and secrets, start command, response headers, health check, limits and volumes (path, backup schedule
-and commands). The
+build arguments and secrets, start command, response headers, health check, limits, volumes (path, backup schedule
+and commands) and files (path and content). The
 applications in a project keep their names. `sage` is the release that wrote it. A file is read in the shape the
 running release writes: a field it lacks that can be blank (a description, a command, a health check, a backup
-schedule) takes blank, its default, so an older release's file imports; a field every release writes (a name, a
+schedule, the files) takes blank, its default, so an older release's file imports; a field every release writes (a name, a
 label, the type, a path) missing, a field the running release doesn't know (a newer release's) or a value of the wrong
 type fails the import with the reason, and the file is corrected by hand.
 
 Variables, build arguments and build secrets keep their keys with empty values (`keys_only` in
 `values/key_values.py`): every `KEY=value` line becomes `KEY=`, an inline comment going with its value, while comment
-and blank lines stay as they are. The other fields are exported as written, a command included. Containers, Domains,
+and blank lines stay as they are. The other fields are exported as written, a command and a file's content
+included: a file's secrets belong in env, referred to from the file. Containers, Domains,
 the applications allowed to call a Domain, backups and volume data are not in the file. The file is not encrypted.
 
 An import creates a project (`POST /projects/import`) or an application of a project

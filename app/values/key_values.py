@@ -46,6 +46,12 @@ def parse_multiline_kv(config, fn, strip_quotes=False):
   return results
 
 
+def without_keys(config: str, keys: tuple[str, ...]) -> str:
+  """The text without the lines that set one of `keys`, every other line kept as it is."""
+  lines = [line for line in config.splitlines() if strip_env_comment(line).partition("=")[0].strip() not in keys]
+  return "\n".join(lines) + ("\n" if lines and config.endswith("\n") else "")
+
+
 def keys_only(config: str | None) -> str | None:
   """The text with every value left out (`KEY=`), an inline comment going with its value; comment and blank lines kept
   as they are, and any other line dropped."""
