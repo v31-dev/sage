@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 import boto3
 from boto3.exceptions import S3UploadFailedError
 from botocore.config import Config
-from botocore.exceptions import ClientError, NoCredentialsError
+from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 
 import config
 from services.backups.keys import full_key
@@ -83,13 +83,19 @@ class S3(Base):
   def install(self, values: dict, revision: int):
     """Use the store `values` name, the S3 section saved at `revision`; none unless every field is set. A revision
     older than the one installed is ignored, so the last save is the one in use."""
-    session = S3Session(StorageTarget.of(values)) if fields_set("s3", values) else None
+    session = None
+    if fields_set("s3", values):
+      try:
+        validate_section("s3", values)
+        session = S3Session(StorageTarget.of(values))
+      except (ValueError, BotoCoreError) as error:
+        logger.warning(f"S3 disabled until its settings are corrected: {error}")
+    else:
+      logger.warning("No complete S3 config found in settings, S3 functionality will be disabled")
     with self.lock:
       if self._revision is not None and revision <= self._revision:
         return
       previous, self._session, self._revision = self._session, session, revision
-    if session is None:
-      logger.warning("No complete S3 config found in settings, S3 functionality will be disabled")
     if (previous and previous.identity) != (session and session.identity):
       store_changed()
 

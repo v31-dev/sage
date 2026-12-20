@@ -1,5 +1,8 @@
 import logging
 from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from botocore.utils import is_valid_uri
 
 from services.base import Base
 from services.db.models import Setting
@@ -59,6 +62,18 @@ def validate_section(key: str, values: dict):
   provided = [values.get(field) for field in SETTING_DEFINITIONS[key]]
   if key not in INDEPENDENT_FIELD_SECTIONS and any(provided) and not all(provided):
     raise ValueError("Fill in every field, or leave them all empty.")
+  if key == "s3" and values.get("endpoint"):
+    validate_s3_endpoint(values["endpoint"])
+
+
+def validate_s3_endpoint(endpoint: str):
+  try:
+    url = urlsplit(endpoint)
+    if url.scheme in ("http", "https") and url.port != 0 and is_valid_uri(endpoint):
+      return
+  except ValueError:
+    pass
+  raise ValueError("Enter an HTTP or HTTPS URL with a valid host and port for the S3 endpoint.")
 
 
 def fields_set(key: str, values: dict) -> bool:
