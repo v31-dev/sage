@@ -32,9 +32,11 @@ def discover_backups():
 
 
 @router.post("/clear")
-def clear_backups():
-  """Deletes every backup from the configured store, then their rows."""
-  return {"task_id": Manager().request_store_clear()}
+def clear_backups(data: dict = Body(...)):
+  """Deletes every backup from the confirmed store, then their rows."""
+  if data.keys() != {"endpoint", "bucket", "path"} or not all(isinstance(value, str) for value in data.values()):
+    raise ValueError("The S3 endpoint, bucket and base path are required.")
+  return {"task_id": Manager().request_store_clear(**data)}
 
 
 @router.get("/{backup}/download")

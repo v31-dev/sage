@@ -5,19 +5,17 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
 import CodeBlock from '@/components/CodeBlock.vue'
 import { useWatchedState } from '@/composables/useWatchedState'
-import { clearBackups, fetchBackupStatus, type BackupStatus } from '@/services/api'
+import {
+  clearBackups,
+  fetchBackupStatus,
+  type BackupStatus,
+  type BackupStore,
+} from '@/services/api'
 import { useAppStore } from '@/stores/app'
 import S3ActionsMenu from './S3ActionsMenu.vue'
 import SettingsSection from './SettingsSection.vue'
 
 const appStore = useAppStore()
-
-// Where deleting all backups deletes: `<path>/backups/` in the saved bucket.
-function backupsLocation(saved: Record<string, string>) {
-  if (!saved.bucket) return undefined
-  const key = [saved.path?.replace(/^\/+|\/+$/g, ''), 'backups'].filter(Boolean).join('/')
-  return `s3://${saved.bucket}/${key}/`
-}
 
 // A deletion of all backups shows while it runs, wherever it was started (the backup status says so).
 const clearing = ref(false)
@@ -28,10 +26,10 @@ useWatchedState<BackupStatus>({
   onError: err => console.error('Error checking backup status:', err),
 })
 
-async function clear() {
+async function clear(store: BackupStore) {
   clearing.value = true
   try {
-    await clearBackups()
+    await clearBackups(store)
   } catch (err) {
     clearing.value = false
     throw err
@@ -81,7 +79,7 @@ const platformCommand = `head -c -32 <timestamp>.db.enc \\
       <S3ActionsMenu
         :configured="appStore.s3Configured"
         :clearing="clearing"
-        :location="backupsLocation(saved)"
+        :saved="saved"
         :on-clear="clear"
       />
     </template>

@@ -55,6 +55,17 @@ class TestBackupAndDiscovery:
     assert manager.called("request_backup_discovery") == [((), {"required": True})]
 
 
+class TestClear:
+  def test_clear_requires_the_confirmed_store(self, client, manager):
+    target = {"endpoint": "https://store.example.test", "bucket": "sage", "path": "/"}
+    assert client.post(f"{URL}/clear").status_code == 422
+    for data in ({}, {"bucket": "sage", "endpoint": target["endpoint"]}, target | {"path": None}, target | {"extra": "x"}):
+      assert client.post(f"{URL}/clear", json=data).status_code == 400
+    assert manager.calls == []
+    assert client.post(f"{URL}/clear", json=target).json() == {"task_id": "task-1"}
+    assert manager.called("request_store_clear") == [((), target)]
+
+
 class TestOneBackup:
   @pytest.mark.parametrize("method, suffix", [("GET", "/download"), ("DELETE", "")])
   def test_an_old_reference_cannot_select_a_replacement(self, client, platform, manager, method, suffix):

@@ -553,7 +553,14 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
     { note: 'Pinned' },
   ],
   ['discoverBackups', () => api.discoverBackups(), 'POST', '/api/backups/discover', {}, undefined],
-  ['clearBackups', () => api.clearBackups(), 'POST', '/api/backups/clear', {}, undefined],
+  [
+    'clearBackups',
+    () => api.clearBackups({ endpoint: 'https://storage.test', bucket: 'sage', path: '/' }),
+    'POST',
+    '/api/backups/clear',
+    {},
+    { endpoint: 'https://storage.test', bucket: 'sage', path: '/' },
+  ],
   ['deleteBackup', () => api.deleteBackup('b7'), 'DELETE', '/api/backups/b7', {}, undefined],
   [
     'deleteVolumeBackup',

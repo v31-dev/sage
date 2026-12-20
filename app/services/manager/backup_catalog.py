@@ -224,10 +224,12 @@ class BackupCatalogMixin:
         (Backup.source_volume_id == volume_id) & (Backup.storage_id == storage_id)).scalars()))
     logger.info(f"Removed the {len(deleted)} archive(s) of deleted volume {volume_id}.")
 
-  def request_store_clear(self) -> str:
-    """Queues clearing every backup from the configured store, holding the store, so it starts after the store's
-    tasks queued or running before it; a Conflict without a store. The task's id."""
+  def request_store_clear(self, endpoint: str, bucket: str, path: str) -> str:
+    """Queues clearing the confirmed store under its scope, only while it is still configured."""
     session = S3().session()
+    target = session.target
+    if (endpoint, bucket, path.strip("/")) != (target.endpoint, target.bucket, target.path):
+      raise Conflict("The configured S3 store has changed.")
     return self.add_task(task=self.clear_store, key=("clear_store", session.identity), scopes={store_scope(session.identity)},
                          executor="main", params={"storage_id": session.identity}).task_id
 

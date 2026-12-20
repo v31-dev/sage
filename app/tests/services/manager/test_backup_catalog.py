@@ -33,7 +33,7 @@ class Store:
 
   def __init__(self, root: Path, identity: str):
     self.root, self.identity, self.fails = root, identity, None
-    self.target = SimpleNamespace(path="base")
+    self.target = SimpleNamespace(endpoint="https://store.example.test", bucket=identity, path="base")
 
   def get_full_path(self, key):
     return full_key(self.target.path, key)
@@ -551,13 +551,19 @@ class TestVolumeDeletion:
 
 
 class TestClear:
+  @pytest.mark.parametrize("change", [{"endpoint": "https://other.example.test"}, {"bucket": "sb"}, {"path": "other"}])
+  def test_a_different_confirmed_store_queues_nothing(self, manager, stores, db, change):
+    with pytest.raises(Conflict, match="store has changed"):
+      manager.request_store_clear(**(vars(stores.a.target) | change))
+    assert queued(manager) == []
+
   def test_it_is_queued_holding_the_store_and_refused_without_one(self, manager, stores, db):
-    manager.request_store_clear()
+    manager.request_store_clear("https://store.example.test", "sa", "/base/")
     assert queued(manager) == [(("clear_store", "sa"), ["backup:store:sa"], {"storage_id": "sa"}, {}, False)]
     manager.task_queue.cancel(("clear_store", "sa"))
     stores.configured = None
     with pytest.raises(Conflict, match="S3 is not configured"):
-      manager.request_store_clear()
+      manager.request_store_clear("https://store.example.test", "sa", "/base/")
     assert queued(manager) == []
 
   @pytest.mark.parametrize("base", ["base", ""])
@@ -600,7 +606,7 @@ class TestClear:
     manager.add_task(task=release.wait, key=("backup_platform",), scopes={archive_write_scope("sa", "platform")},
                      executor="main", params={})
     manager.task_queue.dispatch_tick()
-    manager.request_store_clear()
+    manager.request_store_clear("https://store.example.test", "sa", "/base/")
     for _ in range(3):
       manager.task_queue.dispatch_tick()
       await asyncio.sleep(0)
@@ -851,7 +857,7 @@ class TestMetadataAndNotes:
     try:
       await asyncio.wait_for(entered.wait(), 5)
       manager.request_backup_deletion(backup.id)
-      manager.request_store_clear()
+      manager.request_store_clear("https://store.example.test", "sa", "/base/")
       manager.task_queue.dispatch_tick()
       assert [task["name"] for task in manager.task_queue.snapshot()["running"]] == ["update_backup_note"]
       assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["delete_archive", "clear_store"]
