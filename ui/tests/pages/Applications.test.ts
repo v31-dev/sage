@@ -3,6 +3,8 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, expect, it, vi } from 'vitest'
 import Applications from '@/pages/Applications'
 import ProjectCard from '@/pages/Applications/ProjectCard.vue'
+import CloneDialog from '@/components/CloneDialog.vue'
+import ExportDialog from '@/components/ExportDialog.vue'
 import { fetchProjects, type ApplicationSummary, type ProjectPage } from '@/services/api'
 
 vi.mock('@/services/api', async importOriginal => ({
@@ -142,6 +144,26 @@ it('filters by search text and by ?project= query parameter with clear controls'
 
   expect(router.currentRoute.value.query.project).toBeUndefined()
   expect(wrapper.findAllComponents(ProjectCard)).toHaveLength(2)
+})
+
+it('keeps every project application in Export and Clone choices while searching', async () => {
+  const { wrapper } = await mountPage()
+  await flushPromises()
+
+  const search = wrapper.get('input[aria-label="Filter projects and applications"]')
+  await search.setValue('github.com/org/api')
+  await flushPromises()
+
+  // Only the matching application card is visible.
+  const card = wrapper.getComponent(ProjectCard)
+  expect(card.text()).toContain('API')
+  expect(card.text()).not.toContain('WEB')
+
+  // Both Export and Clone still receive all project members.
+  const exportDialog = card.getComponent(ExportDialog)
+  const cloneDialog = card.getComponent(CloneDialog)
+  expect(exportDialog.props('applications')?.map(app => app.name)).toEqual(['web', 'api'])
+  expect(cloneDialog.props('applications')?.map(app => app.name)).toEqual(['web', 'api'])
 })
 
 it('shows an empty state when there are no projects', async () => {

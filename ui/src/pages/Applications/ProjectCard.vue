@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import {
   Card,
   CardAction,
@@ -17,11 +18,14 @@ import ProjectMenu from './ProjectMenu.vue'
 
 const props = defineProps<{
   project: ProjectPage
+  applications?: ProjectPage['applications']
 }>()
 
 const emit = defineEmits<{
   changed: []
 }>()
+
+const visibleApplications = computed(() => props.applications ?? props.project.applications)
 </script>
 
 <template>
@@ -41,12 +45,12 @@ const emit = defineEmits<{
       </CardAction>
     </CardHeader>
     <CardContent>
-      <p v-if="props.project.applications.length === 0" class="text-sm text-muted-foreground">
+      <p v-if="visibleApplications.length === 0" class="text-sm text-muted-foreground">
         No applications
       </p>
       <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
         <ApplicationCard
-          v-for="app in props.project.applications"
+          v-for="app in visibleApplications"
           :key="app.name"
           :application="app"
           :project="props.project"

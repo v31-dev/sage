@@ -239,7 +239,11 @@ async function save() {
         </Dialog>
       </div>
     </div>
-    <p v-if="!expanded" class="text-sm text-muted-foreground" data-headers-summary>
+    <p
+      v-if="!expanded && customizedCount === 0"
+      class="text-sm text-muted-foreground"
+      data-headers-summary
+    >
       All {{ rows.length }} response headers are using Sage defaults.
     </p>
     <CollapsibleContent>
