@@ -1,10 +1,11 @@
 ---
 name: audit-codebase
-description: Audit Sage's code (app/, ui/) against its AGENTS.md rules: a rule inventory per module, one subagent per group of related rules sweeping the whole module, then a subagent per module that catalogs which rules and findings could become mechanical checks. Use only when the user invokes it.
-disable-model-invocation: true
+description: "Use only when the user explicitly invokes audit-codebase. Audit Sage’s app and UI against their AGENTS.md rules and identify checks that could be automated."
 ---
 
 # Audit Codebase
+
+Run only when the user explicitly invokes this skill. A general review or validation request does not qualify.
 
 Audit each module against the rules that describe its code, then turn what the audit learned into a catalog of
 mechanical checks (invariant tests, lint rules) that would keep it audited. Findings only: change no code, tests, docs

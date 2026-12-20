@@ -1,0 +1,5 @@
+{
+  "skillOverrides": {
+    "audit-codebase": "user-invocable-only"
+  }
+}
