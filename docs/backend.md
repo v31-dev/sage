@@ -665,10 +665,10 @@ its record and runtime, not reported unhealthy, not in Emergency mode) and its w
 once one of those is known not to hold: its container not serving, its worker not ready, its Domain in error or
 drifted. Otherwise it is not known
 yet: an apply of its Domain is queued or running, or what its Domain, container or worker is has not been observed
-since the Manager started. The names follow the Domain table at every publication, whatever is known of them; only
+since startup or platform restore. The names follow the Domain table at every publication, whatever is known of them; only
 the availability of a name not known yet waits: it keeps what the worker's file publishes for it (offline where it
 publishes none) for `UNKNOWN_HOLD_SECONDS` (two minutes) at most, from when its Domain's apply was queued while one is
-under way, else from the Manager's start, and is offline after that. So a restart rewrites nothing, and an edited
+under way, else from startup or platform restore, and is offline after that. So a restart rewrites nothing, and an edited
 name keeps its availability until its apply ends. Discovery neither probes targets nor runs container reconciliation.
 All-offline services still have a discovery router.
 
@@ -695,8 +695,8 @@ worker reachable and set up, ready or not, under `sage-discovery-<hostname>`; an
 to the platform's tunnel under `sage-tunnel`, which every worker's platform connector serves. Whether a worker has its
 record is `discovery_member` (`services/workers/decisions.py`): the record of a worker known to be out (its SSH server
 unreachable, its setup failed or refused) or removed is deleted. That of one not known yet is left as it is: while the
-Manager is cut off from the tailnet, and otherwise (not observed, or not set up since the Manager started) for
-`UNKNOWN_HOLD_SECONDS` after the Manager started, after which it is out. So a restart deletes none.
+Manager is cut off from the tailnet, and otherwise (not observed, or not set up) for
+`UNKNOWN_HOLD_SECONDS` after startup or platform restore, after which it is out. So a restart deletes none.
 
 Discovery is requested at the end of every Domain apply, failed ones included, and of every Domain pass, which every
 five minutes also repairs it; when whether a container with a service's Domain can be routed to changes, its becoming

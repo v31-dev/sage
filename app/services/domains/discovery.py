@@ -41,7 +41,7 @@ def endpoint_availability(state, now: datetime, started_at: datetime) -> bool | 
   """Whether a Domain's endpoint can be used now: true while its Domain is synced, its container serves (`available`)
   and its worker is ready; false once one of those is known not to hold (not serving, not ready, its Domain in error or
   drifted), or once it has not been known for UNKNOWN_HOLD_SECONDS (from when an apply of it was queued, else from when
-  the Manager started); None while not known yet and still within that hold."""
+  observations began at startup or platform restore); None while not known yet and still within that hold."""
   facts, view = state.facts, state.view
   if (facts.available is False or facts.worker_ready is False or view.status == "error"
           or (view.status == "pending" and view.reason == "drifted")):
@@ -58,7 +58,7 @@ def discovery_services(domains, published: dict[str, bool], now: datetime, start
   once one of those is known not to hold (not serving, not ready, its Domain in error or drifted). While that is not known yet,
   an apply of its Domain under way included, it is what the worker publishes for it (`published`, false when it
   publishes nothing), and false once it has not been known for UNKNOWN_HOLD_SECONDS: from when that apply was queued,
-  else from when the Manager started."""
+  else from when observations began at startup or platform restore."""
   services = {}
   for domain, state in domains:
     host = state.config.host

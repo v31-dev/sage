@@ -40,15 +40,15 @@ class DiscoveryMixin:
     self.discovery_holds.check()
 
   def _expired_discovery_holds(self) -> tuple[frozenset[str], frozenset[str]]:
-    now = utcnow()
+    now, since = utcnow(), Workers().observing_since
     domains = list(Domain.select().where(Domain.service.is_null(False)))
     states = self.domain_states(domains) if domains else {}
     expired_domains = frozenset(
         domain.id for domain in domains
         if (state := states[domain.id]).config.host is not None
-        and endpoint_availability(state, state.facts.syncing_since or self.started_at, self.started_at) is None
-        and endpoint_availability(state, now, self.started_at) is False)
-    since_start, cloudflare = (now - self.started_at).total_seconds(), Cloudflare()
+        and endpoint_availability(state, state.facts.syncing_since or since, since) is None
+        and endpoint_availability(state, now, since) is False)
+    since_start, cloudflare = (now - since).total_seconds(), Cloudflare()
     expired_members = frozenset(
         worker.hostname for worker in Worker.select(Worker.hostname, Worker.removing)
         if discovery_member(Tailscale().ssh(worker.hostname), cloudflare.tunnel(cloudflare.worker_tunnel_name(worker.hostname)),
@@ -90,7 +90,7 @@ class DiscoveryMixin:
       present = parse_file_listing(lines)
       files = discovery_files(discovery_services(
           ((domain, states[domain.id]) for domain in domains),
-          {host: online for file in present.values() for host, online in file.online.items()}, utcnow(), self.started_at),
+          {host: online for file in present.values() for host, online in file.online.items()}, utcnow(), Workers().observing_since),
           get_env("DOMAIN"))
       written = [name for name, (fingerprint, _) in files.items()
                  if force or name not in present or present[name].proof != fingerprint]
@@ -109,7 +109,7 @@ class DiscoveryMixin:
     `sage-discovery-<hostname>`, and `discovery.<domain>` at the platform's tunnel, from one list of the zone. The
     record of a worker known to be out (`discovery_member`), or removed, is deleted; that of one not known yet, or
     answering only through its tunnel, is left as it is."""
-    since_start, cloudflare = (utcnow() - self.started_at).total_seconds(), Cloudflare()
+    since_start, cloudflare = (utcnow() - Workers().observing_since).total_seconds(), Cloudflare()
     members = {worker.hostname: discovery_member(Tailscale().ssh(worker.hostname),
                                                  cloudflare.tunnel(cloudflare.worker_tunnel_name(worker.hostname)),
                                                  Workers().setup(worker.hostname), Tailscale().address(worker.hostname),

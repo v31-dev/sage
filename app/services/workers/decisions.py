@@ -161,11 +161,11 @@ def addressable(ssh: str, address: str | None) -> bool:
 
 def discovery_member(ssh: str, tunnel: str | None, setup: str | None, address: str | None,
                      seconds_since_start: float, removing: bool = False) -> bool | None:
-  """Whether `discovery.int.<domain>` points at the worker: yes while it is reachable, set up since the Manager started
+  """Whether `discovery.int.<domain>` points at the worker: yes while it is reachable, set up
   and has an address; no once its removal was asked for, it is offline (`connectivity`) or its setup failed or was
   refused. None while that is
   left as it is: while the Manager is cut off from the tailnet or only the worker's tunnel answers, and otherwise (not
-  observed, or not set up since the start) for UNKNOWN_HOLD_SECONDS after the Manager started, then no."""
+  observed, or not set up since the start) for UNKNOWN_HOLD_SECONDS after startup or platform restore, then no."""
   answers = connectivity(ssh, tunnel)
   if removing or answers == "offline" or setup in ("failed", "refused"):
     return False

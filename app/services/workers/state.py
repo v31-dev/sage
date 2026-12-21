@@ -38,6 +38,7 @@ class Workers(Base):
 
   def __init__(self):
     super().__init__()
+    self.observing_since = utcnow()
     self._setups: dict[str, SetupRecord] = {}
     self._certificates: dict[str, dict[str, str]] = {}
     # By hostname: when the newest listing of its applications' networks started, and their subnets by container id.
@@ -171,6 +172,7 @@ class Workers(Base):
   def clear(self):
     """Drops what is held of every worker, as when the Manager starts: after a platform restore."""
     with self.lock:
+      self.observing_since = utcnow()
       self._setups.clear()
       self._certificates.clear()
       self._networks.clear()

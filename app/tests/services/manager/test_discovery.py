@@ -436,6 +436,19 @@ class TestDns:
     assert [content for comment, _, content, *_ in zone.held() if comment == "sage-discovery-w2"] == (
         ["100.64.0.9"] if kept else [])
 
+  async def test_platform_restore_renews_the_hold_for_unknown_workers(self, clock, manager, hosts, zone, workers):
+    await manager.publish_discovery_dns()
+    before = zone.held()
+    assert any(comment == "sage-discovery-w1" for comment, *_ in before)
+    clock.advance(timedelta(hours=1))
+    Workers().clear()
+    clock.advance(timedelta(seconds=config.UNKNOWN_HOLD_SECONDS - 1))
+    await manager.publish_discovery_dns()
+    assert zone.held() == before
+    clock.advance(timedelta(seconds=1))
+    await manager.publish_discovery_dns()
+    assert not any(comment == "sage-discovery-w1" for comment, *_ in zone.held())
+
   async def test_after_a_restart_no_record_goes_until_its_worker_is_known(self, manager, hosts, zone, workers):
     zone.records = [{"comment": f"sage-discovery-{hostname}", "name": "discovery.int.example.test", "content": address,
                      "type": "A", "proxied": False} for hostname, address in (("w1", "100.64.0.2"), ("w2", "100.64.0.3"))]
