@@ -1,6 +1,9 @@
 import contextlib
 import logging
 import sqlite3
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -73,6 +76,36 @@ def file_schema(path):
   with contextlib.closing(sqlite3.connect(path)) as file:
     return file.execute("SELECT type, name, sql FROM sqlite_master ORDER BY name").fetchall(), file.execute(
         "PRAGMA user_version").fetchone()[0]
+
+
+def test_importing_models_codecs_and_values_leaves_database_and_encryption_uninitialized(tmp_path):
+  # A fresh interpreter runs defaults, decorators and class bodies even when pytest already imported every model.
+  app = Path(__file__).resolve().parents[3]
+  result = subprocess.run([sys.executable, "-c", """
+import importlib
+import pkgutil
+import sys
+from pathlib import Path
+
+import config
+import values
+
+config.DATA_DIR = Path(sys.argv[1])
+config.DB_PATH = config.DATA_DIR / "data.db"
+
+def forbid_connection(event, args):
+  if event == "sqlite3.connect":
+    raise AssertionError("SQLite opened during import")
+
+sys.addaudithook(forbid_connection)
+from services.db import encryption, fields, models
+for module in pkgutil.walk_packages(values.__path__, "values."):
+  importlib.import_module(module.name)
+assert models.db.database is None
+assert encryption._cipher is None
+print("imports complete")
+""", str(tmp_path)], cwd=app, capture_output=True, text=True, timeout=15)
+  assert result.returncode == 0 and "imports complete" in result.stdout, result.stderr
 
 
 def test_opens_in_the_data_dir(db, data_dir):

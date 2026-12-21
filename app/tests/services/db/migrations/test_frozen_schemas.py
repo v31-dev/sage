@@ -10,6 +10,14 @@ from services.db.migrator import built_schema, describe, migrate, models_schema
 SCHEMAS = Path(__file__).parent / "schemas"
 
 
+def test_every_migration_is_registered_in_schema_order():
+  names = [f"from_schema_{version}" for version in range(len(migrations.STEPS))]
+  files = Path(migrations.__file__).parent.glob("from_schema_*.py")
+  assert {path.stem for path in files} == set(names)
+  for name, step in zip(names, migrations.STEPS):
+    assert (step.__module__, step.__name__) == (f"{migrations.__name__}.{name}", name)
+
+
 @pytest.mark.parametrize("version", range(1, len(migrations.STEPS)))
 def test_each_versions_schema_through_the_later_steps_equals_a_new_database(data_dir, tmp_path, version):
   db = SqliteDatabase(tmp_path / "data.db")

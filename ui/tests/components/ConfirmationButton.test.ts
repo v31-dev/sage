@@ -103,28 +103,38 @@ describe('ConfirmationButton', () => {
     await flushPromises()
   }
 
-  it('uses the current refusal and keeps the phrase requirement when eligibility returns', async () => {
-    const wrapper = mountButton({ confirmPhrase: 'delete' })
-    await wrapper.get('button').trigger('click')
-    await flushPromises()
-    await wrapper.setProps({ disabled: true, disabledReason: 'The worker is busy.' })
-    expect(dialog()!.textContent).toContain('The worker is busy.')
-    await wrapper.setProps({ disabled: false })
-    expect(dialog()!.textContent).not.toContain('The worker is busy.')
-    expect(confirm().disabled).toBe(true)
-    await type('delete')
-    expect(confirm().disabled).toBe(false)
-    await wrapper.setProps({ disabled: true, disabledReason: 'The worker is offline.' })
-    expect(confirm().disabled).toBe(true)
-    expect(dialog()!.textContent).toContain('The worker is offline.')
-    confirm().click()
-    expect(wrapper.props('onConfirm')).not.toHaveBeenCalled()
-    await wrapper.setProps({ disabled: false })
-    expect(phrase().value).toBe('delete')
-    expect(confirm().disabled).toBe(false)
-    confirm().click()
-    expect(wrapper.props('onConfirm')).toHaveBeenCalledOnce()
-  })
+  it.each([false, true])(
+    'checks the live refusal at both trigger and submission (icon only %s)',
+    async iconOnly => {
+      const wrapper = mountButton({ confirmPhrase: 'delete', iconOnly })
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      await wrapper.setProps({ disabled: true, disabledReason: 'The worker is busy.' })
+      expect(dialog()!.textContent).toContain('The worker is busy.')
+      await wrapper.setProps({ disabled: false })
+      expect(dialog()!.textContent).not.toContain('The worker is busy.')
+      expect(confirm().disabled).toBe(true)
+      await type('delete')
+      expect(confirm().disabled).toBe(false)
+      await wrapper.setProps({ disabled: true, disabledReason: 'The worker is offline.' })
+      expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+      expect(confirm().disabled).toBe(true)
+      expect(dialog()!.textContent).toContain('The worker is offline.')
+      await wrapper.setProps({ disabledReason: undefined })
+      expect(confirm().disabled).toBe(true)
+      expect(dialog()!.textContent).toContain('This action is unavailable.')
+      // Bypass the native disabled state to exercise the submit handler's own guard.
+      confirm().disabled = false
+      confirm().click()
+      confirm().disabled = true
+      expect(wrapper.props('onConfirm')).not.toHaveBeenCalled()
+      await wrapper.setProps({ disabled: false })
+      expect(phrase().value).toBe('delete')
+      expect(confirm().disabled).toBe(false)
+      confirm().click()
+      expect(wrapper.props('onConfirm')).toHaveBeenCalledOnce()
+    }
+  )
 
   it('keeps an in-flight confirmation pending when the action becomes unavailable', async () => {
     const wrapper = mountButton()

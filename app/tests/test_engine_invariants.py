@@ -1,6 +1,7 @@
 """Structural invariants for Sage's operation engine, locks, facts, routes, and task catalog."""
 import ast
 import importlib
+import logging
 import re
 from collections import defaultdict
 from functools import cache
@@ -1442,8 +1443,44 @@ def test_worker_commands_quote_joined_paths_and_scripts_are_executable_only_by_t
   assert not violations, "Worker commands must quote joined paths and scripts be 0o700:\n" + "\n".join(violations)
 
 
-UI_TEXT_FORBIDDEN = re.compile(r"\b(queued|initiat\w*|worker stack|tasks?|try again|please|first|retry)\b", re.IGNORECASE)
+UI_TEXT_FORBIDDEN = re.compile(
+    r"\b(queued|initiat\w*|worker stack|tasks?|try again|please|first|retry)\b|"
+    r"(?:^|[.!?:]\s+)(?:restart|reboot|redeploy|run|enable|disable|configure|remove|delete|stop|start|open|wait for)\s+",
+    re.IGNORECASE)
+UI_HINT = re.compile(r"(?:^|[.!?:]\s+)(?:choose|specify|fill in|enter|send|use|should be in format)\s+", re.IGNORECASE)
 UI_ERRORS = {"ValueError", "LookupError", "Conflict"}
+
+
+def _ui_messages(module: _Module):
+  """Check the literal parts of messages, including a reason assembled before the raise."""
+  if module.path.endswith("/decisions.py"):
+    docstrings = {node.body[0].value for node in ast.walk(module.tree)
+                  if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                  and node.body and isinstance(node.body[0], ast.Expr)}
+    for node in ast.walk(module.tree):
+      if node not in docstrings and isinstance(node, ast.Constant) and isinstance(node.value, str):
+        yield node.lineno, node.value
+    return
+  for scope in ast.walk(module.tree):
+    if not isinstance(scope, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)):
+      continue
+    nodes = list(_own_nodes(scope))
+    assigned = defaultdict(list)
+    for node in nodes:
+      if isinstance(node, ast.Assign):
+        for target in node.targets:
+          if isinstance(target, ast.Name):
+            assigned[target.id].append(node.value)
+    texts = [value for name in ("REFUSALS", "_REFUSALS") for value in assigned[name]]
+    for node in nodes:
+      if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and (_dotted(node.exc.func) or [""])[-1] in UI_ERRORS:
+        texts.extend(node.exc.args)
+    while texts:
+      for part in ast.walk(texts.pop()):
+        if isinstance(part, ast.Name):
+          texts.extend(assigned.pop(part.id, []))
+        elif isinstance(part, ast.Constant) and isinstance(part.value, str):
+          yield part.lineno, part.value
 
 
 def test_errors_and_refusals_are_plain_ui_text():
@@ -1455,22 +1492,47 @@ def test_errors_and_refusals_are_plain_ui_text():
   for m in modules:
     if m.path == "utils/queue.py":
       continue
-    docstrings = {id(node.body[0].value) for node in ast.walk(m.tree)
-                  if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-                  and node.body and isinstance(node.body[0], ast.Expr)}
-    for node in ast.walk(m.tree):
-      texts = []
-      if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and (_dotted(node.exc.func) or [""])[-1] in UI_ERRORS:
-        texts = node.exc.args
-      elif (m.path.endswith("/decisions.py") and id(node) not in docstrings
-            and (isinstance(node, ast.JoinedStr) or (isinstance(node, ast.Constant) and isinstance(node.value, str)))):
-        texts = [node]
-      for text in texts:
-        if found := UI_TEXT_FORBIDDEN.search(ast.unparse(text)):
-          violations.append(f"{m.path}:{node.lineno}: '{found[0]}' in {ast.unparse(text)}")
+    for line, text in _ui_messages(m):
+      if found := UI_TEXT_FORBIDDEN.search(text):
+        violations.append(f"{m.path}:{line}: '{found[0]}' in {text}")
+      elif UI_HINT.search(text):
+        logging.warning("%s:%s: review input hint: %s", m.path, line, text)
     if m.path == "services/db/fields.py" and "_meta.table_name" in m.source:
       violations.append(f"{m.path}: a field's error names its table")
   assert not violations, "Errors and refusals the UI shows must be plain text:\n" + "\n".join(violations)
+
+
+def test_operational_remedies_are_detected_in_assigned_messages_and_refusal_tables():
+  module = _Module("commands.py", """
+REFUSALS = {"busy": "Busy. Restart the worker."}
+def check(name):
+  reason = f"{name} is unavailable. Run the setup again."
+  raise Conflict(reason)
+""")
+  assert {line for line, text in _ui_messages(module) if UI_TEXT_FORBIDDEN.search(text)} == {2, 4}
+  assert not UI_TEXT_FORBIDDEN.search("Enter a valid URL.")
+
+
+def test_independent_follow_up_requests_are_checked_without_order():
+  """The manager doubles record independent requests. Queue snapshots and event histories have their own order."""
+  def recorder(node):
+    return isinstance(node, ast.Attribute) and node.attr in {"requested", "forced"}
+
+  violations = []
+  for path in (APP_DIR / "tests/services/manager").glob("test_*.py"):
+    for assertion in ast.walk(ast.parse(path.read_text())):
+      if not isinstance(assertion, ast.Assert):
+        continue
+      for node in ast.walk(assertion.test):
+        if isinstance(node, ast.Subscript) and recorder(node.value):
+          violations.append(f"{path.name}:{node.lineno}: {ast.unparse(node)}")
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], (ast.Eq, ast.NotEq)):
+          left, right = node.left, node.comparators[0]
+          if recorder(right):
+            left, right = right, left
+          if recorder(left) and (isinstance(right, ast.Name) or (isinstance(right, ast.List) and len(right.elts) > 1)):
+            violations.append(f"{path.name}:{node.lineno}: {ast.unparse(node)}")
+  assert not violations, "Compare independent requests with sorted() or Counter:\n" + "\n".join(violations)
 
 
 MIGRATION_MODULES = re.compile(r"services/(db|logs|metrics)/migrations/[a-z0-9_]+")
