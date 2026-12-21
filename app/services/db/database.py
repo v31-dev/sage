@@ -98,7 +98,10 @@ class Database(Base):
         copy.backup(db.connection())
       raise
     finally:
-      safety.unlink(missing_ok=True)
+      try:
+        safety.unlink(missing_ok=True)
+      except OSError as error:
+        logger.warning(f"Could not remove the restore safety copy {safety.name}: {error}")
     return run
 
   def remove_safety_copies(self):

@@ -18,8 +18,8 @@ from services.backups.decisions import slot_due
 from services.backups.keys import VOLUME_ARCHIVE_SUFFIX, archive_name, archive_scope, archive_write_scope, taken_at, volume_archive_key
 from services.backups.metadata import validate_note, write_backup_metadata
 from services.containers.decisions import (RUNNING, emergency_by_intent, maintenance_admission, maintenance_refusal, outranked, restore_rule,
-                                           stopped_by_intent)
-from services.containers.placement import COMMAND_MARKER, placement_dir, placement_scope, placement_unit, runtime_name
+                                           runs_deployment, stopped_by_intent)
+from services.containers.placement import placement_dir, placement_scope, placement_unit, runtime_name, volume_command_marker
 from services.containers.record import Authority, Baseline, Settled
 from services.containers.targets import Containers
 from services.db.models import Application, Backup, Container, Instance, Project, Volume
@@ -77,10 +77,10 @@ class BackupsMixin:
     if refusal is not None:
       raise Conflict(f"A container of this application can't be backed up: {REFUSALS[refusal]}.")
     asked = [volume.id for volume in volumes]
-    params = {"volume_ids": asked, "storage_id": session.identity, "requested_at": utcnow().isoformat(),
-              **({"note": cleaned} if cleaned is not None else {})}
+    params = {"volume_ids": asked, "storage_id": session.identity, "requested_at": utcnow().isoformat()}
+    inputs = {"note": cleaned}
     return self.admitted_task_ids(self.add_tasks(*(
-        self.lifecycle_request(container, "backup", self.backup_volumes, {}, params,
+        self.lifecycle_request(container, "backup", self.backup_volumes, inputs, params,
                                (archive_write_scope(session.identity, container.id),),
                                {"Volumes": ", ".join(volume.name for volume in volumes)}, intent=("backup", *sorted(asked)),
                                checked=True)
@@ -186,9 +186,10 @@ class BackupsMixin:
     What earlier work left running in it is stopped first."""
     cleaned = validate_note(note)
     session, now = configured_session(storage_id), utcnow()
-    backup_ids = add_backups(storage_id, datetime.fromisoformat(requested_at), False, [
-        session.get_full_path(volume_archive_key(volume.id, container.id, archive_name(now))) for volume in volumes],
-        volumes, container, note=cleaned) if session is not None else []
+    keys = [session.get_full_path(volume_archive_key(volume.id, container.id, archive_name(now)))
+            for volume in volumes] if session is not None else []
+    backup_ids = add_backups(storage_id, datetime.fromisoformat(requested_at), False, keys, volumes, container, note=cleaned) if keys else []
+    plan = list(zip(backup_ids, volumes, keys))
     with failing(backup_ids):
       begun = await self.begin_lifecycle(container.id, "backup_stopped", prepare=self._backup_check(
           "backup_stopped", session, volumes))
@@ -203,8 +204,7 @@ class BackupsMixin:
         await self.fail_lifecycle(container, record, error, write_record=False)
       try:
         await Containers().write(container, record)
-        failures = await self._archive(
-            container, session, list(Backup.select().where(Backup.id.in_(backup_ids))), volumes, note=cleaned)
+        failures = await self._archive(container, session, plan, note=cleaned)
         if failures:
           raise Exception("; ".join(f"volume {name}: {reason}" for name, reason in failures.items()))
         verified_at = await self.stop_runtime(container.worker_id, container.id)
@@ -249,9 +249,11 @@ class BackupsMixin:
         return
       logger.info(f"Volume {names} is due for the slot {slot}.")
     session, now = configured_session(storage_id), utcnow()
-    backup_ids = add_backups(storage_id, datetime.fromisoformat(slot or requested_at), slot is not None, [
-        session.get_full_path(volume_archive_key(volume.id, container.id, archive_name(now))) for volume in volumes],
-        volumes, container, note=cleaned) if session is not None else []
+    keys = [session.get_full_path(volume_archive_key(volume.id, container.id, archive_name(now)))
+            for volume in volumes] if session is not None else []
+    backup_ids = add_backups(storage_id, datetime.fromisoformat(slot or requested_at), slot is not None, keys, volumes,
+                             container, note=cleaned) if keys else []
+    plan = list(zip(backup_ids, volumes, keys))
     with failing(backup_ids):
       try:
         begun = await self.begin_lifecycle(container.id, contract, prepare=self._backup_check(
@@ -269,8 +271,7 @@ class BackupsMixin:
       operation, failure = record.operation, None
       try:
         await self.stop_leftovers(container.worker_id, container.id)
-        failures = await self._archive(
-            container, session, list(Backup.select().where(Backup.id.in_(backup_ids))), volumes, note=cleaned)
+        failures = await self._archive(container, session, plan, note=cleaned)
         if failures:
           failure = "; ".join(f"volume {name}: {reason}" for name, reason in failures.items())
       except Exception as error:
@@ -316,9 +317,9 @@ class BackupsMixin:
       return
     logger.info(f"Volume {volume.name} is due for the slot {slot}.")
     session, now = configured_session(storage_id), utcnow()
-    backup_ids = add_backups(storage_id, slot_at, True, [
-        session.get_full_path(volume_archive_key(volume.id, container.id, archive_name(now)))],
-        [volume], container) if session is not None else []
+    keys = [session.get_full_path(volume_archive_key(volume.id, container.id, archive_name(now)))] if session is not None else []
+    backup_ids = add_backups(storage_id, slot_at, True, keys, [volume], container) if keys else []
+    plan = list(zip(backup_ids, [volume], keys))
     with failing(backup_ids):
       try:
         begun = await self.begin_lifecycle(container.id, "backup_preserve", prepare=self._backup_check(
@@ -341,14 +342,13 @@ class BackupsMixin:
         await Containers().write(container, record)
         if operation.baseline.runtime == "running":
           await self.quiesce_runtime(host, container.id)
-        failure = next(iter((await self._archive(
-            container, session, list(Backup.select().where(Backup.id.in_(backup_ids))), [volume])).values()), None)
+        failure = next(iter((await self._archive(container, session, plan)).values()), None)
       except Exception as error:
         if still_running(error):
           await self.fail_lifecycle(container, record, error)
         failure = str(error) or type(error).__name__
       try:
-        verified_at, boot_id = await self.resume_runtime(host, container.id, operation.baseline)
+        verified_at, boot_id = await self.resume_runtime(host, container.id, operation.baseline, record.authority)
       except Exception as error:
         await self.fail_lifecycle(container, record, CommandError(
             f"it could not be started again as it was before the backup: {error}", running=still_running(error)))
@@ -437,7 +437,7 @@ class BackupsMixin:
       await self._apply_restore(container, run, backup, volume)
       reading, verified_at, _ = await self.inspect_runtime(container.worker_id, container.id)
       if record.settled is not None and record.settled.runtime_goal == "running":
-        if reading.state != "running" or record.applied is None or reading.deployment_id != record.applied.deployment_id:
+        if reading.state != "running" or record.applied is None or not runs_deployment(reading, record.authority, record.applied.deployment_id):
           raise Exception(f"the container is {reading.state} after the restore")
       elif reading.state in RUNNING:
         raise Exception(f"the container is {reading.state} after the restore")
@@ -476,8 +476,10 @@ class BackupsMixin:
         raise Refused("no_volumes")
       reading, _, _ = await self.inspect_runtime(container.worker_id, container.id)
       settled, applied = (kept.settled, kept.applied) if kept is not None else (None, None)
+      instance = Instance.get()
+      expected = kept.authority if kept is not None else Authority(instance.id, instance.state_generation, container.id)
       rule = "restore_stopped" if contract == "restore_stopped" else restore_rule(volume.backup_command, volume.restore_command)
-      refusal = maintenance_refusal(rule, settled, applied, reading)
+      refusal = maintenance_refusal(rule, settled, applied, reading, expected)
       if refusal is not None:
         raise Refused(refusal)
     return prepare
@@ -499,7 +501,7 @@ class BackupsMixin:
         raise Exception("the volume's commands were changed during the restore")
       reading, _, _ = await self.inspect_runtime(container.worker_id, container.id)
       rule = "restore_stopped" if contract == "restore_stopped" else restore_rule(volume.backup_command, volume.restore_command)
-      refusal = maintenance_refusal(rule, record.settled, record.applied, reading)
+      refusal = maintenance_refusal(rule, record.settled, record.applied, reading, record.authority)
       if refusal is not None:
         raise Exception(REFUSALS[refusal])
     except Exception as error:
@@ -535,7 +537,7 @@ class BackupsMixin:
     await Tailscale().sync_file(container.worker_id, config.TEMPLATES_DIR / "worker/application/restore_apply.sh", script, {
         "RUN_DIR": run, "PLACEMENT_DIR": placement_dir(config.WORKER_HOME_DIR, container.id),
         "ARCHIVED_VOLUME_ID": backup.source_volume_id, "VOLUME_ID": volume.id,
-        "RUNTIME_NAME": runtime_name(container.id), "COMMAND_MARKER": COMMAND_MARKER,
+        "RUNTIME_NAME": runtime_name(container.id), "COMMAND_MARKER": volume_command_marker(),
     }, mode=0o700,
         # After the keys are filled, so a placeholder in the command is never filled.
         formatter=lambda text: text.replace("${RESTORE_COMMAND}", volume.restore_command or ""))
@@ -560,12 +562,14 @@ class BackupsMixin:
 
   def _request_refusal(self, contract: str, containers: list[Container]) -> str | None:
     """The first refusal one of the containers gives under the rules `contract` names (`maintenance_admission`)."""
+    instance = Instance.get()
     states = self.container_states(containers)
     for container in containers:
       state = states[container.id]
       record = state.target.record
+      expected = Authority(instance.id, instance.state_generation, container.id)
       refusal = maintenance_admission(contract, state.view, record.settled if record else None,
-                                      record.applied if record else None, state.runtime.reading)
+                                      record.applied if record else None, state.runtime.reading, expected)
       if refusal is not None:
         return refusal
     return None
@@ -584,8 +588,10 @@ class BackupsMixin:
                                    & Volume.id.in_([volume.id for volume in volumes])).exists():
         raise Refused("no_volumes")
       settled, applied = (kept.settled, kept.applied) if kept is not None else (None, None)
+      instance = Instance.get()
+      expected = kept.authority if kept is not None else Authority(instance.id, instance.state_generation, container.id)
       reading, _, _ = await self.inspect_runtime(container.worker_id, container.id)
-      refusal = maintenance_refusal(contract, settled, applied, reading)
+      refusal = maintenance_refusal(contract, settled, applied, reading, expected)
       if refusal is not None:
         raise Refused(refusal)
       if contract != "backup_preserve":
@@ -596,25 +602,25 @@ class BackupsMixin:
                                await self.runtime_ids(container.worker_id, container.id)))
     return prepare
 
-  async def _archive(self, container: Container, session: S3Session, backups: list[Backup],
-                     volumes: list[Volume], note: str | None = None) -> dict[str, str]:
-    """Takes each of the backups from the container's placement into the store at its key, running first in the
-    container the backup command its volume has in `volumes`, as the task read them as it started, and settles it:
-    succeeded once uploaded, failed with its error, cancelled when its volume is no longer configured, failed when its
-    backup command is no longer the one read then. The error of each volume that failed, by its name; a backup whose
-    command may still run raises once the backups left are settled failed."""
-    failures, started = {}, {volume.id: volume for volume in volumes}
-    pending = sorted(((started[backup.source_volume_id], backup) for backup in backups), key=lambda pair: pair[0].name)
-    for index, (volume, backup) in enumerate(pending):
+  async def _archive(self, container: Container, session: S3Session, plan: list[tuple[str, Volume, str]],
+                     note: str | None = None) -> dict[str, str]:
+    """Takes each of the planned `(backup_id, volume, key)` backups from the container's placement into the store at its
+    key, running first in the container the backup command `volume` had as the task started, and settles it: succeeded
+    once uploaded, failed with its error, cancelled when its volume is no longer configured, failed when its backup
+    command is no longer the one read then. The error of each volume that failed, by its name; a backup whose command
+    may still run raises once the backups left are settled failed."""
+    failures = {}
+    pending = sorted(plan, key=lambda item: item[1].name)
+    for index, (backup_id, volume, key) in enumerate(pending):
       current = Volume.get_or_none((Volume.id == volume.id) & (Volume.application == container.application_id))
       if current is None:
-        settle_backups([backup.id], "cancelled", "its volume was deleted")
+        settle_backups([backup_id], "cancelled", "its volume was deleted")
         continue
       if current.backup_command != volume.backup_command:
         failures[volume.name] = "its backup command was changed during the backup"
-        settle_backups([backup.id], "failed", failures[volume.name])
+        settle_backups([backup_id], "failed", failures[volume.name])
         continue
-      key, name = backup.s3_path, backup.s3_path.rsplit("/", 1)[-1].removesuffix(VOLUME_ARCHIVE_SUFFIX)
+      name = key.rsplit("/", 1)[-1].removesuffix(VOLUME_ARCHIVE_SUFFIX)
       run = f"{config.WORKER_TMP_DIR}/backup-{new_id()}"
       script = f"{run}/backup.sh"
       try:
@@ -622,7 +628,7 @@ class BackupsMixin:
             "RUN_DIR": run, "PLACEMENT_DIR": placement_dir(config.WORKER_HOME_DIR, container.id), "VOLUME_ID": volume.id,
             "ARCHIVE_NAME": name, "ENCRYPTION_KEY": get_env("ENCRYPTION_KEY"),
             "UPLOAD_URL": session.create_presigned_upload_url(key, config.WORKER_LINK_SECONDS, raw_path=True),
-            "RUNTIME_NAME": runtime_name(container.id), "COMMAND_MARKER": COMMAND_MARKER,
+            "RUNTIME_NAME": runtime_name(container.id), "COMMAND_MARKER": volume_command_marker(),
         }, mode=0o700,
             # After the keys are filled, so a placeholder in the command is never filled.
             formatter=lambda text: text.replace("${BACKUP_COMMAND}", volume.backup_command or ""))
@@ -632,11 +638,11 @@ class BackupsMixin:
       except Exception as error:
         reason = str(error) or type(error).__name__
         if still_running(error):
-          settle_backups([left.id for _, left in pending[index:]], "failed", reason)
+          settle_backups([left_id for left_id, _, _ in pending[index:]], "failed", reason)
           raise
-        settle_backups([backup.id], "failed", reason)
+        settle_backups([backup_id], "failed", reason)
         failures[volume.name] = reason
       else:
-        settle_backups([backup.id], "succeeded")
+        settle_backups([backup_id], "succeeded")
         logger.info(f"Volume {volume.name} of container {container.id} backed up to {key}.")
     return failures

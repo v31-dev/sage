@@ -3,6 +3,7 @@ stamp holds once they are applied."""
 import hashlib
 import ipaddress
 import json
+import shlex
 from dataclasses import asdict, dataclass
 
 import config
@@ -25,15 +26,11 @@ def build_scope(hostname: str) -> str:
 
 # The network of the stack's tunnels and Traefik, named in the Compose template.
 EDGE_NETWORK = "sage_edge"
-# The line `edge_network_command` prints when it had to create the network.
-EDGE_NETWORK_CREATED = "created"
 
 
 def edge_network_command() -> str:
-  """Creates the edge network when it is missing, saying `EDGE_NETWORK_CREATED` then, and lists its subnets, one a line,
-  for `decisions.edge_subnets`."""
-  return (f"docker network inspect {EDGE_NETWORK} >/dev/null 2>&1 || "
-          f"{{ docker network create {EDGE_NETWORK} >/dev/null && echo {EDGE_NETWORK_CREATED}; }}; "
+  """Creates the edge network when it is missing and lists its subnets, one a line, for `decisions.edge_subnets`."""
+  return (f"docker network inspect {EDGE_NETWORK} >/dev/null 2>&1 || docker network create {EDGE_NETWORK} >/dev/null; "
           f"docker network inspect -f '{{{{range .IPAM.Config}}}}{{{{println .Subnet}}}}{{{{end}}}}' {EDGE_NETWORK}")
 
 
@@ -51,20 +48,23 @@ def traefik_files_command(home: str) -> str:
   return f"cd {home} && find {' '.join(TRAEFIK_FOLDERS)} -mindepth 1 -maxdepth 1 2>/dev/null; true"
 
 
-def tmp_cleanup_command(tmp_dir: str, stop_command: str) -> str:
-  """Takes a timestamp marker in `tmp_dir`, runs `stop_command` to stop leftover units, and removes every entry of
-  `tmp_dir` not newer than the marker. Removes only the marker and leaves `tmp_dir` untouched when `stop_command`
-  fails."""
-  # The marker is not newer than itself, so it goes on success; the trap removes it if the stop fails.
-  return (f"mkdir -p {tmp_dir} && mark=$(mktemp -p {tmp_dir}) && trap 'rm -f \"$mark\"' EXIT "
-          f"&& {{ {stop_command}; }} "
-          f"&& find {tmp_dir} -mindepth 1 -maxdepth 1 ! -newer \"$mark\" -exec rm -rf {{}} +")
+def tmp_marker_command(tmp_dir: str) -> str:
+  """Creates `tmp_dir` if needed and a timestamp marker file inside it, printing its path."""
+  return f"mkdir -p {tmp_dir} && mktemp -p {tmp_dir} .sage-tmp-cleanup.XXXXXX"
 
 
-def prune_command(stop_command: str, hours: int) -> str:
-  """Runs `stop_command` to stop leftover units, then removes the images no container uses that were created more than
-  `hours` ago and the build cache last used more than `hours` ago."""
-  return (f"{{ {stop_command}; }} && docker image prune -a -f --filter until={hours}h "
+def tmp_cleanup_command(tmp_dir: str, marker: str) -> str:
+  """Removes every entry of `tmp_dir` not newer than the pre-created `marker` file (including `marker` itself). Leaves
+  `tmp_dir` untouched and fails if `marker` is missing."""
+  quoted = shlex.quote(marker)
+  return (f"test -f {quoted} && trap 'rm -f {quoted}' EXIT "
+          f"&& find {tmp_dir} -mindepth 1 -maxdepth 1 ! -newer {quoted} -exec rm -rf {{}} +")
+
+
+def prune_command(hours: int) -> str:
+  """Removes the images no container uses that were created more than `hours` ago and the build cache last used more
+  than `hours` ago."""
+  return (f"docker image prune -a -f --filter until={hours}h "
           f"&& docker builder prune -f --filter until={hours}h")
 
 
@@ -80,6 +80,14 @@ PRIVATE_RANGES = ("100.64.0.0/10", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/1
 FIREWALL_TABLE = "sage"
 # The name prefix of the systemd units the stack's starts and a removal's cleanup run as.
 WORKER_UNIT = "sage-worker"
+
+
+def worker_network_unit(container_id: str) -> str:
+  """The name prefix of the systemd units changing Traefik's attachment to one container's network: under `WORKER_UNIT`
+  so stack writers stop it, and carrying the container id so the placement's own writers stop it too."""
+  return f"{WORKER_UNIT}-network-{container_id}"
+
+
 # The name prefix of the systemd units a build's commands run as.
 BUILD_UNIT = "sage-build"
 FIREWALL_UNIT = "sage-firewall.service"
@@ -89,6 +97,22 @@ FIREWALL_UNIT_PATH = f"/etc/systemd/system/{FIREWALL_UNIT}"
 DEFAULT_DNS_CONTAINER = "cloudflared"
 TRAEFIK_CONTAINER = "traefik"
 REGISTRY_CONTAINER = "registry"
+REGISTRY_GC_CONTAINER = "sage-registry-gc"
+
+
+def list_registry_gc_command() -> str:
+  """Lists the container ids of any `REGISTRY_GC_CONTAINER` left on the worker."""
+  return f"docker ps -aq --no-trunc --filter 'name=^/{REGISTRY_GC_CONTAINER}$'"
+
+
+def stop_registry_gc_command(*container_ids: str) -> str:
+  """Removes the frozen `container_ids` and verifies no `REGISTRY_GC_CONTAINER` remains."""
+  if not container_ids:
+    raise ValueError("stop_registry_gc_command requires at least one container id.")
+  ids = " ".join(shlex.quote(container_id) for container_id in container_ids)
+  return f"docker rm -f {ids} >/dev/null 2>&1; left=$({list_registry_gc_command()}) && [ -z \"$left\" ]"
+
+
 # The firewall's files under the worker's home, and the templates they come from under the worker templates.
 FIREWALL_FILES = ("firewall/sage.nft", f"firewall/{FIREWALL_UNIT}")
 

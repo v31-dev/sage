@@ -138,6 +138,12 @@ class TestRestore:
     assert response.json() == {"task_id": "task-1"}
     assert manager.called("request_restore") == [((container.id, backup.id, volume.id), {})]
 
+  @pytest.mark.parametrize("target", [False, 0, {}, "", None, [], ["data"]])
+  def test_an_invalid_target_does_not_queue_a_restore(self, client, volume, container, manager, target):
+    response = client.post(f"{URL}/data/backups/{archive(volume).id}/restore", json={"container": container.id, "volume": target})
+    assert response.status_code == 400
+    assert manager.called("request_restore") == []
+
   def test_another_volume_of_the_application_can_be_named(self, client, application, volume, container, manager):
     logs = Volume.create(application=application, name="logs", path="/logs")
     backup = archive(volume)

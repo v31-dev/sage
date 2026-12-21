@@ -29,8 +29,15 @@ md.core.ruler.after('inline', 'github-alerts', state => {
   }
 })
 
+const SANITIZE_CONFIG = {
+  USE_PROFILES: { html: true },
+  FORBID_TAGS: ['img', 'picture', 'source', 'video', 'audio', 'track'],
+  FORBID_ATTR: ['src', 'srcset', 'poster', 'background', 'style'],
+  ADD_ATTR: ['target'],
+}
+
 // Markdown as GitHub writes release notes (raw HTML allowed, GitHub alerts), as sanitized HTML whose links open in a
-// new tab.
+// new tab without embedded media or external resource loads.
 export function renderMarkdown(body: string): string {
-  return DOMPurify.sanitize(md.render(body), { ADD_ATTR: ['target'] })
+  return DOMPurify.sanitize(md.render(body), SANITIZE_CONFIG)
 }

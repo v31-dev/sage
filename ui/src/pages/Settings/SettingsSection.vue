@@ -110,11 +110,18 @@ function errorMessage(err: unknown, fallback: string) {
 const values = ref<SettingValues>(valuesFrom(null))
 const saved = ref<SettingValues>(valuesFrom(null))
 const isLoading = ref(editable.value)
+const loadError = ref<string | null>(null)
 const saving = ref(false)
 const requesting = ref(false)
 const testing = computed(() => requesting.value || Boolean(status.value?.testing))
 const error = ref('')
-const dirty = computed(() => keys.value.some(key => values.value[key] !== saved.value[key]))
+const dirty = computed(() =>
+  keys.value.some(key => (values.value[key] ?? '').trim() !== (saved.value[key] ?? '').trim())
+)
+const readOnly = computed(() => saving.value || !!appStore.changesRefusal)
+const saveReason = computed(
+  () => appStore.changesRefusal || (dirty.value ? undefined : 'Nothing has changed.')
+)
 
 // Empty fields are sent as null.
 const outgoingValue = computed(() => {
@@ -133,30 +140,33 @@ function updateField(key: string, value: string | number | undefined) {
 
 async function load() {
   isLoading.value = true
+  loadError.value = null
   error.value = ''
   try {
     const data = await fetchSetting(props.section)
     saved.value = valuesFrom(data.value)
     values.value = { ...saved.value }
   } catch (err) {
-    error.value = errorMessage(err, `Failed to load ${props.title} settings`)
+    loadError.value =
+      (err instanceof Error && err.message) || `Failed to load ${props.title} settings`
   } finally {
     isLoading.value = false
   }
 }
 
 async function save() {
+  if (readOnly.value || !dirty.value) return
   saving.value = true
   error.value = ''
+  const before = appStore.infoVersion
   try {
     const data = await updateSetting(props.section, outgoingValue.value)
     saved.value = valuesFrom(data.value)
     values.value = { ...saved.value }
     toast.success(`${props.title} settings saved`)
-    // A saved section is checked again, unless it was emptied. Nothing is checked for an emptied one, so its state is
-    // read back.
-    if (keys.value.some(key => saved.value[key] !== '')) appStore.setSettingApplying(props.section)
-    else await appStore.refresh()
+    if (keys.value.some(key => saved.value[key] !== ''))
+      appStore.setSettingApplying(props.section, before)
+    await appStore.refresh()
   } catch (err) {
     error.value = errorMessage(err, `Failed to save ${props.title} settings`)
   } finally {
@@ -165,11 +175,14 @@ async function save() {
 }
 
 async function test() {
+  if (testing.value || appStore.changesRefusal) return
   requesting.value = true
   error.value = ''
+  const before = appStore.infoVersion
   try {
     await testSetting(props.section, outgoingValue.value)
-    appStore.setSettingTesting(props.section)
+    appStore.setSettingTesting(props.section, before)
+    await appStore.refresh()
   } catch (err) {
     error.value = errorMessage(err, `${props.title} test failed`)
   } finally {
@@ -249,7 +262,11 @@ onUnmounted(() => {
             <Spinner class="animate-spin" />
             Loading settings...
           </div>
-          <FieldSet v-else :disabled="saving">
+          <Alert v-else-if="loadError" variant="destructive">
+            <OctagonX />
+            <AlertDescription>{{ loadError }}</AlertDescription>
+          </Alert>
+          <FieldSet v-else>
             <FieldGroup>
               <SettingField
                 v-for="field in fields"
@@ -269,6 +286,7 @@ onUnmounted(() => {
                 <CustomInput
                   v-else-if="field.secret"
                   :id="fieldId(field.key)"
+                  :readonly="readOnly"
                   secret
                   :model-value="values[field.key]"
                   :placeholder="field.placeholder"
@@ -277,6 +295,7 @@ onUnmounted(() => {
                 <Input
                   v-else
                   :id="fieldId(field.key)"
+                  :readonly="readOnly"
                   :type="field.type"
                   :model-value="values[field.key]"
                   :placeholder="field.placeholder"
@@ -293,25 +312,35 @@ onUnmounted(() => {
         </CardContent>
 
         <!-- Places elsewhere on the left; the form's own buttons on the right, saving last. -->
-        <CardFooter v-if="editable || $slots.links" class="flex flex-wrap items-center gap-2">
+        <CardFooter
+          v-if="(editable && !isLoading) || $slots.links"
+          class="flex flex-wrap items-center gap-2"
+        >
           <slot name="links" />
+          <Button v-if="loadError" class="ml-auto max-sm:w-full" @click="load">Retry</Button>
           <div
-            v-if="editable"
+            v-else-if="editable && !isLoading"
             class="ml-auto flex flex-col-reverse gap-2 max-sm:w-full sm:flex-row sm:flex-wrap sm:justify-end"
             data-form-actions
           >
-            <Button v-if="dirty" variant="ghost" :disabled="saving" @click="reset()">
+            <Button v-if="dirty" variant="ghost" :disabled="readOnly" @click="reset()">
               <Undo2 />
               Reset
             </Button>
-            <Button variant="outline" :disabled="testing || isLoading" @click="test()">
+            <ActionButton
+              variant="outline"
+              size="default"
+              :disabled="testing || !!appStore.changesRefusal"
+              :reason="appStore.changesRefusal"
+              @click="test()"
+            >
               <Spinner v-if="testing" class="animate-spin" />
               {{ testLabel }}
-            </Button>
+            </ActionButton>
             <ActionButton
               size="default"
-              :disabled="saving || isLoading || !dirty"
-              :reason="dirty || isLoading ? undefined : 'Nothing has changed.'"
+              :disabled="saving || !!saveReason"
+              :reason="saveReason"
               @click="save()"
             >
               <Spinner v-if="saving" class="animate-spin" />

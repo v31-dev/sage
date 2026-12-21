@@ -99,6 +99,12 @@ class TestApplication:
     assert client.post(f"{URL}/import", json={"label": "Web", "file": exported}).status_code == 409
     assert client.post("/api/projects/missing/applications/import", json={"label": "W", "file": exported}).status_code == 404
 
+  @pytest.mark.parametrize("target", [False, 0, {}, "", None, [], ["demo"]])
+  def test_an_invalid_project_does_not_clone_the_application(self, client, application, target):
+    response = client.post(f"{URL}/web/clone", json={"label": "Copy", "project": target})
+    assert response.status_code == 400
+    assert Application.select().count() == 1
+
   def test_a_copy_goes_into_its_project_or_the_one_named_and_is_answered_with_its_page(self, client, application,
                                                                                        manager):
     manager.answers["application_page"] = lambda project, name: {"page": f"{project}/{name}"}

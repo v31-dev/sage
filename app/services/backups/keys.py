@@ -49,6 +49,14 @@ def platform_backup_key(name: str, release: str, schema: int) -> str:
   return f"{PLATFORM_PREFIX}/{name}_{release}_{schema}{PLATFORM_BACKUP_SUFFIX}"
 
 
+def parse_platform_backup(key: str, base_path: str) -> tuple[str, str, int] | None:
+  """The timestamp, release and schema version of a full platform backup key under `base_path`, or None for any other
+  key."""
+  match = re.fullmatch(rf"{re.escape(full_key(base_path, PLATFORM_PREFIX))}/{ARCHIVE_NAME}{PLATFORM_VERSIONS}"
+                       rf"{re.escape(PLATFORM_BACKUP_SUFFIX)}", key)
+  return (match[1], match[2], int(match[3])) if match else None
+
+
 def platform_versions(key: str) -> tuple[str, int] | None:
   """The release and schema version that took the platform backup at `key`; None for any other key."""
   match = re.fullmatch(rf"{ARCHIVE_NAME}{PLATFORM_VERSIONS}{re.escape(PLATFORM_BACKUP_SUFFIX)}", key.strip("/").split("/")[-1])
@@ -90,9 +98,15 @@ def archive_key_of(key: str) -> str:
   return key.removesuffix(METADATA_SUFFIX)
 
 
-def is_expired_backup_key(key: str, cutoff: datetime) -> bool:
-  timestamp_str = timestamp_from_key(archive_key_of(key))
-  return bool(timestamp_str) and is_expired_timestamp(timestamp_str, cutoff)
+def is_expired_backup_key(key: str, base_path: str, cutoff: datetime) -> bool:
+  archive = archive_key_of(key)
+  if parsed := parse_platform_backup(archive, base_path):
+    timestamp_str = parsed[0]
+  elif parsed := parse_volume_archive(archive, base_path):
+    timestamp_str = parsed[2]
+  else:
+    return False
+  return is_expired_timestamp(timestamp_str, cutoff)
 
 
 def volume_archive_key(volume_id: str, container_id: str, name: str) -> str:

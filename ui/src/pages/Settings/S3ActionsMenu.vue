@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Ellipsis, Trash } from '@lucide/vue'
 import {
   DropdownMenu,
@@ -9,17 +9,42 @@ import {
 } from '@/components/ui/dropdown-menu'
 import ConfirmationDialog from '@/components/ConfirmationDialog.vue'
 import IconButton from '@/components/IconButton.vue'
+import type { BackupStore } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 
-// The S3 section's rare actions: deleting every backup in `location`, available while S3 is configured and no
-// deletion runs.
 const props = defineProps<{
   configured: boolean
   clearing: boolean
-  location?: string
-  onClear: () => Promise<void>
+  saved: Record<string, string>
+  onClear: (store: BackupStore) => Promise<void>
 }>()
+const appStore = useAppStore()
 
-const confirmOpen = ref(false)
+const store = computed(() => {
+  const { endpoint, bucket, path } = props.saved
+  if (endpoint && bucket && path !== undefined) return { endpoint, bucket, path }
+  return undefined
+})
+
+const refusal = computed(() => {
+  if (appStore.changesRefusal) return appStore.changesRefusal
+  if (!props.configured) return 'S3 is not configured.'
+  if (props.clearing) return 'Backups are being deleted.'
+  if (!store.value) return 'The saved S3 location is unavailable.'
+  return undefined
+})
+
+const confirmation = ref<{ location: string; clear: () => Promise<void> }>()
+
+function openConfirmation() {
+  const target = store.value
+  if (!target || refusal.value) return
+  const key = [target.path.replace(/^\/+|\/+$/g, ''), 'backups'].filter(Boolean).join('/')
+  confirmation.value = {
+    location: `${target.endpoint} · s3://${target.bucket}/${key}/`,
+    clear: () => props.onClear(target),
+  }
+}
 </script>
 
 <template>
@@ -30,22 +55,31 @@ const confirmOpen = ref(false)
     <DropdownMenuContent align="end">
       <DropdownMenuItem
         variant="destructive"
-        :disabled="!props.configured || props.clearing"
+        :disabled="!!refusal"
         data-delete-backups
-        @select="confirmOpen = true"
+        @select="openConfirmation"
       >
-        <Trash />Delete all backups
+        <Trash />
+        <div>
+          <div>Delete all backups</div>
+          <div v-if="refusal" class="text-xs text-muted-foreground">
+            {{ refusal }}
+          </div>
+        </div>
       </DropdownMenuItem>
     </DropdownMenuContent>
   </DropdownMenu>
   <ConfirmationDialog
-    v-model:open="confirmOpen"
+    v-if="confirmation"
+    open
     title="Delete all backups"
-    :description="props.location"
-    body="Every platform and volume backup Sage stored here is deleted for good, and goes from the Backups list. Backups already running finish first. Your S3 settings stay."
+    :description="confirmation.location"
+    :refusal="refusal"
+    body="Every object in this folder is deleted for good, including all platform and volume backups. Backups already running finish first. Your S3 settings stay."
     confirm-text="Delete all backups"
     confirm-phrase="delete all backups"
     destructive
-    :on-confirm="props.onClear"
+    :on-confirm="confirmation.clear"
+    @update:open="confirmation = undefined"
   />
 </template>

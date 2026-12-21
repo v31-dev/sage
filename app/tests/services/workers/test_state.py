@@ -62,12 +62,21 @@ class TestWorkers:
 
   @pytest.mark.parametrize("ssh, kept", [("unreachable", False), ("reachable", True), ("unknown", True), ("unobserved", True)])
   def test_a_setup_outcome_is_dropped_only_once_its_ssh_server_stops_answering(self, ssh, kept):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform", subdomain="red", builds=True,
+                           edge_subnets=("172.22.0.0/16",))
     Workers().record_setup("w2", "failed")
     Workers().ssh_observed("w1", ssh)
-    assert (Workers().setup("w1"), Workers().setup_address("w1"), Workers().setup_platform_tunnel("w1")) == (
-        ("succeeded", "100.64.0.2", "tunnel-platform") if kept else (None, None, None))
+    assert (Workers().setup("w1"), Workers().setup_address("w1"), Workers().setup_platform_tunnel("w1"),
+            Workers().setup_subdomain("w1"), Workers().setup_builds("w1"), Workers().setup_edge_subnets("w1")) == (
+        ("succeeded", "100.64.0.2", "tunnel-platform", "red", True, ("172.22.0.0/16",)) if kept else (None, None, None, None, None, None))
     assert Workers().setup("w2") == "failed"
+
+  def test_observed_edge_subnets_are_none_until_recorded_and_forgotten_on_removal(self):
+    assert Workers().edge_subnets("w1") is None
+    Workers().record_edge_subnets("w1", ("172.22.0.0/16",))
+    assert Workers().edge_subnets("w1") == ("172.22.0.0/16",)
+    Workers().forget("w1")
+    assert Workers().edge_subnets("w1") is None
 
   def test_the_certificates_a_worker_applied_are_none_until_recorded_and_a_removal_forgets_them_with_its_setup(self):
     assert Workers().certificates("w1") is None

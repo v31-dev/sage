@@ -11,7 +11,8 @@ import config
 from services.backups.catalog import CatalogRow, reconcile_catalog
 from services.backups.commands import apply_catalog
 from services.backups.keys import APPLICATIONS_PREFIX, BACKUP_TIMESTAMP_FORMAT, archive_write_scope, full_key, metadata_key, volume_archive_key
-from services.db.models import Backup, Volume
+from services.db.models import Backup, Task, Volume
+from services.history import record_task
 from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.builds import BuildsMixin
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
@@ -33,7 +34,7 @@ class Store:
 
   def __init__(self, root: Path, identity: str):
     self.root, self.identity, self.fails = root, identity, None
-    self.target = SimpleNamespace(path="base")
+    self.target = SimpleNamespace(endpoint="https://store.example.test", bucket=identity, path="base")
 
   def get_full_path(self, key):
     return full_key(self.target.path, key)
@@ -80,11 +81,14 @@ class Store:
     return sorted(key for key in self.keys() if key.startswith(prefix))
 
   async def get_keys(self, prefix):
-    return self._under(self.get_full_path(prefix))
+    folder = self.get_full_path(prefix)
+    return self._under(f"{folder}/" if folder else "")
 
   async def delete_key(self, s3_path, filter=None, raw_path=False):
-    deleted = [key for key in self._under(s3_path.strip("/") if raw_path else self.get_full_path(s3_path))
-               if filter is None or filter(key)]
+    prefix = s3_path.strip("/") if raw_path else self.get_full_path(s3_path)
+    if not raw_path and prefix:
+      prefix = f"{prefix}/"
+    deleted = [key for key in self._under(prefix) if filter is None or filter(key)]
     for key in deleted:
       (self.root / key).unlink()
     return deleted
@@ -302,6 +306,45 @@ class TestDeletion:
     assert notices() == [("error", "The backup taken at 2026-01-20 12:00 UTC could not be deleted from S3: AccessDenied",
                           f"{MANAGER}/backups")]
     assert Backup.get_by_id(backup.id).s3_path == key
+
+  async def test_a_confirmed_archive_deletion_marks_the_row_deleted_even_when_sidecar_removal_fails(
+          self, manager, stores, notices):
+    from services.s3 import DeletionFailed
+    key = stores.a.put(f"backups/platform/{named()}_0.2.0_1.db.enc")
+    sidecar = stores.a.put(metadata_key(key), full=True, content='{"note": "keep"}')
+    backup = row(stores.a, key.removeprefix("base/"))
+
+    async def delete_key(s3_path, filter=None, raw_path=False):
+      (stores.a.root / key).unlink()
+      raise DeletionFailed(f"Failed to delete {sidecar}: AccessDenied", [key])
+
+    stores.a.delete_key = delete_key
+    with pytest.raises(TaskFailed):
+      await manager.delete_archive(key, "sa")
+    assert Backup.get_by_id(backup.id).deleted_at is not None
+    with pytest.raises(LookupError):
+      manager.backup_download_link(backup.id)
+    assert notices() == [(
+        "error",
+        f"The backup taken at 2026-01-20 12:00 UTC was deleted from S3, but its metadata could not be removed: "
+        f"Failed to delete {sidecar}: AccessDenied",
+        f"{MANAGER}/backups",
+    )]
+
+  async def test_a_sidecar_only_confirmed_deletion_keeps_the_row_active(self, manager, stores):
+    from services.s3 import DeletionFailed
+    key = stores.a.put(f"backups/platform/{named()}_0.2.0_1.db.enc")
+    sidecar = stores.a.put(metadata_key(key), full=True, content='{"note": "keep"}')
+    backup = row(stores.a, key.removeprefix("base/"))
+
+    async def delete_key(s3_path, filter=None, raw_path=False):
+      (stores.a.root / sidecar).unlink()
+      raise DeletionFailed(f"Failed to delete {key}: AccessDenied", [sidecar])
+
+    stores.a.delete_key = delete_key
+    with pytest.raises(TaskFailed):
+      await manager.delete_archive(key, "sa")
+    assert Backup.get_by_id(backup.id).deleted_at is None
 
 
 class TestBeingDeleted:
@@ -551,13 +594,19 @@ class TestVolumeDeletion:
 
 
 class TestClear:
+  @pytest.mark.parametrize("change", [{"endpoint": "https://other.example.test"}, {"bucket": "sb"}, {"path": "other"}])
+  def test_a_different_confirmed_store_queues_nothing(self, manager, stores, db, change):
+    with pytest.raises(Conflict, match="store has changed"):
+      manager.request_store_clear(**(vars(stores.a.target) | change))
+    assert queued(manager) == []
+
   def test_it_is_queued_holding_the_store_and_refused_without_one(self, manager, stores, db):
-    manager.request_store_clear()
-    assert queued(manager) == [(("clear_store", "sa"), ["backup:store:sa"], {"storage_id": "sa"}, {}, False)]
+    manager.request_store_clear("https://store.example.test", "sa", "/base/")
+    assert queued(manager) == [(("clear_store", "sa"), ["backup"], {"storage_id": "sa"}, {}, False)]
     manager.task_queue.cancel(("clear_store", "sa"))
     stores.configured = None
     with pytest.raises(Conflict, match="S3 is not configured"):
-      manager.request_store_clear()
+      manager.request_store_clear("https://store.example.test", "sa", "/base/")
     assert queued(manager) == []
 
   @pytest.mark.parametrize("base", ["base", ""])
@@ -600,7 +649,7 @@ class TestClear:
     manager.add_task(task=release.wait, key=("backup_platform",), scopes={archive_write_scope("sa", "platform")},
                      executor="main", params={})
     manager.task_queue.dispatch_tick()
-    manager.request_store_clear()
+    manager.request_store_clear("https://store.example.test", "sa", "/base/")
     for _ in range(3):
       manager.task_queue.dispatch_tick()
       await asyncio.sleep(0)
@@ -610,6 +659,29 @@ class TestClear:
     release.set()
     await manager.run()
     assert stores.a.keys() == set() and notices() == [("success", "S3 backups cleared.", f"{MANAGER}/backups")]
+
+  async def test_a_running_clear_holds_back_work_on_a_newly_selected_store(self, manager, stores, notices):
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = stores.a.delete_key
+
+    async def gated_delete(*args, **kwargs):
+      entered.set()
+      await release.wait()
+      return await original(*args, **kwargs)
+
+    stores.a.delete_key = gated_delete
+    manager.request_store_clear("https://store.example.test", "sa", "/base/")
+    manager.task_queue.dispatch_tick()
+    await entered.wait()
+    stores.configured = stores.b
+    manager.request_backup_discovery()
+    for _ in range(3):
+      manager.task_queue.dispatch_tick()
+      await asyncio.sleep(0)
+    assert [tuple(task["key"]) for task in manager.task_queue.snapshot()["running"]] == [("clear_store", "sa")]
+    assert [tuple(task["key"]) for task in manager.task_queue.snapshot()["queued"]] == [("discover_backups",)]
+    release.set()
+    await manager.run()
 
 
 class TestRetention:
@@ -639,6 +711,36 @@ class TestRetention:
     await manager.prune_backups("sa")
     assert stores.a.keys() == {recent.s3_path} and stores.b.keys() == {elsewhere.s3_path}
     assert catalog() == sorted([("sa", recent.s3_path, "application", "data"), ("sb", elsewhere.s3_path, "application", "data")])
+
+  async def test_discovery_retention_and_volume_cleanup_leave_copies_outside_archive_folders_alone(self, manager, stores, volume):
+    old_platform = f"backups/platform/{named(config.RETENTION_DAYS + 2)}_0.2.0_1.db.enc"
+    old_volume = archive_key(volume, config.RETENTION_DAYS + 2)
+    copies = [
+        old_platform.replace("/platform/", "/platform-copy/"),
+        old_platform.replace("/platform/", "/platform/copy/"),
+        old_volume.replace("/applications/", "/applications-copy/"),
+        old_volume.replace("/applications/", "/applications/copy/"),
+        old_volume.replace(f"/{volume.id}/", f"/{volume.id}-copy/"),
+        old_volume.replace(f"/{volume.id}/", f"/{volume.id}/copy/"),
+    ]
+    kept = set()
+    for copy in copies:
+      kept.add(stores.a.put(copy))
+      kept.add(stores.a.put(metadata_key(copy), content='{"note": "keep"}'))
+    valid_platform = stores.a.put(old_platform)
+    valid_volume = stores.a.put(old_volume)
+
+    await manager.discover_backups("sa")
+    assert catalog() == sorted([("sa", valid_platform, "platform", None), ("sa", valid_volume, "application", "data")])
+
+    await manager.prune_backups("sa")
+    assert stores.a.keys() == kept
+    assert catalog() == []
+
+    fresh_volume = stores.a.put(archive_key(volume))
+    stores.a.put(metadata_key(fresh_volume), full=True, content='{"note": "bye"}')
+    await manager.delete_volume_archives(volume.id, "sa")
+    assert stores.a.keys() == kept
 
   async def test_rows_of_that_age_holding_no_backup_go_and_the_others_stay(self, manager, stores, volume):
     old, recent = NOW - timedelta(days=config.RETENTION_DAYS + 1), NOW - timedelta(days=config.RETENTION_DAYS - 1)
@@ -764,13 +866,15 @@ class TestMetadataAndNotes:
     notes = {b.s3_path: b.note for b in Backup.select()}
     assert notes == {plat: None, vol: "Volume note", corrupt: None}
 
-  async def test_request_and_update_backup_note_writes_clears_and_replaces(self, db, manager, stores):
+  async def test_request_and_update_backup_note_writes_clears_and_replaces(self, db, manager, stores, monkeypatch):
+    monkeypatch.setattr(manager.task_queue, "_record", record_task)
     key = f"backups/platform/{named()}_0.2.0_1.db.enc"
     backup = row(stores.a, key)
     stores.a.put(backup.s3_path, full=True)
     manager.request_backup_note(backup.id, "  First note  ")
     manager.request_backup_note(backup.id, "Latest note")
-    assert len(manager.task_queue.snapshot()["queued"]) == 1
+    queued = manager.task_queue.snapshot()["queued"]
+    assert len(queued) == 1 and "note" not in queued[0]["params"]
     assert manager.platform_backup_list()[0]["saving_note"] is True
     await manager.run()
     assert Backup.get_by_id(backup.id).note == "Latest note"
@@ -778,9 +882,13 @@ class TestMetadataAndNotes:
     assert manager.platform_backup_list()[0]["saving_note"] is False
 
     manager.request_backup_note(backup.id, "   ")
+    queued = manager.task_queue.snapshot()["queued"]
+    assert len(queued) == 1 and "note" not in queued[0]["params"]
     await manager.run()
     assert Backup.get_by_id(backup.id).note is None
     assert metadata_key(backup.s3_path) not in stores.a.keys()
+    recorded = list(Task.select().where(Task.name == "update_backup_note"))
+    assert len(recorded) == 3 and all("note" not in entry.params for entry in recorded)
 
   async def test_request_backup_note_refusals(self, db, manager, stores):
     key = f"backups/platform/{named()}_0.2.0_1.db.enc"
@@ -851,7 +959,7 @@ class TestMetadataAndNotes:
     try:
       await asyncio.wait_for(entered.wait(), 5)
       manager.request_backup_deletion(backup.id)
-      manager.request_store_clear()
+      manager.request_store_clear("https://store.example.test", "sa", "/base/")
       manager.task_queue.dispatch_tick()
       assert [task["name"] for task in manager.task_queue.snapshot()["running"]] == ["update_backup_note"]
       assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["delete_archive", "clear_store"]

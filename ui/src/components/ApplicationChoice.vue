@@ -3,7 +3,11 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field'
 
 // A project's applications as checkboxes; `chosen` holds the names of those checked.
-const props = defineProps<{ id: string; applications: { name: string; label: string }[] }>()
+const props = defineProps<{
+  id: string
+  applications: { name: string; label: string }[]
+  disabled?: boolean
+}>()
 const chosen = defineModel<string[]>({ required: true })
 
 function toggle(name: string, checked: boolean | 'indeterminate') {
@@ -26,6 +30,7 @@ function toggle(name: string, checked: boolean | 'indeterminate') {
         <Checkbox
           :id="`${props.id}-${application.name}`"
           :model-value="chosen.includes(application.name)"
+          :disabled="props.disabled"
           @update:model-value="toggle(application.name, $event)"
         />
         <FieldLabel :for="`${props.id}-${application.name}`" class="font-normal">

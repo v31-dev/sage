@@ -19,7 +19,8 @@ import StateIndicator from '@/components/StateIndicator.vue'
 import { backupIndicator } from '@/lib/indicators'
 import { TONES } from '@/lib/tone'
 import { formatDate } from '@/lib/utils'
-import type { Backup } from '@/services/api'
+import { backupBusyReason, type Backup } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 
 // One backup in a list: when it was taken and its state, one line of `details` (or why it was not taken), its note,
 // the list's own visible `action`, and a ⋯ menu with the note, the list's `menu` items, the S3 path, then the list's
@@ -42,9 +43,18 @@ defineSlots<{
 }>()
 
 const editingNote = defineModel<boolean>('editingNote', { default: false })
+const appStore = useAppStore()
 
 const taken = computed(() => props.backup.status === 'succeeded')
-const actionable = computed(() => props.backup.status !== 'running' && !props.backup.deleting)
+const busyReason = computed(() => backupBusyReason(props.backup))
+const editNoteReason = computed(
+  () => appStore.changesRefusal || (props.backup.saving_note ? 'Saving note…' : undefined)
+)
+const deleteBody = computed(() =>
+  taken.value
+    ? "This backup is deleted from the configured S3 store. This can't be undone."
+    : "This failed backup entry is removed. No S3 archive was created. This can't be undone."
+)
 const reasonClass = computed(() =>
   props.backup.status === 'failed' ? TONES.error.text : TONES.neutral.text
 )
@@ -88,7 +98,7 @@ async function copyPath() {
         </p>
       </ItemContent>
 
-      <ItemActions v-if="actionable" class="ml-auto flex-wrap gap-2">
+      <ItemActions v-if="!busyReason" class="ml-auto flex-wrap gap-2">
         <slot v-if="taken" name="action" />
         <DropdownMenu>
           <DropdownMenuTrigger as-child>
@@ -97,11 +107,17 @@ async function copyPath() {
           <DropdownMenuContent align="end">
             <template v-if="taken">
               <DropdownMenuItem
-                :disabled="props.backup.saving_note"
+                :disabled="!!editNoteReason"
                 data-edit-note
                 @select="editingNote = true"
               >
-                <Pencil />{{ props.backup.note ? 'Edit note' : 'Add note' }}
+                <Pencil />
+                <div>
+                  <div>{{ props.backup.note ? 'Edit note' : 'Add note' }}</div>
+                  <div v-if="editNoteReason" class="text-xs text-muted-foreground">
+                    {{ editNoteReason }}
+                  </div>
+                </div>
               </DropdownMenuItem>
               <slot name="menu" />
               <DropdownMenuItem v-if="canCopy" data-copy-path @select="copyPath">
@@ -110,8 +126,19 @@ async function copyPath() {
               <DropdownMenuSeparator />
               <slot name="danger" />
             </template>
-            <DropdownMenuItem variant="destructive" data-delete @select="deleteOpen = true">
-              <Trash />Delete
+            <DropdownMenuItem
+              variant="destructive"
+              :disabled="!!appStore.changesRefusal"
+              data-delete
+              @select="deleteOpen = true"
+            >
+              <Trash />
+              <div>
+                <div>Delete</div>
+                <div v-if="appStore.changesRefusal" class="text-xs text-muted-foreground">
+                  {{ appStore.changesRefusal }}
+                </div>
+              </div>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -133,8 +160,9 @@ async function copyPath() {
     v-model:open="deleteOpen"
     :title="`Delete backup ${formatDate(props.backup.created_at)}`"
     :description="props.deleteDescription"
-    body="This backup is deleted from S3. This can't be undone."
+    :body="deleteBody"
     confirm-text="Delete"
+    :refusal="busyReason"
     destructive
     :on-confirm="props.onDelete"
   />

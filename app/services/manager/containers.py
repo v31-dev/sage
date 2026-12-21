@@ -18,7 +18,7 @@ from services.builds.decisions import build_hash, build_tag
 from services.builds.payload import deployed_build
 from services.containers.commands import settle_intent
 from services.containers.decisions import (PROGRESS, Runtime, correction, cpu_limit_refusal, deploy_details, health_change, outranked, reconciliation,
-                                           recovery_incident)
+                                           recovery_incident, runs_deployment)
 from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placement_unit,
                                            placements_command, records_command, runtime_name, runtime_owner, volume_dir)
 from services.containers.record import Applied, Authority, Operation, Recovery, Settled, TargetRead, TargetRecord, parse_record_listing
@@ -37,7 +37,7 @@ from services.workers.rendering import LOCAL_REGISTRY, registry_host
 from services.workers.state import is_workable
 from utils.common import OPAQUE_ID, get_env, new_id, utcnow
 from utils.errors import Conflict
-from utils.logging import TaskFailed, new_task_id, task_id
+from utils.logging import TaskFailed, task_id
 
 from .lifecycle import NAMES, REQUESTS, Prepared, Refused, mark, precedence
 
@@ -77,16 +77,12 @@ class ContainersMixin:
     linked = {}
     for domain, payload in zip(domains, self.domain_payloads(domains)):
       linked.setdefault(domain.container_id, []).append(payload)
-    build_ids = {state.target.record.applied.build for state in states.values()
-                 if state.target.record and state.target.record.applied and state.target.record.applied.build}
+    build_ids = {state.applied_build for state in states.values() if state.applied_build}
     builds = {row.task_id: row for row in Build.select().where(Build.task_id.in_(build_ids))} if build_ids else {}
     return [container_payload(
         container, states[container.id], linked.get(container.id, []),
-        deployed_build(
-            build_id := (states[container.id].target.record.applied.build
-                         if states[container.id].target.record and states[container.id].target.record.applied else None),
-            builds.get(build_id), container.application.repo))
-            for container in containers]
+        deployed_build(build_id := states[container.id].applied_build, builds.get(build_id)))
+        for container in containers]
 
   def application_page(self, project: str, name: str) -> dict:
     """The application's payload with its containers'; a LookupError when there is none."""
@@ -311,7 +307,7 @@ class ContainersMixin:
       await self.stop_leftovers(container.worker_id, container.id)
       if baseline is not None:
         try:
-          resumed_at, boot_id = await self.resume_runtime(container.worker_id, container.id, baseline)
+          resumed_at, boot_id = await self.resume_runtime(container.worker_id, container.id, baseline, authority)
         except Exception as error:
           if still_running(error):
             raise
@@ -425,7 +421,7 @@ class ContainersMixin:
       reading, verified_at, boot_id = await self.inspect_runtime(container.worker_id, container.id)
       if reading.state != "running":
         raise Exception(f"The container is {reading.state} after it was started.")
-      if reading.authority != authority or reading.deployment_id != record.applied.deployment_id:
+      if not runs_deployment(reading, authority, record.applied.deployment_id):
         raise Exception(f"The container runs deployment {reading.deployment_id}, not {record.applied.deployment_id}.")
       logger.info(f"Running deployment {record.applied.deployment_id} on boot {boot_id}, verified.")
       now = utcnow()
@@ -499,8 +495,12 @@ class ContainersMixin:
   async def cleanup_orphan(self, hostname: str, container_id: str):
     """Removes what this Sage left on the worker for a container it has no row for: its runtime and its placement,
     volume data included, after what its runtime commands left running, which is stopped whatever is found. Nothing is
-    done while the row is there or when its record or runtime is another Sage's, and nothing but that stop when nothing
-    of it is left (what asked for it saw the worker before the container's Delete ended)."""
+    done while the row is there, once the worker's row is gone, or when its record or runtime is another Sage's, and
+    nothing but that stop when nothing of it is left (what asked for it saw the worker before the container's Delete
+    ended)."""
+    if not Worker.select().where(Worker.hostname == hostname).exists():
+      logger.info(f"Worker {hostname} is no longer configured; nothing to clean up.")
+      return
     if Container.select().where((Container.id == container_id) & (Container.worker == hostname)).exists():
       logger.info(f"Container {container_id} is on {hostname} again; nothing to clean up.")
       return
@@ -520,7 +520,8 @@ class ContainersMixin:
       if left:
         await self.stop_runtime(hostname, container_id, "--volumes --remove-orphans")
       _, removed = await Tailscale().exec_command(
-          hostname, f"if [ -d {directory} ]; then rm -rf {directory}; echo removed; fi", timeout=30)
+          hostname, f"if [ -d {directory} ]; then rm -rf {directory} && echo removed; fi",
+          timeout=30, unit=placement_unit(container_id))
     except Exception as error:
       logger.error(f"The orphan {container_id} on {hostname} could not be removed: {error}")
       raise TaskFailed()
@@ -558,7 +559,7 @@ class ContainersMixin:
       return self.admitted_task_id(self.add_task(**self.lifecycle_request(
           container, "deploy", self.deploy_container, {"deploy": deploy}, {"build": build_id}, resume=True,
           intent_params={"build": build_id})))
-    build_id = new_task_id()
+    build_id = new_id()
     request = self.lifecycle_request(container, "deploy", self.deploy_container, {"deploy": deploy}, {"build": build_id},
                                      after=build_id, intent_params={"build": build_id})
     hostname = self.choose_build_worker([container.worker_id])
@@ -591,7 +592,7 @@ class ContainersMixin:
       return self.admitted_task_ids(self.add_tasks(*(
           self.lifecycle_request(container, "deploy", self.deploy_container, {"deploy": deploy}, checked=True)
           for container in containers)))
-    build_id = new_task_id()
+    build_id = new_id()
     hostname = self.choose_build_worker([container.worker_id for container in containers])
     return self.admitted_task_ids(self.add_tasks(self.build_request(containers[0].application, hostname, deploy, build_id), *(
         self.lifecycle_request(container, "deploy", self.deploy_container, {"deploy": deploy}, {"build": build_id},
@@ -650,6 +651,7 @@ class ContainersMixin:
     container, record = begun
     operation, host, home = record.operation, container.worker_id, config.WORKER_HOME_DIR
     directory = placement_dir(home, container.id)
+    unit = placement_unit(container.id)
     if deploy.emergency_mode:
       logger.info("Deploys in Emergency mode: `sleep` runs in place of the application, with no health check.")
     try:
@@ -657,29 +659,30 @@ class ContainersMixin:
       await self.stop_runtime(container.worker_id, container.id)
 
       files = render_placement(deploy, record.authority, operation.id, home, image)
-      await Tailscale().exec_command(host, f"rm -rf {directory}/secrets {directory}/files", timeout=30)
+      await Tailscale().exec_command(host, f"rm -rf {directory}/secrets {directory}/files", timeout=30, unit=unit)
       for file in files:
         await Tailscale().sync_file(host, config.TEMPLATES_DIR / "worker/file", f"{directory}/{file.path}",
                                     {"CONTENT": file.content}, mode=file.mode)
       _, present = await Tailscale().exec_command(
-          host, f"mkdir -p {directory}/volumes && ls -1 {directory}/volumes", timeout=30, listing=True)
+          host, f"mkdir -p {directory}/volumes && ls -1 {directory}/volumes", timeout=30, unit=unit, listing=True)
       # A volume configured since the request may hold a restore made while this Deploy waited on its build.
       configured = {volume.id for volume in Volume.select(Volume.id).where(Volume.application == container.application_id)}
       # Only Sage's own volume names, so a directory planted on the worker can't put text into the command.
       pruned = [name for name in present if re.fullmatch(OPAQUE_ID, name) and name not in configured | set(volume_ids)]
       logger.info(f"Volume folders kept for {', '.join(path for _, path in deploy.volumes) or 'none'}; "
                   f"removed: {', '.join(pruned) or 'none'}.")
-      await Tailscale().exec_command(host, "; ".join(
-          [f"mkdir -p {volume_dir(home, container.id, volume_id)}" for volume_id in volume_ids]
-          + [f"rm -rf {directory}/volumes/{name}" for name in pruned]) or "true", timeout=60)
+      changes = [f"mkdir -p {volume_dir(home, container.id, volume_id)}" for volume_id in volume_ids]
+      changes.extend(f"rm -rf {directory}/volumes/{name}" for name in pruned)
+      if changes:
+        await Tailscale().exec_command(host, " && ".join(changes), timeout=60, unit=unit)
 
       await Tailscale().exec_command(
           host, f"docker compose -f {directory}/docker-compose.yml up -d --wait --remove-orphans",
-          timeout=config.CONTAINER_UP_TIMEOUT_SECONDS, unit=placement_unit(container.id))
+          timeout=config.CONTAINER_UP_TIMEOUT_SECONDS, unit=unit)
       reading, verified_at, boot_id = await self.inspect_runtime(container.worker_id, container.id)
       if reading.state != "running":
         raise Exception(f"The container is {reading.state} after the deploy.")
-      if reading.deployment_id != operation.id:
+      if not runs_deployment(reading, record.authority, operation.id):
         raise Exception(f"The container runs deployment {reading.deployment_id}, not {operation.id}.")
       logger.info(f"Running deployment {operation.id}, verified.")
       now = utcnow()
@@ -795,10 +798,18 @@ class ContainersMixin:
       try:
         await Containers().write(container, record)
         await self.stop_runtime(container.worker_id, container.id, "--volumes --remove-orphans")
-        await Tailscale().exec_command(
-            container.worker_id, f"rm -rf {placement_dir(config.WORKER_HOME_DIR, container.id)}", timeout=30)
       except Exception as error:
         await self.fail_lifecycle(container, record, error)
+      try:
+        await Tailscale().exec_command(
+            container.worker_id, f"rm -rf {placement_dir(config.WORKER_HOME_DIR, container.id)}",
+            timeout=30, unit=placement_unit(container.id))
+      except Exception as error:
+        # The record lives inside the directory this command may still be removing.
+        removing = still_running(error)
+        if removing:
+          self.request_domain_applies(allowing(container.application_id))
+        await self.fail_lifecycle(container, record, error, write_record=not removing)
       record_container_event(container, "delete", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
       await mark(container, "Removed from this worker")
     domains = detach_container(container.id)

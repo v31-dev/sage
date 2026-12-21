@@ -48,10 +48,12 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
   const loading = ref(true)
   const error = ref('')
   let generation = 0
+  let loadSeq = 0
+  let lastTotalSeq = 0
   // Whether a load answered for the current topic and filters: until one has, a pushed row is no place to load after.
   const loaded = ref(false)
-  // The keys of the rows pushed while a load is under way, which its total may not count.
-  let pushedDuringLoad: Set<string | number> | null = null
+  // Per-in-flight-load keys of rows pushed while that load is under way, which its total may not count.
+  const inFlightPushes = new Set<Set<string | number>>()
   let stop: (() => void) | undefined
   let mounted = false
 
@@ -109,8 +111,9 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
 
   async function load(): Promise<Row[]> {
     const asked = generation
+    const seq = ++loadSeq
     const pushed = new Set<string | number>()
-    pushedDuringLoad = pushed
+    inFlightPushes.add(pushed)
     try {
       const page = await options.load(currentQuery(), newest())
       if (asked !== generation) return []
@@ -120,12 +123,13 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
       loaded.value = true
       merge(page.rows)
       more.value ||= page.more ?? false
-      if (page.total !== undefined) {
+      if (page.total !== undefined && seq > lastTotalSeq) {
+        lastTotalSeq = seq
         const loadedKeys = new Set(page.rows.map(options.key))
         total.value = page.total + [...pushed].filter(key => !loadedKeys.has(key)).length
       }
     } finally {
-      if (pushedDuringLoad === pushed) pushedDuringLoad = null
+      inFlightPushes.delete(pushed)
     }
     return []
   }
@@ -133,23 +137,28 @@ export function useFeedList<Row, Query = void>(options: FeedListOptions<Row, Que
   function onPushed(pushed: Row[]) {
     const query = currentQuery()
     const fresh = merge(pushed.filter(row => !options.matches || options.matches(query, row)))
-    for (const row of fresh) pushedDuringLoad?.add(options.key(row))
+    for (const set of inFlightPushes) {
+      for (const row of fresh) set.add(options.key(row))
+    }
     if (total.value !== null) total.value += fresh.length
   }
 
-  // The end of a load the list waits for: its error, unless the filters or topic changed meanwhile.
+  // The end of a load the list waits for: its error, unless the filters or topic changed or another load succeeded.
   async function settle(pending: Promise<unknown>, current: number) {
     try {
       await pending
       if (current === generation) error.value = ''
     } catch (err) {
-      if (current === generation)
+      if (current === generation && !loaded.value)
         error.value = err instanceof Error ? err.message : 'Failed to load'
     }
     if (current === generation) loading.value = false
   }
 
   function resetList() {
+    loadSeq = 0
+    lastTotalSeq = 0
+    inFlightPushes.clear()
     loaded.value = false
     rows.value = []
     more.value = false

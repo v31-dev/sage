@@ -92,6 +92,38 @@ const testingIn = (sections: Record<string, boolean>) => {
     settings[key as keyof typeof settings] = { ...section('ok'), testing }
 }
 
+it.each(['s3', 'notifications'] as const)(
+  'requires a successful read before editing %s',
+  async section => {
+    const key = section === 's3' ? 'bucket' : 'discord_webhook'
+    vi.mocked(fetchSetting)
+      .mockRejectedValueOnce(new Error('Read failed'))
+      .mockResolvedValueOnce({
+        key: section,
+        value: { [key]: 'saved' },
+        created_at: '',
+        updated_at: '',
+      })
+    const wrapper = mount(SettingsSection, {
+      props: { title: section, description: '', section, fields: [{ key, label: key }] },
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Read failed')
+    expect(wrapper.find('input').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Save changes')
+    expect(wrapper.text()).not.toContain('Test')
+    await wrapper
+      .findAll('button')
+      .find(b => b.text() === 'Retry')!
+      .trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Read failed')
+    expect(wrapper.get('input').element.value).toBe('saved')
+    expect(wrapper.text()).toContain('Save changes')
+    expect(wrapper.text()).toContain('Test')
+  }
+)
+
 describe('the buttons', () => {
   it("put the form's own on the right, saving last, with Reset only once something changed", async () => {
     vi.mocked(fetchSetting).mockResolvedValue({ key: 's3', value: { bucket: 'b' } } as never)
@@ -129,16 +161,45 @@ describe('testing', () => {
     expect(testButton(wrapper).attributes('disabled')).toBeUndefined()
   })
 
-  it('marks its Test as running once its request is answered, for the next push to confirm', async () => {
+  it('marks its Test as running once its request is answered, then reconciles via refresh', async () => {
     vi.mocked(testSetting).mockResolvedValue({ task_id: 't1' })
+    vi.mocked(fetchAppInfo).mockResolvedValue({
+      ...info('ok'),
+      settings: { s3: { ...section('ok'), testing: true } } as SettingsStatus,
+    })
     const wrapper = await mountSection({ bucket: 'backups', endpoint: null })
     await testButton(wrapper).trigger('click')
     await flushPromises()
     expect(testSetting).toHaveBeenCalledWith('s3', { bucket: 'backups', endpoint: null })
+    expect(fetchAppInfo).toHaveBeenCalledOnce()
     expect(useAppStore().info!.settings!.s3.testing).toBe(true)
     expect(testButton(wrapper).attributes('disabled')).toBeDefined()
     testingIn({ s3: false })
     await flushPromises()
+    expect(testButton(wrapper).attributes('disabled')).toBeUndefined()
+  })
+
+  it('keeps pushed test completion when the test response arrives late', async () => {
+    vi.mocked(fetchAppInfo).mockResolvedValueOnce(info('ok')).mockResolvedValueOnce(info('ok'))
+    const store = useAppStore()
+    await store.init()
+    const infoTopic = topics.topic('info')
+
+    let resolveTest!: (value: { task_id: string }) => void
+    vi.mocked(testSetting).mockReturnValue(
+      new Promise<{ task_id: string }>(resolve => {
+        resolveTest = resolve
+      })
+    )
+    const wrapper = await mountSection({ bucket: 'backups', endpoint: null })
+    await testButton(wrapper).trigger('click')
+
+    // Test completes and pushes testing: false before POST /test resolves.
+    infoTopic.push(info('ok'))
+    resolveTest({ task_id: 't1' })
+    await flushPromises()
+
+    expect(store.info?.settings?.s3.testing).toBe(false)
     expect(testButton(wrapper).attributes('disabled')).toBeUndefined()
   })
 
@@ -182,6 +243,16 @@ describe('saving', () => {
     expect(saveButton().attributes('disabled')).toBeDefined()
   })
 
+  it('treats whitespace-only edits as unchanged and never enables Save', async () => {
+    const wrapper = await mountSection({ bucket: 'backups', endpoint: 'https://s3.example.test' })
+    const saveButton = () =>
+      wrapper.findAll('button').find(button => button.text() === 'Save changes')!
+
+    await wrapper.findAll('input')[0]!.setValue('  backups  ')
+    expect(saveButton().attributes('disabled')).toBeDefined()
+    expect(useAppStore().info?.settings?.s3.state).toBe('ok')
+  })
+
   it('reads the state back from the manager after a save that empties the section', async () => {
     vi.mocked(fetchAppInfo).mockResolvedValue(info('not_configured'))
     const wrapper = await mountSection({ bucket: 'backups', endpoint: 'https://s3.example.test' })
@@ -192,12 +263,41 @@ describe('saving', () => {
     expect(useAppStore().info?.settings?.s3.state).toBe('not_configured')
   })
 
-  it('shows a section that is still filled in as applying, without reading it back', async () => {
+  it('shows a filled-in section as applying and reconciles via refresh', async () => {
+    vi.mocked(fetchAppInfo).mockResolvedValue(info('applying'))
     const wrapper = await mountSection({ bucket: 'backups', endpoint: 'https://s3.example.test' })
 
     await save(wrapper, ['other', 'https://s3.example.test'])
 
-    expect(fetchAppInfo).not.toHaveBeenCalled()
+    expect(fetchAppInfo).toHaveBeenCalledOnce()
     expect(useAppStore().info?.settings?.s3.state).toBe('applying')
+  })
+
+  it('keeps pushed final state when the save response arrives late', async () => {
+    vi.mocked(fetchAppInfo).mockResolvedValueOnce(info('ok')).mockResolvedValueOnce(info('ok'))
+    const store = useAppStore()
+    await store.init()
+    const infoTopic = topics.topic('info')
+
+    const wrapper = await mountSection({ bucket: 'backups', endpoint: 'https://s3.example.test' })
+    await wrapper.findAll('input')[0]!.setValue('other')
+
+    let resolveSave!: (value: unknown) => void
+    vi.mocked(updateSetting).mockReturnValue(
+      new Promise(resolve => {
+        resolveSave = resolve
+      }) as never
+    )
+    await wrapper
+      .findAll('button')
+      .find(button => button.text() === 'Save changes')!
+      .trigger('click')
+
+    // Manager finishes checking and pushes 'ok' before PUT resolves.
+    infoTopic.push(info('ok'))
+    resolveSave({ key: 's3', value: { bucket: 'other', endpoint: 'https://s3.example.test' } })
+    await flushPromises()
+
+    expect(store.info?.settings?.s3.state).toBe('ok')
   })
 })

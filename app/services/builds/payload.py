@@ -28,20 +28,20 @@ def application_reference(application: Application) -> dict:
           "project": {"name": application.project.name, "label": application.project.label}}
 
 
-def queued_build(active: dict, row: Build | None, repo: str | None) -> dict:
+def queued_build(active: dict, row: Build | None) -> dict:
   """A build running or queued (`active_builds`), with what its row says once it started: its ref and commit."""
   sha = row.sha if row else None
   return {"task_id": active["task_id"], "status": active["status"], "worker": active["worker"],
-          "ref": row.ref if row else None, "sha": sha, "commit_url": commit_url(repo, sha), "digest": None,
-          "reason": None, "queued_at": active["queued_at"], "started_at": active["started_at"], "finished_at": None,
-          "deploys": active["deploys"], "deployed_on": []}
+          "ref": row.ref if row else None, "sha": sha, "commit_url": commit_url(row.repo if row else None, sha),
+          "digest": None, "reason": None, "queued_at": active["queued_at"], "started_at": active["started_at"],
+          "finished_at": None, "deploys": active["deploys"], "deployed_on": []}
 
 
-def finished_build(row: Build, repo: str | None, deployed_on: Sequence[str] = ()) -> dict:
+def finished_build(row: Build, deployed_on: Sequence[str] = ()) -> dict:
   """A build that ended, from its row: how it ended and why, when it started and when it ended, and which workers'
   containers currently run it."""
   return {"task_id": row.task_id, "status": row.status, "worker": row.worker_id, "ref": row.ref, "sha": row.sha,
-          "commit_url": commit_url(repo, row.sha), "digest": row.digest, "reason": row.reason, "queued_at": None,
+          "commit_url": commit_url(row.repo, row.sha), "digest": row.digest, "reason": row.reason, "queued_at": None,
           "started_at": row.started_at, "finished_at": row.finished_at, "deploys": [], "deployed_on": list(deployed_on)}
 
 
@@ -49,7 +49,7 @@ def registry_active_builds(active: Sequence[dict], rows: Mapping[str, Build],
                            applications: Mapping[int, Application]) -> list[dict]:
   """The builds running and queued on a build worker (`active_builds`), each with what its row says (`rows`, by task
   id) and its application; one whose application is gone is left out."""
-  return [{**queued_build(build, rows.get(build["task_id"]), application.repo), "application": application_reference(application)}
+  return [{**queued_build(build, rows.get(build["task_id"])), "application": application_reference(application)}
           for build in active if (application := applications.get(build["application_id"])) is not None]
 
 
@@ -66,15 +66,15 @@ def registry_images(stored: Sequence[Build], applied: Iterable[tuple[str, str]],
   for worker, build_id in applied:
     if (image := image_of.get(build_id)) is not None and worker not in deployed_on.setdefault(image, []):
       deployed_on[image].append(worker)
-  return [{**finished_build(row, row.application.repo, deployed_on.get(image, ())), "application": application_reference(row.application)}
+  return [{**finished_build(row, deployed_on.get(image, ())), "application": application_reference(row.application)}
           for image, row in list(newest.items())[:limit]]
 
 
-def deployed_build(build_id: str | None, row: Build | None, repo: str | None) -> dict | None:
+def deployed_build(build_id: str | None, row: Build | None) -> dict | None:
   """The build a Git container's last deployment ran, with its ref and commit while its row is still kept."""
   if build_id is None:
     return None
   if row is None:
     return {"task_id": build_id, "ref": None, "sha": None, "commit_url": None, "finished_at": None, "exists": False}
-  return {"task_id": row.task_id, "ref": row.ref, "sha": row.sha, "commit_url": commit_url(repo, row.sha),
+  return {"task_id": row.task_id, "ref": row.ref, "sha": row.sha, "commit_url": commit_url(row.repo, row.sha),
           "finished_at": row.finished_at, "exists": True}

@@ -216,7 +216,7 @@ class DomainsMixin:
     listed_at = utcnow()
     zone, tunnels, *listings = await asyncio.gather(
         run_in_executor_with_context(cloudflare.get_dns_records), run_in_executor_with_context(cloudflare.tunnels),
-        *(Tailscale().exec_command(hostname, f"{routes_command(f'{config.WORKER_HOME_DIR}/traefik/dynamic')}; {networks_command()}",
+        *(Tailscale().exec_command(hostname, f"{routes_command(f'{config.WORKER_HOME_DIR}/traefik/dynamic')} && {networks_command()}",
                                    timeout=30, listing=True) for hostname in hostnames), return_exceptions=True)
     for name, listed in (("the DNS zone", zone), ("the tunnels", tunnels)):
       if isinstance(listed, Exception):

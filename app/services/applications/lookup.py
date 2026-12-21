@@ -1,6 +1,13 @@
-"""How a request finds an application, or one of its volumes, files or containers, from the names in its path: a LookupError
-when there is none."""
+"""How a request finds an application, or one of its volumes, files or containers, by name or ID."""
 from services.db.models import Application, Container, File, Project, Volume
+
+
+def selected_name(data: dict, field: str, default: str) -> str:
+  """Only an omitted selector may use the resource named in the URL."""
+  name = data.get(field, default)
+  if not isinstance(name, str) or not name.strip():
+    raise ValueError(f"Specify a {field} name.")
+  return name
 
 
 def find_application(project: str, name: str) -> Application:

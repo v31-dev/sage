@@ -9,13 +9,14 @@ from urllib.parse import urlparse
 import boto3
 from boto3.exceptions import S3UploadFailedError
 from botocore.config import Config
-from botocore.exceptions import ClientError, NoCredentialsError
+from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 
 import config
 from services.backups.keys import full_key
 from services.backups.updates import store_changed
 from services.base import Base
 from services.settings import SETTING_DEFINITIONS, fields_set, validate_section
+from utils.common import new_id
 from utils.errors import Conflict
 from utils.executor import run_in_executor_with_context
 from utils.retry import retry, retry_async
@@ -83,13 +84,19 @@ class S3(Base):
   def install(self, values: dict, revision: int):
     """Use the store `values` name, the S3 section saved at `revision`; none unless every field is set. A revision
     older than the one installed is ignored, so the last save is the one in use."""
-    session = S3Session(StorageTarget.of(values)) if fields_set("s3", values) else None
+    session = None
+    if fields_set("s3", values):
+      try:
+        validate_section("s3", values)
+        session = S3Session(StorageTarget.of(values))
+      except (ValueError, BotoCoreError) as error:
+        logger.warning(f"S3 disabled until its settings are corrected: {error}")
+    else:
+      logger.warning("No complete S3 config found in settings, S3 functionality will be disabled")
     with self.lock:
       if self._revision is not None and revision <= self._revision:
         return
       previous, self._session, self._revision = self._session, session, revision
-    if session is None:
-      logger.warning("No complete S3 config found in settings, S3 functionality will be disabled")
     if (previous and previous.identity) != (session and session.identity):
       store_changed()
 
@@ -116,7 +123,7 @@ class S3(Base):
     retry(lambda: client.list_objects_v2(Bucket=values["bucket"], Prefix=prefix, MaxKeys=1),
           delays=config.SETTINGS_TEST_RETRY_DELAYS)
     if write:
-      marker = f"{prefix}/.sage-check"
+      marker = full_key(prefix, f".sage-check-{new_id()}")
       retry(lambda: client.put_object(Bucket=values["bucket"], Key=marker, Body=b""), delays=config.SETTINGS_TEST_RETRY_DELAYS)
       retry(lambda: client.delete_object(Bucket=values["bucket"], Key=marker), delays=config.SETTINGS_TEST_RETRY_DELAYS)
 
@@ -256,6 +263,8 @@ class S3Session:
     clears by itself: a batch sent again reports the keys an earlier attempt deleted as deleted, as S3 answers for a key it
     doesn't find. A batch that still fails raises `DeletionFailed` with every key deleted until then."""
     prefix = s3_path.strip('/') if raw_path else self.get_full_path(s3_path)
+    if not raw_path and prefix:
+      prefix = f"{prefix}/"
     try:
       keys = await retry_async(lambda: run_in_executor_with_context(self._list_keys, prefix), delays=config.S3_RETRY_DELAYS)
     except NoCredentialsError:
@@ -398,8 +407,10 @@ class S3Session:
     Returns:
       List of full S3 keys (relative to bucket) for all objects found
     """
+    folder = self.get_full_path(prefix)
+    full_prefix = f"{folder}/" if folder else ""
     try:
-      return await retry_async(lambda: run_in_executor_with_context(self._list_keys, self.get_full_path(prefix)),
+      return await retry_async(lambda: run_in_executor_with_context(self._list_keys, full_prefix),
                                delays=config.S3_RETRY_DELAYS)
     except NoCredentialsError:
       raise Exception("S3 credentials are not valid.")

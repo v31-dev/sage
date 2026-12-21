@@ -14,7 +14,8 @@ INTERRUPTED = "Sage restarted while it ran"
 CANCELLED = "it was cancelled"
 
 
-def begin_build(task_id: str, application_id: int, hostname: str, ref: str, build_hash: str) -> str | None:
+def begin_build(task_id: str, application_id: int, hostname: str, ref: str, build_hash: str,
+                repo: str | None = None) -> str | None:
   """Records the build running, unless its application is gone (`application`) or its worker no longer runs builds
   (`worker`): why it wasn't recorded."""
   with write():
@@ -25,7 +26,7 @@ def begin_build(task_id: str, application_id: int, hostname: str, ref: str, buil
       return "worker"
     now = utcnow()
     Build.create(task_id=task_id, application=application_id, worker=hostname, ref=ref, build_hash=build_hash,
-                 status="running", started_at=now)
+                 status="running", started_at=now, repo=repo)
   application_changed(application)
   Updates().changed(UpdateSource.WORKER_ENTRY, hostname)
   return None

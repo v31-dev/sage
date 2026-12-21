@@ -88,22 +88,50 @@ describe('a platform backup', () => {
     expect(menuItem(wrapper, 'Restore')!.attributes('data-variant')).toBe('destructive')
   })
 
-  it('that the manager would refuse to restore says why and cannot be restored', () => {
+  it('that the manager would refuse to restore says why on the row and in the menu, and re-enables once cleared', async () => {
     const { wrapper } = mountItem({
       release: '9.0.0',
       schema_version: 9,
       restore_refusal: "A backup from a later version of Sage can't be restored.",
     })
 
-    expect(menuItem(wrapper, 'Restore')!.attributes('disabled')).toBeDefined()
+    const restore = wrapper.get('[data-restore]')
+    expect(restore.attributes('disabled')).toBeDefined()
+    expect(restore.text()).toContain("A backup from a later version of Sage can't be restored.")
     expect(wrapper.get('[data-restore-refusal]').text()).toBe(
       "A backup from a later version of Sage can't be restored."
     )
     expect(mountItem().wrapper.find('[data-restore-refusal]').exists()).toBe(false)
+
+    await wrapper.setProps({ backup: backup({ restore_refusal: null }) })
+    expect(wrapper.get('[data-restore]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('[data-restore]').text()).not.toContain("can't be restored")
   })
 })
 
 describe('the actions on a platform backup', () => {
+  it.each(['Delete', 'Restore'])(
+    'blocks an open %s confirmation when deletion starts',
+    async action => {
+      const wrapper = mount(BackupsItem, {
+        props: { backup: backup(), loadBackups: vi.fn() },
+        global: { stubs: { ...menuStubs, ConfirmationDialog: false } },
+      })
+      await menuItem(wrapper, action)!.trigger('click')
+      await flushPromises()
+      await wrapper.setProps({ backup: backup({ deleting: true }) })
+      const dialog = document.body.querySelector('[role=dialog]')!
+      expect(dialog.textContent).toContain('This backup is being deleted.')
+      const confirm = [...dialog.querySelectorAll('button')].find(
+        button => button.textContent?.trim() === action
+      )!
+      expect(confirm.disabled).toBe(true)
+      confirm.click()
+      expect(deleteBackup).not.toHaveBeenCalled()
+      expect(restoreBackup).not.toHaveBeenCalled()
+    }
+  )
+
   it('downloads it, and says why a download failed', async () => {
     vi.mocked(downloadBackup).mockResolvedValueOnce(undefined)
     const { wrapper } = mountItem()

@@ -643,7 +643,11 @@ describe('a volume delete', () => {
   })
 
   it.each([
-    ['a container running', [stopped('c1'), container({ id: 'c2' })]],
+    [
+      'a container running',
+      [stopped('c1'), container({ id: 'c2' })],
+      'Deleting a volume needs every container stopped.',
+    ],
     [
       'a container in error',
       [
@@ -652,17 +656,17 @@ describe('a volume delete', () => {
           view: { headline: 'error', config: 'current', reason: 'unreachable', detail: null },
         }),
       ],
+      'Deleting a volume needs every container stopped.',
     ],
     [
       'a stopped container with a Deploy waiting',
       [stopped('c1', { queued: [{ operation: 'deploy', task_id: 't1', after: null }] })],
+      'A container has a pending action.',
     ],
-  ])('is disabled with %s, and says why in its tooltip', (_name, containers) => {
+  ])('is disabled with %s, and says why in its tooltip', (_name, containers, reason) => {
     const { button } = mountCard(containers)
 
     expect(button.attributes('disabled')).toBeDefined()
-    expect(button.attributes('data-reason')).toBe(
-      'Deleting a volume needs every container stopped.'
-    )
+    expect(button.attributes('data-reason')).toBe(reason)
   })
 })

@@ -194,3 +194,12 @@ def test_a_docker_config_puts_the_plugin_folders_before_its_own():
   assert docker_config('{"auths":{}}') == '{"auths": {}}'
   assert docker_config('{"auths":{},"cliPluginsExtraDirs":["/opt/plugins"]}', ("/root/.docker/cli-plugins",)) == (
       '{"auths": {}, "cliPluginsExtraDirs": ["/root/.docker/cli-plugins", "/opt/plugins"]}')
+  assert docker_config('{"auths":{},"cliPluginsExtraDirs":null}', ("/root/.docker/cli-plugins",)) == (
+      '{"auths": {}, "cliPluginsExtraDirs": ["/root/.docker/cli-plugins"]}')
+
+
+@pytest.mark.parametrize("bad", ['{"cliPluginsExtraDirs":"/opt/plugins"}', '{"cliPluginsExtraDirs":123}',
+                                 '{"cliPluginsExtraDirs":[1]}'])
+def test_a_docker_config_rejects_non_list_plugin_folders(bad):
+  with pytest.raises(ValueError, match="cliPluginsExtraDirs"):
+    docker_config(bad, ("/root/.docker/cli-plugins",))

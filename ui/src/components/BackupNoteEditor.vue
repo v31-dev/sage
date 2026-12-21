@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
+import { FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { ItemFooter } from '@/components/ui/item'
 import { Label } from '@/components/ui/label'
 import { Spinner } from '@/components/ui/spinner'
 import { BACKUP_NOTE_MAX_LENGTH } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 
 const props = defineProps<{
   note: string | null
@@ -15,10 +17,13 @@ const props = defineProps<{
 
 const emit = defineEmits<{ close: [] }>()
 
+const appStore = useAppStore()
 const draft = ref(props.note ?? '')
 const isSaving = ref(false)
+const readOnly = computed(() => isSaving.value || !!appStore.changesRefusal)
 
 async function onSubmit() {
+  if (readOnly.value) return
   isSaving.value = true
   try {
     const cleaned = draft.value.trim() || null
@@ -41,11 +46,14 @@ async function onSubmit() {
         <Input
           v-model="draft"
           :maxlength="BACKUP_NOTE_MAX_LENGTH"
-          :disabled="isSaving"
+          :disabled="readOnly"
           placeholder="e.g. Before upgrading to v0.3"
           autofocus
         />
       </div>
+      <FieldError v-if="!isSaving && appStore.changesRefusal">
+        {{ appStore.changesRefusal }}
+      </FieldError>
       <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
         <Button
           size="sm"
@@ -56,7 +64,7 @@ async function onSubmit() {
         >
           Cancel
         </Button>
-        <Button size="sm" type="submit" :disabled="isSaving">
+        <Button size="sm" type="submit" :disabled="readOnly">
           <Spinner v-if="isSaving" class="animate-spin" />
           Save
         </Button>

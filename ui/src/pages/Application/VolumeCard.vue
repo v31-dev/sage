@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
-import { Clock, Edit, Trash } from '@lucide/vue'
+import { Clock, Trash } from '@lucide/vue'
 import {
   Card,
   CardHeader,
@@ -36,7 +36,8 @@ import {
 } from '@/services/api'
 import SectionTitle from '@/components/SectionTitle.vue'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
-import IconButton from '@/components/IconButton.vue'
+import EditButton from '@/components/EditButton.vue'
+import { useAppStore } from '@/stores/app'
 import VolumeBackupButton from './VolumeBackupButton.vue'
 import VolumeRestoreDialog from './VolumeRestoreDialog.vue'
 import BackupScheduleField, {
@@ -52,6 +53,7 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {})
+const appStore = useAppStore()
 
 const localSchedule = computed(() => localBackupSchedule(props.volume.backup_schedule))
 
@@ -65,10 +67,20 @@ const backupKind = computed(() =>
       }
 )
 
-const deleteDisabled = computed(() =>
-  props.application.containers.some(
-    container => container.view.headline !== 'inactive' || container.queued.length > 0
-  )
+const deleteReason = computed(() => {
+  if (props.application.containers.some(container => container.view.headline !== 'inactive')) {
+    return 'Deleting a volume needs every container stopped.'
+  }
+  if (props.application.containers.some(container => container.queued.length > 0)) {
+    return 'A container has a pending action.'
+  }
+  return undefined
+})
+
+const deleteBody = computed(() =>
+  appStore.s3Configured
+    ? "The volume and its backups in the configured S3 store are deleted. This can't be undone."
+    : "The volume is deleted. No S3 store is configured, so any existing backup archives are left untouched. This can't be undone."
 )
 
 const isEditVolumeDialogOpen = ref(false)
@@ -81,6 +93,7 @@ const editForm = ref({
 })
 const editVolumeErrorMessage = ref('')
 const isClickedEditVolumeConfirm = ref(false)
+const editReadOnly = computed(() => isClickedEditVolumeConfirm.value || !!appStore.changesRefusal)
 
 function openEditVolumeDialog() {
   editVolumeErrorMessage.value = ''
@@ -93,6 +106,7 @@ function openEditVolumeDialog() {
 }
 
 async function onClickEditVolumeConfirm() {
+  if (editReadOnly.value) return
   editVolumeErrorMessage.value = ''
 
   if (!editForm.value.name.trim()) {
@@ -140,17 +154,17 @@ async function onClickConfirmDelete() {
       </CardDescription>
       <CardAction>
         <div class="flex items-center gap-1">
-          <IconButton :icon="Edit" label="Edit" @click="openEditVolumeDialog" />
+          <EditButton :saving="isClickedEditVolumeConfirm" @click="openEditVolumeDialog" />
           <ConfirmationButton
             triggerText="Delete"
             title="Delete Volume"
-            body="The volume and all its backups are deleted. This can't be undone."
+            :body="deleteBody"
             :description="props.volume.name"
             :icon="Trash"
             icon-only
             destructive
-            :disabled="deleteDisabled"
-            disabled-reason="Deleting a volume needs every container stopped."
+            :disabled="!!deleteReason"
+            :disabled-reason="deleteReason"
             :onConfirm="onClickConfirmDelete"
           />
         </div>
@@ -203,7 +217,7 @@ async function onClickConfirmDelete() {
           {{ props.volume.name }}
         </DialogDescription>
       </DialogHeader>
-      <FieldSet>
+      <FieldSet :disabled="editReadOnly">
         <FieldGroup>
           <Field>
             <FieldLabel for="edit-volume-name"> Name </FieldLabel>
@@ -220,14 +234,19 @@ async function onClickConfirmDelete() {
           <BackupScheduleField
             :id="`edit-volume-backup-${props.volume.id}`"
             v-model="editForm.backup_schedule"
+            :disabled="editReadOnly"
           />
           <VolumeCommandFields
             :id="`edit-volume-${props.volume.id}`"
             v-model:backup-command="editForm.backup_command"
             v-model:restore-command="editForm.restore_command"
           />
-          <Field>
-            <FieldError v-if="editVolumeErrorMessage">{{ editVolumeErrorMessage }}</FieldError>
+          <Field
+            v-if="
+              !isClickedEditVolumeConfirm && (appStore.changesRefusal || editVolumeErrorMessage)
+            "
+          >
+            <FieldError>{{ appStore.changesRefusal || editVolumeErrorMessage }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -243,7 +262,7 @@ async function onClickConfirmDelete() {
         </Button>
         <Button
           size="sm"
-          :disabled="isClickedEditVolumeConfirm || !editForm.name.trim() || !editForm.path.trim()"
+          :disabled="editReadOnly || !editForm.name.trim() || !editForm.path.trim()"
           @click="onClickEditVolumeConfirm"
         >
           <Spinner v-if="isClickedEditVolumeConfirm" class="animate-spin" />

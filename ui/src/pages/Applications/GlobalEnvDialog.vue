@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import {
@@ -15,34 +15,53 @@ import { Spinner } from '@/components/ui/spinner'
 import CustomInput from '@/components/CustomInput.vue'
 import FieldLabelHelp from '@/components/FieldLabelHelp.vue'
 import { fetchGlobalEnv, updateGlobalEnv } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 
 // The global env, read each time the dialog opens.
 const open = defineModel<boolean>('open', { required: true })
+const appStore = useAppStore()
 
 const envHelp =
   'KEY=VALUE pairs, one per line\nComments with # are allowed\nVALUE can be string quoted\n' +
   '${global.KEY} reads a line above\n' +
   "Keep tokens here for an application's GIT_AUTH_TOKEN or DOCKER_AUTH_CONFIG to refer to"
 const env = ref('')
-const loading = ref(false)
-const saving = ref(false)
+const loading = ref(true)
+const loadError = ref<string | null>(null)
+const saving = defineModel<boolean>('saving', { default: false })
 const error = ref('')
+const readOnly = computed(() => saving.value || !!appStore.changesRefusal)
 
-watch(open, async value => {
-  if (!value) return
-  env.value = ''
-  error.value = ''
+let openings = 0
+
+watch(
+  open,
+  value => {
+    if (value) load()
+  },
+  { immediate: true }
+)
+
+async function load() {
+  const opening = ++openings
+  const current = () => opening === openings && open.value
   loading.value = true
+  loadError.value = null
+  error.value = ''
   try {
-    env.value = (await fetchGlobalEnv()).env || ''
+    const data = await fetchGlobalEnv()
+    if (current()) env.value = data.env ?? ''
   } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Failed to load the global environment'
+    if (current())
+      loadError.value =
+        (err instanceof Error && err.message) || 'Failed to load the global environment'
   } finally {
-    loading.value = false
+    if (current()) loading.value = false
   }
-})
+}
 
 async function onSave() {
+  if (readOnly.value) return
   error.value = ''
   saving.value = true
   try {
@@ -66,7 +85,12 @@ async function onSave() {
           Every project and application can refer to these as ${global.KEY}.
         </DialogDescription>
       </DialogHeader>
-      <FieldSet>
+      <div v-if="loading" class="flex items-center gap-3 text-sm text-muted-foreground">
+        <Spinner class="animate-spin" />
+        Loading global environment…
+      </div>
+      <FieldError v-else-if="loadError">{{ loadError }}</FieldError>
+      <FieldSet v-else>
         <FieldGroup>
           <Field>
             <FieldLabelHelp for="global-env" :help="envHelp">
@@ -75,15 +99,15 @@ async function onSave() {
             <CustomInput
               id="global-env"
               v-model="env"
+              :readonly="readOnly"
               type="textarea"
               secret
               placeholder="e.g. LOG_LEVEL=info"
               class="resize-none"
-              :disabled="loading"
             />
           </Field>
-          <Field v-if="error">
-            <FieldError>{{ error }}</FieldError>
+          <Field v-if="!saving && (appStore.changesRefusal || error)">
+            <FieldError>{{ appStore.changesRefusal || error }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -91,7 +115,8 @@ async function onSave() {
         <Button size="sm" type="button" variant="outline" :disabled="saving" @click="open = false">
           Cancel
         </Button>
-        <Button size="sm" :disabled="loading || saving" @click="onSave">
+        <Button v-if="loadError" size="sm" @click="load">Retry</Button>
+        <Button v-else-if="!loading" size="sm" :disabled="readOnly" @click="onSave">
           <Spinner v-if="saving" class="animate-spin" />
           Save
         </Button>

@@ -25,7 +25,7 @@ from services.containers.record import (Applied, Authority, Baseline, Operation,
                                         encode_record)
 from services.containers.rendering import deployment_hash
 from services.containers.targets import Containers
-from services.db.models import Application, Container, ContainerEvent, Domain, File, Instance, Volume
+from services.db.models import Application, BaseModel, Container, ContainerEvent, Domain, File, Instance, Volume
 from services.logs import Logs
 from services.manager.builds import BuildsMixin
 from services.manager.containers import ContainersMixin
@@ -114,16 +114,27 @@ case "$1 $2 $4" in
     [ -e "$state/up-fails" ] && { echo "pull access denied"; exit 1; }
     [ -e "$state/exits" ] && echo "exited|$labels" > "$state/runtime-$name"
     ;;
-  inspect*)
-    [ -e "$state/runtime-$last" ] || { echo; echo "Error: No such object: $last" >&2; exit 1; }
-    cat "$state/runtime-$last"
+  "ps -a "*)
+    if [ -e "$state/daemon-down" ] || { [ -e "$state/fail-when-paused" ] && grep -qs '^exited|' "$state"/runtime-*; }; then
+      echo "Cannot connect to Docker" >&2
+      exit 1
+    fi
+    for file in "$state"/runtime-*; do
+      [ -f "$file" ] || continue
+      printf '%s|' "${file##*/runtime-}"
+      case "$last" in
+        '{{.Names}}|{{.State}}') cut -d '|' -f1 "$file" ;;
+        *) cat "$file" ;;
+      esac
+    done
     ;;
   exec*)
     grep -qs '^running|' "$state/runtime-$5" || { echo "Error response from daemon: container $5 is not running"; exit 1; }
     exec env "$4" sh -s
     ;;
   top*)
-    grep -qs '^running|' "$state/runtime-$2" || exit 1
+    [ -e "$state/top-fails" ] && { echo "Error response from daemon: top failed" >&2; exit 1; }
+    grep -qs '^running|' "$state/runtime-$2" || { echo "Error response from daemon: container $2 is not running" >&2; exit 1; }
     echo PID
     cat "$state/processes-$2" 2>/dev/null
     ;;
@@ -175,8 +186,14 @@ SYSTEMCTL = """#!/bin/sh
 state="$FAKE_DOCKER"
 for last; do :; done
 case "$1" in
-  stop) [ -e "$state/units-stay" ] || rm -f "$state"/unit-$last ;;
-  is-active) for unit in "$state"/unit-$last; do [ -e "$unit" ] && exit 0; done; exit 4 ;;
+  stop)
+    shift
+    [ -e "$state/units-stay" ] || for name do rm -f "$state"/unit-${name%.service}; done ;;
+  list-units)
+    [ -e "$state/list-fails" ] && exit 1
+    for unit in "$state"/unit-${last%.service}; do
+      [ -e "$unit" ] && echo "${unit##*/unit-}.service loaded active running"
+    done ;;
 esac
 exit 0
 """
@@ -222,7 +239,7 @@ class Worker:
 
   def leave_unit(self, container_id, prefix=None):
     """A unit of the placement's runtime commands (or of `prefix`'s), left active."""
-    (self.state / f"unit-{prefix or placement_unit(container_id)}-{len(self.units())}").touch()
+    (self.state / f"unit-{prefix or placement_unit(container_id)}-{len(self.units()):016x}").touch()
 
   def units(self) -> list[str]:
     return sorted(path.name.removeprefix("unit-") for path in self.state.glob("unit-*"))
@@ -247,7 +264,7 @@ class Worker:
       boot = self.state / "boot_id"
       boot.write_text(f"{self.boot_id}\n" if self.boot_id else "")
       command = command.replace("/proc/sys/kernel/random/boot_id", str(boot))
-    result = subprocess.run(["sh", "-c", command], capture_output=True, text=True, env=self.env)
+    result = subprocess.run(["sh", "-c", command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=self.env)
     if result.returncode:
       raise CommandError(f"Error executing command on {hostname}: exit code {result.returncode}\n{result.stdout}",
                          transient=result.returncode == EX_TEMPFAIL)
@@ -449,6 +466,46 @@ class TestDeploy:
     await deploy(manager, container)
     assert sorted(path.name for path in files.iterdir()) == [kept.id]
 
+  async def test_cancelled_file_cleanup_cannot_remove_a_later_deploys_files(
+          self, manager, worker_host, container, application, monkeypatch):
+    file = File.create(application=application, path="/etc/app.conf", content="new")
+    delayed = asyncio.get_running_loop().create_future()
+    execute = worker_host.exec_command
+
+    async def hold_cleanup(hostname, command, **options):
+      if "/secrets " in command and not delayed.done():
+        unit = options.get("unit")
+        if unit:
+          worker_host.leave_unit(container.id, prefix=unit)
+        delayed.set_result((command, unit))
+        await asyncio.Event().wait()
+      return await execute(hostname, command, **options)
+
+    monkeypatch.setattr(worker_host, "exec_command", hold_cleanup)
+    manager.request_deploy(container.id)
+    manager.task_queue.dispatch_tick()
+    command, unit = await asyncio.wait_for(delayed, 5)
+    manager.request_stop(container.id)
+    await manager.run()
+    assert worker_record(container).operation.contract == "stop"
+    manager.request_deploy(container.id)
+    await manager.run()
+    record = worker_record(container)
+    assert (record.operation.contract, record.operation.outcome) == ("deploy", "succeeded")
+    # A remote command can resume after cancellation unless its unit was stopped.
+    if not unit or worker_host.units():
+      await execute(container.worker_id, command)
+    assert placement_file(container, f"files/{file.id}").read_text() == "new"
+
+  @pytest.mark.parametrize("step", ["ls -1", "/volumes/0123456789abcdef"])
+  async def test_unconfirmed_volume_directory_changes_leave_deploy_recovering(self, manager, worker_host, container, step):
+    placement_file(container, "volumes/0123456789abcdef").mkdir(parents=True)
+    worker_host.loses = step
+    with pytest.raises(TaskFailed, match="may still be running"):
+      await deploy(manager, container)
+    assert worker_record(container).operation.phase == "recovering"
+    assert worker_host.runtime(container) is None
+
   async def test_a_redeploy_replaces_the_running_deployment(self, manager, worker_host, container):
     await deploy(manager, container)
     first = worker_record(container).operation.id
@@ -534,6 +591,16 @@ class TestDeploy:
     assert detail in record.settled.reason and record.settled.result == "failed" and record.applied is None
     assert worker_host.runtime(container) is None
 
+  async def test_a_deploy_cannot_replace_files_when_stop_verification_fails(self, manager, worker_host, container):
+    place(container, deployed(container))
+    worker_host.run(container, "running d0")
+    worker_host.flag("daemon-down")
+    with pytest.raises(TaskFailed):
+      await deploy(manager, container)
+    assert worker_host.runtime(container) is None
+    assert not placement_file(container, ".env").exists() and not placement_file(container, "docker-compose.yml").exists()
+    assert worker_record(container).operation.phase == "recovering"
+
   async def test_a_deploy_whose_stop_fails_changes_no_file_and_is_left_recovering(self, manager, worker_host, container):
     place(container, deployed(container))
     worker_host.run(container, "running d0")
@@ -585,6 +652,16 @@ class TestDeploy:
     await deploy(manager, container)
     assert [line["message"] for line in Logs().query_application_lines("demo-web")["lines"]] == [
         "Deployed (task t1)"]
+
+  async def test_a_failed_runtime_lookup_does_not_confirm_absence(self, manager, worker_host, container):
+    worker_host.flag("daemon-down")
+    with pytest.raises(CommandError):
+      await manager.inspect_runtime(container.worker_id, container.id)
+
+  async def test_a_similarly_named_runtime_is_not_the_target(self, manager, worker_host, container):
+    (worker_host.state / f"runtime-{runtime_name(container.id)}-other").write_text("running|d0|||\n")
+    reading, _, _ = await manager.inspect_runtime(container.worker_id, container.id)
+    assert reading.state == "absent"
 
   async def test_inspect_runtime_reads_the_workers_boot_id_and_refuses_an_answer_without_one(self, manager, worker_host, container):
     reading, verified_at, boot_id = await manager.inspect_runtime(container.worker_id, container.id)
@@ -644,16 +721,83 @@ class TestImageRefusals:
     await deploy(manager, container)
     assert worker_host.units() == []
 
-  async def test_leftover_units_that_cannot_be_stopped_refuse_it_before_any_pull(
-          self, manager, worker_host, container, application, notices, running):
+  @pytest.mark.parametrize("failure", ["units-stay", "list-fails", "top-fails"])
+  async def test_unconfirmed_cleanup_refuses_deploy_before_any_pull(
+          self, manager, worker_host, container, application, notices, running, failure):
     worker_host.leave_unit(container.id)
-    worker_host.flag("units-stay")
+    worker_host.flag(failure)
     with pytest.raises(TaskFailed, match="what earlier work on it left running could not be stopped"):
       await deploy(manager, container)
     assert (worker_record(container), worker_host.runtime(container)) == (deployed(container), running)
     assert not (worker_host.state / "pulled").exists()
     assert events(container)[0][2]["refusal"] == "leftovers"
     assert [level for level, _, _ in notices()] == ["error"]
+
+
+class TestUnitCleanup:
+  async def test_a_delayed_stop_leaves_a_newer_unit_running_and_fails_verification(
+          self, manager, worker_host, container, monkeypatch):
+    worker_host.leave_unit(container.id)
+    execute = worker_host.exec_command
+    delayed = []
+
+    async def lose_stop(hostname, command, **options):
+      if command.startswith("systemctl stop"):
+        delayed.append(command)
+        raise CommandError("lost")
+      return await execute(hostname, command, **options)
+
+    monkeypatch.setattr(worker_host, "exec_command", lose_stop)
+    with pytest.raises(CommandError) as error:
+      await manager.stop_leftovers("w1", container.id)
+    assert error.value.running
+    worker_host.leave_unit(container.id)
+    later = worker_host.units()[-1]
+    with pytest.raises(CommandError):
+      await execute("w1", delayed[0])
+    assert worker_host.units() == [later]
+
+  @pytest.mark.parametrize("unexpected", ["sage-run-*.service", "sage-worker-0123456789abcdef.service", "invalid"])
+  async def test_a_bad_listing_stops_nothing(self, manager, worker_host, container, monkeypatch, unexpected):
+    worker_host.leave_unit(container.id)
+    before = worker_host.units()
+    execute = worker_host.exec_command
+
+    async def bad_listing(hostname, command, **options):
+      status, lines = await execute(hostname, command, **options)
+      return status, [*lines, unexpected]
+
+    monkeypatch.setattr(worker_host, "exec_command", bad_listing)
+    with pytest.raises(CommandError, match="Unexpected unit listing"):
+      await manager.stop_leftovers("w1", container.id)
+    assert worker_host.units() == before
+
+  async def test_placement_cleanup_stops_its_own_traefik_network_unit_without_touching_others(
+          self, manager, worker_host, container):
+    from services.workers.rendering import WORKER_UNIT, worker_network_unit
+    other_id = "fedcba9876543210"
+    worker_host.leave_unit(container.id, prefix=worker_network_unit(container.id))
+    worker_host.leave_unit(other_id, prefix=worker_network_unit(other_id))
+    worker_host.leave_unit(container.id, prefix=WORKER_UNIT)
+    await manager.stop_leftovers("w1", container.id)
+    assert not any(unit.startswith(worker_network_unit(container.id)) for unit in worker_host.units())
+    assert any(unit.startswith(worker_network_unit(other_id)) for unit in worker_host.units())
+    assert any(unit.startswith(f"{WORKER_UNIT}-") and not unit.startswith(f"{WORKER_UNIT}-network-")
+               for unit in worker_host.units())
+    # A stack writer stops both regular worker units and network attachment units.
+    await manager.stop_leftovers("w1")
+    assert worker_host.units() == []
+
+  async def test_a_stop_refuses_to_run_compose_down_while_its_traefik_network_unit_stays_active(
+          self, manager, worker_host, container):
+    from services.workers.rendering import worker_network_unit
+    place(container, deployed(container))
+    worker_host.run(container, "running d0")
+    worker_host.leave_unit(container.id, prefix=worker_network_unit(container.id))
+    worker_host.flag("units-stay")
+    with pytest.raises(TaskFailed):
+      await manager.stop_container(container.id)
+    assert worker_host.runtime(container) == "running d0"
 
 
 class TestStop:
@@ -867,6 +1011,23 @@ class TestDelete:
     assert events(container) == [("delete", "rejected", {"refusal": "authority"})]
     assert worker_record(container) is not None
 
+  async def test_unconfirmed_directory_removal_preserves_delete_intent_without_rewriting_the_record(
+          self, manager, worker_host, container):
+    place(container, deployed(container))
+    worker_host.loses = "rm -rf"
+    manager.request_delete(container.id)
+    await manager.run()
+    assert intent(container) == "delete"
+    operation = worker_record(container).operation
+    assert (operation.contract, operation.phase) == ("delete", "executing")
+    assert events(container)[-1][:2] == ("delete", "failed")
+
+    worker_host.loses = None
+    manager.request_delete(container.id, resume=True)
+    await manager.run()
+    assert Container.get_or_none(Container.id == container.id) is None
+    assert not placement_file(container, "").exists()
+
   async def test_a_failed_delete_keeps_the_row_and_says_why(self, manager, worker_host, container):
     place(container, deployed(container))
     worker_host.run(container, "running d0")
@@ -934,6 +1095,15 @@ class TestDomainApplies:
     (worker_host.state / "up-fails").unlink()
     await manager.delete_container(container.id)
     assert manager.applied == [[allowing]] * 4
+
+  async def test_a_delete_still_refreshes_callers_when_directory_removal_is_unconfirmed(
+          self, manager, worker_host, container, allowing):
+    place(container, deployed(container))
+    worker_host.run(container, "running d0")
+    worker_host.loses = "rm -rf"
+    with pytest.raises(TaskFailed):
+      await manager.delete_container(container.id)
+    assert worker_host.runtime(container) is None and manager.applied == [[allowing]]
 
   async def test_a_refused_operation_has_nothing_applied(self, manager, worker_host, container, allowing):
     worker_host.reachable = False
@@ -1190,7 +1360,7 @@ class TestRecovery:
     await manager.recover_container(container.id, "d9")
     assert notices() == [("warning", "Demo / Web on w1 was stopped: its deploy did not finish.", PAGE)]
     assert "Found an unsettled deploy (d9); recovering." in caplog.messages
-    assert worker_host.units() == [f"{placement_unit(ORPHAN)}-1"] and worker_host.runtime(container) is None
+    assert worker_host.units() == [f"{placement_unit(ORPHAN)}-0000000000000001"] and worker_host.runtime(container) is None
     record = worker_record(container)
     assert (record.settled.operation_id, record.settled.runtime_goal, record.settled.result, record.settled.reason) == (
         "d9", "stopped", "failed", "its deploy was interrupted")
@@ -1265,7 +1435,7 @@ class TestStopTakeOver:
     worker_host.leave_unit(container.id)
     worker_host.leave_unit(ORPHAN)
     await manager.stop_container(container.id)
-    assert worker_host.units() == [f"{placement_unit(ORPHAN)}-1"] and worker_host.runtime(container) is None
+    assert worker_host.units() == [f"{placement_unit(ORPHAN)}-0000000000000001"] and worker_host.runtime(container) is None
     record = worker_record(container)
     assert (record.settled.operation_id, record.settled.result, record.settled.reason) == (record.operation.id, "succeeded", None)
     assert (record.operation.contract, record.operation.phase, record.applied) == (
@@ -1610,10 +1780,25 @@ class TestOrphanCleanup:
     assert not directory.exists() and worker_host.runtime(SimpleNamespace(id=ORPHAN)) is None
     assert notices() == [("warning", "Removed a leftover container from worker w1.", f"{MANAGER}/workers/w1")]
 
+  async def test_a_cleanup_that_outlives_its_workers_row_reaches_nothing(self, manager, worker_host, notices):
+    from services.db.models import Worker
+    directory = orphan_placement(worker_host)
+    Worker.delete().where(Worker.hostname == "w1").execute()
+    await manager.cleanup_orphan("w1", ORPHAN)
+    assert directory.exists() and worker_host.runtime(SimpleNamespace(id=ORPHAN)) is not None
+    assert manager.traefik_networks == [] and notices() == []
+
   async def test_a_cleanup_asks_for_traefiks_networks_so_its_network_goes(self, manager, worker_host, container):
     orphan_placement(worker_host, running=False)
     await manager.cleanup_orphan("w1", ORPHAN)
     assert manager.traefik_networks == ["w1"]
+
+  async def test_unconfirmed_orphan_removal_does_not_report_success(self, manager, worker_host, container, notices):
+    directory = orphan_placement(worker_host, running=False)
+    worker_host.loses = "rm -rf"
+    with pytest.raises(TaskFailed):
+      await manager.cleanup_orphan("w1", ORPHAN)
+    assert directory.exists() and notices() == []
 
   async def test_a_bare_directory_is_removed(self, manager, worker_host, container, notices):
     directory = orphan_placement(worker_host, running=False)
@@ -1963,3 +2148,16 @@ class TestStopPrecedence:
       manager.lifecycle_request(container, name, body, {})
     assert manager.request_stop(container.id) == stop
     assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [stop]
+
+  async def test_lifecycle_request_closure_retains_no_orm_model_and_tracks_intent(self, manager, container):
+    seen = []
+
+    async def body(container_id):
+      seen.append((container_id, Container.get_by_id(container_id).intent))
+
+    request = manager.lifecycle_request(container, "stop", body, {})
+    captured = [cell.cell_contents for cell in (request["task"].__closure__ or ())]
+    assert not any(isinstance(value, BaseModel) for value in captured)
+    await request["task"](**request["params"], **request["inputs"])
+    assert seen == [(container.id, "stop")]
+    assert Container.get_by_id(container.id).intent is None

@@ -1,6 +1,9 @@
 import contextlib
 import logging
 import sqlite3
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -73,6 +76,36 @@ def file_schema(path):
   with contextlib.closing(sqlite3.connect(path)) as file:
     return file.execute("SELECT type, name, sql FROM sqlite_master ORDER BY name").fetchall(), file.execute(
         "PRAGMA user_version").fetchone()[0]
+
+
+def test_importing_models_codecs_and_values_leaves_database_and_encryption_uninitialized(tmp_path):
+  # A fresh interpreter runs defaults, decorators and class bodies even when pytest already imported every model.
+  app = Path(__file__).resolve().parents[3]
+  result = subprocess.run([sys.executable, "-c", """
+import importlib
+import pkgutil
+import sys
+from pathlib import Path
+
+import config
+import values
+
+config.DATA_DIR = Path(sys.argv[1])
+config.DB_PATH = config.DATA_DIR / "data.db"
+
+def forbid_connection(event, args):
+  if event == "sqlite3.connect":
+    raise AssertionError("SQLite opened during import")
+
+sys.addaudithook(forbid_connection)
+from services.db import encryption, fields, models
+for module in pkgutil.walk_packages(values.__path__, "values."):
+  importlib.import_module(module.name)
+assert models.db.database is None
+assert encryption._cipher is None
+print("imports complete")
+""", str(tmp_path)], cwd=app, capture_output=True, text=True, timeout=15)
+  assert result.returncode == 0 and "imports complete" in result.stdout, result.stderr
 
 
 def test_opens_in_the_data_dir(db, data_dir):
@@ -485,6 +518,32 @@ class TestPlatformCopies:
     assert sorted(worker.hostname for worker in Worker.select()) == ["w1", "w2"]
     assert (Instance.get().state_generation, ContainerEvent.select().count()) == (generation, 1)
     assert [path for path in config.DB_PATH.parent.iterdir() if ".restore-" in path.name] == []
+
+  def test_a_safety_copy_unlink_error_does_not_fail_a_committed_install_or_mask_a_rollback(
+          self, live, tmp_path, monkeypatch, caplog):
+    Database().snapshot(tmp_path / "snapshot.db")
+    Worker.create(hostname="w2", subdomain="blue")
+    generation = Instance.get().state_generation
+    real_unlink = Path.unlink
+
+    def failing_unlink(self, *args, **kwargs):
+      if ".restore-" in self.name:
+        raise OSError("busy")
+      return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+    with caplog.at_level(logging.WARNING, logger="services.db.database"):
+      run = Database().install(tmp_path / "snapshot.db", {})
+    assert run and [worker.hostname for worker in Worker.select()] == ["w1"]
+    assert Instance.get().state_generation != generation
+    assert "Could not remove the restore safety copy" in caplog.text
+
+    def refuse(*_):
+      raise SchemaRefused(config.DB_PATH, "its tables differ")
+
+    monkeypatch.setattr(Database(), "migrate", refuse)
+    with pytest.raises(SchemaRefused):
+      Database().install(tmp_path / "snapshot.db", {})
 
 
 def test_a_checkpoint_leaves_every_committed_change_in_the_file_alone_and_the_wal_empty(db, tmp_path):

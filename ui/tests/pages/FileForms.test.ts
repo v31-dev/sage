@@ -152,6 +152,21 @@ describe('a file card', () => {
     expect(wrapper.text()).toContain('Empty')
   })
 
+  it('blocks reopening the file editor while the card refreshes', async () => {
+    vi.mocked(updateApplicationFile).mockResolvedValue(file())
+    let loaded!: () => void
+    const wrapper = mountCard(
+      {},
+      vi.fn(() => new Promise<void>(resolve => (loaded = resolve)))
+    )
+    await click(wrapper, 'Edit')
+    await click(wrapper, 'Save')
+    expect(button(wrapper, 'Edit').attributes('disabled')).toBeDefined()
+    loaded()
+    await flushPromises()
+    expect(button(wrapper, 'Edit').attributes('disabled')).toBeUndefined()
+  })
+
   it('edits the file from what it holds, by its id', async () => {
     vi.mocked(updateApplicationFile).mockResolvedValue(file())
     const wrapper = mountCard()

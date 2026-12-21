@@ -74,17 +74,29 @@ describe.each([
     expect(busy(setup(component, null).wrapper)).toBe(false)
   })
 
-  it('shows its own work while it is in progress, wherever it was started', async () => {
+  it('shows its own work while it is in progress, with an explanation until it finishes', async () => {
     const { wrapper, push } = setup(component)
     expect([busy(wrapper), disabled(wrapper, which)]).toEqual([false, false])
 
     await push(inProgress(true))
     await flushPromises()
     expect([busy(wrapper), disabled(wrapper, which)]).toEqual([true, true])
+    if (which === 'backup') {
+      expect(wrapper.getComponent(ActionButton).props('reason')).toBe(
+        'A backup is already running.'
+      )
+    } else {
+      expect(action(wrapper, which).text()).toContain('Looking for backups in S3.')
+    }
 
     await push(inProgress(false))
     await flushPromises()
     expect([busy(wrapper), disabled(wrapper, which)]).toEqual([false, false])
+    if (which === 'backup') {
+      expect(wrapper.getComponent(ActionButton).props('reason')).toBeUndefined()
+    } else {
+      expect(action(wrapper, which).text()).not.toContain('Looking for backups in S3.')
+    }
   })
 
   it('does not show the other work as its own', async () => {

@@ -5,10 +5,10 @@ from datetime import datetime
 import pytest
 
 from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING, ContainerFacts, ContainerView, Correction, Runtime, RuntimeReading,
-                                           available, container_refusal, correction, cpu_limit_refusal, decide_container, deploy_details,
-                                           emergency_by_intent, health_change, inherited_failure, lifecycle_refusal, maintenance_admission,
-                                           maintenance_refusal, outranked, reconciliation, recovery_incident, restore_rule, stopped_by_intent,
-                                           volume_deletion_refusal)
+                                           applied_build, available, container_refusal, correction, cpu_limit_refusal, decide_container,
+                                           deploy_details, emergency_by_intent, health_change, inherited_failure, lifecycle_refusal,
+                                           maintenance_admission, maintenance_refusal, outranked, reconciliation, recovery_incident, restore_rule,
+                                           runs_deployment, stopped_by_intent, volume_deletion_refusal)
 from services.containers.record import CONTRACTS, PHASES, READS, Applied, Authority, Operation, Settled, TargetRead, TargetRecord
 
 AT = datetime(2026, 1, 1, 12)
@@ -101,6 +101,8 @@ SCENARIOS = {
                                              "h1", "checking", "current", None),
     "another deployment running than the applied one": (DEPLOYED, known(deployment="d0"), None, "h1", "error", "current",
                                                         "unexpected_deployment"),
+    "a running container without authority labels": (DEPLOYED, known(authority=None), None, "h1", "error", "current",
+                                                     "unexpected_deployment"),
     "a reset after a failure": (present(applied=APPLIED, settled=FAILED, operation=Operation("r1", "reset", "executing", AT)),
                                 known("exited"), "reset", "h1", "error", "current", "failed"),
     "a live delete": (DEPLOYED, known(), "delete", "h1", "deleting", "current", None),
@@ -207,7 +209,7 @@ def check_invariants(target, runtime, live, intent, queued) -> ContainerView:
   if view.headline in ("active", "emergency"):
     assert not others and live not in PROGRESS and not pending and not orphaned and settled in (RUNNING_OK, RUNNING_BOOT), facts
     assert runtime.knowledge == "known" and runtime.reading.state == "running", facts
-    assert runtime.reading.deployment_id == record.applied.deployment_id, facts
+    assert runtime.reading.authority == OURS and runtime.reading.deployment_id == record.applied.deployment_id, facts
     assert record.applied.emergency_mode is (view.headline == "emergency"), facts
   if view.headline == "active":
     assert runtime.reading.health != "unhealthy", facts
@@ -495,46 +497,50 @@ MAINTENANCE = {
     "a manual backup of one stopped by its record that runs": ("backup_stopped", STOPPED_OK, APPLIED, RuntimeReading("running", "d1"),
                                                                "running"),
     "a manual backup of one never deployed": ("backup_stopped", None, None, RuntimeReading("absent"), "not_deployed"),
-    "an automatic backup of one running its deployment": ("backup_preserve", RUNNING_OK, APPLIED, RuntimeReading("running", "d1"), None),
+    "an automatic backup of one running its deployment": ("backup_preserve", RUNNING_OK, APPLIED, RuntimeReading("running", "d1", authority=OURS), None),
     "an automatic backup of one stopped": ("backup_preserve", STOPPED_OK, APPLIED, RuntimeReading("absent"), None),
     "an automatic backup after a failure": ("backup_preserve", FAILED, APPLIED, RuntimeReading("exited"), "failed"),
-    "an automatic backup of one that exited": ("backup_preserve", RUNNING_OK, APPLIED, RuntimeReading("exited", "d1"), "unexpected_runtime"),
-    "an automatic backup of one running another deployment": ("backup_preserve", RUNNING_OK, APPLIED, RuntimeReading("running", "d0"),
+    "an automatic backup of one that exited": ("backup_preserve", RUNNING_OK, APPLIED, RuntimeReading("exited", "d1", authority=OURS), "unexpected_runtime"),
+    "an automatic backup of one running another deployment": ("backup_preserve", RUNNING_OK, APPLIED, RuntimeReading("running", "d0", authority=OURS),
                                                               "unexpected_runtime"),
-    "an automatic backup of one stopped that runs": ("backup_preserve", STOPPED_OK, APPLIED, RuntimeReading("running", "d1"),
+    "an automatic backup of one running without authority": ("backup_preserve", RUNNING_OK, APPLIED, RuntimeReading("running", "d1"),
+                                                             "unexpected_runtime"),
+    "an automatic backup of one running stale authority": ("backup_preserve", RUNNING_OK, APPLIED, RuntimeReading("running", "d1", authority=RESTORED),
+                                                           "unexpected_runtime"),
+    "an automatic backup of one stopped that runs": ("backup_preserve", STOPPED_OK, APPLIED, RuntimeReading("running", "d1", authority=OURS),
                                                      "unexpected_runtime"),
     "an automatic backup whose runtime is not known": ("backup_preserve", STOPPED_OK, APPLIED, None, "unexpected_runtime"),
     "an automatic backup of one never deployed": ("backup_preserve", None, None, RuntimeReading("absent"), "not_deployed"),
-    "a backup by commands of one running its deployment": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("running", "d1"), None),
+    "a backup by commands of one running its deployment": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("running", "d1", authority=OURS), None),
     "a backup by commands of one stopped": ("backup_live", STOPPED_OK, APPLIED, RuntimeReading("absent"), "not_running"),
-    "a backup by commands of one that exited": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("exited", "d1"), "not_running"),
-    "a backup by commands of one stopped that runs": ("backup_live", STOPPED_OK, APPLIED, RuntimeReading("running", "d1"),
+    "a backup by commands of one that exited": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("exited", "d1", authority=OURS), "not_running"),
+    "a backup by commands of one stopped that runs": ("backup_live", STOPPED_OK, APPLIED, RuntimeReading("running", "d1", authority=OURS),
                                                       "not_running"),
     "a backup by commands after a deploy that failed": ("backup_live", Settled("d1", "running", "failed", AT), APPLIED,
-                                                        RuntimeReading("running", "d1"), "failed"),
-    "a backup by commands of one running another deployment": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("running", "d0"),
+                                                        RuntimeReading("running", "d1", authority=OURS), "failed"),
+    "a backup by commands of one running another deployment": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("running", "d0", authority=OURS),
                                                                "unexpected_runtime"),
     "a backup by commands whose runtime is not known": ("backup_live", RUNNING_OK, APPLIED, None, "not_running"),
-    "a backup by commands of one never deployed": ("backup_live", None, None, RuntimeReading("running", "d1"), "not_deployed"),
+    "a backup by commands of one never deployed": ("backup_live", None, None, RuntimeReading("running", "d1", authority=OURS), "not_deployed"),
     "a restore into a stopped container": ("restore_stopped", STOPPED_OK, APPLIED, RuntimeReading("absent"), None),
     "a restore into one never deployed": ("restore_stopped", None, None, RuntimeReading("absent"), None),
     "a restore after a failure that left it stopped": ("restore_stopped", FAILED, APPLIED, RuntimeReading("exited"), "failed"),
-    "a restore into a running container": ("restore_stopped", RUNNING_OK, APPLIED, RuntimeReading("running", "d1"), "running"),
-    "a restore into one never deployed that runs": ("restore_stopped", None, None, RuntimeReading("running", "d1"), "running"),
-    "a restore in place into a running container": ("restore_live", RUNNING_OK, APPLIED, RuntimeReading("running", "d1"), None),
+    "a restore into a running container": ("restore_stopped", RUNNING_OK, APPLIED, RuntimeReading("running", "d1", authority=OURS), "running"),
+    "a restore into one never deployed that runs": ("restore_stopped", None, None, RuntimeReading("running", "d1", authority=OURS), "running"),
+    "a restore in place into a running container": ("restore_live", RUNNING_OK, APPLIED, RuntimeReading("running", "d1", authority=OURS), None),
     "a restore in place into a stopped container": ("restore_live", STOPPED_OK, APPLIED, RuntimeReading("absent"), None),
     "a restore in place into one never deployed": ("restore_live", None, None, RuntimeReading("absent"), None),
-    "a restore in place into one never deployed that runs": ("restore_live", None, None, RuntimeReading("running", "d1"), "running"),
+    "a restore in place into one never deployed that runs": ("restore_live", None, None, RuntimeReading("running", "d1", authority=OURS), "running"),
     "a restore in place after a failure": ("restore_live", FAILED, APPLIED, RuntimeReading("exited"), "failed"),
-    "a restore in place into one that exited": ("restore_live", RUNNING_OK, APPLIED, RuntimeReading("exited", "d1"),
+    "a restore in place into one that exited": ("restore_live", RUNNING_OK, APPLIED, RuntimeReading("exited", "d1", authority=OURS),
                                                 "unexpected_runtime"),
     "a restore in place into one running another deployment": ("restore_live", RUNNING_OK, APPLIED,
-                                                               RuntimeReading("running", "d0"), "unexpected_runtime"),
-    "a backup by commands of one in Emergency mode": ("backup_live", RUNNING_OK, EMERGENCY, RuntimeReading("running", "d1"),
+                                                               RuntimeReading("running", "d0", authority=OURS), "unexpected_runtime"),
+    "a backup by commands of one in Emergency mode": ("backup_live", RUNNING_OK, EMERGENCY, RuntimeReading("running", "d1", authority=OURS),
                                                       "emergency"),
-    "an automatic backup of one in Emergency mode": ("backup_preserve", RUNNING_OK, EMERGENCY, RuntimeReading("running", "d1"),
+    "an automatic backup of one in Emergency mode": ("backup_preserve", RUNNING_OK, EMERGENCY, RuntimeReading("running", "d1", authority=OURS),
                                                      "emergency"),
-    "a restore in place into one in Emergency mode": ("restore_live", RUNNING_OK, EMERGENCY, RuntimeReading("running", "d1"),
+    "a restore in place into one in Emergency mode": ("restore_live", RUNNING_OK, EMERGENCY, RuntimeReading("running", "d1", authority=OURS),
                                                       "emergency"),
     "a backup of one stopped after Emergency mode": ("backup_stopped", STOPPED_OK, EMERGENCY, RuntimeReading("absent"), None),
     "a restore in place into one stopped after Emergency mode": ("restore_live", STOPPED_OK, EMERGENCY, RuntimeReading("absent"),
@@ -544,7 +550,7 @@ MAINTENANCE = {
 
 @pytest.mark.parametrize("contract, settled, applied, reading, expected", MAINTENANCE.values(), ids=MAINTENANCE.keys())
 def test_the_backup_refusal_table(contract, settled, applied, reading, expected):
-  assert maintenance_refusal(contract, settled, applied, reading) == expected
+  assert maintenance_refusal(contract, settled, applied, reading, OURS) == expected
 
 
 @pytest.mark.parametrize("backup_command, restore_command, rule", [
@@ -564,22 +570,27 @@ def test_a_restore_follows_the_rules_its_volumes_commands_give(backup_command, r
 ], ids=["stopped", "running for a stopped backup", "failed for a stopped restore", "unhealthy for a backup by commands",
         "stopped for a backup by commands", "stopped for a restore in place", "checking for a restore in place"])
 def test_a_request_takes_only_the_views_its_rules_admit(contract, view, expected):
-  settled, reading = (RUNNING_OK, RuntimeReading("running", "d1")) if view.headline in ("active", "error") else (STOPPED_OK, RuntimeReading("absent"))
-  assert maintenance_admission(contract, view, settled, APPLIED, reading) == expected
+  settled, reading = (
+      (RUNNING_OK, RuntimeReading("running", "d1", authority=OURS)) if view.headline in ("active", "error")
+      else (STOPPED_OK, RuntimeReading("absent")))
+  assert maintenance_admission(contract, view, settled, APPLIED, reading, OURS) == expected
 
 
 def test_an_admitted_view_still_gets_the_refusal_of_its_record_and_runtime():
   assert maintenance_admission("backup_live", ContainerView("emergency", "current"), RUNNING_OK, EMERGENCY,
-                               RuntimeReading("running", "d1")) == "emergency"
+                               RuntimeReading("running", "d1", authority=OURS), OURS) == "emergency"
 
 
 def test_every_combination_gets_the_backup_refusal_its_rules_give():
-  readings = [None, *(RuntimeReading(state, deployment) for state in ("absent", "exited", "created", *RUNNING) for deployment in (None, "d0", "d1"))]
+  readings = [None, *(RuntimeReading(state, deployment, authority=authority)
+                      for state in ("absent", "exited", "created", *RUNNING)
+                      for deployment in (None, "d0", "d1")
+                      for authority in (None, OURS, RESTORED, FOREIGN))]
   for contract, settled, applied, reading in itertools.product(
           ("backup_stopped", "backup_live", "backup_preserve", "restore_stopped", "restore_live"),
           (None, RUNNING_OK, STOPPED_OK, FAILED, Settled("d1", "running", "failed", AT)),
           (None, APPLIED, EMERGENCY), readings):
-    result = maintenance_refusal(contract, settled, applied, reading)
+    result = maintenance_refusal(contract, settled, applied, reading, OURS)
     emergency = applied is not None and applied.emergency_mode
     running = reading is not None and reading.state in RUNNING
     facts = (contract, settled, applied, reading)
@@ -590,7 +601,7 @@ def test_every_combination_gets_the_backup_refusal_its_rules_give():
     elif contract == "backup_live" and (settled.runtime_goal == "stopped" or not running):
       assert result == "not_running", facts
     elif contract == "backup_live":
-      kept = applied is not None and reading.deployment_id == applied.deployment_id
+      kept = applied is not None and reading.authority == OURS and reading.deployment_id == applied.deployment_id
       assert result == ("failed" if settled.result == "failed" else "emergency" if emergency
                         else None if kept else "unexpected_runtime"), facts
     elif contract not in ("backup_preserve", "restore_live") and (settled.runtime_goal == "running" or running):
@@ -602,9 +613,26 @@ def test_every_combination_gets_the_backup_refusal_its_rules_give():
     elif settled.runtime_goal == "running" and emergency:
       assert result == "emergency", facts
     else:
-      kept = (running and applied is not None and reading.deployment_id == applied.deployment_id if settled.runtime_goal == "running"
+      kept = (running and applied is not None and reading.authority == OURS and reading.deployment_id == applied.deployment_id
+              if settled.runtime_goal == "running"
               else reading is not None and not running)
       assert result == (None if kept else "unexpected_runtime"), facts
+
+
+def test_applied_build_and_runs_deployment_require_matching_authority():
+  built = Applied("d1", "h1", AT, build="b1")
+  assert applied_build(TargetRead("present", TargetRecord(OURS, built, RUNNING_OK)), OURS) == "b1"
+  assert applied_build(TargetRead("present", TargetRecord(RESTORED, built, RUNNING_OK)), OURS) is None
+  assert applied_build(TargetRead("present", TargetRecord(FOREIGN, built, RUNNING_OK)), OURS) is None
+  assert applied_build(TargetRead("unreachable", TargetRecord(OURS, built, RUNNING_OK)), OURS) is None
+  assert applied_build(TargetRead("absent"), OURS) is None
+
+  assert runs_deployment(RuntimeReading("running", "d1", authority=OURS), OURS, "d1") is True
+  assert runs_deployment(RuntimeReading("running", "d1", authority=None), OURS, "d1") is False
+  assert runs_deployment(RuntimeReading("running", "d1", authority=RESTORED), OURS, "d1") is False
+  assert runs_deployment(RuntimeReading("running", "d1", authority=FOREIGN), OURS, "d1") is False
+  assert runs_deployment(RuntimeReading("running", "d0", authority=OURS), OURS, "d1") is False
+  assert runs_deployment(None, OURS, "d1") is False
 
 
 INTERRUPTED = Operation("d3", "deploy", "executing", AT)

@@ -12,18 +12,20 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  cancelled: [outcome: 'removed' | 'cancelling']
+  cancelled: [taskId: string, outcome: 'removed' | 'cancelling']
 }>()
 
 async function onConfirm() {
-  const { outcome } = await cancelBuild(props.project, props.application, props.taskId)
+  const { project, application, taskId } = props
+  const { outcome } = await cancelBuild(project, application, taskId)
   toast.success(outcome === 'cancelling' ? 'Cancelling build' : 'Build cancelled')
-  emit('cancelled', outcome)
+  emit('cancelled', taskId, outcome)
 }
 </script>
 
 <template>
   <ConfirmationButton
+    :key="props.taskId"
     triggerText="Cancel"
     confirmText="Cancel build"
     title="Cancel build"

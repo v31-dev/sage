@@ -34,6 +34,12 @@ export interface Backup {
   restore_refusal: string | null
 }
 
+export function backupBusyReason(backup: Backup) {
+  if (backup.deleting) return 'This backup is being deleted.'
+  if (backup.status === 'running') return 'This backup is still running.'
+  return undefined
+}
+
 export interface BackupStatus {
   platform_backup_in_progress: boolean
   discovery_in_progress: boolean
@@ -55,8 +61,14 @@ export const updateBackupNote = (id: string, note: string | null) =>
 // Lists the backups in S3 that are not listed yet.
 export const discoverBackups = () => request<{ task_id: string }>('POST', '/backups/discover')
 
-// Deletes every backup from the configured S3 storage.
-export const clearBackups = () => request<{ task_id: string }>('POST', '/backups/clear')
+export interface BackupStore {
+  endpoint: string
+  bucket: string
+  path: string
+}
+
+export const clearBackups = (store: BackupStore) =>
+  request<{ task_id: string }>('POST', '/backups/clear', { body: store })
 
 // A completed backup's deletion is queued; one that was not completed is deleted at once, with no task.
 export const deleteBackup = (id: string) =>

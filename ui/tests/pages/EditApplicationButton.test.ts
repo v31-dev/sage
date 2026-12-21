@@ -46,7 +46,9 @@ async function open(
     },
     global: {
       stubs: {
-        Dialog: inline,
+        Dialog: {
+          template: `<div><slot /><button data-dismiss @click="$emit('update:open', false)" /></div>`,
+        },
         DialogTrigger: inline,
         DialogContent: inline,
         DialogHeader: inline,
@@ -70,6 +72,32 @@ async function saved(wrapper: Awaited<ReturnType<typeof open>>) {
 }
 
 beforeEach(() => vi.mocked(updateApplication).mockClear())
+
+it('keeps Edit busy after dismissal until the saved application has refreshed', async () => {
+  const wrapper = await open(null)
+  let finish!: () => void
+  await wrapper.setProps({
+    loadApplication: () => new Promise<void>(resolve => (finish = resolve)),
+  })
+  await saved(wrapper)
+  await wrapper.get('[data-dismiss]').trigger('click')
+  const edit = wrapper.get<HTMLButtonElement>('button[aria-label=Edit]')
+  expect(edit.element.disabled).toBe(true)
+  expect(edit.find('.animate-spin').exists()).toBe(true)
+
+  finish()
+  await flushPromises()
+  expect(edit.element.disabled).toBe(false)
+  expect(edit.find('.animate-spin').exists()).toBe(false)
+})
+
+it('allows editing again after a refused save', async () => {
+  const wrapper = await open(null)
+  vi.mocked(updateApplication).mockRejectedValueOnce(new Error('Refused'))
+  await saved(wrapper)
+  expect(wrapper.text()).toContain('Refused')
+  expect(wrapper.get<HTMLButtonElement>('button[aria-label=Edit]').element.disabled).toBe(false)
+})
 
 it('requires a label, as the manager does', async () => {
   const wrapper = await open(null)

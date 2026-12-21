@@ -114,7 +114,7 @@ describe('WorkerRegistryCard', () => {
     expect(wrapper.get('[data-registry-empty]').text()).toContain('No images stored')
   })
 
-  it('triggers cleanup on confirmation and disables it while cleaning or offline', async () => {
+  it('triggers cleanup on confirmation and disables it while cleaning', async () => {
     const { wrapper, loadWorkerStatus } = mountCard({
       host: 'registry.red.int.example.test',
       cleaning: false,
@@ -138,14 +138,66 @@ describe('WorkerRegistryCard', () => {
     expect(cleaning.get('[data-cleanup]').attributes('data-reason')).toBe(
       'The registry is being cleaned up.'
     )
+  })
 
-    const offline = mountCard(
-      { host: 'registry.red.int.example.test', cleaning: false, active_builds: [], images: [] },
-      { view: { status: 'offline', reason: 'ssh_unreachable', detail: null, ready: false } }
-    ).wrapper
-    expect(offline.get('[data-cleanup]').attributes('disabled')).toBeDefined()
-    expect(offline.get('[data-cleanup]').attributes('data-reason')).toBe(
-      'This worker is not online.'
-    )
+  it('allows cleanup on a workable degraded builder and disables when SSH, setup, or removal blocks workability', () => {
+    const emptyRegistry: WorkerRegistry = {
+      host: 'registry.red.int.example.test',
+      cleaning: false,
+      active_builds: [],
+      images: [],
+    }
+
+    const degradedCases: Partial<Worker>[] = [
+      {
+        view: { status: 'not ready', reason: 'not_reporting', detail: null, ready: false },
+        report: {
+          knowledge: 'stale',
+          traefik_reachable: true,
+          stack_down: [],
+          stack: [['registry', 'running']],
+          containers: 1,
+        },
+      },
+      {
+        view: { status: 'not ready', reason: 'traefik_down', detail: null, ready: false },
+        report: {
+          knowledge: 'known',
+          traefik_reachable: false,
+          stack_down: ['traefik'],
+          stack: [
+            ['traefik', 'exited'],
+            ['registry', 'running'],
+          ],
+          containers: 1,
+        },
+      },
+    ]
+
+    for (const overrides of degradedCases) {
+      const { wrapper } = mountCard(emptyRegistry, overrides)
+      expect(wrapper.get('[data-cleanup]').attributes('disabled')).toBeUndefined()
+    }
+
+    const unworkableCases: Partial<Worker>[] = [
+      {
+        ssh: 'unreachable',
+        view: { status: 'offline', reason: 'ssh_unreachable', detail: null, ready: false },
+      },
+      { ssh: 'unobserved' },
+      { ssh: 'unknown' },
+      { setup: null },
+      { setup: 'failed' },
+      { setup: 'refused' },
+      { view: { status: 'removing', reason: null, detail: null, ready: false } },
+    ]
+
+    for (const overrides of unworkableCases) {
+      const { wrapper } = mountCard(emptyRegistry, overrides)
+      expect(wrapper.get('[data-cleanup]').attributes('disabled')).toBeDefined()
+      expect(wrapper.get('[data-cleanup]').attributes('data-reason')).toBe(
+        'This worker is not online.'
+      )
+    }
   })
 })

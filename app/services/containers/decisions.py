@@ -177,8 +177,22 @@ def emergency_by_intent(target: TargetRead, expected: Authority) -> bool:
           and record.applied is not None and record.applied.emergency_mode)
 
 
+def applied_build(target: TargetRead, expected: Authority) -> str | None:
+  """The build id the container applied under `expected` authority; None without a matching record or applied build."""
+  record = target.record
+  if target.kind != "present" or record is None or record.authority != expected or record.applied is None:
+    return None
+  return record.applied.build
+
+
+def runs_deployment(reading: RuntimeReading | None, expected: Authority, deployment_id: str | None) -> bool:
+  """Whether `reading` is a deployment under `expected` authority with id `deployment_id`."""
+  return (reading is not None and deployment_id is not None
+          and reading.authority == expected and reading.deployment_id == deployment_id)
+
+
 def maintenance_refusal(contract: str, settled: Settled | None, applied: Applied | None,
-                        reading: RuntimeReading | None) -> str | None:
+                        reading: RuntimeReading | None, expected: Authority) -> str | None:
   """Why a backup or a volume restore may not begin on a container, from its last intentional outcome under this
   Sage's current authority and its runtime (None when not known): a manual backup needs it stopped by an outcome that
   succeeded, and a restore too, though one never deployed can receive data before its first Deploy; a backup by its
@@ -202,7 +216,7 @@ def maintenance_refusal(contract: str, settled: Settled | None, applied: Applied
   if settled.runtime_goal == "running" and applied is not None and applied.emergency_mode:
     return "emergency"
   if settled.runtime_goal == "running":
-    agrees = running and applied is not None and reading.deployment_id == applied.deployment_id
+    agrees = running and applied is not None and runs_deployment(reading, expected, applied.deployment_id)
   else:
     agrees = reading is not None and not running
   return None if agrees else "unexpected_runtime"
@@ -227,14 +241,14 @@ def volume_deletion_refusal(containers: Iterable[tuple[ContainerView, tuple]]) -
 
 
 def maintenance_admission(contract: str, view: ContainerView, settled: Settled | None, applied: Applied | None,
-                          reading: RuntimeReading | None) -> str | None:
+                          reading: RuntimeReading | None, expected: Authority) -> str | None:
   """Why a manual backup or a restore under the rules `contract` names may not be requested of a container: `ADMITTED`'s
   refusal unless its view is one they take (inactive: its record this Sage's, its runtime current and stopped), then
   what `maintenance_refusal` gives from its record and runtime."""
   views, refused = ADMITTED[contract]
   if (view.headline, view.reason) not in views:
     return refused
-  return maintenance_refusal(contract, settled, applied, reading)
+  return maintenance_refusal(contract, settled, applied, reading, expected)
 
 
 @dataclass(frozen=True)
@@ -295,7 +309,7 @@ def correction(target: TargetRead, runtime: Runtime, live: str | None, expected:
     return Correction("reset", "restored")
   if settled is None or settled.runtime_goal == "stopped":
     return Correction("reset", "unexpected_running")
-  if record.applied is None or reading.deployment_id != record.applied.deployment_id:
+  if record.applied is None or not runs_deployment(reading, expected, record.applied.deployment_id):
     return Correction("reset", "unexpected_deployment")
   return None
 
@@ -362,7 +376,7 @@ def decide_container(facts: ContainerFacts) -> ContainerView:
     return view("error", "unexpected_running", reading.state) if reading.state in RUNNING else view("inactive")
   if reading.state != "running":
     return view("error", "unexpected_exit", reading.state)
-  if record.applied is None or reading.deployment_id != record.applied.deployment_id:
+  if record.applied is None or not runs_deployment(reading, facts.expected, record.applied.deployment_id):
     return view("error", "unexpected_deployment", reading.deployment_id)
   if record.applied.emergency_mode:
     return view("emergency")

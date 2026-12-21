@@ -12,8 +12,8 @@ from services.applications.commands import check_application_deletion, delete_ap
 from services.backups.catalog import UNFINISHED, CatalogPlan, CatalogRow, reconcile_catalog
 from services.backups.commands import apply_catalog, mark_deleted, set_backup_note
 from services.backups.download import download_link
-from services.backups.keys import (APPLICATIONS_PREFIX, BACKUPS_PREFIX, PLATFORM_PREFIX, archive_scope, is_expired_backup_key, is_metadata_key,
-                                   metadata_key, parse_volume_archive, store_scope, taken_at, timestamp_from_key)
+from services.backups.keys import (APPLICATIONS_PREFIX, BACKUPS_PREFIX, PLATFORM_PREFIX, archive_key_of, archive_scope, is_expired_backup_key,
+                                   is_metadata_key, metadata_key, parse_platform_backup, parse_volume_archive, store_scope, taken_at)
 from services.backups.metadata import decode_metadata, encode_metadata, validate_note
 from services.backups.payload import platform_backups, volume_backups
 from services.backups.updates import backups_changed
@@ -111,7 +111,7 @@ class BackupCatalogMixin:
         task=self.update_backup_note, key=("update_backup_note", backup.storage_id, backup.s3_path),
         scopes={archive_scope(backup.storage_id, backup.s3_path)}, executor="main", on_conflict=OnConflict.REPLACE,
         refused_by=(("delete_archive", ("delete_archive", backup.storage_id, backup.s3_path)),),
-        params={"s3_path": backup.s3_path, "storage_id": backup.storage_id, "note": cleaned},
+        params={"s3_path": backup.s3_path, "storage_id": backup.storage_id}, inputs={"note": cleaned},
         labels={"Backup of": backup.source_volume_name if backup.type == "application" else "the platform"})
     if added.outcome == Outcome.BLOCKED:
       raise Conflict("A backup that is being deleted can't be edited.")
@@ -165,8 +165,14 @@ class BackupCatalogMixin:
     try:
       await session.delete_key(s3_path, filter=lambda key: key in (s3_path, metadata_key(s3_path)), raw_path=True)
     except Exception as error:
-      Notifications().notify(f"The backup taken at {taken_at(s3_path)} could not be deleted from S3: {error}", "error", "/backups",
-                             ("delete_archive", storage_id, s3_path))
+      if isinstance(error, DeletionFailed) and s3_path in error.deleted:
+        mark_deleted(list(Backup.select(Backup.id).where((Backup.storage_id == storage_id) & (Backup.s3_path == s3_path)).scalars()))
+        Notifications().notify(
+            f"The backup taken at {taken_at(s3_path)} was deleted from S3, but its metadata could not be removed: {error}",
+            "error", "/backups", ("delete_archive", storage_id, s3_path))
+      else:
+        Notifications().notify(f"The backup taken at {taken_at(s3_path)} could not be deleted from S3: {error}", "error", "/backups",
+                               ("delete_archive", storage_id, s3_path))
       raise TaskFailed()
     mark_deleted(list(Backup.select(Backup.id).where((Backup.storage_id == storage_id) & (Backup.s3_path == s3_path)).scalars()))
     logger.info(f"Deleted the archive {s3_path}.")
@@ -215,7 +221,10 @@ class BackupCatalogMixin:
       logger.info("The configured store is not the one this deletion was asked for; nothing to do.")
       return
     try:
-      deleted = await session.delete_key(f"{APPLICATIONS_PREFIX}/{volume_id}")
+      deleted = await session.delete_key(
+          f"{APPLICATIONS_PREFIX}/{volume_id}",
+          filter=lambda key: (parsed := parse_volume_archive(archive_key_of(key), session.target.path)) is not None
+          and parsed[0] == volume_id)
     except Exception as error:
       Notifications().notify(f"The backups of a deleted volume could not be removed from S3: {error}", "error", "/backups",
                              ("delete_volume_archives", volume_id))
@@ -224,11 +233,13 @@ class BackupCatalogMixin:
         (Backup.source_volume_id == volume_id) & (Backup.storage_id == storage_id)).scalars()))
     logger.info(f"Removed the {len(deleted)} archive(s) of deleted volume {volume_id}.")
 
-  def request_store_clear(self) -> str:
-    """Queues clearing every backup from the configured store, holding the store, so it starts after the store's
-    tasks queued or running before it; a Conflict without a store. The task's id."""
+  def request_store_clear(self, endpoint: str, bucket: str, path: str) -> str:
+    """Queues clearing the confirmed store under the backup scope, only while it is still configured."""
     session = S3().session()
-    return self.add_task(task=self.clear_store, key=("clear_store", session.identity), scopes={store_scope(session.identity)},
+    target = session.target
+    if (endpoint, bucket, path.strip("/")) != (target.endpoint, target.bucket, target.path):
+      raise Conflict("The configured S3 store has changed.")
+    return self.add_task(task=self.clear_store, key=("clear_store", session.identity), scopes={"backup"},
                          executor="main", params={"storage_id": session.identity}).task_id
 
   async def clear_store(self, storage_id: str):
@@ -281,7 +292,7 @@ class BackupCatalogMixin:
     volumes = set(Volume.select(Volume.id).scalars())
     deleted_only = ({row.s3_path for row in rows if row.deleted_at is not None}
                     - {row.s3_path for row in rows if row.deleted_at is None})
-    matched = ({key for key in platform_keys if timestamp_from_key(key)}
+    matched = ({key for key in platform_keys if parse_platform_backup(key, session.target.path)}
                | {key for key in volume_keys if (parsed := parse_volume_archive(key, session.target.path)) and parsed[0] in volumes}
                ) - deleted_only
     notes: dict[str, str | None] = {}
@@ -337,7 +348,7 @@ class BackupCatalogMixin:
     cutoff, deleted, failure = utcnow() - timedelta(days=config.RETENTION_DAYS), [], None
     for prefix in (PLATFORM_PREFIX, APPLICATIONS_PREFIX):
       try:
-        deleted += await session.delete_key(prefix, filter=partial(is_expired_backup_key, cutoff=cutoff))
+        deleted += await session.delete_key(prefix, filter=partial(is_expired_backup_key, base_path=session.target.path, cutoff=cutoff))
       except Exception as error:
         deleted += error.deleted if isinstance(error, DeletionFailed) else []
         failure = f"{failure + '; ' if failure else ''}{prefix}: {error}"

@@ -85,15 +85,17 @@ async function mountPage(path = '/applications/demo/web/builds') {
           props: { taskId: String, compact: Boolean },
           template: '<div data-task-logs :data-task-id="taskId" :data-compact="String(compact)" />',
         },
-        ConfirmationButton: {
-          props: ['triggerText', 'onConfirm'],
-          template: '<button data-cancel @click="onConfirm()">{{ triggerText }}</button>',
-        },
       },
     },
   })
   return { router, wrapper }
 }
+
+const cancelButton = '[data-build-card] [data-slot=card-action] button'
+const confirmCancel = () =>
+  [...document.querySelectorAll<HTMLButtonElement>('[role=dialog] button')].find(
+    button => button.textContent?.trim() === 'Cancel build'
+  )
 
 describe('ApplicationBuilds', () => {
   beforeEach(() => {
@@ -130,7 +132,7 @@ describe('ApplicationBuilds', () => {
     expect(wrapper.find('[data-digest]').text()).toContain('b'.repeat(12))
     expect(wrapper.find('[data-task-logs]').attributes('data-task-id')).toBe('b2')
     expect(wrapper.find('[data-task-logs]').attributes('data-compact')).toBe('true')
-    expect(wrapper.find('[data-cancel]').exists()).toBe(false)
+    expect(wrapper.find(cancelButton).exists()).toBe(false)
 
     await wrapper.get('[data-build-item="b1"]').trigger('click')
     await flushPromises()
@@ -162,6 +164,48 @@ describe('ApplicationBuilds', () => {
     expect(missing.find('[data-build-id]').text()).toContain('b2')
   })
 
+  it('closes the confirmation when a replacement becomes selected', async () => {
+    setupWatch({ application, active: [build({ status: 'queued' })], finished: [] })
+    const { wrapper } = await mountPage()
+    await flushPromises()
+    await wrapper.get(cancelButton).trigger('click')
+    await flushPromises()
+    expect(confirmCancel()).toBeDefined()
+    push?.({ application, active: [build({ status: 'queued' })], finished: [] })
+    await flushPromises()
+    expect(confirmCancel()).toBeDefined()
+    push?.({ application, active: [build({ task_id: 'b2', status: 'queued' })], finished: [] })
+    await flushPromises()
+    expect(confirmCancel()).toBeUndefined()
+    expect(wrapper.get(cancelButton).text()).toBe('Cancel')
+    expect(apiMocks.cancelBuild).not.toHaveBeenCalled()
+  })
+
+  it.each(['removed', 'cancelling'])(
+    'keeps the replacement active after a late %s result',
+    async outcome => {
+      let finish!: (result: { outcome: string }) => void
+      apiMocks.cancelBuild.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+      setupWatch({
+        application,
+        active: [build({ status: outcome === 'removed' ? 'queued' : 'running' })],
+        finished: [],
+      })
+      const { wrapper } = await mountPage()
+      await flushPromises()
+      await wrapper.get(cancelButton).trigger('click')
+      await flushPromises()
+      confirmCancel()!.click()
+      expect(apiMocks.cancelBuild).toHaveBeenCalledWith('demo', 'web', 'b1')
+      push?.({ application, active: [build({ task_id: 'b2', status: 'queued' })], finished: [] })
+      await flushPromises()
+      finish({ outcome })
+      await flushPromises()
+      expect(wrapper.get('[data-build-id]').text()).toContain('b2')
+      expect(wrapper.get(cancelButton).text()).toBe('Cancel')
+    }
+  )
+
   it('cancels a queued build immediately and shows cancelling for a running build', async () => {
     const queued = build({
       task_id: 'b3',
@@ -189,16 +233,20 @@ describe('ApplicationBuilds', () => {
     expect(wrapper.find('[data-deploys]').text()).toContain('w1')
 
     apiMocks.cancelBuild.mockResolvedValueOnce({ outcome: 'removed' })
-    await wrapper.find('[data-cancel]').trigger('click')
+    await wrapper.get(cancelButton).trigger('click')
+    await flushPromises()
+    confirmCancel()!.click()
     await flushPromises()
     expect(apiMocks.cancelBuild).toHaveBeenLastCalledWith('demo', 'web', 'b3')
     expect(wrapper.find('[data-build-id]').text()).toContain('b2')
 
     apiMocks.cancelBuild.mockResolvedValueOnce({ outcome: 'cancelling' })
-    await wrapper.find('[data-cancel]').trigger('click')
+    await wrapper.get(cancelButton).trigger('click')
+    await flushPromises()
+    confirmCancel()!.click()
     await flushPromises()
     expect(apiMocks.cancelBuild).toHaveBeenLastCalledWith('demo', 'web', 'b2')
-    expect(wrapper.find('[data-cancel]').exists()).toBe(false)
+    expect(wrapper.find(cancelButton).exists()).toBe(false)
     expect(wrapper.text()).toContain('Cancelling')
 
     push?.({

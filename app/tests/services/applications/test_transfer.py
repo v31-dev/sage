@@ -100,7 +100,7 @@ class TestReadFile:
     assert read_file(project_export("shop", []), "project") == project_export("shop", [])["project"]
     assert read_file(application_export("shop", "api"), "application") == application_export("shop", "api")["application"]
 
-  @pytest.mark.parametrize("data", [None, [], "text", {}, {"kind": "volume"}])
+  @pytest.mark.parametrize("data", [None, [], "text", {}, {"kind": "volume"}, {"kind": []}, {"kind": {}}, {"kind": 1}])
   def test_what_isnt_an_export_is_refused(self, data):
     with pytest.raises(ValueError, match="The file isn't a Sage export."):
       read_file(data, "project")

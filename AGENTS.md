@@ -56,7 +56,7 @@ Sage is a single-manager + workers micro-PaaS using Tailscale for node connectiv
 
 ## Build And Verify
 
-Pass all CI checks before hand-over (fixers rewrite without failing, so run the check commands):
+**Run all CI checks for affected modules before hand-over.** Backend-only changes require backend checks, UI-only changes require frontend checks, and changes affecting both modules or their shared contracts require both. Documentation-only changes need no CI. Fixers rewrite without failing, so run the check commands.
 
 - **Backend (from `app/`):** `ruff check`, `isort --check-only .`, `autopep8 --diff --recursive --exit-code .`, `pytest` (fix: `autopep8 --in-place --recursive .`, `isort .`; run: `python main.py`).
 - **Frontend (from `ui/`):** `npm run format:check`, `npm run lint`, `npm run build`, `npm run typecheck:tests`, `npm test` (fix: `npm run format`, `npm run lint:fix`; run: `npm run dev`). Both `build` and `typecheck:tests` are required (`build` skips tests; Vitest skips typechecking).
@@ -65,7 +65,7 @@ Pass all CI checks before hand-over (fixers rewrite without failing, so run the 
 ## Skills
 
 - Release notes: [.agents/skills/release-notes/SKILL.md](.agents/skills/release-notes/SKILL.md).
-- Engine soundness audits: [.agents/skills/sage-engine-review/SKILL.md](.agents/skills/sage-engine-review/SKILL.md).
+- Engine soundness audits (user-invoked): [.agents/skills/sage-engine-review/SKILL.md](.agents/skills/sage-engine-review/SKILL.md).
 - Code audit against the rules, with a checks catalog (user-invoked): [.agents/skills/audit-codebase/SKILL.md](.agents/skills/audit-codebase/SKILL.md).
 
 ## Agent Memory

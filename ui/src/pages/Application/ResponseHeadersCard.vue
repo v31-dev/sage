@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
-import { ChevronDown, Edit, Plus, Trash } from '@lucide/vue'
+import { ChevronDown, Plus, Trash } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -30,14 +30,17 @@ import {
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import FieldLabelHelp from '@/components/FieldLabelHelp.vue'
+import EditButton from '@/components/EditButton.vue'
 import IconButton from '@/components/IconButton.vue'
 import SectionTitle from '@/components/SectionTitle.vue'
 import { type Application, updateApplication } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 
 const props = defineProps<{
   application: Application
   loadApplication: () => Promise<void>
 }>()
+const appStore = useAppStore()
 
 const STATES = {
   default: 'Default',
@@ -73,6 +76,7 @@ watch(customizedCount, count => {
 
 const isOpen = ref(false)
 const isSaving = ref(false)
+const readOnly = computed(() => isSaving.value || !!appStore.changesRefusal)
 const errorMessage = ref('')
 const defaultsForm = ref<{ name: string; value: string; own: boolean }[]>([])
 const ownForm = ref<{ name: string; value: string }[]>([])
@@ -103,6 +107,7 @@ const isDefault = (row: { name: string; value: string; own: boolean }) =>
 
 // A header left blank sends its default; one the application sends itself is saved as null.
 async function save() {
+  if (readOnly.value) return
   const changes: Record<string, string | null> = {}
   for (const row of defaultsForm.value) {
     if (row.own) changes[row.name] = null
@@ -151,7 +156,7 @@ async function save() {
         </CollapsibleTrigger>
         <Dialog v-model:open="isOpen">
           <DialogTrigger asChild>
-            <IconButton :icon="Edit" label="Edit" @click="open" />
+            <EditButton :saving="isSaving" @click="open" />
           </DialogTrigger>
           <DialogContent class="sm:max-w-[720px] max-h-[90vh] overflow-y-auto">
             <DialogHeader>
@@ -160,12 +165,12 @@ async function save() {
                 Strict by default. Change a header to allow what the application needs.
               </DialogDescription>
             </DialogHeader>
-            <FieldSet>
+            <FieldSet :disabled="readOnly">
               <FieldGroup>
                 <Field v-for="row in defaultsForm" :key="row.name" :data-header="row.name">
                   <FieldLabel :for="`header-${row.name}`">{{ row.name }}</FieldLabel>
                   <div v-if="mayBeOwn(row.name)" class="flex items-center gap-2">
-                    <Switch :id="`header-${row.name}-own`" v-model="row.own" />
+                    <Switch :id="`header-${row.name}-own`" v-model="row.own" :disabled="readOnly" />
                     <Label :for="`header-${row.name}-own`">The application sends its own</Label>
                   </div>
                   <Textarea
@@ -214,8 +219,8 @@ async function save() {
                     </Button>
                   </div>
                 </Field>
-                <Field>
-                  <FieldError v-if="errorMessage">{{ errorMessage }}</FieldError>
+                <Field v-if="!isSaving && (appStore.changesRefusal || errorMessage)">
+                  <FieldError>{{ appStore.changesRefusal || errorMessage }}</FieldError>
                 </Field>
               </FieldGroup>
             </FieldSet>
@@ -229,7 +234,7 @@ async function save() {
               >
                 Cancel
               </Button>
-              <Button size="sm" :disabled="isSaving" @click="save">
+              <Button size="sm" :disabled="readOnly" @click="save">
                 <Spinner v-if="isSaving" class="animate-spin" />
                 Save
               </Button>
@@ -238,7 +243,11 @@ async function save() {
         </Dialog>
       </div>
     </div>
-    <p v-if="!expanded" class="text-sm text-muted-foreground" data-headers-summary>
+    <p
+      v-if="!expanded && customizedCount === 0"
+      class="text-sm text-muted-foreground"
+      data-headers-summary
+    >
       All {{ rows.length }} response headers are using Sage defaults.
     </p>
     <CollapsibleContent>

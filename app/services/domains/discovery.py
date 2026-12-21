@@ -8,7 +8,7 @@ from datetime import datetime
 
 import config
 from services.workers.rendering import worker_scope
-from utils.common import fill
+from utils.common import enter_dir_or_absent, fill
 
 TEMPLATES = {"public": "discovery_public.yml", "internal": "discovery_internal.yml"}
 # The discovery templates' digest, part of every fingerprint: they ship in the image, so it is worked out once.
@@ -37,6 +37,20 @@ class Published:
   online: dict[str, bool]
 
 
+def endpoint_availability(state, now: datetime, started_at: datetime) -> bool | None:
+  """Whether a Domain's endpoint can be used now: true while its Domain is synced, its container serves (`available`)
+  and its worker is ready; false once one of those is known not to hold (not serving, not ready, its Domain in error or
+  drifted), or once it has not been known for UNKNOWN_HOLD_SECONDS (from when an apply of it was queued, else from when
+  observations began at startup or platform restore); None while not known yet and still within that hold."""
+  facts, view = state.facts, state.view
+  if (facts.available is False or facts.worker_ready is False or view.status == "error"
+          or (view.status == "pending" and view.reason == "drifted")):
+    return False
+  if view.status == "synced" and facts.available is True and facts.worker_ready is True:
+    return True
+  return None if (now - (facts.syncing_since or started_at)).total_seconds() < config.UNKNOWN_HOLD_SECONDS else False
+
+
 def discovery_services(domains, published: dict[str, bool], now: datetime, started_at: datetime) -> list:
   """Services as `[namespace, service, [[host, pool, online], ...]]`, sorted, from `(domain, state)` of each Domain
   with a service: public, or internal for internal and TCP names. Every name with a full name is listed. `online` is
@@ -44,21 +58,14 @@ def discovery_services(domains, published: dict[str, bool], now: datetime, start
   once one of those is known not to hold (not serving, not ready, its Domain in error or drifted). While that is not known yet,
   an apply of its Domain under way included, it is what the worker publishes for it (`published`, false when it
   publishes nothing), and false once it has not been known for UNKNOWN_HOLD_SECONDS: from when that apply was queued,
-  else from when the Manager started."""
+  else from when observations began at startup or platform restore."""
   services = {}
   for domain, state in domains:
     host = state.config.host
     if host is None:
       continue
-    facts, view = state.facts, state.view
-    if (facts.available is False or facts.worker_ready is False or view.status == "error"
-            or (view.status == "pending" and view.reason == "drifted")):
-      online = False
-    elif view.status == "synced" and facts.available is True and facts.worker_ready is True:
-      online = True
-    else:
-      held = (now - (facts.syncing_since or started_at)).total_seconds() < config.UNKNOWN_HOLD_SECONDS
-      online = held and published.get(host, False)
+    availability = endpoint_availability(state, now, started_at)
+    online = published.get(host, False) if availability is None else availability
     services.setdefault(("public" if domain.type == "public" else "internal", domain.service), []).append(
         [host, domain.pool, online])
   return [[namespace, service, sorted(names, key=lambda name: name[0])] for (namespace, service), names in sorted(services.items())]
@@ -86,8 +93,13 @@ def discovery_files(services: list, base_domain: str) -> dict[str, tuple[str, st
 def files_command(dynamic: str) -> str:
   """Lists the first line and the `Sage-Endpoints` line of every discovery file in the worker's dynamic directory for
   `parse_file_listing`."""
-  files = f"{dynamic}/{PREFIX}*{SUFFIX}"
-  return f"grep -H -m1 '' {files} 2>/dev/null; grep -H '{ENDPOINTS}: ' {files} 2>/dev/null; true"
+  pattern = f"{PREFIX}*{SUFFIX}"
+  return (f"(set -e\n{enter_dir_or_absent(dynamic)}\n"
+          f"files=$(find . -mindepth 1 -maxdepth 1 -name '{pattern}' -print)\n"
+          'printf \'%s\\n\' "$files" | while IFS= read -r f; do\n'
+          '  test -n "$f" && test -f "$f" || continue\n'
+          f'  awk \'FNR == 1 || index($0, "{ENDPOINTS}: ") {{ print FILENAME ":" $0 }}\' "$f"\n'
+          'done)')
 
 
 def parse_file_listing(lines: list[str]) -> dict[str, Published]:

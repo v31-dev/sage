@@ -20,7 +20,7 @@ async def telegraf_report(request: Request):
   hostname = request.headers.get("x-node-name", "")
   body = await read_body(request, config.REPORT_MAX_BYTES, "Report too large.")
   # After the last await: a restore can't start between this check and the database work below.
-  if Manager().task_state() == "restoring":
+  if Manager().is_restoring():
     raise HTTPException(status_code=503, detail="Sage is restoring a backup.")
   if not is_configured(hostname):
     if WorkerReports().first_unknown(hostname):

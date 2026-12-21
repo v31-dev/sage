@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -12,12 +13,14 @@ import config
 from services.applications.deploy_input import capture_deploy_config
 from services.builds.commands import INTERRUPTED
 from services.builds.decisions import build_hash
-from services.db.models import Application, Build, Container, Worker
+from services.db.models import Application, Build, Container, Instance, Project, Worker
 from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.lifecycle import Refused
 from services.tailscale import Tailscale
-from services.updates import UpdateSource
+from services.updates import Updates, UpdateSource
+from services.worker_reports import HostReading, Snapshot, WorkerReports
 from services.workers import commands as worker_commands
+from services.workers.decisions import WorkerFacts, decide_worker, report_of
 from services.workers.rendering import BUILD_UNIT, LOCAL_REGISTRY, build_scope
 from services.workers.state import Workers
 from tests.services.manager.test_containers import BUILT, MANAGER, SHA, Lifecycle
@@ -188,8 +191,50 @@ class TestDeploy:
     await drain(manager)
     assert not (worker_host.state / "build-config").exists()
 
+  async def test_a_build_with_null_plugin_folders_in_docker_auth_config_succeeds(self, manager, worker_host, container,
+                                                                                 git, builder):
+    Application.update(env='DOCKER_AUTH_CONFIG={"auths":{"ghcr.io":{"auth":"eA=="}},"cliPluginsExtraDirs":null}').where(
+        Application.id == git.id).execute()
+    manager.request_deploy(container.id)
+    await drain(manager)
+    [build] = Build.select()
+    assert build.status == "succeeded"
+    config_text, mode = (worker_host.state / "build-config").read_text().splitlines()
+    assert (json.loads(config_text), mode) == (
+        {"auths": {"ghcr.io": {"auth": "eA=="}}, "cliPluginsExtraDirs": ["/root/.docker/cli-plugins"]}, "600")
+
 
 class TestFailures:
+  async def test_a_rendering_failure_after_begin_build_settles_the_row_and_refuses_the_deploy(
+          self, manager, worker_host, container, git, builder, running, notices, monkeypatch):
+    from dataclasses import replace
+
+    from services.applications.deploy_input import capture_deploy_config
+
+    bad = replace(capture_deploy_config(git.id), docker_auth_config='{"cliPluginsExtraDirs":123}')
+    remote_calls = []
+    real_exec = worker_host.exec_command
+
+    async def tracked_exec(*args, **kwargs):
+      remote_calls.append(args)
+      return await real_exec(*args, **kwargs)
+
+    monkeypatch.setattr(worker_host, "exec_command", tracked_exec)
+    build_id = "b-render-fail"
+    manager.add_tasks(
+        manager.build_request(git, "w1", bad, build_id),
+        manager.lifecycle_request(container, "deploy", manager.deploy_container, {"deploy": bad}, {"build": build_id},
+                                  after=build_id, intent_params={"build": build_id}))
+    await drain(manager)
+    build = build_of(build_id)
+    assert build.status == "failed" and "cliPluginsExtraDirs" in build.reason
+    assert Build.select().where(Build.status == "running").count() == 0
+    assert not any("rm -rf" in cmd or "build" in cmd for _, cmd in remote_calls)
+    assert (worker_record(container), worker_host.runtime(container), intent(container)) == (deployed(container), running, None)
+    [(action, transition, reason)] = events(container)
+    assert (action, transition, reason["refusal"]) == ("deploy", "rejected", "build_failed")
+    assert len(notices()) == 1
+
   async def test_a_failed_build_is_noticed_once_and_its_deploys_are_refused_untouched_without_their_own(
           self, manager, worker_host, container, git, builder, running, notices):
     (worker_host.state / "build-fails").write_text("ERROR: failed to solve: failed to read dockerfile\n")
@@ -778,7 +823,7 @@ class TestApplicationBuilds:
     manager.request_worker_registry_cleanup("w1")
     assert manager.worker_registry(Worker.get_by_id("w1"))["cleaning"] is True
 
-  def test_manual_registry_cleanup_validates_worker_builds_and_online_state(self, manager, worker, builder):
+  def test_manual_registry_cleanup_validates_worker_builds_and_online_state(self, manager, worker, worker_host, builder):
     with pytest.raises(LookupError):
       manager.request_worker_registry_cleanup("missing")
     Worker.create(hostname="w2", subdomain="blue", builds=False)
@@ -788,6 +833,143 @@ class TestApplicationBuilds:
     with pytest.raises(Conflict):
       manager.request_worker_registry_cleanup("w1")
     Workers().record_setup("w1", "succeeded")
+    worker_host.reachable = False
+    with pytest.raises(Conflict):
+      manager.request_worker_registry_cleanup("w1")
+    worker_host.reachable = True
+    Worker.update(removing=True).where(Worker.hostname == "w1").execute()
+    with pytest.raises(Conflict):
+      manager.request_worker_registry_cleanup("w1")
+    Worker.update(removing=False).where(Worker.hostname == "w1").execute()
+    # A workable builder with degraded reports (not ready) is still accepted for cleanup.
+    now = utcnow()
+    WorkerReports().accept("w1", [Snapshot(
+        at=now, host=HostReading(*([None] * 13)), containers={}, traefik_reachable=False)])
+    report = report_of(WorkerReports().latest("w1"), now, builds=True)
+    assert decide_worker(WorkerFacts("reachable", "succeeded", report, frozenset(), 0, "healthy")).status == "not ready"
     task_id = manager.request_worker_registry_cleanup("w1")
     assert task_id
     assert any(name == "clean_registry" and tuple(key) == ("clean_registry", "w1") for name, key, _, _ in queued(manager))
+
+  async def test_stale_generation_target_record_hides_deployed_build_across_all_projections(
+          self, manager, worker_host, container, git, builder, monkeypatch):
+    monkeypatch.setattr(manager, "domain_payloads", lambda _domains: [], raising=False)
+    manager.request_deploy(container.id)
+    await drain(manager)
+    build = Build.get()
+    assert manager.application_builds("demo", "web")["finished"][0]["deployed_on"] == ["w1"]
+    assert manager.worker_registry(Worker.get_by_id("w1"))["images"][0]["deployed_on"] == ["w1"]
+    assert manager.container_payloads([container])[0]["build"]["task_id"] == build.task_id
+
+    Instance.update(state_generation="0" * 16).execute()
+
+    assert manager.application_builds("demo", "web")["finished"][0]["deployed_on"] == []
+    assert manager.worker_registry(Worker.get_by_id("w1"))["images"][0]["deployed_on"] == []
+    [payload] = manager.container_payloads([container])
+    assert payload["build"] is None
+    assert payload["target"]["record"]["applied"]["build"] == build.task_id
+
+  async def test_runtime_verification_rejects_missing_or_stale_authority_with_matching_deployment(
+          self, manager, worker_host, container, git, builder, monkeypatch):
+    from services.containers.decisions import RuntimeReading
+    from services.containers.record import Authority, Baseline
+
+    instance = Instance.get()
+    expected = Authority(instance.id, instance.state_generation, container.id)
+    stale = Authority(instance.id, "0" * 16, container.id)
+    baseline = Baseline("op1", "running", "d1", ("cid-1",))
+    real_inspect = manager.inspect_runtime
+
+    for bad_authority in (None, stale):
+      async def bad_inspect(_host, _cid, auth=bad_authority):
+        return RuntimeReading("running", "d1", authority=auth), datetime(2026, 1, 1), "boot-1"
+
+      monkeypatch.setattr(manager, "inspect_runtime", bad_inspect)
+      with pytest.raises(Exception, match="not running d1"):
+        await manager.resume_runtime("w1", container.id, baseline, expected)
+
+    async def stripped_inspect(host, cid):
+      reading, verified_at, boot_id = await real_inspect(host, cid)
+      return RuntimeReading(reading.state, reading.deployment_id, authority=None), verified_at, boot_id
+
+    monkeypatch.setattr(manager, "inspect_runtime", stripped_inspect)
+    manager.request_deploy(container.id)
+    await drain(manager)
+    assert worker_record(container).settled.result == "failed"
+
+  async def test_editing_the_repository_keeps_existing_and_active_build_links_on_the_original_repo(
+          self, manager, worker_host, container, git, builder, monkeypatch):
+    monkeypatch.setattr(manager, "domain_payloads", lambda _domains: [], raising=False)
+    old_repo = "https://github.com/user/old.git#main"
+    new_repo = "https://github.com/user/new.git#main"
+    expected_url = f"https://github.com/user/old/commit/{SHA}"
+    Application.update(repo=old_repo).where(Application.id == git.id).execute()
+
+    manager.request_deploy(container.id)
+    await drain(manager)
+
+    Application.update(args="VERSION=2").where(Application.id == git.id).execute()
+    release = hold_builds(worker_host, monkeypatch)
+    manager.add_task(**manager.build_request(git, "w1", capture_deploy_config(git.id), "b-active"))
+    await until_resolved(manager, "b-active")
+
+    Application.update(repo=new_repo).where(Application.id == git.id).execute()
+    app_builds = manager.application_builds("demo", "web")
+    registry = manager.worker_registry(Worker.get_by_id("w1"))
+    [payload] = manager.container_payloads([container])
+
+    assert app_builds["active"][0]["commit_url"] == expected_url
+    assert app_builds["finished"][0]["commit_url"] == expected_url
+    assert registry["active_builds"][0]["commit_url"] == expected_url
+    assert registry["images"][0]["commit_url"] == expected_url
+    assert payload["build"]["commit_url"] == expected_url
+
+    release.set()
+    await drain(manager)
+
+  async def test_label_edits_notify_build_worker_with_a_queued_only_first_build(
+          self, manager, worker_host, git, builder, monkeypatch):
+    from services.applications.commands import patch_application, patch_project
+
+    runner = Worker.create(hostname="w2", subdomain="blue", builds=False)
+    Project.create(name="other", label="Other")
+    other = Application.create(project="other", name="api", label="API", type="git",
+                               repo="https://github.com/user/api.git#main", path="Dockerfile")
+    Container.create(id="c-other", application=other, worker=runner)
+
+    release = hold_builds(worker_host, monkeypatch)
+    manager.add_task(**manager.build_request(git, "w1", capture_deploy_config(git.id), "b-running"))
+    await until_resolved(manager, "b-running")
+    manager.add_task(**manager.build_request(other, "w1", capture_deploy_config(other.id), "b-queued"))
+    assert Build.select().where(Build.application == other.id).count() == 0
+
+    signals = []
+    monkeypatch.setattr(Updates(), "changed", lambda source, key=None: signals.append((source, key)))
+
+    # Non-label edits do not push worker updates to a queued-only builder.
+    changed = patch_application(other.id, {"description": "Backend API"})
+    if "label" in changed:
+      manager.build_labels_changed([other.id])
+    updated, project_changed = patch_project("other", {"description": "Other project"})
+    manager.project_edited(updated.name, project_changed)
+    assert (UpdateSource.WORKER_CONTAINERS, "w1") not in signals
+
+    # Application label edit notifies the queued-only builder and updates its registry payload.
+    signals.clear()
+    changed = patch_application(other.id, {"label": "Renamed API"})
+    assert "label" in changed
+    manager.build_labels_changed([other.id])
+    assert (UpdateSource.WORKER_CONTAINERS, "w1") in signals
+    active = {item["task_id"]: item for item in manager.worker_registry(Worker.get_by_id("w1"))["active_builds"]}
+    assert active["b-queued"]["application"]["label"] == "Renamed API"
+
+    # Project label edit notifies the queued-only builder and updates its registry payload.
+    signals.clear()
+    updated, changed = patch_project("other", {"label": "Renamed Other"})
+    manager.project_edited(updated.name, changed)
+    assert (UpdateSource.WORKER_CONTAINERS, "w1") in signals
+    active = {item["task_id"]: item for item in manager.worker_registry(Worker.get_by_id("w1"))["active_builds"]}
+    assert active["b-queued"]["application"]["project"]["label"] == "Renamed Other"
+
+    release.set()
+    await drain(manager)

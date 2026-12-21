@@ -2,6 +2,7 @@
 worker's build lock, and the discovery of the builds whose images a registry no longer holds."""
 import asyncio
 import logging
+from collections.abc import Iterable
 from datetime import timedelta
 
 from peewee import fn
@@ -16,8 +17,10 @@ from services.builds.decisions import (build_context, build_failure, build_hash,
 from services.builds.payload import active_builds, application_reference, finished_build, queued_build, registry_active_builds, registry_images
 from services.builds.rendering import (catalog_command, collect_command, delete_command, digests_command, ls_remote_command, manifest_command,
                                        probe_command, registry_url, render_build, render_run_files, tags_command)
+from services.containers.decisions import applied_build
+from services.containers.record import Authority
 from services.containers.targets import Containers
-from services.db.models import Application, Build, Container, Project, Worker
+from services.db.models import Application, Build, Container, Instance, Project, Worker
 from services.history import record_worker_event
 from services.notification import Notifications
 from services.tailscale import Tailscale
@@ -80,11 +83,11 @@ class BuildsMixin:
     active = [build for build in active_builds(self.task_snapshot()) if build["application_id"] == application.id]
     if active:
       row = Build.get_or_none(Build.task_id == active[0]["task_id"])
-      return queued_build(active[0], row, application.repo)
+      return queued_build(active[0], row)
     newest_first = (Build.started_at.desc(), Build.task_id.desc())
     row = (Build.select().where((Build.application == application.id) & (Build.status != "running"))
            .order_by(*newest_first).first())
-    return finished_build(row, application.repo) if row else None
+    return finished_build(row) if row else None
 
   def application_builds(self, project: str, name: str) -> dict:
     """The application's builds: those running and queued in their turn, each with the Deploys waiting on it, and
@@ -93,20 +96,39 @@ class BuildsMixin:
     application = find_application(project, name)
     active = [build for build in active_builds(self.task_snapshot()) if build["application_id"] == application.id]
     rows = {row.task_id: row for row in Build.select().where(Build.task_id.in_([build["task_id"] for build in active]))}
+    instance = Instance.get()
     deployed_on = {}
     for container in (Container.select(Container.id, Container.worker)
                       .where(Container.application == application.id).order_by(Container.worker)):
-      target = Containers().target(container.id)
-      if target.record and target.record.applied and target.record.applied.build:
-        deployed_on.setdefault(target.record.applied.build, []).append(container.worker_id)
+      build_id = applied_build(Containers().target(container.id), Authority(instance.id, instance.state_generation, container.id))
+      if build_id:
+        deployed_on.setdefault(build_id, []).append(container.worker_id)
     newest_first = (Build.started_at.desc(), Build.task_id.desc())
     finished = (Build.select().where((Build.application == application.id) & (Build.status != "running"))
                 .order_by(*newest_first).limit(config.LIST_MAX_ROWS))
     return {
         "application": application_reference(application),
-        "active": [queued_build(build, rows.get(build["task_id"]), application.repo) for build in active],
-        "finished": [finished_build(row, application.repo, deployed_on.get(row.task_id, ())) for row in finished],
+        "active": [queued_build(build, rows.get(build["task_id"])) for build in active],
+        "finished": [finished_build(row, deployed_on.get(row.task_id, ())) for row in finished],
     }
+
+  def build_labels_changed(self, application_ids: Iterable[int]):
+    """Notifies build workers whose registry currently lists a queued or running build of any application in
+    `application_ids`, so label edits reach queued builds that have no Build row yet."""
+    ids = set(application_ids)
+    if not ids:
+      return
+    workers = {build["worker"] for build in active_builds(self.task_snapshot())
+               if build["application_id"] in ids and build["worker"]}
+    for hostname in sorted(workers):
+      Updates().changed(UpdateSource.WORKER_CONTAINERS, hostname)
+
+  def project_edited(self, project: str, changed: set[str]):
+    """After a project's edit changed these fields: notifies build workers listing queued builds of its
+    applications when the project's label changed."""
+    if "label" not in changed:
+      return
+    self.build_labels_changed(app.id for app in Application.select(Application.id).where(Application.project == project))
 
   def worker_registry(self, worker: Worker) -> dict | None:
     """The build worker's registry as its Worker page shows it: its internal address, whether cleanup is queued or
@@ -127,8 +149,10 @@ class BuildsMixin:
                   .order_by(Build.finished_at.desc(), Build.task_id.desc()))
     containers = (Container.select(Container.id, Container.worker).where(
         Container.application.in_({row.application_id for row in stored})).order_by(Container.worker)) if stored else ()
-    applied = [(container.worker_id, record.applied.build) for container in containers
-               if (record := Containers().target(container.id).record) and record.applied and record.applied.build]
+    instance = Instance.get()
+    applied = [(container.worker_id, build_id) for container in containers
+               if (build_id := applied_build(Containers().target(container.id),
+                                             Authority(instance.id, instance.state_generation, container.id)))]
     return {"host": registry_host(worker.subdomain, get_env("DOMAIN")), "cleaning": cleaning,
             "active_builds": registry_active_builds(active, active_rows, active_apps),
             "images": registry_images(stored, applied, config.LIST_MAX_ROWS)}
@@ -191,17 +215,18 @@ class BuildsMixin:
     once, for the Deploys it holds back, which are refused."""
     url, ref, folder = parse_repo(deploy.repo)
     hash_, build_id = build_hash(deploy), task_id.get()
-    refusal = commands.begin_build(build_id, application_id, hostname, ref, hash_) if is_workable(hostname) else "offline"
+    refusal = commands.begin_build(build_id, application_id, hostname, ref, hash_, url) if is_workable(hostname) else "offline"
     if refusal == "application":
       logger.info(f"Application {application_id} was deleted before its build; nothing to do.")
       return
     if refusal is not None:
       self._build_failed(application_id, hostname, f"worker {hostname} {'is not online' if refusal == 'offline' else 'no longer runs builds'}")
     # The folder holds the secrets written so far until the build script, which removes it as it ends, takes it over.
-    run, left = f"{config.WORKER_TMP_DIR}/build-{new_id()}", True
-    files = render_run_files(deploy)
+    run, left = f"{config.WORKER_TMP_DIR}/build-{new_id()}", False
     try:
+      files = render_run_files(deploy)
       await self.stop_build_leftovers(hostname)
+      left = True
       for file in files:
         await Tailscale().sync_file(hostname, config.TEMPLATES_DIR / "worker/file", f"{run}/{file.path}",
                                     {"CONTENT": file.content}, mode=file.mode)
@@ -333,7 +358,7 @@ class BuildsMixin:
       await self.stop_build_leftovers(hostname)
       await self.stop_leftovers(hostname)
       in_use = set()
-      for other in Worker.select(Worker.hostname).where(~Worker.removing):
+      for other in list(Worker.select(Worker.hostname).where(~Worker.removing)):
         if not is_workable(other.hostname):
           logger.info(f"Worker {other.hostname} isn't online, so which images its containers use isn't known; nothing is "
                       "deleted until the next cleanup.")

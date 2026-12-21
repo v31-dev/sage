@@ -6,6 +6,7 @@ import ActionButton from '@/components/ActionButton.vue'
 import ConfirmationDialog from '@/components/ConfirmationDialog.vue'
 import IconButton from '@/components/IconButton.vue'
 import { type LucideIcon } from '@lucide/vue'
+import { useAppStore } from '@/stores/app'
 
 interface Props {
   triggerText: string
@@ -36,7 +37,12 @@ const props = withDefaults(defineProps<Props>(), {
   loading: false,
 })
 
+const appStore = useAppStore()
 const confirmLabel = computed(() => props.confirmText ?? props.triggerText)
+const effectiveDisabled = computed(() => props.disabled || !!appStore.changesRefusal)
+const effectiveReason = computed(
+  () => appStore.changesRefusal ?? (props.disabled ? props.disabledReason : undefined)
+)
 </script>
 
 <template>
@@ -45,6 +51,7 @@ const confirmLabel = computed(() => props.confirmText ?? props.triggerText)
     :body="body"
     :description="description"
     :confirm-text="confirmLabel"
+    :refusal="effectiveDisabled ? effectiveReason || 'This action is unavailable.' : undefined"
     :confirm-phrase="confirmPhrase"
     :destructive="destructive"
     :on-confirm="onConfirm"
@@ -55,16 +62,16 @@ const confirmLabel = computed(() => props.confirmText ?? props.triggerText)
         :icon="icon"
         :label="triggerText"
         :destructive="destructive"
-        :disabled="disabled"
+        :disabled="effectiveDisabled"
         :loading="loading"
-        :tooltip="disabled ? disabledReason : undefined"
+        :tooltip="effectiveDisabled ? effectiveReason : undefined"
         :class="triggerClass"
       />
       <ActionButton
         v-else
         :variant="triggerVariant ?? (destructive ? 'destructive' : 'outline')"
-        :disabled="disabled"
-        :reason="disabled ? disabledReason : undefined"
+        :disabled="effectiveDisabled"
+        :reason="effectiveDisabled ? effectiveReason : undefined"
         :class="triggerClass"
       >
         <Spinner v-if="loading" class="animate-spin" />

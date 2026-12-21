@@ -1,8 +1,9 @@
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from utils.common import get_env, utcnow
+from utils.common import OPAQUE_ID, get_env, new_id, utcnow
 
 
 class TestUtcnow:
@@ -56,3 +57,10 @@ class TestGetEnv:
       monkeypatch.setenv("SAGE_TEST_VALUE", value)
     with pytest.raises(ValueError, match="SAGE_TEST_VALUE"):
       get_env("SAGE_TEST_VALUE")
+
+
+class TestNewId:
+  def test_ids_match_opaque_id_and_differ(self):
+    tokens = {new_id() for _ in range(50)}
+    assert len(tokens) == 50
+    assert all(re.fullmatch(OPAQUE_ID, token) for token in tokens)

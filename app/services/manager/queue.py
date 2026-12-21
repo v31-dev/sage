@@ -109,6 +109,10 @@ class QueueMixin:
     """running, paused, restoring or stopping."""
     return self.task_queue.state.value
 
+  def is_restoring(self) -> bool:
+    """True while a platform restore is waiting or running, including during a stop drain."""
+    return self.task_queue.restoring
+
   def dispatch_tick(self):
     self.task_queue.dispatch_tick()
 

@@ -77,6 +77,9 @@ class Manager(WorkersMixin, QueueMixin):
   def request_discovery(self):
     self.discovered += 1
 
+  def check_discovery_holds(self):
+    pass
+
   def container_payloads(self, containers):
     return [{"id": container.id} for container in containers]
 
@@ -329,6 +332,18 @@ class TestDiscoveryRequests:
     tailnet.answers["w1"] = "unreachable"
     await manager.observe_workers()
     assert manager.discovered == 3
+
+  async def test_a_checking_worker_becoming_not_ready_after_the_grace_republishes_discovery(
+          self, clock, manager, tailnet, workers):
+    tailnet.answers, tailnet.addresses = {"w1": "reachable"}, {"w1": "100.64.0.2"}
+    Workers().record_setup("w1", "succeeded")
+    await manager.observe_workers()
+    assert (manager.worker_states()["w1"].view.ready, manager.discovered) == (None, 1)
+    clock.advance(timedelta(seconds=config.REPORT_STARTUP_GRACE_SECONDS))
+    await manager.observe_workers()
+    assert (manager.worker_states()["w1"].view.ready, manager.discovered) == (False, 2)
+    await manager.observe_workers()
+    assert manager.discovered == 2
 
   async def test_a_new_address_republishes_it_and_a_check_that_changes_neither_set_does_not(self, manager, tailnet, workers):
     tailnet.answers, tailnet.addresses = {"w1": "reachable"}, {"w1": "100.64.0.2"}

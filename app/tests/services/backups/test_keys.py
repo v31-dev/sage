@@ -3,8 +3,8 @@ from datetime import datetime
 import pytest
 
 from services.backups.keys import (archive_key_of, archive_name, archive_scope, archive_write_scope, full_key, is_expired_backup_key,
-                                   is_expired_timestamp, is_metadata_key, metadata_key, parse_volume_archive, platform_backup_key, platform_versions,
-                                   store_scope, taken_at, timestamp_from_key, volume_archive_key)
+                                   is_expired_timestamp, is_metadata_key, metadata_key, parse_platform_backup, parse_volume_archive,
+                                   platform_backup_key, platform_versions, store_scope, taken_at, timestamp_from_key, volume_archive_key)
 from utils.common import new_id
 from utils.queue import _scope_conflict
 
@@ -77,20 +77,32 @@ class TestIsExpired:
   def test_unparseable_timestamp_is_not_expired(self, timestamp):
     assert is_expired_timestamp(timestamp, self.cutoff) is False
 
-  @pytest.mark.parametrize("key, expired", [
-      (f"backups/platform/20260101_000000_{ARCHIVE}_0.2.0_1.db.enc", True),
-      (f"backups/platform/20260101_000000_{ARCHIVE}_0.2.0_1.db.enc.meta.json", True),
-      (f"backups/platform/20260201_000000_{ARCHIVE}_0.2.0_1.db.enc", False),
-      (f"backups/platform/20260201_000000_{ARCHIVE}_0.2.0_1.db.enc.meta.json", False),
-      (f"backups/applications/{VOLUME}/{CONTAINER}/20260101_000000_{ARCHIVE}.tar.gz.enc.meta.json", True),
-      (f"backups/applications/{VOLUME}/{CONTAINER}/20260201_000000_{ARCHIVE}.tar.gz.enc.meta.json", False),
-      (f"backups/platform/20260101_000000_{ARCHIVE}_0.2.0_1.db.enc.meta.json.meta.json", False),
-      ("backups/platform/20260101_000000.db.enc", False),
-      ("backups/platform/readme.txt", False),
-      ("backups/platform/readme.meta.json", False),
+  @pytest.mark.parametrize("base, key, expired", [
+      ("base", f"base/backups/platform/20260101_000000_{ARCHIVE}_0.2.0_1.db.enc", True),
+      ("base", f"base/backups/platform/20260101_000000_{ARCHIVE}_0.2.0_1.db.enc.meta.json", True),
+      ("base", f"base/backups/platform/20260201_000000_{ARCHIVE}_0.2.0_1.db.enc", False),
+      ("base", f"base/backups/platform/20260201_000000_{ARCHIVE}_0.2.0_1.db.enc.meta.json", False),
+      ("base", f"base/backups/applications/{VOLUME}/{CONTAINER}/20260101_000000_{ARCHIVE}.tar.gz.enc", True),
+      ("base", f"base/backups/applications/{VOLUME}/{CONTAINER}/20260101_000000_{ARCHIVE}.tar.gz.enc.meta.json", True),
+      ("base", f"base/backups/applications/{VOLUME}/{CONTAINER}/20260201_000000_{ARCHIVE}.tar.gz.enc.meta.json", False),
+      ("/", f"backups/platform/20260101_000000_{ARCHIVE}_0.2.0_1.db.enc", True),
+      ("/", f"backups/applications/{VOLUME}/{CONTAINER}/20260101_000000_{ARCHIVE}.tar.gz.enc", True),
+      ("base", f"base/backups/platform-copy/20260101_000000_{ARCHIVE}_0.2.0_1.db.enc", False),
+      ("base", f"base/backups/platform-copy/20260101_000000_{ARCHIVE}_0.2.0_1.db.enc.meta.json", False),
+      ("base", f"base/backups/platform/copy/20260101_000000_{ARCHIVE}_0.2.0_1.db.enc", False),
+      ("base", f"base/backups/platform/copy/20260101_000000_{ARCHIVE}_0.2.0_1.db.enc.meta.json", False),
+      ("base", f"base/backups/applications-copy/{VOLUME}/{CONTAINER}/20260101_000000_{ARCHIVE}.tar.gz.enc", False),
+      ("base", f"base/backups/applications/copy/{VOLUME}/{CONTAINER}/20260101_000000_{ARCHIVE}.tar.gz.enc", False),
+      ("base", f"base/backups/applications/{VOLUME}/{CONTAINER}/copy/20260101_000000_{ARCHIVE}.tar.gz.enc", False),
+      ("base", f"base/backups/platform/20260101_000000_{ARCHIVE}.tar.gz.enc", False),
+      ("base", f"base/backups/applications/{VOLUME}/{CONTAINER}/20260101_000000_{ARCHIVE}_0.2.0_1.db.enc", False),
+      ("base", f"base/backups/platform/20260101_000000_{ARCHIVE}_0.2.0_1.db.enc.meta.json.meta.json", False),
+      ("base", "base/backups/platform/20260101_000000.db.enc", False),
+      ("base", "base/backups/platform/readme.txt", False),
+      ("base", "base/backups/platform/readme.meta.json", False),
   ])
-  def test_backup_key_is_judged_by_its_timestamp(self, key, expired):
-    assert is_expired_backup_key(key, self.cutoff) is expired
+  def test_backup_key_is_judged_by_its_timestamp(self, base, key, expired):
+    assert is_expired_backup_key(key, base, self.cutoff) is expired
 
 
 class TestMetadataKey:
@@ -103,7 +115,27 @@ class TestMetadataKey:
       assert archive_key_of(sidecar) == archive and archive_key_of(archive) == archive
       assert timestamp_from_key(sidecar) is None
       assert platform_versions(sidecar) is None
+      assert parse_platform_backup(sidecar, "base") is None
       assert parse_volume_archive(sidecar, "base") is None
+
+
+class TestPlatformBackupKey:
+  def test_it_parses_back_under_a_base_path_and_under_the_bucket_root(self):
+    key = platform_backup_key(NAME, "0.2.0", 3)
+    assert parse_platform_backup(f"base/{key}", "/base/") == ("20260102_030405", "0.2.0", 3)
+    assert parse_platform_backup(key, "/") == ("20260102_030405", "0.2.0", 3)
+    assert parse_platform_backup(f"/{key}", "/") is None
+
+  @pytest.mark.parametrize("key", [
+      f"other/backups/platform/{NAME}_0.2.0_3.db.enc",
+      f"base/backups/platform-copy/{NAME}_0.2.0_3.db.enc",
+      f"base/backups/platform/copy/{NAME}_0.2.0_3.db.enc",
+      f"base/backups/applications/{VOLUME}/{CONTAINER}/{NAME}_0.2.0_3.db.enc",
+      f"base/backups/platform/{NAME}.tar.gz.enc",
+      f"base/backups/platform/{NAME}_0.2.0_3.db.enc.meta.json",
+  ], ids=["another base path", "sibling folder", "nested folder", "applications prefix", "volume suffix", "sidecar"])
+  def test_any_other_key_is_not_a_platform_backup(self, key):
+    assert parse_platform_backup(key, "base") is None
 
 
 class TestVolumeArchiveKey:

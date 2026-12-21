@@ -123,7 +123,7 @@ class PlatformMixin:
 
   def request_platform_backup(self, slot: datetime | None = None, note: str | None = None) -> str | None:
     """Queues a platform backup into the configured store; None while the queue is not running, and without a store
-    the schedule's is None and a user's a Conflict. A user's request has one key, so one waits at most and one asked while another runs is queued after it, its snapshot
+    the schedule's is None and a user's a Conflict. A user's request has one key, so one waits at most and one asked while another runs in the same store is queued after it, its snapshot
     taken then; the schedule's names its `slot` in its key, so it never replaces a user's request, a repeat of a slot
     waiting is absorbed, and its task skips a slot already taken. It holds only its part of the store, so it runs
     alongside other work. Its task records its backup as it starts. The task's id."""
@@ -138,9 +138,9 @@ class PlatformMixin:
     else:
       at = slot.replace(second=0, microsecond=0).isoformat()
       key, on_conflict, timing = ("backup_platform", at), OnConflict.DEDUP, {"slot": at}
-    params = {"storage_id": session.identity, **timing, **({"note": cleaned} if cleaned is not None else {})}
+    params = {"storage_id": session.identity, **timing}
     return self.add_task(task=self.backup_platform, key=key, scopes={archive_write_scope(session.identity, "platform")},
-                         executor="main", params=params, on_conflict=on_conflict).task_id
+                         executor="main", params=params, inputs={"note": cleaned}, on_conflict=on_conflict).task_id
 
   def request_backup_catch_up(self, platform_cron: str):
     """Requests, once after the Manager starts, each backup schedule's most recent slot before the start that no
@@ -220,13 +220,13 @@ class PlatformMixin:
       if session is None:
         raise Exception("the configured store is not the one this restore was asked for")
       store = Settings().get("s3")
-      with TemporaryDirectory(dir=config.TMP_DIR) as directory:
+      with TemporaryDirectory(dir=config.TMP_DIR, ignore_cleanup_errors=True) as directory:
         encrypted, plain = Path(directory) / "platform.db.enc", Path(directory) / "platform.db"
         await session.download_key(s3_path, str(encrypted), raw_path=True)
         await run_in_executor_with_context(decrypt_file, encrypted, plain)
         logger.info(f"Downloaded and decrypted the backup taken at {taken_at(s3_path)}.")
         run = await run_in_executor_with_context(Database().install, plain, {"s3": store})
-      restored = True
+        restored = True
       Settings().load_all()
       for consumer, key in ((S3(), "s3"), (Notifications(), "notifications")):
         saved = Settings().snapshot(key)

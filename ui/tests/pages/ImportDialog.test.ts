@@ -27,10 +27,16 @@ async function open(
   return wrapper
 }
 
-async function pick(wrapper: Awaited<ReturnType<typeof open>>, name: string, text: string) {
+async function pick(
+  wrapper: Awaited<ReturnType<typeof open>>,
+  name: string,
+  text: string | Promise<string>
+) {
+  const file = new File([], name, { type: 'application/json' })
+  vi.spyOn(file, 'text').mockReturnValue(Promise.resolve(text))
   const input = wrapper.get('[data-import-file]')
   Object.defineProperty(input.element, 'files', {
-    value: [new File([text], name, { type: 'application/json' })],
+    value: [file],
     configurable: true,
   })
   await input.trigger('change')
@@ -48,6 +54,55 @@ const PROJECT = {
   kind: 'project',
   project: { name: 'shop', label: 'Shop', description: 'The shop', applications: [] },
 }
+
+describe.each(['project', 'application'] as const)('%s file selection', kind => {
+  const first = JSON.stringify({ [kind]: { label: 'First' } })
+  const second = { [kind]: { label: 'Second' } }
+
+  it('cannot submit the previous file while reading its replacement', async () => {
+    const onImport = vi.fn(async () => {})
+    const wrapper = await open(onImport, kind)
+    await pick(wrapper, 'first.json', first)
+    let finish!: (text: string) => void
+    await pick(wrapper, 'second.json', new Promise<string>(resolve => (finish = resolve)))
+    expect(wrapper.text()).toContain('second.json')
+    await button(wrapper).trigger('click')
+    expect(onImport).not.toHaveBeenCalled()
+    expect(field(wrapper, 'import-label')).toBe('')
+    expect(wrapper.get('#import-label').attributes('disabled')).toBeDefined()
+
+    finish(JSON.stringify(second))
+    await flushPromises()
+    expect(wrapper.get('#import-label').attributes('disabled')).toBeUndefined()
+    await button(wrapper).trigger('click')
+    expect(onImport).toHaveBeenCalledWith({ label: 'Second', file: second })
+  })
+
+  it.each([first, 'invalid'])('ignores an earlier read finishing last (%s)', async stale => {
+    const onImport = vi.fn(async () => {})
+    const wrapper = await open(onImport, kind)
+    let finish!: (text: string) => void
+    await pick(wrapper, 'first.json', new Promise<string>(resolve => (finish = resolve)))
+    await pick(wrapper, 'second.json', JSON.stringify(second))
+    finish(stale)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain("The file isn't JSON.")
+    await button(wrapper).trigger('click')
+    expect(onImport).toHaveBeenCalledWith({ label: 'Second', file: second })
+  })
+
+  it('discards a pending read when the dialog reopens', async () => {
+    const wrapper = await open(undefined, kind)
+    let finish!: (text: string) => void
+    await pick(wrapper, 'first.json', new Promise<string>(resolve => (finish = resolve)))
+    await wrapper.setProps({ open: false })
+    await wrapper.setProps({ open: true })
+    finish(first)
+    await flushPromises()
+    expect(field(wrapper, 'import-label')).toBe('')
+    expect(button(wrapper).attributes('disabled')).toBeDefined()
+  })
+})
 
 describe('the import dialog', () => {
   it("prefills the label from the file's and sends the file under the label given", async () => {
@@ -81,6 +136,7 @@ describe('the import dialog', () => {
     await wrapper.get('#import-label').setValue('Shop')
     await pick(wrapper, 'shop.json', 'not json')
 
+    expect(field(wrapper, 'import-label')).toBe('')
     expect(wrapper.text()).toContain("The file isn't JSON.")
     expect(button(wrapper).attributes('disabled')).toBeDefined()
   })

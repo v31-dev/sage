@@ -205,4 +205,16 @@ describe('the response headers', () => {
     expect(wrapper.find('[data-headers-summary]').exists()).toBe(false)
     expect(wrapper.get('[data-row="X-Frame-Options"]').text()).toContain('DENY')
   })
+
+  it('keeps the customized badge and omits the default-only summary when customized headers are collapsed', async () => {
+    const wrapper = setup({ 'X-Frame-Options': 'SAMEORIGIN' })
+    expect(wrapper.text()).toContain('1 customized')
+    expect(wrapper.find('[data-row="X-Frame-Options"]').exists()).toBe(true)
+
+    await wrapper.get('[data-toggle-headers]').trigger('click')
+
+    expect(wrapper.text()).toContain('1 customized')
+    expect(wrapper.find('[data-headers-summary]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('using Sage defaults')
+  })
 })

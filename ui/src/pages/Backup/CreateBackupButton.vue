@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { BACKUP_NOTE_MAX_LENGTH, createBackup, type BackupStatus } from '@/services/api'
 import { Button } from '@/components/ui/button'
+import { FieldError } from '@/components/ui/field'
 import ActionButton from '@/components/ActionButton.vue'
 import {
   Dialog,
@@ -27,6 +28,12 @@ const isOpen = ref(false)
 const note = ref('')
 const isSubmitting = ref(false)
 const isBackupInProgress = ref(false)
+const reason = computed(() => {
+  if (appStore.changesRefusal) return appStore.changesRefusal
+  if (!appStore.s3Configured) return 'S3 is not set up.'
+  if (isBackupInProgress.value) return 'A backup is already running.'
+  return undefined
+})
 
 watch(
   () => props.status,
@@ -39,6 +46,7 @@ function openDialog() {
 }
 
 async function onSubmit() {
+  if (isSubmitting.value || reason.value) return
   isSubmitting.value = true
   isBackupInProgress.value = true
   const trimmed = note.value.trim()
@@ -59,12 +67,7 @@ async function onSubmit() {
 <template>
   <Dialog v-model:open="isOpen">
     <DialogTrigger asChild>
-      <ActionButton
-        size="default"
-        :disabled="isBackupInProgress || !appStore.s3Configured"
-        :reason="appStore.s3Configured ? undefined : 'S3 is not set up.'"
-        @click="openDialog"
-      >
+      <ActionButton size="default" :disabled="!!reason" :reason="reason" @click="openDialog">
         <CloudBackup />
         <Spinner v-if="isBackupInProgress" class="animate-spin" />
         Create Backup
@@ -84,11 +87,12 @@ async function onSubmit() {
             id="platform-backup-note"
             v-model="note"
             :maxlength="BACKUP_NOTE_MAX_LENGTH"
-            :disabled="isSubmitting"
+            :disabled="isSubmitting || !!appStore.changesRefusal"
             placeholder="e.g. Before upgrading Sage"
             autofocus
           />
         </div>
+        <FieldError v-if="!isSubmitting && reason">{{ reason }}</FieldError>
         <DialogFooter>
           <Button
             size="sm"
@@ -99,11 +103,7 @@ async function onSubmit() {
           >
             Cancel
           </Button>
-          <Button
-            size="sm"
-            type="submit"
-            :disabled="isSubmitting || isBackupInProgress || !appStore.s3Configured"
-          >
+          <Button size="sm" type="submit" :disabled="isSubmitting || !!reason">
             <Spinner v-if="isSubmitting" class="animate-spin" />
             <CloudBackup v-else />
             Create Backup

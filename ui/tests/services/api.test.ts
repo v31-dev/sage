@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import ts from 'typescript'
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import * as api from '@/services/api'
 
@@ -553,7 +555,14 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
     { note: 'Pinned' },
   ],
   ['discoverBackups', () => api.discoverBackups(), 'POST', '/api/backups/discover', {}, undefined],
-  ['clearBackups', () => api.clearBackups(), 'POST', '/api/backups/clear', {}, undefined],
+  [
+    'clearBackups',
+    () => api.clearBackups({ endpoint: 'https://storage.test', bucket: 'sage', path: '/' }),
+    'POST',
+    '/api/backups/clear',
+    {},
+    { endpoint: 'https://storage.test', bucket: 'sage', path: '/' },
+  ],
   ['deleteBackup', () => api.deleteBackup('b7'), 'DELETE', '/api/backups/b7', {}, undefined],
   [
     'deleteVolumeBackup',
@@ -655,6 +664,46 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
 ]
 
 describe('every call', () => {
+  it('declares the response keys returned directly by the manager routes', () => {
+    // The backend verifies the same fixture against the mounted routes. CALLS exercises the
+    // actual paths, including those constructed by the shared application and volume helpers.
+    const routes: Record<string, string[]> = JSON.parse(
+      readFileSync('../app/tests/routes/response_keys.json', 'utf8')
+    )
+    const program = ts.createProgram(['src/services/api/index.ts'], {
+      paths: { '@/*': ['./src/*'] },
+      types: [],
+      strict: true,
+      target: ts.ScriptTarget.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+    })
+    const checker = program.getTypeChecker()
+    const index = program.getSourceFile('src/services/api/index.ts')!
+    const exports = checker.getExportsOfModule(checker.getSymbolAtLocation(index)!)
+    for (const [route, keys] of Object.entries(routes)) {
+      const pattern = new RegExp('^' + route.replace(/\{\w+\}/g, '[^/]+') + '$')
+      const names = CALLS.filter(([, , method, path]) => pattern.test(`${method} ${path}`))
+      expect(names, route).not.toHaveLength(0)
+      for (const [label] of names) {
+        const name = label.split(',')[0]!
+        const fn = exports.find(symbol => symbol.name === name)!
+        const signature = checker.getTypeOfSymbolAtLocation(fn, index).getCallSignatures()[0]!
+        const result = checker.getAwaitedType(signature.getReturnType())!
+        if (keys.length === 0) {
+          expect(result.flags & (ts.TypeFlags.Void | ts.TypeFlags.Unknown), name).toBeTruthy()
+        } else {
+          expect(
+            result
+              .getProperties()
+              .map(field => field.name)
+              .sort(),
+            name
+          ).toEqual(keys)
+        }
+      }
+    }
+  })
+
   it.each(CALLS)('%s', async (_name, call, method, path, params, body) => {
     await call()
 
@@ -666,8 +715,7 @@ describe('every call', () => {
     const calls = Object.entries(api)
       .filter(([, value]) => typeof value === 'function')
       .map(([name]) => name)
-      // The downloads and exports are tested below; `refuses`, `refusal`, `backsUpLive` and `restoreRule` above and a
-      // `matches` function (tests/services/api/) call nothing.
+      // Downloads and exports are tested separately. The remaining helpers make no requests.
       .filter(
         name =>
           ![
@@ -678,10 +726,12 @@ describe('every call', () => {
             'refuses',
             'refusal',
             'backsUpLive',
+            'backupBusyReason',
             'restoreRule',
             'settledState',
             'shortSha',
             'isBuildActive',
+            'isWorkerWorkable',
             'buildCommitLabel',
             'buildHeading',
           ].includes(name)

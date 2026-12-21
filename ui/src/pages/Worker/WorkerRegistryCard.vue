@@ -15,6 +15,7 @@ import { formatDate } from '@/lib/utils'
 import {
   buildCommitLabel,
   cleanWorkerRegistry,
+  isWorkerWorkable,
   type Worker,
   type WorkerRegistry,
   type WorkerRegistryBuild,
@@ -34,7 +35,7 @@ const registryContainer = computed(() => {
 const cleanReason = computed(() =>
   props.registry.cleaning
     ? 'The registry is being cleaned up.'
-    : props.worker.view.status !== 'online'
+    : !isWorkerWorkable(props.worker)
       ? 'This worker is not online.'
       : ''
 )

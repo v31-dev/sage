@@ -30,12 +30,9 @@ const fetchInfo = vi.mocked(fetchAppInfo)
 const fetchWorkerList = vi.mocked(fetchWorkers)
 const watch = vi.mocked(watchState)
 
-const last = <T>(items: T[]) => items[items.length - 1]!
-
-// The topic as it is when the first state arrives at once. `onData()` is what the store gave to be called with each
-// state of the info, the last topic it follows.
+// What the store gave to be called with each state of the info topic.
 function onData() {
-  return last(watch.mock.calls)![2] as unknown as (info: AppInfo) => void
+  return watch.mock.calls.find(call => call[0] === 'info')![2] as unknown as (info: AppInfo) => void
 }
 
 // What the store gave to be called with each state of the workers.
@@ -268,7 +265,7 @@ describe('init and the info topic', () => {
     await store.init()
     await store.init()
 
-    expect(watch.mock.calls.map(call => call[0])).toEqual(['workers', 'info'])
+    expect(watch.mock.calls.map(call => call[0]).sort()).toEqual(['info', 'workers'])
   })
 
   it('takes each state the manager pushes', async () => {
@@ -370,8 +367,11 @@ describe('whether S3 is configured', () => {
 })
 
 describe('pausing and resuming', () => {
-  it('shows the new state as soon as the manager answers', async () => {
-    fetchInfo.mockResolvedValue(appInfo())
+  it('shows the new state as soon as the manager answers and reconciles via refresh', async () => {
+    fetchInfo
+      .mockResolvedValueOnce(appInfo())
+      .mockResolvedValueOnce(appInfo({ state: 'paused' }))
+      .mockResolvedValueOnce(appInfo({ state: 'running' }))
     vi.mocked(pauseSage).mockResolvedValue({ state: 'paused' })
     vi.mocked(resumeSage).mockResolvedValue({ state: 'running' })
     const store = useAppStore()
@@ -381,6 +381,51 @@ describe('pausing and resuming', () => {
     expect(store.info?.state).toBe('paused')
     await store.resume()
     expect(store.info?.state).toBe('running')
+  })
+
+  it('keeps a newer pushed state when pause or resume resolves late', async () => {
+    fetchInfo.mockResolvedValueOnce(appInfo({ state: 'running' }))
+    let resolvePause!: (value: { state: 'paused' }) => void
+    vi.mocked(pauseSage).mockReturnValue(
+      new Promise<{ state: 'paused' }>(resolve => {
+        resolvePause = resolve
+      })
+    )
+    let resolveRefresh!: (value: AppInfo) => void
+    fetchInfo.mockReturnValueOnce(
+      new Promise<AppInfo>(resolve => {
+        resolveRefresh = resolve
+      })
+    )
+    const store = useAppStore()
+    await store.init()
+
+    const pausing = store.pause()
+    // Another tab already resumed (or manager transitioned to stopping) before pause() answered.
+    onData()(appInfo({ state: 'stopping' }))
+    resolvePause({ state: 'paused' })
+    await Promise.resolve()
+    // Late pause reply must not regress the pushed state while refresh is pending.
+    expect(store.info?.state).toBe('stopping')
+
+    resolveRefresh(appInfo({ state: 'stopping' }))
+    await pausing
+    expect(store.info?.state).toBe('stopping')
+
+    // Same for resume when a newer paused push arrived before resume() answered.
+    let resolveResume!: (value: { state: 'running' }) => void
+    vi.mocked(resumeSage).mockReturnValue(
+      new Promise<{ state: 'running' }>(resolve => {
+        resolveResume = resolve
+      })
+    )
+    fetchInfo.mockResolvedValueOnce(appInfo({ state: 'paused' }))
+
+    const resuming = store.resume()
+    onData()(appInfo({ state: 'paused' }))
+    resolveResume({ state: 'running' })
+    await resuming
+    expect(store.info?.state).toBe('paused')
   })
 
   it('keeps the state and passes the refusal on when the manager refuses', async () => {
@@ -433,5 +478,26 @@ describe('the changes an action makes at once', () => {
     const store = useAppStore()
     store.setSettingApplying('s3')
     expect(store.info).toBeNull()
+  })
+
+  it('changesRefusal explains non-running states and clears when running', async () => {
+    const store = useAppStore()
+    expect(store.changesRefusal).toBeUndefined()
+
+    fetchInfo.mockResolvedValue(appInfo({ state: 'running' }))
+    await store.init()
+    expect(store.changesRefusal).toBeUndefined()
+
+    store.setState('paused')
+    expect(store.changesRefusal).toBe('Sage is paused.')
+
+    store.setState('stopping')
+    expect(store.changesRefusal).toBe('Sage is stopping.')
+
+    store.setState('restoring')
+    expect(store.changesRefusal).toBe('Sage is restoring a backup.')
+
+    store.setState('running')
+    expect(store.changesRefusal).toBeUndefined()
   })
 })

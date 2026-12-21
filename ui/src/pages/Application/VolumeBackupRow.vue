@@ -23,6 +23,7 @@ import {
   type Backup,
   type Volume,
 } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 
 const props = defineProps<{
   application: Application
@@ -44,6 +45,7 @@ const emit = defineEmits<{
   restore: [containerId: string, targetVolume: string]
 }>()
 
+const appStore = useAppStore()
 const selectedContainerId = ref('')
 const selectedVolume = ref('')
 
@@ -87,6 +89,7 @@ const rule = computed(() => {
 // Why the backup can't be restored into the chosen container and volume, as the manager would refuse it; empty when it
 // can.
 const restoreReason = computed(() => {
+  if (appStore.changesRefusal) return appStore.changesRefusal
   const container = selectedContainer.value
   if (!container) return 'No containers to restore into.'
   if (!rule.value) return 'No volume is chosen.'
@@ -101,6 +104,7 @@ const restoreReason = computed(() => {
 })
 
 const restoreDisabled = computed(() => !!restoreReason.value || props.isRestoring)
+const readOnly = computed(() => props.isRestoring || !!appStore.changesRefusal)
 </script>
 
 <template>
@@ -139,7 +143,7 @@ const restoreDisabled = computed(() => !!restoreReason.value || props.isRestorin
         <div class="grid gap-3 sm:grid-cols-2">
           <div class="space-y-2">
             <Label>Into the container on</Label>
-            <Select v-model="selectedContainerId">
+            <Select v-model="selectedContainerId" :disabled="readOnly">
               <SelectTrigger class="w-full">
                 <SelectValue placeholder="Select a container" />
               </SelectTrigger>
@@ -156,7 +160,7 @@ const restoreDisabled = computed(() => !!restoreReason.value || props.isRestorin
           </div>
           <div class="space-y-2">
             <Label>Into the volume</Label>
-            <Select v-model="selectedVolume">
+            <Select v-model="selectedVolume" :disabled="readOnly">
               <SelectTrigger class="w-full">
                 <SelectValue placeholder="Select a volume" />
               </SelectTrigger>

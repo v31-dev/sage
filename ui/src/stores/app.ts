@@ -16,6 +16,12 @@ import {
 import { settingIndicator } from '@/lib/indicators'
 import { watchState, type WatchHandle } from '@/lib/updates'
 
+const NON_RUNNING_REFUSALS: Record<Exclude<AppInfo['state'], 'running'>, string> = {
+  paused: 'Sage is paused.',
+  restoring: 'Sage is restoring a backup.',
+  stopping: 'Sage is stopping.',
+}
+
 // The manager's status, which the sidebar, the banner, the restore overlay and the
 // settings pages read, and the workers, which the sidebar and the pages of workers and
 // applications read. The store follows the manager's `info` and `workers` topics.
@@ -44,6 +50,12 @@ export const useAppStore = defineStore('app', () => {
     return state !== undefined && state !== 'not_configured'
   })
 
+  // Why the manager refuses mutations now (app/api.py); undefined while running or before info loads.
+  const changesRefusal = computed<string | undefined>(() => {
+    const state = info.value?.state
+    return state && state !== 'running' ? NON_RUNNING_REFUSALS[state] : undefined
+  })
+
   // The status of the worker in the list, undefined before the list has loaded or for a name that is not in it.
   function workerStatus(hostname: string): WorkerStatus | undefined {
     return workers.value?.find(worker => worker.hostname === hostname)?.view.status
@@ -61,9 +73,11 @@ export const useAppStore = defineStore('app', () => {
 
   let started: Promise<void> | null = null
   let infoWatch: WatchHandle | undefined
+  const infoVersion = ref(0)
 
   // A part the manager couldn't build comes as null; the last value stays.
   function apply(next: AppInfo) {
+    infoVersion.value++
     info.value = { ...next, settings: next.settings ?? info.value?.settings ?? null }
   }
 
@@ -96,28 +110,35 @@ export const useAppStore = defineStore('app', () => {
     return started
   }
 
-  // Immediate updates after an action; the next push confirms them.
-  function setState(state: AppInfo['state']) {
+  // Immediate updates after an action; when `ifVersion` is passed, skip if a newer `info` already arrived.
+  function setState(state: AppInfo['state'], ifVersion?: number) {
+    if (ifVersion !== undefined && infoVersion.value !== ifVersion) return
     if (info.value) info.value.state = state
   }
 
-  // Pause and resume update the state at once, as `setState`; a refusal throws for the caller to show.
+  // Pause and resume update the state at once if no newer push arrived, then reconcile via ordered refresh.
   async function pause() {
+    const before = infoVersion.value
     await pauseSage()
-    setState('paused')
+    setState('paused', before)
+    await refresh()
   }
 
   async function resume() {
+    const before = infoVersion.value
     await resumeSage()
-    setState('running')
+    setState('running', before)
+    await refresh()
   }
 
-  function setSettingApplying(section: SettingSection) {
+  function setSettingApplying(section: SettingSection, ifVersion?: number) {
+    if (ifVersion !== undefined && infoVersion.value !== ifVersion) return
     const entry = info.value?.settings?.[section]
     if (entry) entry.state = 'applying'
   }
 
-  function setSettingTesting(section: SettingSection) {
+  function setSettingTesting(section: SettingSection, ifVersion?: number) {
+    if (ifVersion !== undefined && infoVersion.value !== ifVersion) return
     const entry = info.value?.settings?.[section]
     if (entry) entry.testing = true
   }
@@ -125,12 +146,14 @@ export const useAppStore = defineStore('app', () => {
   return {
     // State
     info,
+    infoVersion,
     workers,
     workersError,
     // Getters
     workersIndicator,
     updateAvailable,
     s3Configured,
+    changesRefusal,
     workerStatus,
     workerCertificate,
     sectionIndicator,

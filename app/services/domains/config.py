@@ -8,7 +8,7 @@ from services.applications.rules import response_headers
 from services.containers.placement import runtime_name
 from services.db.models import Container, Domain, DomainCaller
 from services.workers.rendering import REGISTRY_NAME, worker_scope
-from utils.common import OPAQUE_ID, fill
+from utils.common import OPAQUE_ID, enter_dir_or_absent, fill
 
 ROUTING_TEMPLATES = {
     "public": "service_public.yml",
@@ -52,7 +52,13 @@ def domain_artifact_owner(kind: str, value: str) -> str | None:
 
 def routes_command(dynamic: str) -> str:
   """Lists the first line of every routing file in the worker's dynamic directory for `parse_route_listing`."""
-  return f"grep -H -m1 '' {dynamic}/{ARTIFACTS['file'][0]}*{ARTIFACTS['file'][1]} 2>/dev/null || true"
+  pattern = f"{ARTIFACTS['file'][0]}*{ARTIFACTS['file'][1]}"
+  return (f"(set -e\n{enter_dir_or_absent(dynamic)}\n"
+          f"files=$(find . -mindepth 1 -maxdepth 1 -name '{pattern}' -print)\n"
+          'printf \'%s\\n\' "$files" | while IFS= read -r f; do\n'
+          '  test -n "$f" && test -f "$f" || continue\n'
+          '  awk \'FNR == 1 { print FILENAME ":" $0; exit }\' "$f"\n'
+          'done)')
 
 
 def parse_route_listing(lines: list[str]) -> dict[str, str | None]:

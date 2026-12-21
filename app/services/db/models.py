@@ -119,6 +119,7 @@ class Build(BaseModel):
   reason = CharField(null=True)
   started_at = DateTimeField()
   finished_at = DateTimeField(null=True)
+  repo = CharField(null=True)
 
 
 class Domain(BaseModel):

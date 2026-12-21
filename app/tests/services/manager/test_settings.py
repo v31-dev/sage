@@ -12,9 +12,12 @@ import pytest
 import config
 from services.certs import Certs
 from services.cloudflare import Cloudflare, CloudflareError
+from services.db.models import Setting
+from services.logs import Logs
 from services.manager import Manager
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.manager.settings import APPLYING_TASKS, SETTING_SECTIONS, SettingsMixin, _is_applying
+from services.metrics import Metrics
 from services.notification import ChannelCheckFailed, Notifications
 from services.s3 import S3
 from services.settings import SettingCheck, Settings
@@ -29,6 +32,25 @@ from utils.queue import TaskQueue
 
 STORE = {"access_key": "a", "secret_key": "a", "bucket": "a", "endpoint": "https://a.example.test", "path": "base"}
 WEBHOOK = {"discord_webhook": "https://discord.example.test/api/webhooks/1/x"}
+
+
+async def test_manager_starts_with_a_malformed_saved_endpoint_and_accepts_a_correction(db, register):
+  register(Logs, SimpleNamespace(start_capture=lambda: None))
+  register(Metrics, SimpleNamespace(start_sampler=lambda: None))
+  Setting.create(key="s3", value={**STORE, "endpoint": "https://["})
+
+  manager = Manager()
+  assert manager.request_backup_discovery() is None
+  with pytest.raises(Conflict):
+    S3().session()
+  with ThreadPoolExecutor(max_workers=1) as pool, active_executor.set(pool):
+    await manager.check_setting("s3")
+  check = Settings().check("s3")
+  assert check.state == "error" and "S3 endpoint" in check.message
+
+  Settings().set("s3", {"endpoint": STORE["endpoint"]})
+  manager.settings_saved("s3")
+  assert S3().session().target.endpoint == STORE["endpoint"]
 
 
 def describe(error):

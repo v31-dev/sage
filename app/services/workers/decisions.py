@@ -161,11 +161,11 @@ def addressable(ssh: str, address: str | None) -> bool:
 
 def discovery_member(ssh: str, tunnel: str | None, setup: str | None, address: str | None,
                      seconds_since_start: float, removing: bool = False) -> bool | None:
-  """Whether `discovery.int.<domain>` points at the worker: yes while it is reachable, set up since the Manager started
+  """Whether `discovery.int.<domain>` points at the worker: yes while it is reachable, set up
   and has an address; no once its removal was asked for, it is offline (`connectivity`) or its setup failed or was
   refused. None while that is
   left as it is: while the Manager is cut off from the tailnet or only the worker's tunnel answers, and otherwise (not
-  observed, or not set up since the start) for UNKNOWN_HOLD_SECONDS after the Manager started, then no."""
+  observed, or not set up since the start) for UNKNOWN_HOLD_SECONDS after startup or platform restore, then no."""
   answers = connectivity(ssh, tunnel)
   if removing or answers == "offline" or setup in ("failed", "refused"):
     return False
@@ -183,15 +183,20 @@ CORRECTIONS = ("remove", "converge", "repair")
 def correction(removing: bool, ssh: str, setup: str | None, address: str | None, setup_address: str | None,
                reason: str | None, ready: bool | None, stack_down: Sequence[str], silent_seconds: float,
                since_setup_failure: float | None, since_removal_failure: float | None, since_stack_repair: float | None,
-               platform_tunnel: str | None = None, setup_platform_tunnel: str | None = None) -> str | None:
-  """What observation asks for the worker, one of CORRECTIONS or None, given the address and platform tunnel id its last
-  setup applied, whether it is ready, the services of its stack its newest report lists as not running, the seconds since
-  it last reported and since the Manager's last failed setup, failed removal and stack repair of it (None when none). A
-  worker marked for removal is removed once its SSH server's answer is known, WORKER_SETUP_RETRY_SECONDS after a failed
-  removal, and nothing else is done to it. Else an addressable worker is converged when not set up since the Manager
-  started or since it came back, when its address or the platform tunnel changed, or WORKER_SETUP_RETRY_SECONDS after a
-  failed or refused setup; and a worker set up gets the stack repaired when it is not ready because of its stack, or is
-  ready with a service of it not running, once per WORKER_STACK_REPAIR_COOLDOWN_SECONDS."""
+               platform_tunnel: str | None = None, setup_platform_tunnel: str | None = None,
+               subdomain: str | None = None, setup_subdomain: str | None = None,
+               builds: bool | None = None, setup_builds: bool | None = None,
+               edge_subnets: tuple[str, ...] | None = None,
+               setup_edge_subnets: tuple[str, ...] | None = None) -> str | None:
+  """What observation asks for the worker, one of CORRECTIONS or None, given the address, platform tunnel id,
+  configuration and edge subnets its last setup applied, whether it is ready, the services of its stack its newest
+  report lists as not running, the seconds since it last reported and since the Manager's last failed setup, failed
+  removal and stack repair of it (None when none). A worker marked for removal is removed once its SSH server's answer
+  is known, WORKER_SETUP_RETRY_SECONDS after a failed removal, and nothing else is done to it. Else an addressable
+  worker is converged when not set up since the Manager started or since it came back, when its address, platform
+  tunnel, subdomain, builds flag or observed edge subnets changed, or WORKER_SETUP_RETRY_SECONDS after a failed or
+  refused setup; and a worker set up gets the stack repaired when it is not ready because of its stack, or is ready
+  with a service of it not running, once per WORKER_STACK_REPAIR_COOLDOWN_SECONDS."""
   if removing:
     if ssh in ("reachable", "unreachable") and (
             since_removal_failure is None or since_removal_failure >= config.WORKER_SETUP_RETRY_SECONDS):
@@ -201,6 +206,9 @@ def correction(removing: bool, ssh: str, setup: str | None, address: str | None,
     return None
   if (setup is None or setup_address != address
           or (platform_tunnel is not None and setup_platform_tunnel != platform_tunnel)
+          or (subdomain is not None and setup_subdomain != subdomain)
+          or (builds is not None and setup_builds != builds)
+          or (setup == "succeeded" and edge_subnets is not None and setup_edge_subnets != edge_subnets)
           or (setup != "succeeded" and (since_setup_failure is None or since_setup_failure >= config.WORKER_SETUP_RETRY_SECONDS))):
     return "converge"
   if (setup == "succeeded"

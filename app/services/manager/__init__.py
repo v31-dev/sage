@@ -70,6 +70,7 @@ class Manager(
       self.container_state = self.containers_state_fact()
       self.worker_state = self.workers_state_fact()
       self.tunnel_state = self.tunnels_fact()
+      self.discovery_holds = self.discovery_holds_fact()
       # When each worker's setup last failed or was refused, when its stack was last started for being down, and when
       # its removal last failed, on this process's monotonic clock: how often they are tried again.
       self.setup_failures = {}

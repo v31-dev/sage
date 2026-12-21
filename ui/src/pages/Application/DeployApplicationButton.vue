@@ -12,6 +12,7 @@ import {
   deployApplication,
   deployContainer,
   isBuildActive,
+  isWorkerWorkable,
   refusal,
 } from '@/services/api'
 import { useAppStore } from '@/stores/app'
@@ -34,13 +35,7 @@ const containers = computed(() =>
 const noBuilder = computed(
   () =>
     props.application.type === 'git' &&
-    !(appStore.workers ?? []).some(
-      worker =>
-        worker.builds &&
-        worker.ssh === 'reachable' &&
-        worker.setup === 'succeeded' &&
-        worker.view.status !== 'removing'
-    )
+    !(appStore.workers ?? []).some(worker => worker.builds && isWorkerWorkable(worker))
 )
 // A Docker application deploys its image, a Git one builds its repository's Dockerfile, as the manager requires.
 const missingSource = computed(() => {
@@ -49,6 +44,7 @@ const missingSource = computed(() => {
 })
 // Why it can't be asked now, as the manager would refuse it; empty when it can.
 const reason = computed(() => {
+  if (appStore.changesRefusal) return appStore.changesRefusal
   if (containers.value.length === 0) return 'No containers to deploy.'
   if (missingSource.value)
     return props.application.type === 'docker'
@@ -75,6 +71,7 @@ async function deploy() {
 }
 
 async function onClickDeploy() {
+  if (disabled.value) return
   isRequesting.value = true
   try {
     await deploy()

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   Dialog,
   DialogContent,
@@ -20,6 +20,7 @@ import {
 } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import ApplicationChoice from '@/components/ApplicationChoice.vue'
+import { useAppStore } from '@/stores/app'
 
 // Clones a project, with the applications chosen of `applications` (all at first, and at least one when it has
 // any), or an application into the project chosen of `projects` (`project` at first), under a label that starts as
@@ -36,12 +37,14 @@ interface Props {
 
 const props = defineProps<Props>()
 const open = defineModel<boolean>('open', { required: true })
+const appStore = useAppStore()
 
 const labelInput = ref('')
 const chosen = ref<string[]>([])
 const target = ref('')
 const cloning = ref(false)
 const error = ref('')
+const readOnly = computed(() => cloning.value || !!appStore.changesRefusal)
 
 watch(open, value => {
   if (!value) return
@@ -52,6 +55,7 @@ watch(open, value => {
 })
 
 async function onClickClone() {
+  if (readOnly.value) return
   cloning.value = true
   error.value = ''
   try {
@@ -76,7 +80,7 @@ async function onClickClone() {
         <DialogTitle>{{ props.title }}</DialogTitle>
         <DialogDescription>{{ props.description }}</DialogDescription>
       </DialogHeader>
-      <FieldSet>
+      <FieldSet :disabled="readOnly">
         <FieldGroup>
           <Field>
             <FieldLabel for="clone-label">Label</FieldLabel>
@@ -84,7 +88,7 @@ async function onClickClone() {
           </Field>
           <Field v-if="props.projects">
             <FieldLabel for="clone-project">Project</FieldLabel>
-            <Select v-model="target">
+            <Select v-model="target" :disabled="readOnly">
               <SelectTrigger id="clone-project">
                 <SelectValue />
               </SelectTrigger>
@@ -100,14 +104,15 @@ async function onClickClone() {
             id="clone"
             v-model="chosen"
             :applications="props.applications"
+            :disabled="readOnly"
           />
           <Field>
             <p class="text-sm text-muted-foreground">
               Variables come without their values, files come as written, and volumes start empty.
             </p>
           </Field>
-          <Field v-if="error">
-            <FieldError>{{ error }}</FieldError>
+          <Field v-if="!cloning && (appStore.changesRefusal || error)">
+            <FieldError>{{ appStore.changesRefusal || error }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -118,7 +123,7 @@ async function onClickClone() {
         <Button
           size="sm"
           :disabled="
-            cloning ||
+            readOnly ||
             !labelInput.trim() ||
             (!!props.applications?.length && !chosen.length) ||
             (!!props.projects && !target)

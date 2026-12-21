@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Plus } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
@@ -23,12 +23,15 @@ import {
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { addWorker } from '@/services/api'
+import { useAppStore } from '@/stores/app'
 
+const appStore = useAppStore()
 const isOpen = ref(false)
 const host = ref('')
 const subdomain = ref('')
 const errorMessage = ref('')
 const isSubmitting = ref(false)
+const readOnly = computed(() => isSubmitting.value || !!appStore.changesRefusal)
 
 function openDialog() {
   host.value = ''
@@ -38,6 +41,7 @@ function openDialog() {
 }
 
 async function onConfirm() {
+  if (readOnly.value) return
   errorMessage.value = ''
 
   if (!host.value.trim()) {
@@ -81,7 +85,7 @@ async function onConfirm() {
           another Sage manages is refused: delete it from that Sage first.
         </DialogDescription>
       </DialogHeader>
-      <FieldSet>
+      <FieldSet :disabled="readOnly">
         <FieldGroup>
           <Field>
             <FieldLabel for="worker-host"> Hostname or Tailscale IP </FieldLabel>
@@ -98,8 +102,8 @@ async function onConfirm() {
               Setting up its names counts toward Let's Encrypt's limits for this domain.
             </FieldDescription>
           </Field>
-          <Field>
-            <FieldError v-if="errorMessage">{{ errorMessage }}</FieldError>
+          <Field v-if="!isSubmitting && (appStore.changesRefusal || errorMessage)">
+            <FieldError>{{ appStore.changesRefusal || errorMessage }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>
@@ -113,7 +117,7 @@ async function onConfirm() {
         >
           Cancel
         </Button>
-        <Button size="sm" :disabled="isSubmitting" @click="onConfirm">
+        <Button size="sm" :disabled="readOnly" @click="onConfirm">
           <Spinner v-if="isSubmitting" class="animate-spin" />
           Add
         </Button>

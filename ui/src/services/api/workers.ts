@@ -154,3 +154,8 @@ export const fetchWorkerEvents = (hostname: string, afterId?: number, limit?: nu
 
 export const cleanWorkerRegistry = (hostname: string) =>
   request<{ task_id: string }>('POST', `/workers/${hostname}/registry/cleanup`)
+
+// Whether the manager can act on the worker (matches `workable` in `app/services/workers/decisions.py`):
+// SSH reachable, setup succeeded, and not being removed.
+export const isWorkerWorkable = (worker: Pick<WorkerListItem, 'ssh' | 'setup' | 'view'>): boolean =>
+  worker.ssh === 'reachable' && worker.setup === 'succeeded' && worker.view.status !== 'removing'

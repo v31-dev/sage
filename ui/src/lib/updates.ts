@@ -39,12 +39,12 @@ interface Watcher {
   load: () => Promise<unknown>
   onData: (data: unknown) => void
   onNotFound?: () => void
-  // A state that was loaded before a newer push or newer load is older than it, and is dropped.
+  // A state that was loaded before a newer push or newer delivered load is older than it, and is dropped.
   dropsOlderLoads: boolean
   pushes: number
   loads: number
-  // How many times the page was given a state, pushed or loaded, or told the resource is gone.
-  delivered: number
+  // Highest `loads` sequence that delivered a state or 404 to the watcher.
+  deliveredLoad: number
   // Set when `watch()` started while connected, waiting for the initial subscribe acknowledgement.
   pendingFirst?: {
     resolve: () => void
@@ -101,7 +101,7 @@ export class UpdatesClient {
       dropsOlderLoads,
       pushes: 0,
       loads: 0,
-      delivered: 0,
+      deliveredLoad: 0,
     }
     this.watchers.add(watcher)
     const socket = this.connect()
@@ -181,22 +181,19 @@ export class UpdatesClient {
 
   private async runLoad(watcher: Watcher, swallowError: boolean): Promise<void> {
     const pushes = watcher.pushes
-    const delivered = watcher.delivered
     const seq = ++watcher.loads
+    const superseded = () =>
+      watcher.dropsOlderLoads && (watcher.pushes !== pushes || watcher.deliveredLoad > seq)
     try {
       const data = await watcher.load()
-      if (!this.watchers.has(watcher)) return
-      if (watcher.dropsOlderLoads && (watcher.pushes !== pushes || watcher.loads !== seq)) return
-      watcher.delivered++
+      if (!this.watchers.has(watcher) || superseded()) return
+      watcher.deliveredLoad = Math.max(watcher.deliveredLoad, seq)
       watcher.onData(data)
     } catch (error) {
-      if (!this.watchers.has(watcher)) return
-      // A state the page was given since this load began is newer than its failure, which would only hide it.
-      if (watcher.dropsOlderLoads && watcher.delivered !== delivered) return
+      if (!this.watchers.has(watcher) || superseded()) return
       if (!swallowError) throw error
-      if (watcher.dropsOlderLoads && (watcher.pushes !== pushes || watcher.loads !== seq)) return
       if ((error as { status?: number } | null)?.status === 404 && watcher.onNotFound) {
-        watcher.delivered++
+        watcher.deliveredLoad = Math.max(watcher.deliveredLoad, seq)
         watcher.onNotFound()
       } else {
         console.error(`Failed to load '${watcher.topic}' again:`, error)
@@ -208,7 +205,6 @@ export class UpdatesClient {
     for (const watcher of this.watchers) {
       if (watcher.topic !== message.topic) continue
       watcher.pushes++
-      watcher.delivered++
       watcher.onData(message.data)
     }
   }
@@ -216,9 +212,8 @@ export class UpdatesClient {
   private onTopicError(message: { topic: string; status: number }) {
     for (const watcher of this.watchers) {
       if (watcher.topic !== message.topic) continue
-      watcher.pushes++
       if (message.status === 404 && watcher.onNotFound) {
-        watcher.delivered++
+        watcher.pushes++
         watcher.onNotFound()
       } else {
         console.warn(`The manager refused the topic '${message.topic}' (${message.status}).`)

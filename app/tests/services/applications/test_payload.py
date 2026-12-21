@@ -1,5 +1,5 @@
 from services.applications.payload import application_payload, application_summary, project_payload
-from services.db.models import File, Project, Volume
+from services.db.models import Application, File, Project, Volume
 from values.headers import APPLICATION_OWN_HEADERS, SECURITY_HEADERS
 
 
@@ -11,6 +11,7 @@ def test_an_application_is_its_configuration_volumes_files_and_containers_with_h
   volume = Volume.create(application=application, name="data", path="/data", backup_schedule={"every": "day", "hour": 3, "minute": 0})
   file = File.create(application=application, path="/etc/app.conf", content="port ${app.PORT}\n")
   containers = [container("active"), container("deploying"), container("active"), container("error")]
+  application.container_count = len(containers)
   payload = application_payload(application, [volume], [file], containers)
   assert {key: payload[key] for key in ("name", "label", "type", "image", "project")} == {
       "name": "web", "label": "Web", "type": "docker", "image": "nginx", "project": {"name": "demo", "label": "Demo"}}
@@ -18,7 +19,8 @@ def test_an_application_is_its_configuration_volumes_files_and_containers_with_h
       (volume.id, "data", "/data", {"every": "day", "hour": 3, "minute": 0})]
   assert [(item["id"], item["path"], item["content"]) for item in payload["files"]] == [
       (file.id, "/etc/app.conf", "port ${app.PORT}\n")]
-  assert (payload["containers"], payload["active_count"]) == (containers, 2)
+  assert (payload["containers"], payload["active_count"], payload["container_count"]) == (containers, 2, 4)
+  assert "status" not in payload
 
 
 def test_an_application_carries_the_default_response_headers_and_its_changes(application):
@@ -41,7 +43,9 @@ def test_a_project_is_its_configuration_and_how_many_applications_it_has(db):
 
 
 def test_an_applications_summary_has_what_it_runs_and_how_many_of_its_containers_are_active(application):
+  assert "status" not in Application._meta.fields
+  application.container_count = 5
   summary = application_summary(application, 3)
   assert {key: summary[key] for key in ("name", "label", "type", "image", "container_count", "active_count")} == {
-      "name": "web", "label": "Web", "type": "docker", "image": "nginx", "container_count": 0, "active_count": 3}
-  assert "env" not in summary and "containers" not in summary
+      "name": "web", "label": "Web", "type": "docker", "image": "nginx", "container_count": 5, "active_count": 3}
+  assert not {"env", "containers", "status"} & summary.keys()

@@ -118,6 +118,19 @@ class TestSet:
     assert Setting.get_by_id("s3").value == S3_UNSET
     assert settings.snapshot("s3").revision == revision
 
+  @pytest.mark.parametrize("endpoint", ["https://[", "missing-scheme", "ftp://example.test", "https://bad host", "http://localhost:65536"])
+  def test_a_bad_s3_endpoint_preserves_the_saved_store(self, db, settings, endpoint):
+    settings.set("s3", S3_VALUES)
+    saved = settings.snapshot("s3")
+
+    with pytest.raises(ValueError, match="S3 endpoint"):
+      settings.set("s3", {"endpoint": endpoint})
+
+    assert settings.snapshot("s3") == saved
+    db.close()
+    db.connect()
+    assert settings.load("s3") == S3_VALUES
+
   def test_an_invalid_merged_section_is_refused_without_saving(self, settings):
     revision = settings.snapshot("s3").revision
     with pytest.raises(ValueError, match="Fill in every field, or leave them all empty."):

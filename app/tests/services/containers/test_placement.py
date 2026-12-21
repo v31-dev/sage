@@ -5,8 +5,9 @@ from pathlib import Path
 import pytest
 
 from services.containers.placement import (LABEL_APPLICATION, LABEL_CONTAINER, LABEL_DEPLOYMENT, LABEL_GENERATION, LABEL_INSTANCE, LABELS,
-                                           bridge_name, labels_authority, parse_placements, placement_dir, placement_scope, placements_command,
-                                           record_path, runtime_name, runtime_owner, shell_command, volume_dir)
+                                           bridge_name, labels_authority, list_volume_commands, parse_placements, placement_dir, placement_scope,
+                                           placements_command, record_path, runtime_name, runtime_owner, shell_command, stop_volume_commands,
+                                           volume_command_marker, volume_dir)
 from services.containers.record import Authority, TargetRead
 from services.workers.rendering import APPLICATION_BRIDGE_PREFIX, stack_scope, worker_scope
 from utils.common import new_id
@@ -74,6 +75,18 @@ def test_a_worker_without_placements_lists_none(tmp_path):
   assert parse_placements(output.splitlines()) == (set(), {})
 
 
+def test_a_listing_of_placements_fails_when_the_directory_is_unreadable(tmp_path):
+  home = str(tmp_path)
+  placements = tmp_path / "containers"
+  placements.mkdir()
+  placements.chmod(0o000)
+  try:
+    result = subprocess.run(["sh", "-c", placements_command(home)], capture_output=True, text=True)
+  finally:
+    placements.chmod(0o700)
+  assert result.returncode != 0
+
+
 def test_an_answer_that_is_not_a_listing_is_refused():
   with pytest.raises(ValueError):
     parse_placements(["0123456789abcdef"])
@@ -105,3 +118,45 @@ def test_a_shell_command_reaches_its_worker_as_root_and_opens_bash_in_the_runnin
   assert docker == ["exec", "-it", "-e", "TMOUT=900", runtime_name(container_id), "sh", "-c",
                     "command -v bash >/dev/null && exec bash || exec sh"]
   assert result.stdout == "bash\n"
+
+
+def test_an_unreadable_live_process_environment_blocks_cleanup():
+  shell = """
+docker() { echo PID; echo $$; }
+grep() {
+  case "$*" in
+    */environ) return 2 ;;
+    *) command grep "$@" ;;
+  esac
+}
+"""
+  for command in (list_volume_commands(new_id()), stop_volume_commands(new_id(), volume_command_marker())):
+    result = subprocess.run(["sh", "-c", shell + command], capture_output=True, text=True)
+    assert result.returncode != 0
+
+
+def test_failed_process_and_container_listings_cannot_confirm_absence():
+  shell = "docker() { return 1; }; "
+  for command in (list_volume_commands(new_id()), stop_volume_commands(new_id(), volume_command_marker())):
+    result = subprocess.run(["sh", "-c", shell + command], capture_output=True, text=True)
+    assert result.returncode != 0
+
+
+def test_list_volume_commands_emits_no_output_on_stopped_container_or_exited_process():
+  container_id = new_id()
+  name = runtime_name(container_id)
+  stopped = f"""
+docker() {{
+  if [ "$1" = top ]; then
+    echo "Error response from daemon: container {name} is not running" >&2
+    return 1
+  fi
+  echo "{name}|exited"
+}}
+"""
+  exited = "docker() { echo PID; echo 99999999; }; "
+  for shell in (stopped, exited):
+    result = subprocess.run(["sh", "-c", shell + list_volume_commands(container_id)],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert result.returncode == 0
+    assert result.stdout == ""

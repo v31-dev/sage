@@ -8,6 +8,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { Spinner } from '@/components/ui/spinner'
 import IconButton from '@/components/IconButton.vue'
 import GlobalEnvDialog from './GlobalEnvDialog.vue'
 import ImportDialog from './ImportDialog.vue'
@@ -19,6 +20,7 @@ const emit = defineEmits<{
 
 const importOpen = ref(false)
 const globalEnvOpen = ref(false)
+const savingEnv = ref(false)
 
 async function onImport(fields: { label: string; file: unknown }) {
   await importProject(fields)
@@ -34,8 +36,10 @@ async function onImport(fields: { label: string; file: unknown }) {
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end">
       <DropdownMenuItem @select="importOpen = true"><Upload />Import project</DropdownMenuItem>
-      <DropdownMenuItem @select="globalEnvOpen = true">
-        <Variable />Global environment
+      <DropdownMenuItem :disabled="savingEnv" @select="globalEnvOpen = true">
+        <Spinner v-if="savingEnv" class="animate-spin" /><Variable v-else />{{
+          savingEnv ? 'Saving global environment…' : 'Global environment'
+        }}
       </DropdownMenuItem>
     </DropdownMenuContent>
   </DropdownMenu>
@@ -45,5 +49,5 @@ async function onImport(fields: { label: string; file: unknown }) {
     kind="project"
     :onImport="onImport"
   />
-  <GlobalEnvDialog v-model:open="globalEnvOpen" />
+  <GlobalEnvDialog v-model:open="globalEnvOpen" v-model:saving="savingEnv" />
 </template>

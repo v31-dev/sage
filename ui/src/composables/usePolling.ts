@@ -25,6 +25,7 @@ export function usePolling<T>(options: PollingOptions<T>) {
     timer = undefined
     const current = ++generation
     if (showLoading) {
+      data.value = null
       loading.value = true
       error.value = ''
     }

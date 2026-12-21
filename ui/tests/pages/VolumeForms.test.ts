@@ -1,8 +1,11 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import AddVolumeButton from '@/pages/Application/AddVolumeButton.vue'
 import VolumeCard from '@/pages/Application/VolumeCard.vue'
 import { createVolume, updateVolume, type Application, type Volume } from '@/services/api'
+import { setS3State } from '../helpers/app'
 
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/services/api', async importOriginal => ({
@@ -53,6 +56,7 @@ const click = async (wrapper: ReturnType<typeof mount>, text: string) => {
 }
 
 beforeEach(() => {
+  setActivePinia(createPinia())
   vi.mocked(createVolume).mockReset()
   vi.mocked(updateVolume).mockReset()
 })
@@ -194,5 +198,53 @@ describe('a volume card', () => {
   it('labels its path field as the path', () => {
     const label = mountCard(volume()).find('label[for="edit-volume-path"]')
     expect(label.text()).toBe('Path')
+  })
+
+  it('explains why volume deletion is blocked for running containers and pending actions, then re-enables', async () => {
+    const withContainers = (
+      containers: Array<{ view: { headline: string }; queued: Array<{ operation: string }> }>
+    ) => ({ ...application, containers }) as unknown as Application
+    const wrapper = mount(VolumeCard, {
+      props: {
+        application: withContainers([{ view: { headline: 'active' }, queued: [] }]),
+        volume: volume(),
+        loadApplication: vi.fn(async () => {}),
+      },
+      global: { stubs },
+    })
+
+    const confirm = () => wrapper.getComponent(ConfirmationButton)
+    expect(confirm().props('disabled')).toBe(true)
+    expect(confirm().props('disabledReason')).toBe(
+      'Deleting a volume needs every container stopped.'
+    )
+
+    await wrapper.setProps({
+      application: withContainers([
+        { view: { headline: 'inactive' }, queued: [{ operation: 'deploy' }] },
+      ]),
+    })
+    expect(confirm().props('disabled')).toBe(true)
+    expect(confirm().props('disabledReason')).toBe('A container has a pending action.')
+
+    await wrapper.setProps({
+      application: withContainers([{ view: { headline: 'inactive' }, queued: [] }]),
+    })
+    expect(confirm().props('disabled')).toBe(false)
+    expect(confirm().props('disabledReason')).toBeUndefined()
+  })
+
+  it('scopes the volume deletion prompt to the configured S3 store when present, and notes archives stay untouched otherwise', async () => {
+    setS3State('not_configured')
+    const wrapper = mountCard(volume())
+    const confirm = () => wrapper.getComponent(ConfirmationButton)
+
+    expect(confirm().props('body')).toContain('No S3 store is configured')
+    expect(confirm().props('body')).not.toContain('all its backups')
+
+    setS3State('ok')
+    await flushPromises()
+    expect(confirm().props('body')).toContain('configured S3 store')
+    expect(confirm().props('body')).not.toContain('all its backups')
   })
 })

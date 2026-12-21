@@ -1,7 +1,7 @@
 """A container's state as its pages show it, worked out from the facts its owners hold."""
 from dataclasses import asdict, dataclass
 
-from services.containers.decisions import ContainerFacts, ContainerView, Runtime, available, decide_container
+from services.containers.decisions import ContainerFacts, ContainerView, Runtime, applied_build, available, decide_container
 from services.containers.placement import shell_command
 from services.containers.record import Authority, TargetRead
 from services.containers.runtime import runtime_of
@@ -32,6 +32,7 @@ class ContainerState:
   live: str | None
   available: bool | None
   queued: tuple[QueuedRequest, ...] = ()
+  applied_build: str | None = None
 
 
 def container_state(container: Container, instance: Instance, live: str | None, queued: tuple[QueuedRequest, ...],
@@ -41,9 +42,11 @@ def container_state(container: Container, instance: Instance, live: str | None, 
   target = Containers().target(container.id)
   reachable = {"reachable": True, "unreachable": False}.get(Tailscale().ssh(container.worker_id))
   runtime = runtime_of(WorkerReports().latest(container.worker_id), container.id, target.record, utcnow(), reachable)
-  facts = ContainerFacts(Authority(instance.id, instance.state_generation, container.id), target, runtime, live, desired_hash,
+  expected = Authority(instance.id, instance.state_generation, container.id)
+  facts = ContainerFacts(expected, target, runtime, live, desired_hash,
                          container.intent, tuple(request.operation for request in queued))
-  return ContainerState(decide_container(facts), target, runtime, live, available(facts), queued)
+  return ContainerState(decide_container(facts), target, runtime, live, available(facts), queued,
+                        applied_build(target, expected))
 
 
 def container_reference(container: Container, state: ContainerState) -> dict:

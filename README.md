@@ -80,7 +80,8 @@ It needs:
   and nothing else. Limit it to the account and to the one zone of `DOMAIN`. It must see
   only one active zone for `DOMAIN`; Sage uses the account that holds that zone.
 - `ENCRYPTION_KEY` — encrypts secrets in the database, platform backups and volume
-  backups. Generate one with `openssl rand -base64 32 | tr '+/' '-_'` and keep it with
+  backups. Generate a different key for each independent Sage instance, including
+  production and development, with `openssl rand -base64 32 | tr '+/' '-_'`. Keep it with
   your S3 credentials: backups can't be restored without it. It can't change after the
   first boot: Sage refuses to start with a different key. To use another key, wipe the
   volume and start again. Restoring a backup needs the key it was made with, so recovering
@@ -271,8 +272,16 @@ each application sends strict [security headers](docs/architecture.md#response-h
 The [client guide](docs/discovery.md) shows how to discover a backend service, probe its replicas and choose one.
 
 Sage lists the backups already in the S3 bucket and path when you save the S3 settings,
-at startup and from Discover backups on the Backups page. To recover onto a new volume,
-start with the original `ENCRYPTION_KEY`, set S3, then restore a platform backup; volume
+at startup and from Discover backups on the Backups page.
+
+**Only restore a platform backup to recover the same Sage instance.** The restore brings
+back the instance ID and worker registrations. Two managers with that ID can both stop
+containers and delete volume data on the same workers. To move configuration between
+environments, use [project or application export and import](docs/architecture.md#project-and-application-export-import-and-clone).
+
+On an existing installation, restore its own backup from the Backups page. To recover
+onto a new volume, first make sure the old manager is stopped and cannot restart.
+Start the replacement with the original `ENCRYPTION_KEY`, set S3, then restore a platform backup; volume
 backups are listed once their application is back. A platform restore replaces the configuration
 with the backup's, keeps the S3 settings in use and starts the history empty. Containers are then
 stopped and show an error until they are deployed again, also when the workers kept serving while

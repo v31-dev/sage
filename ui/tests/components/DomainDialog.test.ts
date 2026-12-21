@@ -11,6 +11,7 @@ import {
   type WorkerListItem,
 } from '@/services/api'
 import { useAppStore } from '@/stores/app'
+import { itWhileBlocked } from '../helpers/admission'
 
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/services/api', async importOriginal => ({
@@ -273,4 +274,30 @@ describe('the domain dialog', () => {
       'https://app.example.test/path'
     )
   })
+
+  itWhileBlocked(
+    'becomes read-only with the refusal while Sage is %s and recovers on resume',
+    async state => {
+      const store = useAppStore()
+      store.setState('running')
+      const wrapper = await open({ domain: domain({ type: 'internal' }) })
+      store.setState(state)
+      await flushPromises()
+      expect(callerButton(wrapper, 'API').attributes('disabled')).toBeDefined()
+
+      expect(wrapper.get('fieldset').attributes('disabled')).toBeDefined()
+      const submit = wrapper.findAll('button').find(button => button.text() === 'Save')!
+      expect(submit.attributes('disabled')).toBeDefined()
+      expect(wrapper.text()).toContain(`Sage is ${state}.`)
+      await save(wrapper, 'Save')
+      expect(updateDomain).not.toHaveBeenCalled()
+
+      store.setState('running')
+      await flushPromises()
+      expect(wrapper.get('fieldset').attributes('disabled')).toBeUndefined()
+      expect(submit.attributes('disabled')).toBeUndefined()
+      await callerButton(wrapper, 'API').trigger('click')
+      expect(wrapper.get('#domain-callers').text()).toBe('Alpha / API')
+    }
+  )
 })

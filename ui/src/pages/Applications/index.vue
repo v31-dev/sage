@@ -24,13 +24,15 @@ const projectFilter = computed(() =>
   typeof route.query.project === 'string' ? route.query.project.trim() : ''
 )
 
-const filteredProjects = computed<ProjectPage[]>(() => {
+const filteredProjects = computed<
+  Array<{ project: ProjectPage; applications: ProjectPage['applications'] }>
+>(() => {
   const byProject = projectFilter.value
     ? projects.value.filter(project => project.name === projectFilter.value)
     : projects.value
 
   const term = search.value.trim().toLowerCase()
-  if (!term) return byProject
+  if (!term) return byProject.map(project => ({ project, applications: project.applications }))
 
   return byProject.flatMap(project => {
     const projectMatches =
@@ -38,7 +40,7 @@ const filteredProjects = computed<ProjectPage[]>(() => {
       project.label.toLowerCase().includes(term) ||
       (project.description?.toLowerCase().includes(term) ?? false)
 
-    if (projectMatches) return [project]
+    if (projectMatches) return [{ project, applications: project.applications }]
 
     const matchingApps = project.applications.filter(
       app =>
@@ -48,7 +50,7 @@ const filteredProjects = computed<ProjectPage[]>(() => {
         (app.image?.toLowerCase().includes(term) ?? false) ||
         (app.repo?.toLowerCase().includes(term) ?? false)
     )
-    return matchingApps.length > 0 ? [{ ...project, applications: matchingApps }] : []
+    return matchingApps.length > 0 ? [{ project, applications: matchingApps }] : []
   })
 })
 
@@ -168,10 +170,11 @@ onMounted(() => {
       />
 
       <ProjectCard
-        v-for="project in filteredProjects"
+        v-for="entry in filteredProjects"
         v-else
-        :key="project.name"
-        :project="project"
+        :key="entry.project.name"
+        :project="entry.project"
+        :applications="entry.applications"
         @changed="loadProjects"
       />
     </template>

@@ -9,6 +9,7 @@ import ConfirmationDialog from '@/components/ConfirmationDialog.vue'
 import { formatDate } from '@/lib/utils'
 import {
   type Backup,
+  backupBusyReason,
   deleteBackup,
   downloadBackup,
   restoreBackup,
@@ -24,6 +25,16 @@ const props = defineProps<{
 
 const appStore = useAppStore()
 const restoreOpen = ref(false)
+const restoreRefusal = computed(() => {
+  if (appStore.changesRefusal) return appStore.changesRefusal
+  const backup = props.backup
+  return (
+    backupBusyReason(backup) ??
+    (backup.status === 'succeeded'
+      ? backup.restore_refusal
+      : 'Only completed backups can be restored.')
+  )
+})
 
 const details = computed(() =>
   [
@@ -58,10 +69,11 @@ async function onConfirmDelete() {
 }
 
 async function onConfirmRestore() {
+  const before = appStore.infoVersion
   try {
     await restoreBackup(props.backup.id)
     toast.success('Restoring the backup')
-    appStore.setState('restoring')
+    appStore.setState('restoring', before)
     await appStore.refresh()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Failed to restore backup')
@@ -92,11 +104,17 @@ async function onConfirmRestore() {
     <template #danger>
       <DropdownMenuItem
         variant="destructive"
-        :disabled="props.backup.restore_refusal !== null"
+        :disabled="!!restoreRefusal"
         data-restore
         @select="restoreOpen = true"
       >
-        <ArchiveRestore />Restore
+        <ArchiveRestore />
+        <div>
+          <div>Restore</div>
+          <div v-if="restoreRefusal" class="text-xs text-muted-foreground">
+            {{ restoreRefusal }}
+          </div>
+        </div>
       </DropdownMenuItem>
     </template>
   </BackupRow>
@@ -107,6 +125,7 @@ async function onConfirmRestore() {
     description="Restore platform backup"
     body="The configuration is replaced by this backup's and the history (events, notifications, tasks) starts empty; the S3 settings stay as they are. Containers are stopped and show an error until they are deployed again, and containers that aren't in the backup are removed from their workers with their volumes' data. This can't be undone."
     confirm-text="Restore"
+    :refusal="restoreRefusal"
     destructive
     :on-confirm="onConfirmRestore"
   />

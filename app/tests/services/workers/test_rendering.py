@@ -9,11 +9,10 @@ import pytest
 import yaml
 
 import config
-from services.containers.placement import UNIT_PREFIX, stop_units_command
 from services.tailscale import Tailscale
 from services.workers.rendering import (APPLICATION_BRIDGE_PREFIX, BUILD_BRIDGE, DEFAULT_DNS_CONTAINER, FIREWALL_FILES, INFRA_TEMPLATES,
                                         LOCAL_REGISTRY, PRIVATE_RANGES, InfraInputs, firewall_fingerprint, infra_fingerprint, render_firewall,
-                                        render_infrastructure, stack_scope, tmp_cleanup_command, worker_scope)
+                                        render_infrastructure, stack_scope, tmp_cleanup_command, tmp_marker_command, worker_scope)
 from services.workers.state import Workers
 from utils.queue import _scope_conflict
 
@@ -245,6 +244,13 @@ class TestRevisions:
     await Workers().write_revision("w1", "infra", "new")
     assert (await Workers().read_revisions("w1"))["infra"] == "new"
 
+  async def test_clearing_a_stamp_removes_only_that_stamp_and_succeeds_when_absent(self):
+    await Workers().clear_revision("w1", "infra")
+    await Workers().write_revision("w1", "owner", "0123456789abcdef example.test")
+    await Workers().write_revision("w1", "infra", "abc123")
+    await Workers().clear_revision("w1", "infra")
+    assert await Workers().read_revisions("w1") == {"owner": "0123456789abcdef example.test"}
+
 
 def test_a_workers_stack_is_under_the_worker_and_apart_from_another_workers():
   assert _scope_conflict(worker_scope("w1"), stack_scope("w1"))
@@ -253,47 +259,38 @@ def test_a_workers_stack_is_under_the_worker_and_apart_from_another_workers():
 
 
 class TestTmpCleanupCommand:
-  def _run(self, tmp_path: Path, systemctl_body: str):
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir(exist_ok=True)
-    fake = bin_dir / "systemctl"
-    fake.write_text("#!/bin/sh\n" + systemctl_body)
-    fake.chmod(0o755)
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
-    command = tmp_cleanup_command(str(tmp_path / "tmp"), stop_units_command(UNIT_PREFIX))
-    return subprocess.run(["sh", "-c", command], env=env, capture_output=True, text=True)
+  def _marker(self, tmp_dir: Path) -> str:
+    result = subprocess.run(["sh", "-c", tmp_marker_command(str(tmp_dir))], capture_output=True, text=True, check=True)
+    return result.stdout.strip()
 
   def test_pre_existing_entries_are_deleted(self, tmp_path):
     tmp_dir = tmp_path / "tmp"
     (tmp_dir / "stale-dir").mkdir(parents=True)
     (tmp_dir / "stale-dir" / "nested").write_text("old")
     (tmp_dir / "stale.tmp").write_text("old")
-    result = self._run(tmp_path, 'if [ "$1" = "is-active" ]; then exit 3; fi\nexit 0\n')
+    marker = self._marker(tmp_dir)
+    result = subprocess.run(["sh", "-c", tmp_cleanup_command(str(tmp_dir), marker)], capture_output=True, text=True)
     assert result.returncode == 0
     assert list(tmp_dir.iterdir()) == []
 
-  def test_a_file_staged_during_the_stop_is_kept(self, tmp_path):
+  def test_a_file_staged_after_the_marker_is_kept(self, tmp_path):
     tmp_dir = tmp_path / "tmp"
     tmp_dir.mkdir()
     (tmp_dir / "old.tmp").write_text("old")
-    script = (
-        'if [ "$1" = "stop" ]; then\n'
-        '  sleep 0.02\n'
-        f'  touch "{tmp_dir}/during.tmp"\n'
-        '  sleep 0.02\n'
-        '  exit 0\n'
-        'fi\n'
-        'if [ "$1" = "is-active" ]; then exit 3; fi\n'
-        'exit 0\n'
-    )
-    result = self._run(tmp_path, script)
+    marker = self._marker(tmp_dir)
+    staged = tmp_dir / "during.tmp"
+    staged.write_text("new")
+    later = os.path.getmtime(marker) + 10
+    os.utime(staged, (later, later))
+    result = subprocess.run(["sh", "-c", tmp_cleanup_command(str(tmp_dir), marker)], capture_output=True, text=True)
     assert result.returncode == 0
     assert [path.name for path in tmp_dir.iterdir()] == ["during.tmp"]
 
-  def test_nothing_is_deleted_and_no_marker_is_left_when_a_unit_stays_active(self, tmp_path):
+  def test_nothing_is_deleted_when_the_marker_is_missing(self, tmp_path):
     tmp_dir = tmp_path / "tmp"
     (tmp_dir / "stale-dir").mkdir(parents=True)
     (tmp_dir / "stale.tmp").write_text("old")
-    result = self._run(tmp_path, 'if [ "$1" = "is-active" ]; then exit 0; fi\nexit 0\n')
+    result = subprocess.run(["sh", "-c", tmp_cleanup_command(str(tmp_dir), str(tmp_dir / ".sage-tmp-cleanup.missing"))],
+                            capture_output=True, text=True)
     assert result.returncode != 0
     assert sorted(path.name for path in tmp_dir.iterdir()) == ["stale-dir", "stale.tmp"]

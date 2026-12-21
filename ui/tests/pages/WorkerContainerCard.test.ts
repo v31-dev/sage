@@ -1,5 +1,6 @@
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { beforeEach, describe, expect, it } from 'vitest'
 import WorkerContainerCard from '@/pages/Worker/WorkerContainerCard.vue'
 import type { Worker, WorkerStatus } from '@/services/api'
 import { container } from '../helpers/containers'
@@ -23,6 +24,9 @@ const actions = (wrapper: ReturnType<typeof mountCard>) =>
     .map(button => [button.text(), button.attributes('aria-label')])
 
 describe("the worker page's container card", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
   it('offers Force Delete as an icon while the worker is offline', () => {
     expect(actions(mountCard('offline'))).toEqual([['', 'Force Delete']])
   })

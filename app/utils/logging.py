@@ -3,7 +3,6 @@ import os
 import re
 import sys
 import threading
-import uuid
 from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 
@@ -44,10 +43,6 @@ class TaskLines:
 task_lines: ContextVar[TaskLines | None] = ContextVar("task_lines", default=None)
 # The running task's times beside its id: when it was queued and when it started.
 task_times: ContextVar[dict | None] = ContextVar("task_times", default=None)
-
-
-def new_task_id():
-  return str(uuid.uuid4())[:8]
 
 
 class TaskIdFilter(logging.Filter):

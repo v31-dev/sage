@@ -78,14 +78,14 @@ def create_project(label: str, description: str | None = None) -> Project:
     return Project.create(name=name, label=label, description=description)
 
 
-def patch_project(name: str, fields: dict) -> Project:
+def patch_project(name: str, fields: dict) -> tuple[Project, set[str]]:
   with write():
     project = get(Project, Project.name == name)
     changed = save_changes(project, merged(project, fields, PROJECT_FIELDS))
     applications = list(project.applications) if changed else []
   for application in applications:
     _shown_changed(application)
-  return project
+  return project, changed
 
 
 def patch_global_env(fields: dict) -> GlobalEnv:

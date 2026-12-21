@@ -14,6 +14,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog'
+import { FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Spinner } from '@/components/ui/spinner'
@@ -43,6 +44,7 @@ const isRequesting = ref(false)
 
 // Why it can't be asked now, as the manager would refuse it; empty when it can.
 const reason = computed(() => {
+  if (appStore.changesRefusal) return appStore.changesRefusal
   if (!appStore.s3Configured) return 'S3 is not set up.'
   const containers = props.application.containers
   if (containers.length === 0) return 'No containers to back up.'
@@ -62,6 +64,7 @@ function openDialog() {
 }
 
 async function onSubmit() {
+  if (disabled.value) return
   isRequesting.value = true
   const trimmed = note.value.trim()
   try {
@@ -106,11 +109,12 @@ async function onSubmit() {
             :id="`volume-backup-note-${props.volume.id}`"
             v-model="note"
             :maxlength="BACKUP_NOTE_MAX_LENGTH"
-            :disabled="isRequesting"
+            :disabled="isRequesting || !!appStore.changesRefusal"
             placeholder="e.g. Before schema migration"
             autofocus
           />
         </div>
+        <FieldError v-if="!isRequesting && reason">{{ reason }}</FieldError>
         <DialogFooter>
           <Button
             size="sm"

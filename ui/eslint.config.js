@@ -104,11 +104,16 @@ const TOAST_SYNTAX = ['callee.object.name', 'callee.name'].flatMap(callee => [
     message: TOAST_WORDING,
   },
 ])
-// A page reads its route's params where it uses them (a computed), so a change of them in place is followed.
+// Match the read through wrappers like String() but stop at a function boundary such as a computed getter.
 const ROUTE_PARAMS = [
-  'Program > VariableDeclaration > VariableDeclarator > MemberExpression[property.name="params"]',
-  'Program > VariableDeclaration > VariableDeclarator > MemberExpression > MemberExpression[property.name="params"]',
-].map(selector => ({ selector, message: 'Read route params inside a computed, not once at setup.' }))
+  {
+    selector:
+      "MemberExpression:matches([object.name='route'], [object.callee.name='useRoute'])" +
+      ":matches([computed=false][property.name='params'], [property.value='params'])" +
+      ':not(:function MemberExpression)',
+    message: 'Read route params inside a computed to follow route changes.',
+  },
+]
 // A form's placeholder is an example (ui/AGENTS.md › Forms).
 const EXAMPLE_PLACEHOLDERS = [
   {
@@ -291,19 +296,19 @@ export default defineConfigWithVueTs(
       'vue/no-restricted-syntax': [
         'error',
         ...Object.entries(REASON_PROPS).map(([element, props]) => ({
-          selector: `VElement[rawName='${element}']:has(${attribute('disabled')}):not(:has(${props.map(attribute).join(', ')}))`,
+          selector: `VElement[rawName='${element}'] > VStartTag:has(${attribute('disabled')}):not(:has(${props.map(attribute).join(', ')}))`,
           message: DISABLED_REASON,
         })),
         {
-          selector: `VElement[rawName=/^(Input|InputGroupInput|Textarea|CustomInput)$/]:has(VAttribute[key.name='placeholder'][value.value!=/^e\\.g\\. /]):not(:has(VAttribute[key.name='type'][value.value='search']))`,
+          selector: `VElement[rawName=/^(Input|InputGroupInput|Textarea|CustomInput)$/] > VStartTag:has(VAttribute[key.name='placeholder'][value.value!=/^e\\.g\\. /]):not(:has(VAttribute[key.name='type'][value.value='search']))`,
           message: 'A placeholder is an example: "e.g. …"; a search box says so with type="search".',
         },
         {
-          selector: `VElement[rawName=/^(a|RouterLink|router-link)$/]:has(${attribute('disabled')})`,
+          selector: `VElement[rawName=/^(a|RouterLink|router-link)$/] > VStartTag:has(${attribute('disabled')})`,
           message: LINK_DISABLED,
         },
         {
-          selector: `VElement[rawName='Button']:has(VAttribute[key.rawName='as'][value.value='a']):has(${attribute('disabled')})`,
+          selector: `VElement[rawName='Button'] > VStartTag:has(VAttribute[key.rawName='as'][value.value='a']):has(${attribute('disabled')})`,
           message: LINK_DISABLED,
         },
       ],

@@ -163,6 +163,37 @@ class TestClientKwargs:
 
 
 class TestCheckConfig:
+  @pytest.mark.parametrize("path,prefix", [("/", ""), ("/team/prod/", "team/prod/")])
+  def test_each_write_check_removes_only_its_own_marker(self, unconfigured, monkeypatch, path, prefix):
+    original = {".sage-check": b"root", "/.sage-check": b"leading slash", "team/prod/.sage-check": b"nested"}
+    objects = original.copy()
+    written = set()
+
+    class Bucket:
+      lose_reply = True
+
+      def list_objects_v2(self, **kwargs):
+        return {"Contents": [{"Key": f"{prefix}.sage-check"}]}
+
+      def put_object(self, Key, Body, **kwargs):
+        objects[Key] = Body
+        written.add(Key)
+        if self.lose_reply:
+          self.lose_reply = False
+          raise botocore.exceptions.EndpointConnectionError(endpoint_url=VALUES["endpoint"])
+
+      def delete_object(self, Key, **kwargs):
+        del objects[Key]
+
+    bucket = Bucket()
+    monkeypatch.setattr(s3_module.boto3.session, "Session", lambda: SimpleNamespace(client=lambda *args, **kwargs: bucket))
+    monkeypatch.setattr(config, "SETTINGS_TEST_RETRY_DELAYS", (0,))
+    for count in (1, 2):
+      unconfigured.check_config({**VALUES, "path": path}, write=True)
+      assert objects == original
+      assert len(written) == count
+      assert all(key.startswith(f"{prefix}.sage-check-") for key in written)
+
   @pytest.fixture
   def no_client(self, monkeypatch):
     def fail(*args, **kwargs):
@@ -533,7 +564,18 @@ class TestObjectIO:
 
     s3._list_keys = list_keys
     assert await s3.get_keys("platform") == ["backups/platform/a.enc"]
-    assert (attempts, sleeps) == (["backups/platform"] * 2, [1])
+    assert (attempts, sleeps) == (["backups/platform/"] * 2, [1])
+
+  async def test_folder_listings_and_deletions_end_with_a_slash_while_raw_delete_does_not(self, make_s3, sleeps):
+    s3 = make_s3().session()
+    prefixes = []
+    s3._list_keys = lambda prefix: (prefixes.append(prefix), [])[1]
+    s3._client = SimpleNamespace(delete_objects=lambda Bucket, Delete: {"Deleted": []})
+
+    await s3.get_keys("backups/platform")
+    await s3.delete_key("backups/platform")
+    await s3.delete_key("backups/platform/a.db.enc", raw_path=True)
+    assert prefixes == ["backups/backups/platform/", "backups/backups/platform/", "backups/platform/a.db.enc"]
 
   def test_an_existence_check_is_retried_on_a_failure_that_clears_by_itself_and_not_on_absence(self, make_s3, monkeypatch):
     waits = []
