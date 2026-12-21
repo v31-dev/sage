@@ -24,8 +24,12 @@ CLIENT_FACTORIES = {
     "acme": {"ClientV2", "ClientNetwork"}, "dns": {"Resolver"},
 }
 SUBPROCESS_CALLS = {"create_subprocess_exec", "create_subprocess_shell"}
-LOCK_FORBIDDEN_CALLS = {"add_task", "add_tasks", "add_restore", "changed", "publish"}
 ENQUEUE_CALLS = {"add_task", "add_tasks", "add_restore"}
+QUEUE_MUTATIONS = ENQUEUE_CALLS | {
+    "cancel_tasks", "cancel_task", "pause_tasks", "resume_tasks",
+    "end_restore", "stop_tasks", "dispatch_tick",
+}
+LOCK_FORBIDDEN_CALLS = QUEUE_MUTATIONS | {"changed", "publish"}
 QUEUE_READERS = {"task_snapshot", "has_task", "is_busy"}
 # The helpers that call what they are handed in their caller's place: its retries, a partial, and a function run on a
 # pool and awaited. (A task queued, a Fact's computation and callback and `submit_with_context` run it later or apart.)
@@ -542,12 +546,12 @@ def local(lock):
   assert not any("(local)" in hit for hit in violations)
 
 
-def _fact_entries():
+def _fact_entries(codebase=None):
   """Each Fact's computation and callback, where it is made: `Fact(compute, source=None, on_change=None)`, by position or
   keyword (the source is a name, not code). Each entry as the function it resolves from and the nodes a call of it
   runs: a lambda's body walked in place, a reference as a call of it, and a parameter of a nested factory as a call of
   each argument its enclosing function passes it."""
-  _, functions, *_ = _codebase()
+  _, functions, *_ = _codebase() if codebase is None else codebase
   for fn in functions:
     top = fn
     while top.parent is not None:
@@ -581,10 +585,8 @@ def test_fact_entries_resolve():
   assert not unresolved, "Fact computations or callbacks the Fact tests cannot follow:\n" + "\n".join(unresolved)
 
 
-def test_fact_callbacks_respect_lock_order_and_queue_facts_publish_only():
-  """A Fact's computation and callback run under its lock: through all they call, they never check a Fact, and a queue
-  fact's never enqueue or request either, only publish."""
-  _, _, _, resolve_calls, *_ = _codebase()
+def _fact_callback_violations(codebase) -> list[str]:
+  _, _, _, resolve_calls, *_ = codebase
   violations = []
 
   def misuse(nodes, is_queue_fact):
@@ -595,10 +597,10 @@ def test_fact_callbacks_respect_lock_order_and_queue_facts_publish_only():
       last = parts[-1] if parts else ""
       if last == "check" and isinstance(call.func, ast.Attribute) and not call.args and not call.keywords:
         yield f"checks '{'.'.join(parts)}()'"
-      if is_queue_fact and (last in ENQUEUE_CALLS or last.startswith("request_")):
-        yield f"enqueues '{'.'.join(parts)}'"
+      if is_queue_fact and (last in QUEUE_MUTATIONS or last.startswith("request_")):
+        yield f"mutates queue via '{'.'.join(parts)}'"
 
-  for fn, is_queue_fact, label, nodes in _fact_entries():
+  for fn, is_queue_fact, label, nodes in _fact_entries(codebase):
     violations.extend(f"{label}: {hit}" for hit in misuse(nodes, is_queue_fact))
     stack = [(callee, [callee.name]) for callee in resolve_calls(fn, nodes)]
     seen = {callee for callee, _ in stack}
@@ -611,7 +613,83 @@ def test_fact_callbacks_respect_lock_order_and_queue_facts_publish_only():
         if callee not in seen:
           seen.add(callee)
           stack.append((callee, [*path, callee.name]))
+  return violations
+
+
+def test_fact_callbacks_respect_lock_order_and_queue_facts_publish_only():
+  """A Fact's computation and callback run under its lock: through all they call, they never check a Fact, and a queue
+  fact's never mutate the queue or request either, only publish."""
+  violations = _fact_callback_violations(_codebase())
   assert not violations, "Fact callback invariant violation:\n" + "\n".join(violations)
+
+
+def test_queue_mutations_cover_every_emitting_queue_method():
+  """Every QueueMixin method that calls a TaskQueue method reaching `_emit` must be in QUEUE_MUTATIONS so lock and
+  queue-Fact checks never miss a new queue mutator."""
+  modules, *_ = _codebase()
+  by_path = {module.path: module for module in modules}
+  task_queue_cls = next(node for node in by_path["utils/queue.py"].tree.body
+                        if isinstance(node, ast.ClassDef) and node.name == "TaskQueue")
+  queue_mixin_cls = next(node for node in by_path["services/manager/queue.py"].tree.body
+                         if isinstance(node, ast.ClassDef) and node.name == "QueueMixin")
+
+  calls_by_method = {
+      method.name: {call.func.attr for call in ast.walk(method)
+                    if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                    and isinstance(call.func.value, ast.Name) and call.func.value.id == "self"}
+      for method in task_queue_cls.body if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef))
+  }
+  emitting = {"_emit"}
+  while True:
+    added = {name for name, callees in calls_by_method.items() if name not in emitting and callees & emitting}
+    if not added:
+      break
+    emitting |= added
+
+  mixin_mutators = {
+      method.name
+      for method in queue_mixin_cls.body if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef))
+      for call in ast.walk(method)
+      if isinstance(call, ast.Call) and _dotted(call.func) and _dotted(call.func)[:2] == ["self", "task_queue"]
+      and _dotted(call.func)[-1] in emitting
+  }
+  assert mixin_mutators == QUEUE_MUTATIONS
+
+
+def test_queue_mutation_checks_catch_non_enqueue_mutations():
+  module = _Module("probe.py", """
+class Probe:
+  def locked_cancel(self, lock):
+    with lock:
+      Manager().cancel_task("probe")
+
+  def locked_pause(self, lock):
+    with lock:
+      Manager().pause_tasks()
+
+  def sample_queue_facts(self):
+    def bad_cancel(current):
+      self.cancel_tasks(key=("probe",))
+
+    def bad_dispatch(current):
+      self.dispatch_tick()
+
+    def ok_publish(current):
+      Updates().publish("feed", [current])
+
+    return [Fact(self.task_snapshot, on_change=bad_cancel),
+            Fact(self.task_snapshot, on_change=bad_dispatch),
+            Fact(self.task_snapshot, on_change=ok_publish)]
+""")
+  analyzed = _analyze([module])
+  lock_hits = _lock_violations(analyzed)
+  assert any("(Probe.locked_cancel)" in hit and "'cancel_task'" in hit for hit in lock_hits)
+  assert any("(Probe.locked_pause)" in hit and "'pause_tasks'" in hit for hit in lock_hits)
+
+  fact_hits = _fact_callback_violations(analyzed)
+  assert any("bad_cancel" in hit and "self.cancel_tasks" in hit for hit in fact_hits)
+  assert any("bad_dispatch" in hit and "self.dispatch_tick" in hit for hit in fact_hits)
+  assert not any("ok_publish" in hit for hit in fact_hits)
 
 
 def test_fact_computations_and_callbacks_reach_no_external_io():
