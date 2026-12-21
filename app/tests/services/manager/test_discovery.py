@@ -8,6 +8,7 @@ import config
 from services.cloudflare import Cloudflare
 from services.db.models import Container, Domain, Worker
 from services.domains.decisions import ApplyOutcome
+from services.domains.discovery import files_command
 from services.domains.state import Domains
 from services.manager.discovery import DiscoveryMixin
 from services.tailscale import Tailscale
@@ -33,7 +34,7 @@ class DiscoveryHosts(Hosts):
     return self.addresses.get(hostname)
 
   async def exec_command(self, hostname, command, timeout=300, listing=False):
-    if command.startswith("grep -H -m1 ") and "/_discovery-" in command:
+    if command == files_command(DYNAMIC):
       self.commands.append((hostname, "list"))
       files = sorted((path, content) for (host, path), content in self.files.items()
                      if host == hostname and path.startswith(f"{DYNAMIC}/_discovery-"))

@@ -8,7 +8,7 @@ from services.cloudflare import Cloudflare
 from services.db.models import Application, Container, Domain, DomainCaller, Worker
 from services.domains import commands
 from services.domains.callers import worker_fingerprints
-from services.domains.config import DomainConfig
+from services.domains.config import DomainConfig, routes_command
 from services.domains.decisions import ApplyOutcome, RouteObservation
 from services.domains.state import Domains
 from services.tailscale import Tailscale
@@ -31,7 +31,7 @@ class ListedHosts(Hosts):
     self.listing_fails, self.while_listing = None, None
 
   async def exec_command(self, hostname, command, timeout=300, listing=False):
-    if command.startswith("grep -H -m1 "):
+    if command.startswith(routes_command(DYNAMIC)):
       self.commands.append((hostname, "list"))
       if self.while_listing:
         while_listing, self.while_listing = self.while_listing, None

@@ -13,6 +13,7 @@ from services.certs import Certs
 from services.cloudflare import Cloudflare
 from services.containers.placement import UNIT_PREFIX, networks_command, placement_scope, stop_leftovers_command, stop_units_command
 from services.db.models import Application, Container, Domain, DomainCaller, Instance, Project, Worker, WorkerEvent
+from services.domains.config import routes_command
 from services.manager.domains import DomainsMixin
 from services.manager.lifecycle import LifecycleMixin
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
@@ -108,7 +109,7 @@ class Hosts:
       return 0, ["created"] * created + list(self.edge_subnets)
     if command.endswith(" /proc/meminfo"):
       return 0, [str(self.mem_total_kb)]
-    if command.startswith("grep -H -m1 "):
+    if command == routes_command(f"{HOME}/traefik/dynamic"):
       prefix = f"{hostname}:{HOME}/traefik/dynamic/domain-"
       return 0, [f"{path[len(hostname) + 1:]}:{content.splitlines()[0]}" for path, (content, _) in self.files.items()
                  if path.startswith(prefix)]
