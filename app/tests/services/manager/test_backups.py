@@ -1424,6 +1424,44 @@ class TestRestore:
     assert worker_record(other).settled.result == "succeeded"
     assert events(other)[-1] == ("restore_stopped", "succeeded", {"volume": "data", "backup_of": "data"})
 
+  async def test_switching_stores_during_prechecks_still_uploads_the_planned_volume_archive(
+          self, manager, worker_host, store, container, volumes, monkeypatch, register, thread_connections):
+    from services.containers.targets import Containers
+    place(container, stopped(container))
+    await Containers().read(container)
+    entered, release = asyncio.Event(), asyncio.Event()
+    sync_file = worker_host.sync_file
+
+    async def gated_sync(hostname, src, dst, keys=None, **kwargs):
+      if dst == record_path(config.WORKER_HOME_DIR, container.id) and not entered.is_set():
+        entered.set()
+        await release.wait()
+      return await sync_file(hostname, src, dst, keys, **kwargs)
+
+    async def get_keys(prefix):
+      return []
+
+    monkeypatch.setattr(worker_host, "sync_file", gated_sync)
+    manager.request_backup(container.application_id, [volumes[0].id])
+    manager.task_queue.dispatch_tick()
+    try:
+      await asyncio.wait_for(entered.wait(), 2)
+      register(S3, SimpleNamespace(session=lambda: SimpleNamespace(identity="s2", target=SimpleNamespace(path="elsewhere"), get_keys=get_keys)))
+      manager.request_backup_discovery()
+      manager.task_queue.dispatch_tick()
+      async with asyncio.timeout(2):
+        while manager.has_task(("discover_backups",)):
+          await asyncio.sleep(0)
+      assert Backup.select().where((Backup.storage_id == "s1") & (Backup.status == "running")).count() == 1
+    finally:
+      release.set()
+      await manager.run()
+    uploaded = list(store.root.rglob("*.tar.gz.enc"))
+    assert len(uploaded) == 1
+    backup = Backup.get(Backup.storage_id == "s1")
+    assert backup.status == "succeeded" and str(uploaded[0].relative_to(store.root)) == backup.s3_path
+    assert worker_record(container).settled.result == "succeeded"
+
   async def test_it_is_restored_into_another_volume_of_the_application_whose_files_it_replaces(
           self, manager, worker_host, container, volumes, archived, notices):
     await manager.restore_volume(container.id, archived["data"].id, volumes[1].id, "s1")

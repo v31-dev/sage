@@ -165,8 +165,14 @@ class BackupCatalogMixin:
     try:
       await session.delete_key(s3_path, filter=lambda key: key in (s3_path, metadata_key(s3_path)), raw_path=True)
     except Exception as error:
-      Notifications().notify(f"The backup taken at {taken_at(s3_path)} could not be deleted from S3: {error}", "error", "/backups",
-                             ("delete_archive", storage_id, s3_path))
+      if isinstance(error, DeletionFailed) and s3_path in error.deleted:
+        mark_deleted(list(Backup.select(Backup.id).where((Backup.storage_id == storage_id) & (Backup.s3_path == s3_path)).scalars()))
+        Notifications().notify(
+            f"The backup taken at {taken_at(s3_path)} was deleted from S3, but its metadata could not be removed: {error}",
+            "error", "/backups", ("delete_archive", storage_id, s3_path))
+      else:
+        Notifications().notify(f"The backup taken at {taken_at(s3_path)} could not be deleted from S3: {error}", "error", "/backups",
+                               ("delete_archive", storage_id, s3_path))
       raise TaskFailed()
     mark_deleted(list(Backup.select(Backup.id).where((Backup.storage_id == storage_id) & (Backup.s3_path == s3_path)).scalars()))
     logger.info(f"Deleted the archive {s3_path}.")
@@ -228,12 +234,12 @@ class BackupCatalogMixin:
     logger.info(f"Removed the {len(deleted)} archive(s) of deleted volume {volume_id}.")
 
   def request_store_clear(self, endpoint: str, bucket: str, path: str) -> str:
-    """Queues clearing the confirmed store under its scope, only while it is still configured."""
+    """Queues clearing the confirmed store under the backup scope, only while it is still configured."""
     session = S3().session()
     target = session.target
     if (endpoint, bucket, path.strip("/")) != (target.endpoint, target.bucket, target.path):
       raise Conflict("The configured S3 store has changed.")
-    return self.add_task(task=self.clear_store, key=("clear_store", session.identity), scopes={store_scope(session.identity)},
+    return self.add_task(task=self.clear_store, key=("clear_store", session.identity), scopes={"backup"},
                          executor="main", params={"storage_id": session.identity}).task_id
 
   async def clear_store(self, storage_id: str):

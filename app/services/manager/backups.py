@@ -186,9 +186,10 @@ class BackupsMixin:
     What earlier work left running in it is stopped first."""
     cleaned = validate_note(note)
     session, now = configured_session(storage_id), utcnow()
-    backup_ids = add_backups(storage_id, datetime.fromisoformat(requested_at), False, [
-        session.get_full_path(volume_archive_key(volume.id, container.id, archive_name(now))) for volume in volumes],
-        volumes, container, note=cleaned) if session is not None else []
+    keys = [session.get_full_path(volume_archive_key(volume.id, container.id, archive_name(now)))
+            for volume in volumes] if session is not None else []
+    backup_ids = add_backups(storage_id, datetime.fromisoformat(requested_at), False, keys, volumes, container, note=cleaned) if keys else []
+    plan = list(zip(backup_ids, volumes, keys))
     with failing(backup_ids):
       begun = await self.begin_lifecycle(container.id, "backup_stopped", prepare=self._backup_check(
           "backup_stopped", session, volumes))
@@ -203,8 +204,7 @@ class BackupsMixin:
         await self.fail_lifecycle(container, record, error, write_record=False)
       try:
         await Containers().write(container, record)
-        failures = await self._archive(
-            container, session, list(Backup.select().where(Backup.id.in_(backup_ids))), volumes, note=cleaned)
+        failures = await self._archive(container, session, plan, note=cleaned)
         if failures:
           raise Exception("; ".join(f"volume {name}: {reason}" for name, reason in failures.items()))
         verified_at = await self.stop_runtime(container.worker_id, container.id)
@@ -249,9 +249,11 @@ class BackupsMixin:
         return
       logger.info(f"Volume {names} is due for the slot {slot}.")
     session, now = configured_session(storage_id), utcnow()
-    backup_ids = add_backups(storage_id, datetime.fromisoformat(slot or requested_at), slot is not None, [
-        session.get_full_path(volume_archive_key(volume.id, container.id, archive_name(now))) for volume in volumes],
-        volumes, container, note=cleaned) if session is not None else []
+    keys = [session.get_full_path(volume_archive_key(volume.id, container.id, archive_name(now)))
+            for volume in volumes] if session is not None else []
+    backup_ids = add_backups(storage_id, datetime.fromisoformat(slot or requested_at), slot is not None, keys, volumes,
+                             container, note=cleaned) if keys else []
+    plan = list(zip(backup_ids, volumes, keys))
     with failing(backup_ids):
       try:
         begun = await self.begin_lifecycle(container.id, contract, prepare=self._backup_check(
@@ -269,8 +271,7 @@ class BackupsMixin:
       operation, failure = record.operation, None
       try:
         await self.stop_leftovers(container.worker_id, container.id)
-        failures = await self._archive(
-            container, session, list(Backup.select().where(Backup.id.in_(backup_ids))), volumes, note=cleaned)
+        failures = await self._archive(container, session, plan, note=cleaned)
         if failures:
           failure = "; ".join(f"volume {name}: {reason}" for name, reason in failures.items())
       except Exception as error:
@@ -316,9 +317,9 @@ class BackupsMixin:
       return
     logger.info(f"Volume {volume.name} is due for the slot {slot}.")
     session, now = configured_session(storage_id), utcnow()
-    backup_ids = add_backups(storage_id, slot_at, True, [
-        session.get_full_path(volume_archive_key(volume.id, container.id, archive_name(now)))],
-        [volume], container) if session is not None else []
+    keys = [session.get_full_path(volume_archive_key(volume.id, container.id, archive_name(now)))] if session is not None else []
+    backup_ids = add_backups(storage_id, slot_at, True, keys, [volume], container) if keys else []
+    plan = list(zip(backup_ids, [volume], keys))
     with failing(backup_ids):
       try:
         begun = await self.begin_lifecycle(container.id, "backup_preserve", prepare=self._backup_check(
@@ -341,8 +342,7 @@ class BackupsMixin:
         await Containers().write(container, record)
         if operation.baseline.runtime == "running":
           await self.quiesce_runtime(host, container.id)
-        failure = next(iter((await self._archive(
-            container, session, list(Backup.select().where(Backup.id.in_(backup_ids))), [volume])).values()), None)
+        failure = next(iter((await self._archive(container, session, plan)).values()), None)
       except Exception as error:
         if still_running(error):
           await self.fail_lifecycle(container, record, error)
@@ -602,25 +602,25 @@ class BackupsMixin:
                                await self.runtime_ids(container.worker_id, container.id)))
     return prepare
 
-  async def _archive(self, container: Container, session: S3Session, backups: list[Backup],
-                     volumes: list[Volume], note: str | None = None) -> dict[str, str]:
-    """Takes each of the backups from the container's placement into the store at its key, running first in the
-    container the backup command its volume has in `volumes`, as the task read them as it started, and settles it:
-    succeeded once uploaded, failed with its error, cancelled when its volume is no longer configured, failed when its
-    backup command is no longer the one read then. The error of each volume that failed, by its name; a backup whose
-    command may still run raises once the backups left are settled failed."""
-    failures, started = {}, {volume.id: volume for volume in volumes}
-    pending = sorted(((started[backup.source_volume_id], backup) for backup in backups), key=lambda pair: pair[0].name)
-    for index, (volume, backup) in enumerate(pending):
+  async def _archive(self, container: Container, session: S3Session, plan: list[tuple[str, Volume, str]],
+                     note: str | None = None) -> dict[str, str]:
+    """Takes each of the planned `(backup_id, volume, key)` backups from the container's placement into the store at its
+    key, running first in the container the backup command `volume` had as the task started, and settles it: succeeded
+    once uploaded, failed with its error, cancelled when its volume is no longer configured, failed when its backup
+    command is no longer the one read then. The error of each volume that failed, by its name; a backup whose command
+    may still run raises once the backups left are settled failed."""
+    failures = {}
+    pending = sorted(plan, key=lambda item: item[1].name)
+    for index, (backup_id, volume, key) in enumerate(pending):
       current = Volume.get_or_none((Volume.id == volume.id) & (Volume.application == container.application_id))
       if current is None:
-        settle_backups([backup.id], "cancelled", "its volume was deleted")
+        settle_backups([backup_id], "cancelled", "its volume was deleted")
         continue
       if current.backup_command != volume.backup_command:
         failures[volume.name] = "its backup command was changed during the backup"
-        settle_backups([backup.id], "failed", failures[volume.name])
+        settle_backups([backup_id], "failed", failures[volume.name])
         continue
-      key, name = backup.s3_path, backup.s3_path.rsplit("/", 1)[-1].removesuffix(VOLUME_ARCHIVE_SUFFIX)
+      name = key.rsplit("/", 1)[-1].removesuffix(VOLUME_ARCHIVE_SUFFIX)
       run = f"{config.WORKER_TMP_DIR}/backup-{new_id()}"
       script = f"{run}/backup.sh"
       try:
@@ -638,11 +638,11 @@ class BackupsMixin:
       except Exception as error:
         reason = str(error) or type(error).__name__
         if still_running(error):
-          settle_backups([left.id for _, left in pending[index:]], "failed", reason)
+          settle_backups([left_id for left_id, _, _ in pending[index:]], "failed", reason)
           raise
-        settle_backups([backup.id], "failed", reason)
+        settle_backups([backup_id], "failed", reason)
         failures[volume.name] = reason
       else:
-        settle_backups([backup.id], "succeeded")
+        settle_backups([backup_id], "succeeded")
         logger.info(f"Volume {volume.name} of container {container.id} backed up to {key}.")
     return failures

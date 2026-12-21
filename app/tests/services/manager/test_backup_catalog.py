@@ -307,6 +307,45 @@ class TestDeletion:
                           f"{MANAGER}/backups")]
     assert Backup.get_by_id(backup.id).s3_path == key
 
+  async def test_a_confirmed_archive_deletion_marks_the_row_deleted_even_when_sidecar_removal_fails(
+          self, manager, stores, notices):
+    from services.s3 import DeletionFailed
+    key = stores.a.put(f"backups/platform/{named()}_0.2.0_1.db.enc")
+    sidecar = stores.a.put(metadata_key(key), full=True, content='{"note": "keep"}')
+    backup = row(stores.a, key.removeprefix("base/"))
+
+    async def delete_key(s3_path, filter=None, raw_path=False):
+      (stores.a.root / key).unlink()
+      raise DeletionFailed(f"Failed to delete {sidecar}: AccessDenied", [key])
+
+    stores.a.delete_key = delete_key
+    with pytest.raises(TaskFailed):
+      await manager.delete_archive(key, "sa")
+    assert Backup.get_by_id(backup.id).deleted_at is not None
+    with pytest.raises(LookupError):
+      manager.backup_download_link(backup.id)
+    assert notices() == [(
+        "error",
+        f"The backup taken at 2026-01-20 12:00 UTC was deleted from S3, but its metadata could not be removed: "
+        f"Failed to delete {sidecar}: AccessDenied",
+        f"{MANAGER}/backups",
+    )]
+
+  async def test_a_sidecar_only_confirmed_deletion_keeps_the_row_active(self, manager, stores):
+    from services.s3 import DeletionFailed
+    key = stores.a.put(f"backups/platform/{named()}_0.2.0_1.db.enc")
+    sidecar = stores.a.put(metadata_key(key), full=True, content='{"note": "keep"}')
+    backup = row(stores.a, key.removeprefix("base/"))
+
+    async def delete_key(s3_path, filter=None, raw_path=False):
+      (stores.a.root / sidecar).unlink()
+      raise DeletionFailed(f"Failed to delete {key}: AccessDenied", [sidecar])
+
+    stores.a.delete_key = delete_key
+    with pytest.raises(TaskFailed):
+      await manager.delete_archive(key, "sa")
+    assert Backup.get_by_id(backup.id).deleted_at is None
+
 
 class TestBeingDeleted:
   async def test_an_archive_is_being_deleted_while_its_deletion_is_queued_or_running_and_not_after(
@@ -563,7 +602,7 @@ class TestClear:
 
   def test_it_is_queued_holding_the_store_and_refused_without_one(self, manager, stores, db):
     manager.request_store_clear("https://store.example.test", "sa", "/base/")
-    assert queued(manager) == [(("clear_store", "sa"), ["backup:store:sa"], {"storage_id": "sa"}, {}, False)]
+    assert queued(manager) == [(("clear_store", "sa"), ["backup"], {"storage_id": "sa"}, {}, False)]
     manager.task_queue.cancel(("clear_store", "sa"))
     stores.configured = None
     with pytest.raises(Conflict, match="S3 is not configured"):
@@ -620,6 +659,29 @@ class TestClear:
     release.set()
     await manager.run()
     assert stores.a.keys() == set() and notices() == [("success", "S3 backups cleared.", f"{MANAGER}/backups")]
+
+  async def test_a_running_clear_holds_back_work_on_a_newly_selected_store(self, manager, stores, notices):
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = stores.a.delete_key
+
+    async def gated_delete(*args, **kwargs):
+      entered.set()
+      await release.wait()
+      return await original(*args, **kwargs)
+
+    stores.a.delete_key = gated_delete
+    manager.request_store_clear("https://store.example.test", "sa", "/base/")
+    manager.task_queue.dispatch_tick()
+    await entered.wait()
+    stores.configured = stores.b
+    manager.request_backup_discovery()
+    for _ in range(3):
+      manager.task_queue.dispatch_tick()
+      await asyncio.sleep(0)
+    assert [tuple(task["key"]) for task in manager.task_queue.snapshot()["running"]] == [("clear_store", "sa")]
+    assert [tuple(task["key"]) for task in manager.task_queue.snapshot()["queued"]] == [("discover_backups",)]
+    release.set()
+    await manager.run()
 
 
 class TestRetention:
