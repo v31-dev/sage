@@ -66,6 +66,18 @@ def test_keys_that_are_not_backups_are_skipped():
       CatalogPlan())
 
 
+def test_archive_copies_outside_the_configured_folders_are_ignored_and_stray_rows_dropped():
+  sibling_platform = PLATFORM.replace("/platform/", "/platform-copy/")
+  nested_platform = PLATFORM.replace("/platform/", "/platform/copy/")
+  sibling_volume = ARCHIVE.replace("/applications/", "/applications-copy/")
+  nested_volume = ARCHIVE.replace("/applications/", "/applications/copy/")
+  assert plan(
+      platform=[sibling_platform, nested_platform],
+      volume=[sibling_volume, nested_volume],
+      rows=[stored("b1", sibling_platform)],
+  ) == CatalogPlan(deletes=["b1"])
+
+
 def test_a_recorded_backup_still_listed_stays():
   assert plan(platform=[PLATFORM], rows=[stored("b1", PLATFORM)]) == CatalogPlan()
 

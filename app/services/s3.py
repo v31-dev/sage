@@ -263,6 +263,8 @@ class S3Session:
     clears by itself: a batch sent again reports the keys an earlier attempt deleted as deleted, as S3 answers for a key it
     doesn't find. A batch that still fails raises `DeletionFailed` with every key deleted until then."""
     prefix = s3_path.strip('/') if raw_path else self.get_full_path(s3_path)
+    if not raw_path and prefix:
+      prefix = f"{prefix}/"
     try:
       keys = await retry_async(lambda: run_in_executor_with_context(self._list_keys, prefix), delays=config.S3_RETRY_DELAYS)
     except NoCredentialsError:
@@ -405,8 +407,10 @@ class S3Session:
     Returns:
       List of full S3 keys (relative to bucket) for all objects found
     """
+    folder = self.get_full_path(prefix)
+    full_prefix = f"{folder}/" if folder else ""
     try:
-      return await retry_async(lambda: run_in_executor_with_context(self._list_keys, self.get_full_path(prefix)),
+      return await retry_async(lambda: run_in_executor_with_context(self._list_keys, full_prefix),
                                delays=config.S3_RETRY_DELAYS)
     except NoCredentialsError:
       raise Exception("S3 credentials are not valid.")

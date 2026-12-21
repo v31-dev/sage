@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from services.backups.keys import BACKUP_TIMESTAMP_FORMAT, parse_volume_archive, timestamp_from_key
+from services.backups.keys import BACKUP_TIMESTAMP_FORMAT, parse_platform_backup, parse_volume_archive
 
 UNFINISHED = ("running",)
 
@@ -38,7 +38,9 @@ def reconcile_catalog(identity: str, base_path: str, platform_keys: set[str], vo
   keys no row records, deleted or not, are added, a volume archive only while its Volume (`volumes`, id to application
   id and name) is configured here, with its container's worker while that container is (`workers`, by container
   id). `notes`, when given, maps archive keys whose sidecar state is known to their note (or None when absent)."""
-  listed = platform_keys | volume_keys
+  valid_platform = {key: parsed for key in platform_keys if (parsed := parse_platform_backup(key, base_path))}
+  valid_volume = {key: parsed for key in volume_keys if (parsed := parse_volume_archive(key, base_path))}
+  listed = valid_platform.keys() | valid_volume.keys()
   resolved = notes or {}
   ours = [row for row in rows if row.storage_id == identity]
   recorded = {row.s3_path for row in ours}
@@ -54,16 +56,12 @@ def reconcile_catalog(identity: str, base_path: str, platform_keys: set[str], vo
       and row.id not in deletes
   }
   inserts, unmatched = [], 0
-  for key in sorted(platform_keys - recorded):
-    if timestamp := timestamp_from_key(key):
-      taken = datetime.strptime(timestamp, BACKUP_TIMESTAMP_FORMAT)
-      inserts.append(dict(s3_path=key, storage_id=identity, type="platform", created_at=taken, slot_at=taken,
-                          note=resolved.get(key)))
-  for key in sorted(volume_keys - recorded):
-    parsed = parse_volume_archive(key, base_path)
-    if parsed is None:
-      continue
-    volume_id, container_id, timestamp = parsed
+  for key in sorted(valid_platform.keys() - recorded):
+    taken = datetime.strptime(valid_platform[key][0], BACKUP_TIMESTAMP_FORMAT)
+    inserts.append(dict(s3_path=key, storage_id=identity, type="platform", created_at=taken, slot_at=taken,
+                        note=resolved.get(key)))
+  for key in sorted(valid_volume.keys() - recorded):
+    volume_id, container_id, timestamp = valid_volume[key]
     if volume_id not in volumes:
       unmatched += 1
       continue

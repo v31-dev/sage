@@ -98,6 +98,7 @@ class Store:
 
   def __init__(self, root: Path, identity="s1"):
     self.root, self.identity, self.meta_fails = root, identity, None
+    self.target = SimpleNamespace(path="base")
 
   def session(self):
     return self

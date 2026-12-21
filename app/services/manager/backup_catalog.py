@@ -12,8 +12,8 @@ from services.applications.commands import check_application_deletion, delete_ap
 from services.backups.catalog import UNFINISHED, CatalogPlan, CatalogRow, reconcile_catalog
 from services.backups.commands import apply_catalog, mark_deleted, set_backup_note
 from services.backups.download import download_link
-from services.backups.keys import (APPLICATIONS_PREFIX, BACKUPS_PREFIX, PLATFORM_PREFIX, archive_scope, is_expired_backup_key, is_metadata_key,
-                                   metadata_key, parse_volume_archive, store_scope, taken_at, timestamp_from_key)
+from services.backups.keys import (APPLICATIONS_PREFIX, BACKUPS_PREFIX, PLATFORM_PREFIX, archive_key_of, archive_scope, is_expired_backup_key,
+                                   is_metadata_key, metadata_key, parse_platform_backup, parse_volume_archive, store_scope, taken_at)
 from services.backups.metadata import decode_metadata, encode_metadata, validate_note
 from services.backups.payload import platform_backups, volume_backups
 from services.backups.updates import backups_changed
@@ -215,7 +215,10 @@ class BackupCatalogMixin:
       logger.info("The configured store is not the one this deletion was asked for; nothing to do.")
       return
     try:
-      deleted = await session.delete_key(f"{APPLICATIONS_PREFIX}/{volume_id}")
+      deleted = await session.delete_key(
+          f"{APPLICATIONS_PREFIX}/{volume_id}",
+          filter=lambda key: (parsed := parse_volume_archive(archive_key_of(key), session.target.path)) is not None
+          and parsed[0] == volume_id)
     except Exception as error:
       Notifications().notify(f"The backups of a deleted volume could not be removed from S3: {error}", "error", "/backups",
                              ("delete_volume_archives", volume_id))
@@ -283,7 +286,7 @@ class BackupCatalogMixin:
     volumes = set(Volume.select(Volume.id).scalars())
     deleted_only = ({row.s3_path for row in rows if row.deleted_at is not None}
                     - {row.s3_path for row in rows if row.deleted_at is None})
-    matched = ({key for key in platform_keys if timestamp_from_key(key)}
+    matched = ({key for key in platform_keys if parse_platform_backup(key, session.target.path)}
                | {key for key in volume_keys if (parsed := parse_volume_archive(key, session.target.path)) and parsed[0] in volumes}
                ) - deleted_only
     notes: dict[str, str | None] = {}
@@ -339,7 +342,7 @@ class BackupCatalogMixin:
     cutoff, deleted, failure = utcnow() - timedelta(days=config.RETENTION_DAYS), [], None
     for prefix in (PLATFORM_PREFIX, APPLICATIONS_PREFIX):
       try:
-        deleted += await session.delete_key(prefix, filter=partial(is_expired_backup_key, cutoff=cutoff))
+        deleted += await session.delete_key(prefix, filter=partial(is_expired_backup_key, base_path=session.target.path, cutoff=cutoff))
       except Exception as error:
         deleted += error.deleted if isinstance(error, DeletionFailed) else []
         failure = f"{failure + '; ' if failure else ''}{prefix}: {error}"

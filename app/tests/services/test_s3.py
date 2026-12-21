@@ -564,7 +564,18 @@ class TestObjectIO:
 
     s3._list_keys = list_keys
     assert await s3.get_keys("platform") == ["backups/platform/a.enc"]
-    assert (attempts, sleeps) == (["backups/platform"] * 2, [1])
+    assert (attempts, sleeps) == (["backups/platform/"] * 2, [1])
+
+  async def test_folder_listings_and_deletions_end_with_a_slash_while_raw_delete_does_not(self, make_s3, sleeps):
+    s3 = make_s3().session()
+    prefixes = []
+    s3._list_keys = lambda prefix: (prefixes.append(prefix), [])[1]
+    s3._client = SimpleNamespace(delete_objects=lambda Bucket, Delete: {"Deleted": []})
+
+    await s3.get_keys("backups/platform")
+    await s3.delete_key("backups/platform")
+    await s3.delete_key("backups/platform/a.db.enc", raw_path=True)
+    assert prefixes == ["backups/backups/platform/", "backups/backups/platform/", "backups/platform/a.db.enc"]
 
   def test_an_existence_check_is_retried_on_a_failure_that_clears_by_itself_and_not_on_absence(self, make_s3, monkeypatch):
     waits = []

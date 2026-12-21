@@ -81,11 +81,14 @@ class Store:
     return sorted(key for key in self.keys() if key.startswith(prefix))
 
   async def get_keys(self, prefix):
-    return self._under(self.get_full_path(prefix))
+    folder = self.get_full_path(prefix)
+    return self._under(f"{folder}/" if folder else "")
 
   async def delete_key(self, s3_path, filter=None, raw_path=False):
-    deleted = [key for key in self._under(s3_path.strip("/") if raw_path else self.get_full_path(s3_path))
-               if filter is None or filter(key)]
+    prefix = s3_path.strip("/") if raw_path else self.get_full_path(s3_path)
+    if not raw_path and prefix:
+      prefix = f"{prefix}/"
+    deleted = [key for key in self._under(prefix) if filter is None or filter(key)]
     for key in deleted:
       (self.root / key).unlink()
     return deleted
@@ -646,6 +649,36 @@ class TestRetention:
     await manager.prune_backups("sa")
     assert stores.a.keys() == {recent.s3_path} and stores.b.keys() == {elsewhere.s3_path}
     assert catalog() == sorted([("sa", recent.s3_path, "application", "data"), ("sb", elsewhere.s3_path, "application", "data")])
+
+  async def test_discovery_retention_and_volume_cleanup_leave_copies_outside_archive_folders_alone(self, manager, stores, volume):
+    old_platform = f"backups/platform/{named(config.RETENTION_DAYS + 2)}_0.2.0_1.db.enc"
+    old_volume = archive_key(volume, config.RETENTION_DAYS + 2)
+    copies = [
+        old_platform.replace("/platform/", "/platform-copy/"),
+        old_platform.replace("/platform/", "/platform/copy/"),
+        old_volume.replace("/applications/", "/applications-copy/"),
+        old_volume.replace("/applications/", "/applications/copy/"),
+        old_volume.replace(f"/{volume.id}/", f"/{volume.id}-copy/"),
+        old_volume.replace(f"/{volume.id}/", f"/{volume.id}/copy/"),
+    ]
+    kept = set()
+    for copy in copies:
+      kept.add(stores.a.put(copy))
+      kept.add(stores.a.put(metadata_key(copy), content='{"note": "keep"}'))
+    valid_platform = stores.a.put(old_platform)
+    valid_volume = stores.a.put(old_volume)
+
+    await manager.discover_backups("sa")
+    assert catalog() == sorted([("sa", valid_platform, "platform", None), ("sa", valid_volume, "application", "data")])
+
+    await manager.prune_backups("sa")
+    assert stores.a.keys() == kept
+    assert catalog() == []
+
+    fresh_volume = stores.a.put(archive_key(volume))
+    stores.a.put(metadata_key(fresh_volume), full=True, content='{"note": "bye"}')
+    await manager.delete_volume_archives(volume.id, "sa")
+    assert stores.a.keys() == kept
 
   async def test_rows_of_that_age_holding_no_backup_go_and_the_others_stay(self, manager, stores, volume):
     old, recent = NOW - timedelta(days=config.RETENTION_DAYS + 1), NOW - timedelta(days=config.RETENTION_DAYS - 1)
