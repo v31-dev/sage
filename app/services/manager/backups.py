@@ -19,7 +19,7 @@ from services.backups.keys import VOLUME_ARCHIVE_SUFFIX, archive_name, archive_s
 from services.backups.metadata import validate_note, write_backup_metadata
 from services.containers.decisions import (RUNNING, emergency_by_intent, maintenance_admission, maintenance_refusal, outranked, restore_rule,
                                            runs_deployment, stopped_by_intent)
-from services.containers.placement import COMMAND_MARKER, placement_dir, placement_scope, placement_unit, runtime_name
+from services.containers.placement import placement_dir, placement_scope, placement_unit, runtime_name, volume_command_marker
 from services.containers.record import Authority, Baseline, Settled
 from services.containers.targets import Containers
 from services.db.models import Application, Backup, Container, Instance, Project, Volume
@@ -537,7 +537,7 @@ class BackupsMixin:
     await Tailscale().sync_file(container.worker_id, config.TEMPLATES_DIR / "worker/application/restore_apply.sh", script, {
         "RUN_DIR": run, "PLACEMENT_DIR": placement_dir(config.WORKER_HOME_DIR, container.id),
         "ARCHIVED_VOLUME_ID": backup.source_volume_id, "VOLUME_ID": volume.id,
-        "RUNTIME_NAME": runtime_name(container.id), "COMMAND_MARKER": COMMAND_MARKER,
+        "RUNTIME_NAME": runtime_name(container.id), "COMMAND_MARKER": volume_command_marker(),
     }, mode=0o700,
         # After the keys are filled, so a placeholder in the command is never filled.
         formatter=lambda text: text.replace("${RESTORE_COMMAND}", volume.restore_command or ""))
@@ -628,7 +628,7 @@ class BackupsMixin:
             "RUN_DIR": run, "PLACEMENT_DIR": placement_dir(config.WORKER_HOME_DIR, container.id), "VOLUME_ID": volume.id,
             "ARCHIVE_NAME": name, "ENCRYPTION_KEY": get_env("ENCRYPTION_KEY"),
             "UPLOAD_URL": session.create_presigned_upload_url(key, config.WORKER_LINK_SECONDS, raw_path=True),
-            "RUNTIME_NAME": runtime_name(container.id), "COMMAND_MARKER": COMMAND_MARKER,
+            "RUNTIME_NAME": runtime_name(container.id), "COMMAND_MARKER": volume_command_marker(),
         }, mode=0o700,
             # After the keys are filled, so a placeholder in the command is never filled.
             formatter=lambda text: text.replace("${BACKUP_COMMAND}", volume.backup_command or ""))

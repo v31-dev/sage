@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import os
+import re
 import stat
 import subprocess
 import tarfile
@@ -17,7 +18,7 @@ from services.applications.commands import delete_volume, patch_volume
 from services.applications.deploy_input import capture_deploy_config
 from services.backups.commands import add_backups, settle_backups
 from services.backups.keys import APPLICATIONS_PREFIX, archive_name, metadata_key, parse_volume_archive, taken_at, volume_archive_key
-from services.containers.placement import record_path, runtime_name, stop_leftovers_command, volume_dir
+from services.containers.placement import list_volume_commands, record_path, runtime_name, volume_dir
 from services.containers.record import Applied, Baseline, Operation, Settled, TargetRecord
 from services.db.models import Backup, Container, Task, Volume
 from services.history import record_task
@@ -31,7 +32,7 @@ from services.worker_reports import ContainerReading, HostReading, Snapshot, Wor
 from tests.services.containers.test_placement import runtime_labels
 from tests.services.manager.test_containers import NEW_BOOT_ID, PAGE, VERIFIED, Lifecycle, Worker, authority, deployed, events, place, worker_record
 from utils.archive import decrypt_file
-from utils.common import get_env, utcnow
+from utils.common import OPAQUE_ID, get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
 from utils.queue import QueuedTask, QueueState, TaskQueue, next_to_start
@@ -290,7 +291,7 @@ def steps(worker_host, lost=None):
 def edit_before(worker_host, container, edit, matches=None):
   """Makes `edit` just before the first command `matches` of those asked of the worker, by default the container's
   leftover stop, which a task asks once it has begun."""
-  matches = matches or (lambda command: command == stop_leftovers_command(container.id))
+  matches = matches or (lambda command: command == list_volume_commands(container.id))
   original, pending = worker_host.exec_command, [edit]
 
   async def exec_command(hostname, command, timeout=300, unit=None, listing=False):
@@ -399,7 +400,8 @@ class TestLiveBackup:
     before = worker_record(container)
     await take(manager.backup_volumes, container, [dump])
     [row] = Backup.select()
-    assert (row.status, store.archive(row)) == ("succeeded", {f"{dump.id}/db.sql": b"dump with 1\n"})
+    assert row.status == "succeeded" and set(store.archive(row)) == {f"{dump.id}/db.sql"}
+    assert re.fullmatch(rf"dump with {OPAQUE_ID}\n", store.archive(row)[f"{dump.id}/db.sql"].decode())
     assert worker_host.runtime(container) == "running d0" and worker_record(container) == before
     assert [(action, transition) for action, transition, _ in events(container)] == [("backup_live", "admitted"),
                                                                                      ("backup_live", "succeeded")]
@@ -449,7 +451,7 @@ class TestLiveBackup:
   async def test_a_command_earlier_work_left_running_is_killed_first_and_the_containers_other_processes_are_left(
           self, manager, worker_host, container, dump):
     running(container, worker_host)
-    marked = subprocess.Popen(["sleep", "60"], env={**os.environ, "SAGE_VOLUME_COMMAND": "1"})
+    marked = subprocess.Popen(["sleep", "60"], env={**os.environ, "SAGE_VOLUME_COMMAND": new_id()})
     other = subprocess.Popen(["sleep", "60"])
     try:
       processes(worker_host, container, marked.pid, other.pid)
@@ -459,6 +461,63 @@ class TestLiveBackup:
     finally:
       other.kill()
       other.wait()
+
+  async def test_a_delayed_volume_command_cleanup_cannot_kill_a_later_operations_process(
+          self, manager, worker_host, container, monkeypatch):
+    running(container, worker_host)
+    old_proc = subprocess.Popen(["sleep", "60"], env={**os.environ, "SAGE_VOLUME_COMMAND": new_id()})
+    new_proc = None
+    execute = worker_host.exec_command
+    delayed = []
+
+    async def lose_kill(hostname, command, **options):
+      if "kill -KILL" in command:
+        delayed.append(command)
+        raise CommandError("lost")
+      return await execute(hostname, command, **options)
+
+    try:
+      processes(worker_host, container, old_proc.pid)
+      monkeypatch.setattr(worker_host, "exec_command", lose_kill)
+      with pytest.raises(CommandError) as error:
+        await manager.stop_leftovers("w1", container.id)
+      assert error.value.running and len(delayed) == 1
+      old_proc.kill()
+      old_proc.wait()
+      new_proc = subprocess.Popen(["sleep", "60"], env={**os.environ, "SAGE_VOLUME_COMMAND": new_id()})
+      processes(worker_host, container, new_proc.pid)
+      with pytest.raises(CommandError):
+        await execute("w1", delayed[0])
+      assert new_proc.poll() is None
+    finally:
+      for proc in (old_proc, new_proc):
+        if proc is not None and proc.poll() is None:
+          proc.kill()
+          proc.wait()
+
+  @pytest.mark.parametrize("unexpected", ["SAGE_VOLUME_COMMAND=*", "invalid"])
+  async def test_a_bad_volume_command_listing_kills_nothing(
+          self, manager, worker_host, container, monkeypatch, unexpected):
+    running(container, worker_host)
+    proc = subprocess.Popen(["sleep", "60"], env={**os.environ, "SAGE_VOLUME_COMMAND": new_id()})
+    execute = worker_host.exec_command
+
+    async def bad_listing(hostname, command, **options):
+      status, lines = await execute(hostname, command, **options)
+      if command == list_volume_commands(container.id):
+        return status, [*lines, unexpected]
+      return status, lines
+
+    try:
+      processes(worker_host, container, proc.pid)
+      monkeypatch.setattr(worker_host, "exec_command", bad_listing)
+      with pytest.raises(CommandError, match="Unexpected volume command listing"):
+        await manager.stop_leftovers("w1", container.id)
+      assert proc.poll() is None
+    finally:
+      if proc.poll() is None:
+        proc.kill()
+        proc.wait()
 
   async def test_a_command_that_outlives_its_failure_is_killed_before_the_task_ends(
           self, manager, worker_host, container, dump):
@@ -524,7 +583,8 @@ class TestAutomaticLiveBackup:
     await self.take(manager, container, dump)
     [row] = Backup.select()
     assert (row.status, row.automatic, row.slot_at) == ("succeeded", True, utcnow().replace(second=0, microsecond=0))
-    assert store.archive(row) == {f"{dump.id}/db.sql": b"dump with 1\n"}
+    assert set(store.archive(row)) == {f"{dump.id}/db.sql"}
+    assert re.fullmatch(rf"dump with {OPAQUE_ID}\n", store.archive(row)[f"{dump.id}/db.sql"].decode())
     assert worker_host.runtime(container) == "running d0" and worker_record(container) == before
     assert [(action, transition) for action, transition, _ in events(container)] == [
         ("backup_live_automatic", "admitted"), ("backup_live_automatic", "succeeded")]
@@ -1235,7 +1295,8 @@ class TestAutomaticRequests:
     [row] = Backup.select()
     assert row.status == "succeeded" and worker_host.runtime(container) == "running d0"
     if edit == "given a command":
-      assert "stop" not in log and store.archive(row) == {f"{dump.id}/db.sql": b"dump with 1\n"}
+      assert "stop" not in log and set(store.archive(row)) == {f"{dump.id}/db.sql"}
+      assert re.fullmatch(rf"dump with {OPAQUE_ID}\n", store.archive(row)[f"{dump.id}/db.sql"].decode())
       assert [action for action, _, _ in events(container)] == ["backup_live_automatic"] * 2
     else:
       assert "stop" in log and [action for action, _, _ in events(container)] == ["backup_preserve"] * 2
@@ -1592,7 +1653,8 @@ class TestLiveRestore:
     Domain.create(container=container, type="public", name="web", port=8000)
     before, folder = worker_record(container), self.folder(container, dump)
     await manager.restore_volume(container.id, dumped.id, dump.id, "s1")
-    assert self.files(container, dump) == {"db.sql": "dump with 1\n"} and self.folder(container, dump) == folder
+    assert set(self.files(container, dump)) == {"db.sql"} and self.folder(container, dump) == folder
+    assert re.fullmatch(rf"dump with {OPAQUE_ID}\n", self.files(container, dump)["db.sql"])
     assert worker_host.runtime(container) == "running d0"
     after = worker_record(container)
     assert (after.applied, after.settled) == (before.applied, before.settled)
@@ -1617,7 +1679,8 @@ class TestLiveRestore:
     before = worker_record(container)
     await manager.restore_volume(container.id, dumped.id, dump.id, "s1")
     after = worker_record(container)
-    assert self.files(container, dump) == {"db.sql": "dump with 1\n"}
+    assert set(self.files(container, dump)) == {"db.sql"}
+    assert re.fullmatch(rf"dump with {OPAQUE_ID}\n", self.files(container, dump)["db.sql"])
     assert (after.applied, after.settled) == ((before.applied, before.settled) if before is not None else (None, None))
     assert (after.operation.contract, after.operation.phase, after.operation.outcome) == ("restore_live", "settled", "succeeded")
 
@@ -1668,14 +1731,16 @@ class TestLiveRestore:
     Volume.update(restore_command=f'echo "loaded $(cat {directory}/db.sql) with $SAGE_VOLUME_COMMAND" > {loaded}').where(
         Volume.id == dump.id).execute()
     await manager.restore_volume(container.id, dumped.id, dump.id, "s1")
-    assert loaded.read_text() == "loaded dump with 1 with 1\n" and worker_host.runtime(container) == "running d0"
+    match = re.fullmatch(rf"loaded dump with ({OPAQUE_ID}) with ({OPAQUE_ID})\n", loaded.read_text())
+    assert match is not None and match[1] != match[2] and worker_host.runtime(container) == "running d0"
 
   async def test_a_failed_restore_command_composes_down_and_settles_stopped_failed_with_its_output(
           self, manager, worker_host, container, dump, dumped, notices):
     Volume.update(restore_command="echo psql: role does not exist\nexit 2").where(Volume.id == dump.id).execute()
     with pytest.raises(TaskFailed):
       await manager.restore_volume(container.id, dumped.id, dump.id, "s1")
-    assert self.files(container, dump) == {"db.sql": "dump with 1\n"}
+    assert set(self.files(container, dump)) == {"db.sql"}
+    assert re.fullmatch(rf"dump with {OPAQUE_ID}\n", self.files(container, dump)["db.sql"])
     assert worker_host.runtime(container) is None
     record = worker_record(container)
     assert (record.settled.runtime_goal, record.settled.result) == ("stopped", "failed")
@@ -1704,7 +1769,7 @@ class TestLiveRestore:
       seen["unpacked_mode"] = stat.S_IMODE((run_dir / "unpacked").stat().st_mode)
       seen["entries"] = sorted(p.name for p in run_dir.iterdir())
 
-    edit_before(worker_host, container, inspect_staged, matches=lambda command: command == stop_leftovers_command(container.id))
+    edit_before(worker_host, container, inspect_staged, matches=lambda command: command == list_volume_commands(container.id))
     await manager.restore_volume(container.id, dumped.id, dump.id, "s1")
     assert seen == {"mode": 0o700, "unpacked_mode": 0o700, "entries": ["unpacked"]}
     assert list(worker_host.tmp.iterdir()) == []

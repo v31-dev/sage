@@ -5,7 +5,7 @@ import shlex
 import config
 from services.containers.record import Authority, TargetRead, parse_record_listing
 from services.workers.rendering import APPLICATION_BRIDGE_PREFIX, worker_scope
-from utils.common import OPAQUE_ID, enter_dir_or_absent
+from utils.common import OPAQUE_ID, enter_dir_or_absent, new_id
 
 LABEL_INSTANCE = "sage.instance"
 LABEL_GENERATION = "sage.generation"
@@ -24,28 +24,99 @@ UNIT_PREFIX = "sage-run"
 
 
 def placement_unit(container_id: str) -> str:
-  """The name prefix of the systemd units the placement's runtime commands run as on its worker."""
+  """The name prefix of the systemd units the placement's runtime and filesystem commands run as on its worker."""
   return f"{UNIT_PREFIX}-{container_id}"
-
-
-def stop_units_command(prefix: str) -> str:
-  """Stops every unit whose name starts with the prefix, then fails while any of them is still active."""
-  return f"systemctl stop '{prefix}-*'; ! systemctl is-active -q '{prefix}-*'"
 
 
 # In the environment of a volume's command run in its container, so a command its client left running can be found:
 # Docker does not stop an exec'd process when its client ends.
-COMMAND_MARKER = "SAGE_VOLUME_COMMAND=1"
+COMMAND_MARKER_PREFIX = "SAGE_VOLUME_COMMAND="
 
 
-def stop_leftovers_command(container_id: str) -> str:
-  """Stops the placement's units, then kills the processes in its container that carry `COMMAND_MARKER`, read from
-  the host by their host process ids; fails while a unit is still active or such a process is still there."""
-  commands = (f"for pid in $(docker top {runtime_name(container_id)} -eo pid 2>/dev/null | tail -n +2); do "
-              f"tr '\\0' '\\n' < /proc/$pid/environ 2>/dev/null | grep -qx '{COMMAND_MARKER}' && echo $pid; done")
-  return (f"{stop_units_command(placement_unit(container_id))} && {{ commands() {{ {commands}; }}; "
-          "commands | xargs -r kill -KILL; for try in 1 2 3 4 5; do [ -z \"$(commands)\" ] && break; sleep 1; done; "
-          "[ -z \"$(commands)\" ]; }")
+def volume_command_marker() -> str:
+  """An operation-specific marker for a volume's exec'd command, so a delayed cleanup can only target previously
+  identified work and never a later backup or restore."""
+  return f"{COMMAND_MARKER_PREFIX}{new_id()}"
+
+
+def _scan_volume_commands(name: str, body: str) -> str:
+  return f"""commands() {{
+    if ! processes=$(docker top {name} -eo pid 2>/dev/null); then
+      states=$(docker ps -a --filter name={name} --format '{{{{.Names}}}}|{{{{.State}}}}') || return 1
+      for row in $states; do
+        case "$row" in
+          '{name}|exited'|'{name}|created') ;;
+          '{name}|'*) return 1 ;;
+        esac
+      done
+      return 0
+    fi
+    set -- $processes
+    [ "$1" = PID ] || return 1
+    shift
+    for pid do
+      case "$pid" in *[!0-9]*|0) return 1 ;; esac
+      {body}
+    done
+    return 0
+  }}"""
+
+
+def list_volume_commands(container_id: str) -> str:
+  """Lists the exact `SAGE_VOLUME_COMMAND=...` markers of live marked processes in the container."""
+  name = runtime_name(container_id)
+  body = f"""if grep -z '^{COMMAND_MARKER_PREFIX}' /proc/$pid/environ >/dev/null 2>&1; then
+        if ! env_lines=$({{ tr '\\0' '\\n' < /proc/$pid/environ; }} 2>/dev/null); then
+          grep -q '^State:[[:space:]]*Z' /proc/$pid/status 2>/dev/null || [ ! -d "/proc/$pid" ] || return 1
+          continue
+        fi
+        printf '%s\\n' "$env_lines" | grep '^{COMMAND_MARKER_PREFIX}' || return 1
+      elif [ "$?" -ne 1 ]; then
+        # An exited process can still be listed until its parent reaps it.
+        grep -q '^State:[[:space:]]*Z' /proc/$pid/status 2>/dev/null || [ ! -d "/proc/$pid" ] || return 1
+      fi"""
+  return f"{{\n  {_scan_volume_commands(name, body)}\n  commands || exit 1\n}}"
+
+
+def stop_volume_commands(container_id: str, *markers: str) -> str:
+  """Kill marked processes carrying one of the exact frozen `markers` and verify no marked process remains."""
+  if not markers:
+    raise ValueError("stop_volume_commands requires at least one marker.")
+  name = runtime_name(container_id)
+  flags = " ".join(f"-e {shlex.quote(marker)}" for marker in markers)
+  target_body = f"""if grep -zFx {flags} /proc/$pid/environ >/dev/null 2>&1; then
+        echo "$pid"
+      elif [ "$?" -ne 1 ]; then
+        grep -q '^State:[[:space:]]*Z' /proc/$pid/status || [ ! -d "/proc/$pid" ] || return 1
+      fi"""
+  verify_body = f"""if grep -z '^{COMMAND_MARKER_PREFIX}' /proc/$pid/environ >/dev/null 2>&1; then
+        echo "$pid"
+      elif [ "$?" -ne 1 ]; then
+        grep -q '^State:[[:space:]]*Z' /proc/$pid/status || [ ! -d "/proc/$pid" ] || return 1
+      fi"""
+  return f"""{{
+  target_pids() {{
+    {_scan_volume_commands(name, target_body)}
+    commands
+  }}
+  any_marked() {{
+    {_scan_volume_commands(name, verify_body)}
+    commands
+  }}
+  pids=$(target_pids) || exit 1
+  if [ -n "$pids" ]; then
+    kill -KILL $pids
+    for try in 0 1 2 3 4 5; do
+      left=$(any_marked) || exit 1
+      [ -n "$left" ] || break
+      [ "$try" -lt 5 ] || exit 1
+      sleep 1
+    done
+  else
+    left=$(any_marked) || exit 1
+    [ -z "$left" ] || exit 1
+  fi
+}}"""
 
 
 def placements_dir(home: str) -> str:

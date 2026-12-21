@@ -2,6 +2,7 @@
 worker's stack with Sage and its repair; and adding, removing and rebooting a worker."""
 import asyncio
 import logging
+import re
 import shlex
 from time import monotonic
 
@@ -10,7 +11,7 @@ from peewee import JOIN
 import config
 from services.certs import TEMPLATE_DIGEST, Certs
 from services.cloudflare import Cloudflare
-from services.containers.placement import UNIT_PREFIX, networks_command, placement_scope, runtime_owner, stop_units_command
+from services.containers.placement import networks_command, placement_scope, runtime_owner
 from services.db.models import Application, Container, Domain, Instance, Project, Worker
 from services.domains.callers import called_names, caller_aliases
 from services.domains.config import parse_route_listing, routes_command
@@ -18,17 +19,18 @@ from services.domains.updates import domain_changed
 from services.history import record_worker_event, worker_events
 from services.metrics import Metrics
 from services.notification import Notifications
-from services.tailscale import Tailscale, still_running
+from services.tailscale import CommandError, Tailscale, still_running
 from services.updates import Fact, Updates, UpdateSource
 from services.worker_reports import WorkerReports
 from services.workers import commands
 from services.workers.decisions import (TASKS, addressable, alias_changes, correction, dns_exceptions, edge_subnets, parse_aliases, parse_networks,
                                         reboot_outcome, split_stack, stack_services, status_change, stray_traefik_files, traefik_network_changes,
                                         worker_claim_refusal, worker_owner)
-from services.workers.rendering import (BUILD_UNIT, DEFAULT_DNS_CONTAINER, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH, REGISTRY_DIR,
-                                        TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, edge_network_command,
-                                        firewall_fingerprint, infra_fingerprint, prune_command, remove_edge_network_command, render_firewall,
-                                        render_infrastructure, stack_scope, tmp_cleanup_command, traefik_files_command, worker_scope)
+from services.workers.rendering import (DEFAULT_DNS_CONTAINER, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH, REGISTRY_DIR, TRAEFIK_CONTAINER,
+                                        WORKER_UNIT, InfraInputs, applications_memory_mb, edge_network_command, firewall_fingerprint,
+                                        infra_fingerprint, prune_command, remove_edge_network_command, render_firewall, render_infrastructure,
+                                        stack_scope, tmp_cleanup_command, tmp_marker_command, traefik_files_command, worker_network_unit,
+                                        worker_scope)
 from services.workers.state import Workers, WorkerState, is_addressable, is_workable, worker_payload, worker_state
 from utils.common import get_env, utcnow
 from utils.errors import Conflict
@@ -44,12 +46,6 @@ logger = logging.getLogger(__name__)
 # Why a reboot was not confirmed in time, by how far it got.
 REBOOT_FAILURES = {"old_boot": "it did not restart", "not_ready": "it restarted but is not ready",
                    "unknown": "it did not answer"}
-
-
-def leftovers_stop_command() -> str:
-  """Stops what placements' runtime commands and builds left running on a worker, failing while any of it still runs:
-  what a task holding the whole worker stops before it removes files or images that work may use."""
-  return f"{{ {stop_units_command(UNIT_PREFIX)}; }} && {{ {stop_units_command(BUILD_UNIT)}; }}"
 
 
 class WorkersMixin:
@@ -267,9 +263,7 @@ class WorkersMixin:
                                subdomain=worker.subdomain, builds=worker.builds)
         self.setup_failures[hostname] = monotonic()
         return
-      await self.stop_leftovers(hostname)
-      await Tailscale().exec_command(hostname, stop_units_command(UNIT_PREFIX), timeout=30)
-      await self.stop_build_leftovers(hostname)
+      await self.stop_worker_leftovers(hostname)
       if revisions.get("owner") != f"{instance_id} {cloudflare.domain}":
         await Workers().write_revision(hostname, "owner", f"{instance_id} {cloudflare.domain}")
         logger.info("Claimed for this Sage.")
@@ -489,13 +483,14 @@ class WorkersMixin:
       return " ".join(["docker network connect", *(f"--alias {shlex.quote(alias)}" for alias in aliases.get(name, ())),
                        name, TRAEFIK_CONTAINER])
 
-    commands = [f"{{ {connect(name)} || {gone.format(name)}; }}" for name in attach] + [
-        f"{{ docker network disconnect {name} {TRAEFIK_CONTAINER} && {connect(name)} || {gone.format(name)}; }}"
+    changes = [(containers[name], f"{{ {connect(name)} || {gone.format(name)}; }}") for name in attach] + [
+        (containers[name], f"{{ docker network disconnect {name} {TRAEFIK_CONTAINER} && {connect(name)} || {gone.format(name)}; }}")
         for name in again] + [
-        f"{{ docker network disconnect -f {name} {TRAEFIK_CONTAINER} 2>/dev/null; "
-        f"docker network rm {name} >/dev/null 2>&1 || {gone.format(name)}; }}" for name in remove]
-    if commands:
-      await Tailscale().exec_command(hostname, " && ".join(commands), timeout=60, unit=WORKER_UNIT)
+        (containers[name], f"{{ docker network disconnect -f {name} {TRAEFIK_CONTAINER} 2>/dev/null; "
+         f"docker network rm {name} >/dev/null 2>&1 || {gone.format(name)}; }}") for name in remove]
+    for container_id, command in changes:
+      await Tailscale().exec_command(hostname, command, timeout=60, unit=worker_network_unit(container_id))
+    if changes:
       logger.info(f"Traefik on {hostname} is attached to {len(attach)} more networks and again to {len(again)} whose "
                   f"names changed; {len(remove)} unused ones removed.")
     elif not due:
@@ -504,11 +499,10 @@ class WorkersMixin:
 
   def request_worker_tmp_cleanup(self):
     """Queues, for each worker reachable and set up, the removal of what its temp folder (`WORKER_TMP_DIR`) held when
-    the cleanup started, taking its marker before stopping what placements' runtime commands and builds left running
-    (whose run folders are there). It holds the
-    whole worker, so no work of this Sage writes there meanwhile, and it runs as a `sage-worker` unit, which a lost
-    connection stops before its task ends so later work is left alone — unless that stop can't be confirmed, which
-    fails the task as possibly still running (bounded by its 120 + 5 s timeout)."""
+    the cleanup started, once what earlier worker, placement and build commands left running is stopped. It holds the
+    whole worker, so no work of this Sage writes there meanwhile; it creates its timestamp marker before launching the
+    `sage-worker` cleanup unit, which a lost connection stops before its task ends so later work is left alone — unless
+    that stop can't be confirmed, which fails the task as possibly still running (bounded by its 120 + 5 s timeout)."""
     for worker in Worker.select(Worker.hostname):
       if is_workable(worker.hostname):
         self.add_task(task=self.cleanup_worker_tmp, key=("cleanup_worker_tmp", worker.hostname),
@@ -520,8 +514,14 @@ class WorkersMixin:
       logger.info(f"Worker {hostname} is not there to clean up; nothing to do.")
       return
     try:
+      await self.stop_worker_leftovers(hostname)
+      tmp_dir = config.WORKER_TMP_DIR.rstrip("/")
+      _, lines = await Tailscale().exec_command(hostname, tmp_marker_command(tmp_dir), timeout=30)
+      marker = lines[-1].strip() if lines else ""
+      if not re.fullmatch(rf"{re.escape(tmp_dir)}/\.sage-tmp-cleanup\.[A-Za-z0-9]+", marker):
+        raise CommandError(f"Unexpected temp marker on {hostname}: {lines}")
       await Tailscale().exec_command(
-          hostname, tmp_cleanup_command(config.WORKER_TMP_DIR, leftovers_stop_command()),
+          hostname, tmp_cleanup_command(tmp_dir, marker),
           timeout=120, unit=WORKER_UNIT)
     except Exception as error:
       record_worker_event(hostname, "tmp_cleanup", "failed", reason={"error": str(error)})
@@ -531,9 +531,9 @@ class WorkersMixin:
 
   def request_worker_prune(self):
     """Queues, for each worker reachable and set up, the removal of the images no container uses and the build cache,
-    those older than `WORKER_PRUNE_AFTER_HOURS`, once what placements' commands and builds left running is stopped. It
-    holds the whole worker, so no Deploy pulls an image there meanwhile, and runs as a `sage-worker` unit, which a lost
-    connection stops before its task ends."""
+    those older than `WORKER_PRUNE_AFTER_HOURS`, once what earlier worker, placement and build commands left running is
+    stopped. It holds the whole worker, so no Deploy pulls an image there meanwhile, and runs as a `sage-worker` unit,
+    which a lost connection stops before its task ends."""
     for worker in Worker.select(Worker.hostname):
       if is_workable(worker.hostname):
         self.add_task(task=self.prune_worker, key=("prune_worker", worker.hostname), scopes={worker_scope(worker.hostname)},
@@ -544,7 +544,8 @@ class WorkersMixin:
       logger.info(f"Worker {hostname} is not there to prune; nothing to do.")
       return
     try:
-      _, lines = await Tailscale().exec_command(hostname, prune_command(leftovers_stop_command(), config.WORKER_PRUNE_AFTER_HOURS),
+      await self.stop_worker_leftovers(hostname)
+      _, lines = await Tailscale().exec_command(hostname, prune_command(config.WORKER_PRUNE_AFTER_HOURS),
                                                 timeout=config.WORKER_PRUNE_TIMEOUT_SECONDS, unit=WORKER_UNIT, listing=True)
     except Exception as error:
       record_worker_event(hostname, "prune", "failed", reason={"error": str(error)})
@@ -621,8 +622,7 @@ class WorkersMixin:
       try:
         owner = worker_owner(await Workers().read_revisions(hostname))
         if owner is not None and owner[0] == Instance.get().id:
-          await self.stop_leftovers(hostname)
-          await self.stop_build_leftovers(hostname)
+          await self.stop_worker_leftovers(hostname)
           await Tailscale().exec_command(
               hostname, f"docker compose -f {home}/docker-compose.yml down --remove-orphans && {remove_edge_network_command()} "
               f"&& (! test -e {FIREWALL_UNIT_PATH} || systemctl disable --now --quiet {FIREWALL_UNIT}) "

@@ -30,6 +30,20 @@ def fill(text: str, values: dict) -> str:
   return text
 
 
+def list_units_command(pattern: str) -> str:
+  return f"systemctl list-units --plain --full --no-legend --no-pager {shlex.quote(pattern)}"
+
+
+def units_absent_command(pattern: str) -> str:
+  return f'units=$({list_units_command(pattern)}) && [ -z "$units" ]'
+
+
+def stop_unit_command(name: str, *others: str, verify: str | None = None) -> str:
+  """A missing transient unit can fail stop. Require a successful, empty listing before proceeding."""
+  targets = shlex.join((name, *others))
+  return f"systemctl stop {targets}; {units_absent_command(verify or name)}"
+
+
 def enter_dir_or_absent(directory: str) -> str:
   """POSIX shell snippet (for `set -e`) that enters `directory`, exits 0 only when a readable ancestor proves it is
   absent, and fails non-zero when it or an ancestor cannot be opened."""

@@ -1,6 +1,7 @@
 """What the operations on a container share, its own lifecycle and the backups and restores of its volumes: their
 admission, refusals and names, and the steps that begin and fail an operation and act on the runtime."""
 import logging
+import re
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
@@ -8,8 +9,9 @@ import config
 from services.containers import commands
 from services.containers.decisions import (BLOCKING, INTENTS, PRECEDENCE, RUNNING, TAKE_OVER, RuntimeReading, container_refusal, inherited_failure,
                                            lifecycle_refusal, runs_deployment)
-from services.containers.placement import (LABEL_CONTAINER, LABEL_DEPLOYMENT, LABEL_GENERATION, LABEL_INSTANCE, labels_authority, placement_scope,
-                                           placement_unit, runtime_name, stop_leftovers_command, stop_units_command)
+from services.containers.placement import (COMMAND_MARKER_PREFIX, LABEL_CONTAINER, LABEL_DEPLOYMENT, LABEL_GENERATION, LABEL_INSTANCE, UNIT_PREFIX,
+                                           labels_authority, list_volume_commands, placement_scope, placement_unit, runtime_name,
+                                           stop_volume_commands)
 from services.containers.record import Authority, Baseline, Operation, Settled, TargetRecord
 from services.containers.targets import Containers
 from services.db.models import Application, Container, Instance, Project
@@ -18,8 +20,8 @@ from services.history import record_container_event
 from services.logs import Logs
 from services.notification import Notifications
 from services.tailscale import CommandError, Tailscale, still_running
-from services.workers.rendering import BUILD_UNIT, WORKER_UNIT
-from utils.common import new_id, utcnow
+from services.workers.rendering import BUILD_UNIT, WORKER_UNIT, worker_network_unit
+from utils.common import OPAQUE_ID, list_units_command, new_id, stop_unit_command, utcnow
 from utils.errors import Conflict
 from utils.executor import LOGS_EXECUTOR, run_in_executor_with_context
 from utils.logging import TaskFailed, task_id
@@ -294,8 +296,8 @@ class LifecycleMixin:
   async def fail_lifecycle(self, container: Container, record: TargetRecord, error: Exception, *, write_record: bool = True):
     """After a failure of a begun operation: stops the container, settles the record stopped with the failure, or
     leaves it recovering when the stop is not verified, or with no stop when the failed command may still run, then
-    fails the task. With `write_record=False` (a failure before the record was written, such as leftover stop), the
-    record and runtime are left untouched."""
+    fails the task. With `write_record=False`, leave the runtime and record alone because cleanup was
+    unconfirmed or the placement directory may still be disappearing."""
     operation, reason = record.operation, str(error) or type(error).__name__
     name, page = self.container_notice(container)
     Notifications().notify(f"{NAMES[operation.contract]} of {name} failed: {reason}", "error", page,
@@ -321,23 +323,67 @@ class LifecycleMixin:
       self.request_domain_applies(allowing(container.application_id))
     raise TaskFailed(reason)
 
+  async def leftover_stop_command(self, hostname: str, prefix: str) -> str | None:
+    """Freeze the targets while the queue scope is held. A delayed stop must never select a later task's units."""
+    pattern = f"{prefix}-*.service"
+    _, lines = await Tailscale().exec_command(hostname, list_units_command(pattern), timeout=30, listing=True)
+    suffix = (f"{OPAQUE_ID}-{OPAQUE_ID}" if prefix == UNIT_PREFIX else
+              rf"(?:{OPAQUE_ID}|network-{OPAQUE_ID}-{OPAQUE_ID})" if prefix == WORKER_UNIT else OPAQUE_ID)
+    names = []
+    for line in lines:
+      fields = line.split()
+      if not fields or not re.fullmatch(rf"{re.escape(prefix)}-{suffix}\.service", fields[0]):
+        raise CommandError(f"Unexpected unit listing on {hostname}: {line}")
+      names.append(fields[0])
+    return stop_unit_command(*names, verify=pattern) if names else None
+
+  async def stop_units(self, hostname: str, prefix: str):
+    if command := await self.leftover_stop_command(hostname, prefix):
+      await Tailscale().exec_command(hostname, command, timeout=30)
+
+  async def stop_volume_leftovers(self, hostname: str, container_id: str):
+    """Freeze the marked processes while the placement scope is held, kill only those exact markers and verify none
+    remain."""
+    _, lines = await Tailscale().exec_command(hostname, list_volume_commands(container_id), timeout=30, listing=True)
+    if not lines:
+      return
+    markers = []
+    for line in lines:
+      marker = line.strip()
+      if not re.fullmatch(rf"{COMMAND_MARKER_PREFIX}(?:{OPAQUE_ID}|1)", marker):
+        raise CommandError(f"Unexpected volume command listing on {hostname}: {line}")
+      markers.append(marker)
+    await Tailscale().exec_command(hostname, stop_volume_commands(container_id, *sorted(set(markers))), timeout=30)
+
   async def stop_leftovers(self, hostname: str, container_id: str | None = None):
-    """Stops what the placement's earlier runtime commands and volume commands left running on the worker, or without
-    a container what the stack's earlier starts and a removal's cleanup left; a `running` CommandError when that is
-    not confirmed."""
+    """Stops what the placement's earlier runtime commands, Traefik network attachments and volume commands left running
+    on the worker, or without a container what the stack's earlier starts, network attachments and a removal's cleanup
+    left; a `running` CommandError when that is not confirmed."""
     try:
-      await Tailscale().exec_command(
-          hostname, stop_units_command(WORKER_UNIT) if container_id is None else stop_leftovers_command(container_id),
-          timeout=30)
+      if container_id is None:
+        await self.stop_units(hostname, WORKER_UNIT)
+      else:
+        await self.stop_units(hostname, placement_unit(container_id))
+        await self.stop_units(hostname, worker_network_unit(container_id))
+        await self.stop_volume_leftovers(hostname, container_id)
     except Exception as error:
       raise CommandError(f"What earlier work on it left running could not be stopped: {error}", running=True) from error
 
   async def stop_build_leftovers(self, hostname: str):
     """Stops what earlier builds on the worker left running; a `running` CommandError when that is not confirmed."""
     try:
-      await Tailscale().exec_command(hostname, stop_units_command(BUILD_UNIT), timeout=30)
+      await self.stop_units(hostname, BUILD_UNIT)
     except Exception as error:
       raise CommandError(f"What earlier builds left running could not be stopped: {error}", running=True) from error
+
+  async def stop_worker_leftovers(self, hostname: str):
+    """Stops what earlier stack, placement and build commands left running on the worker; a `running` CommandError
+    when that is not confirmed."""
+    try:
+      for prefix in (WORKER_UNIT, UNIT_PREFIX, BUILD_UNIT):
+        await self.stop_units(hostname, prefix)
+    except Exception as error:
+      raise CommandError(f"What earlier work on it left running could not be stopped: {error}", running=True) from error
 
   async def stop_runtime(self, hostname: str, container_id: str, options: str = "") -> datetime:
     """Stops the container's runtime on the worker (`options` for `docker compose down`); when the worker verified it

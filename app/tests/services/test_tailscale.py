@@ -17,7 +17,7 @@ HOST = "worker-1"
 
 
 class FakeProcess:
-  """What `create_process` returns: `lines` come out of `stdout` one by one, then it waits for
+  """What `create_session` returns: `lines` come out of `stdout` one by one, then it waits for
   `gate` (when given) before it ends, or raises `error`. A `status` of None is a channel closed
   before the worker said how the command ended."""
 
@@ -37,6 +37,9 @@ class FakeProcess:
     if self.error is not None:
       raise self.error
 
+  async def redirect(self, *, stderr):
+    assert stderr == asyncssh.STDOUT
+
   async def wait(self):
     return SimpleNamespace(exit_status=self.status, returncode=self.status)
 
@@ -45,8 +48,7 @@ class FakeProcess:
 
 
 class FakeConn:
-  """A pooled connection: each `create_process` call gives the next of `outcomes`, a process or
-  an exception to raise."""
+  """A pooled connection. An event stalls channel open and a callback controls execution acknowledgement."""
 
   def __init__(self, *outcomes, closed=False):
     self.outcomes = list(outcomes)
@@ -62,12 +64,16 @@ class FakeConn:
   async def wait_closed(self):
     pass
 
-  async def create_process(self, command, **kwargs):
+  async def create_session(self, factory, command, **kwargs):
     self.calls.append((command, kwargs))
     outcome = self.outcomes.pop(0)
     if isinstance(outcome, Exception):
       raise outcome
-    return outcome
+    if isinstance(outcome, asyncio.Event):
+      await outcome.wait()
+    if callable(outcome):
+      return await outcome(factory)
+    return None, outcome
 
 
 @pytest.fixture
@@ -109,7 +115,7 @@ async def test_the_command_runs_under_timeout_through_the_sessions_shell(tailsca
 
   sent, kwargs = conn.calls[0]
   assert shlex.split(sent) == ["timeout", "-k", str(config.COMMAND_KILL_AFTER_SECONDS), "120", "${SHELL:-/bin/sh}", "-c", command]
-  assert kwargs == {"stderr": asyncssh.STDOUT, "errors": "replace"}
+  assert kwargs == {"errors": "replace"}
 
 
 async def test_the_default_deadline_is_five_minutes(tailscale):
@@ -465,6 +471,38 @@ async def test_a_timeout_while_starting_a_command_keeps_the_connection_and_does_
   assert raised.value.transient and len(conn.calls) == 1 and tailscale.evicted == []
 
 
+@pytest.mark.parametrize("scenario", ["timeout", "cleanup timeout", "cancel"])
+async def test_an_unacknowledged_exec_stops_its_possible_writer(pool, monkeypatch, scenario):
+  monkeypatch.setattr(config, "SSH_COMMAND_START_SECONDS", 0.05)
+  opened = asyncio.Event()
+  process = FakeProcess()
+  monkeypatch.setattr(asyncssh, "SSHClientProcess", lambda: process)
+
+  async def unanswered(factory):
+    factory()
+    opened.set()
+    await asyncio.Event().wait()
+
+  cleanup_stalls = scenario == "cleanup timeout"
+  conn = FakeConn(unanswered, asyncio.Event() if cleanup_stalls else FakeProcess())
+  pool._conns[HOST] = conn
+  async with asyncio.timeout(2):
+    task = asyncio.create_task(pool.exec_command(HOST, "docker compose up", unit="sage-run-c1"))
+    await opened.wait()
+    if scenario == "cancel":
+      task.cancel()
+      with pytest.raises(asyncio.CancelledError):
+        await task
+    else:
+      with pytest.raises(CommandError, match="startup timed out") as raised:
+        await task
+      assert raised.value.running is cleanup_stalls and raised.value.transient is not cleanup_stalls
+
+  (start, _), (stop, _) = conn.calls
+  assert f"systemctl stop {unit_of(start)}.service;" in stop
+  assert process.closed and not conn.closed
+
+
 async def test_a_refused_channel_is_a_transient_failure_that_keeps_the_connection(tailscale):
   refusing = FakeConn(asyncssh.ChannelOpenError(2, "connect failed"))
   use(tailscale, refusing, FakeConn(FakeProcess(["ok\n"])))
@@ -771,15 +809,18 @@ class TestPooledTimeouts:
     gate = asyncio.Event()
     other = FakeProcess(["ok\n"], gate=gate)
     stalled = FakeProcess(gate=asyncio.Event())
-    conn = FakeConn(other, TimeoutError("open timed out"), stalled)
+    monkeypatch.setattr(config, "SSH_COMMAND_START_SECONDS", 0.05)
+    conn = FakeConn(other, asyncio.Event(), stalled)
     pool._conns[HOST] = conn
 
     running = asyncio.create_task(pool.exec_command(HOST, "docker ps"))
     while len(conn.calls) < 1:
       await asyncio.sleep(0)
 
-    with pytest.raises(CommandError, match="open timed out"):
-      await pool.exec_command(HOST, "docker info")
+    async with asyncio.timeout(2):
+      with pytest.raises(CommandError, match="startup timed out"):
+        await pool.exec_command(HOST, "docker info", unit="sage-run-c1")
+    assert len(conn.calls) == 2
     with pytest.raises(Exception, match="timed out after 0.05s"):
       await pool.exec_command(HOST, "docker stats", timeout=0.05)
 

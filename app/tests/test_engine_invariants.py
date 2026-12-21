@@ -942,12 +942,13 @@ def test_task_closures_and_params_carry_no_orm_models_or_content():
 def _unit_stops(body: _Function) -> tuple[list[str], set[str], bool]:
   """What a task body reaches, through the manager's calls and `begin_lifecycle`'s `prepare`: its commands on a worker
   that are not listings, the prefixes of the units it stops (`UNIT_OWNERS`' keys: `stop_leftovers` with a container
-  stops its placement's, without one the stack's) and whether it reaches `_attach_traefik`."""
+  stops its placement's, without one the stack's; `stop_worker_leftovers` stops stack, placement and build units) and
+  whether it reaches `_attach_traefik`."""
   _, _, _, resolve_calls, nested = _codebase()
   commands, stopped, attaches, seen, stack = [], set(), False, set(), [body]
   while stack:
     fn = stack.pop()
-    if fn in seen or fn.module.path == "services/tailscale.py" or fn.node.name == "stop_leftovers":
+    if fn in seen or fn.module.path == "services/tailscale.py" or fn.node.name in ("stop_leftovers", "stop_worker_leftovers"):
       continue
     seen.add(fn)
     for node in _own_nodes(fn.node):
@@ -963,10 +964,12 @@ def _unit_stops(body: _Function) -> tuple[list[str], set[str], bool]:
           scope = scope.parent
       if called == "stop_leftovers":
         stopped.add("placement" if len(node.args) >= 2 or any(k.arg == "container_id" for k in node.keywords) else "WORKER_UNIT")
+      elif called == "stop_worker_leftovers":
+        stopped.update(("WORKER_UNIT", "UNIT_PREFIX", "BUILD_UNIT"))
       elif called == "_attach_traefik":
         attaches = True
-      elif called == "stop_units_command":
-        prefix = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "prefix"), None)
+      elif called == "stop_units":
+        prefix = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "prefix"), None)
         if isinstance(prefix, ast.Name) and prefix.id in UNIT_OWNERS:
           stopped.add(prefix.id)
       elif called == "exec_command" and not (
@@ -996,10 +999,10 @@ def test_tasks_stop_only_the_units_their_scopes_own():
 
 def test_placement_writers_stop_their_leftovers():
   """A unit a cancel couldn't stop is contained only by the next writer of its placement stopping what earlier work
-  there left running (`stop_leftovers` with the container) before its runtime, volume or network steps, by a
-  `worker_scope` task reaching `_attach_traefik` stopping all leftover placement units (`stop_units_command(UNIT_PREFIX)`),
-  and by every writer holding a worker's build lock stopping its leftover build units (`stop_units_command(BUILD_UNIT)`).
-  Reached, not ordered: where the stop comes in the body is the body's, `begin_lifecycle`'s `prepare` included."""
+  there left running (`stop_leftovers` with the container) before its runtime, volume or network steps, by every
+  `worker_scope` writer stopping all leftover worker, placement and build units (`stop_worker_leftovers`), and by every
+  writer holding a worker's build lock stopping its leftover build units (`stop_units(hostname, BUILD_UNIT)`). Reached,
+  not ordered: where the stop comes in the body is the body's, `begin_lifecycle`'s `prepare` included."""
   checked, checked_worker, checked_build, violations = set(), set(), set(), []
   for where, names, task, scopes, bodies in _task_sites():
     if not scopes:
@@ -1007,8 +1010,8 @@ def test_placement_writers_stop_their_leftovers():
     if not bodies:
       violations.append(f"{where}: task of {sorted(names)} not resolved: {ast.unparse(task) if task else None}")
     for body in bodies:
-      commands, stopped, attaches = _unit_stops(body)
-      stops, stops_all_units = "placement" in stopped, "UNIT_PREFIX" in stopped
+      commands, stopped, _ = _unit_stops(body)
+      stops = "placement" in stopped
       if "build_scope" in scopes:
         checked_build.add(body.name)
         if commands and "BUILD_UNIT" not in stopped:
@@ -1019,13 +1022,14 @@ def test_placement_writers_stop_their_leftovers():
         if commands and not stops:
           violations.append(f"{where}: {body.name} ({body.where}) runs {', '.join(sorted(set(commands)))} without stopping "
                             "its containers' leftovers")
-      if "worker_scope" in scopes and attaches:
+      if "worker_scope" in scopes and commands:
         checked_worker.add(body.name)
-        if not stops_all_units:
-          violations.append(f"{where}: {body.name} ({body.where}) reaches _attach_traefik without stopping placement "
-                            "leftovers (`stop_units_command(UNIT_PREFIX)`)")
+        missing_worker = {"WORKER_UNIT", "UNIT_PREFIX", "BUILD_UNIT"} - stopped
+        if missing_worker:
+          violations.append(f"{where}: {body.name} ({body.where}) runs {', '.join(sorted(set(commands)))} without stopping "
+                            f"whole-worker leftovers ({', '.join(sorted(missing_worker))})")
   assert checked, "No task holding a placement_scope was found."
-  assert checked_worker, "No task holding a worker_scope reaching _attach_traefik was found."
+  assert checked_worker, "No task holding a worker_scope was found."
   assert checked_build, "No task holding a build_scope was found."
   assert not violations, "Placement writers must stop their leftovers:\n" + "\n".join(violations)
 
@@ -1651,9 +1655,11 @@ def test_commit_links_come_from_build_rows():
 
 
 SUPPRESSED_SHELL_ERROR = re.compile(r"2>/dev/null|\|\|\s*true\b|;\s*true\b|\|\|\s*echo\b")
-# Cleanup and optional stray-file listings where a suppressed failure cannot misclassify presence as absence.
+# Cleanup, optional stray-file listings, and probes whose exit code is checked and falls back to explicit absence
+# verification (suppressing stderr only so `exec_command`'s merged stdout listing stays clean).
 SUPPRESSED_SHELL_ALLOWED = {
-    ("services/containers/placement.py", "stop_leftovers_command"),
+    ("services/containers/placement.py", "_scan_volume_commands"),
+    ("services/containers/placement.py", "list_volume_commands"),
     ("services/manager/workers.py", "WorkersMixin._attach_traefik"),
     ("services/workers/rendering.py", "traefik_files_command"),
 }

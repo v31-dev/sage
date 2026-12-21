@@ -147,18 +147,42 @@ class TestWorkerPrune:
           self, manager, hosts, worker, caplog):
     caplog.set_level("INFO")
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=WORKER_UNIT)
     hosts.leave_unit("0f0f0f0f0f0f0f0f")
     hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=BUILD_UNIT)
     await manager.prune_worker("w1")
     assert hosts.units() == []
     assert hosts.log("pruned") == [f"image prune image prune -a -f --filter until={config.WORKER_PRUNE_AFTER_HOURS}h",
                                    f"builder prune builder prune -f --filter until={config.WORKER_PRUNE_AFTER_HOURS}h"]
-    assert hosts.units_run == [WORKER_UNIT]
+    assert [unit for unit in hosts.units_run if unit] == [WORKER_UNIT]
     assert "Images and build cache pruned: Total reclaimed space: 1.2GB; Total: 300MB." in caplog.messages
 
-  async def test_nothing_is_pruned_while_a_leftover_unit_still_runs(self, manager, hosts, worker):
+  @pytest.mark.parametrize("previous", [0, 2])
+  async def test_a_delayed_prune_cannot_stop_a_later_restore(self, manager, hosts, builder, monkeypatch, previous):
+    container_id = "0f0f0f0f0f0f0f0f"
+    for _ in range(previous):
+      hosts.leave_unit(container_id)
+    execute = hosts.exec_command
+    delayed = []
+
+    async def lose_prune(hostname, command, **options):
+      if "docker image prune" in command:
+        delayed.append(command)
+        raise CommandError("lost", running=True)
+      return await execute(hostname, command, **options)
+
+    monkeypatch.setattr(hosts, "exec_command", lose_prune)
+    with pytest.raises(CommandError, match="lost"):
+      await manager.prune_worker(builder)
+    hosts.leave_unit(container_id)
+    restore = hosts.units()[-1]
+    await execute(builder, delayed[0])
+    assert hosts.units() == [restore]
+
+  @pytest.mark.parametrize("prefix", [WORKER_UNIT, None, BUILD_UNIT], ids=["worker", "placement", "build"])
+  async def test_nothing_is_pruned_while_a_leftover_unit_still_runs(self, manager, hosts, worker, prefix):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
-    hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=BUILD_UNIT)
+    hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=prefix)
     hosts.flag("units-stay")
     with pytest.raises(CommandError):
       await manager.prune_worker("w1")

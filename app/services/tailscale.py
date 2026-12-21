@@ -15,7 +15,7 @@ import asyncssh
 
 import config
 from services.base import Base
-from utils.common import dict_to_obj, fill, new_id
+from utils.common import dict_to_obj, fill, new_id, stop_unit_command
 from utils.executor import run_in_executor_with_context
 
 logger = logging.getLogger(__name__)
@@ -66,7 +66,7 @@ def is_lost(error: BaseException, conn=None) -> bool:
 class CommandError(Exception):
   """A worker could not be reached, or a command on it failed; `transient` when trying again can work: the connection
   failed, or the command exited with `EX_TEMPFAIL`; `running` when the command may still run on the worker: its
-  unit could not be stopped after its connection was lost."""
+  unit could not be confirmed stopped."""
 
   def __init__(self, message: str, transient: bool = False, running: bool = False):
     super().__init__(message)
@@ -308,40 +308,61 @@ class Tailscale(Base):
 
   async def _stop_unit(self, hostname, name):
     """Stops the unit `name` on the worker; raises unless it is confirmed stopped."""
-    await self.exec_command(hostname, f"systemctl stop {name}.service; ! systemctl is-active -q {name}.service", timeout=30)
+    await self.exec_command(hostname, stop_unit_command(f"{name}.service"), timeout=30)
+
+  async def _cancel_unit(self, hostname, name):
+    try:
+      await self._stop_unit(hostname, name)
+    except Exception as stop_error:
+      logger.warning(f"The cancelled command on {hostname} may still be running in {name}: {stop_error}")
 
   async def _start_command(self, hostname, command, unit=None):
-    """Open a channel on a pooled connection and start `command` on it, as the unit `unit` when given. A connection
-    lost while the channel opens is evicted and the start retried once on a fresh one: nothing has run yet. One lost
-    after the channel opened may have started the command: its unit is stopped over a fresh connection before the
-    start is retried once under the same name, and a stop that can't be confirmed makes the error `running`; a command
-    without a unit is short and safe to repeat, and is retried once. A channel the worker refuses is a transient
-    failure, with the connection kept. Once this returns the command is running and is never retried. The connection
-    and the process."""
+    """Retry once only on connection loss. After channel open, the worker may have started the unit even if
+    its acknowledgement never arrived. Stop it before retrying or reporting failure."""
+    def session():
+      # AsyncSSH calls the factory after channel open, before sending exec.
+      nonlocal process
+      process = asyncssh.SSHClientProcess()
+      return process
+
     for attempt in range(2):
       try:
         conn = await self._get_conn(hostname)
       except (OSError, asyncssh.Error) as e:
         raise CommandError(f"Error connecting to {hostname}: {e}", transient=True)
+      process = None
       try:
-        # stderr is merged into stdout so a failed command's output is captured
-        return conn, await conn.create_process(command, stderr=asyncssh.STDOUT, errors="replace")
+        async with asyncio.timeout(config.SSH_COMMAND_START_SECONDS):
+          _, process = await conn.create_session(session, command, errors="replace")
+          await process.redirect(stderr=asyncssh.STDOUT)
+          return conn, process
+      except asyncio.CancelledError:
+        if process is not None:
+          process.close()
+          if unit is not None:
+            await self._cancel_unit(hostname, unit)
+        raise
       except (OSError, asyncssh.Error) as e:
-        if not is_lost(e, conn):
-          raise CommandError(f"Error executing command on {hostname}: {e}", transient=True)
-        error, opened = e, not isinstance(e, asyncssh.ChannelOpenError)
-      await self._evict(hostname, conn)
-      lost = f"Error executing command on {hostname}: {error}"
-      logger.warning(f"The connection to {hostname} was lost as the command started: {error}")
-      if opened and unit is not None:
+        error = e
+      if process is not None:
+        process.close()
+      lost = is_lost(error, conn)
+      if lost:
+        await self._evict(hostname, conn)
+        logger.warning(f"The connection to {hostname} was lost as the command started: {error}")
+      detail = str(error)
+      if isinstance(error, TimeoutError) and not detail:
+        detail = f"startup timed out after {config.SSH_COMMAND_START_SECONDS}s"
+      message = f"Error executing command on {hostname}: {detail}"
+      if unit is not None and not isinstance(error, asyncssh.ChannelOpenError) and (process is not None or lost):
         try:
           await self._stop_unit(hostname, unit)
         except Exception as stop_error:
-          raise CommandError(f"{lost} It may still be running: it could not be stopped ({stop_error}).",
+          raise CommandError(f"{message} It may still be running: it could not be stopped ({stop_error}).",
                              running=True) from error
         logger.info(f"Stopped {unit}, which may have started.")
-      if attempt == 1:
-        raise CommandError(lost, transient=True)
+      if not lost or attempt == 1:
+        raise CommandError(message, transient=True) from error
       logger.info("Starting the command again on a new connection.")
 
   async def exec_command(self, hostname, command, timeout=300, unit=None, listing=False):
@@ -403,10 +424,7 @@ class Tailscale(Base):
       cause = e
     except asyncio.CancelledError:
       if name is not None:
-        try:
-          await self._stop_unit(hostname, name)
-        except Exception as stop_error:
-          logger.warning(f"The cancelled command on {hostname} may still be running in {name}: {stop_error}")
+        await self._cancel_unit(hostname, name)
       raise
     finally:
       process.close()

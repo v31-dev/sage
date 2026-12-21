@@ -154,6 +154,8 @@ WORKER_STACK_REPAIR_COOLDOWN_SECONDS = 60
 # A worker whose setup failed or was refused is set up again at most this often while it answers.
 WORKER_SETUP_RETRY_SECONDS = 300
 
+# Opening a session and getting the worker's acknowledgement, including for cleanup commands.
+SSH_COMMAND_START_SECONDS = 30
 # A command on a worker is wrapped in `timeout`, which stops it at its deadline and, if it
 # ignores that, kills it this many seconds later. The manager waits this much longer than the
 # deadline before it gives up on a worker that answers nothing.
