@@ -18,6 +18,10 @@ BACKEND_DOC = APP_DIR.parent / "docs" / "backend.md"
 
 SKIP_PARTS = {"tests", ".venv", "__pycache__", "site-packages"}
 CLIENT_LIBS = {"httpx", "requests", "boto3", "asyncssh", "acme", "dns", "socket", "subprocess"}
+CLIENT_FACTORIES = {
+    "httpx": {"Client", "AsyncClient"}, "requests": {"Session", "session"}, "boto3": {"Session", "client"},
+    "acme": {"ClientV2", "ClientNetwork"}, "dns": {"Resolver"},
+}
 SUBPROCESS_CALLS = {"create_subprocess_exec", "create_subprocess_shell"}
 LOCK_FORBIDDEN_CALLS = {"add_task", "add_tasks", "add_restore", "changed", "publish"}
 ENQUEUE_CALLS = {"add_task", "add_tasks", "add_restore"}
@@ -50,10 +54,10 @@ IMPORT_CONFIG_ALLOWLIST = {
 
 
 class _Module:
-  def __init__(self, path: Path):
-    self.path = path.relative_to(APP_DIR).as_posix()
+  def __init__(self, path: str, source: str):
+    self.path = path
     self.name = self.path[:-3]
-    self.source = path.read_text()
+    self.source = source
     self.tree = ast.parse(self.source)
     self.manager = self.name.startswith("services/manager/")
     self.imports: dict[str, str] = {}
@@ -131,10 +135,13 @@ def _dotted(expr: ast.AST) -> list[str]:
 
 @cache
 def _codebase():
-  modules = [
-      _Module(path) for path in sorted(APP_DIR.rglob("*.py"))
+  return _analyze([
+      _Module(path.relative_to(APP_DIR).as_posix(), path.read_text()) for path in sorted(APP_DIR.rglob("*.py"))
       if not any(part in SKIP_PARTS or part.startswith(".") for part in path.relative_to(APP_DIR).parts)
-  ]
+  ])
+
+
+def _analyze(modules: list[_Module]):
   functions: list[_Function] = []
 
   def visit(module, body, owner=None, parent=None):
@@ -216,14 +223,14 @@ def _codebase():
 
   def direct_io_calls(fn: _Function, nodes=None) -> list[str]:
     hits = []
-    mod_clients = client_names[fn.module.path]
+    _, clients = infer_locals(fn)
     cls_clients = held_clients[(fn.module.path, fn.owner)] if fn.owner else set()
     for node in _passed_calls(nodes if nodes is not None else _own_nodes(fn.node)):
       if not isinstance(node, ast.Call):
         continue
       parts = _dotted(node.func)
       root = _root_name(node.func)
-      if root in mod_clients or (parts and parts[-1] in SUBPROCESS_CALLS):
+      if root in clients or (parts and parts[-1] in SUBPROCESS_CALLS):
         hits.append(ast.unparse(node.func))
       elif len(parts) >= 3 and parts[0] == "self" and parts[1] in cls_clients:
         hits.append(".".join(parts))
@@ -232,68 +239,91 @@ def _codebase():
   def annotated_classes(annotation: ast.AST | None) -> set[str]:
     """The classes of the codebase an annotation names: `S3Session`, `S3Session | None`, `"S3Session"`."""
     if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
-      annotation = ast.parse(annotation.value, mode="eval").body
-    return {node.id for node in ast.walk(annotation)
-            if isinstance(node, ast.Name) and node.id in classes} if annotation is not None else set()
+      return annotated_classes(ast.parse(annotation.value, mode="eval").body)
+    if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
+      return annotated_classes(annotation.left) | annotated_classes(annotation.right)
+    if isinstance(annotation, ast.Subscript) and _dotted(annotation.value)[-1:] == ["Optional"]:
+      return annotated_classes(annotation.slice)
+    return {annotation.id} if isinstance(annotation, ast.Name) and annotation.id in classes else set()
 
-  def infer_local_classes(fn: _Function) -> dict[str, set[str]]:
-    """The classes of the codebase each local name holds: from its annotation as a parameter, from a constructor or
-    `.session()` call assigned to it, and, in a nested function, what its enclosing one inferred."""
+  def resolve(fn: _Function, func: ast.AST, inferred: dict[str, set[str]]) -> list[_Function]:
+    if isinstance(func, ast.Name):
+      if func.id in ENQUEUE_CALLS or func.id == "submit_with_context":
+        return []
+      scope = fn
+      while scope is not None:
+        if (scope, func.id) in nested:
+          return [nested[(scope, func.id)]]
+        scope = scope.parent
+      if (fn.module.name, func.id) in by_module_fn:
+        return by_module_fn[(fn.module.name, func.id)]
+      mod_name, _, sym = fn.module.imports.get(func.id, "").rpartition("/")
+      return by_module_fn.get((mod_name, sym), [])
+    if isinstance(func, ast.Attribute) and func.attr not in ENQUEUE_CALLS:
+      val = func.value
+      if isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id in classes:
+        return methods(ancestors(val.func.id), func.attr)
+      if isinstance(val, ast.Name):
+        if val.id == "self":
+          return methods(family.get(fn.owner, set()), func.attr)
+        if val.id in inferred:
+          return methods(set().union(*(ancestors(owner) for owner in inferred[val.id])), func.attr)
+        module = local_modules.get(fn.module.imports.get(val.id))
+        if module:
+          return by_module_fn.get((module, func.attr), [])
+    return []
+
+  @cache
+  def infer_locals(fn: _Function) -> tuple[dict[str, set[str]], set[str]]:
+    """Local receivers of method calls, including clients created outside a lock and captured by a helper."""
     inferred: dict[str, set[str]] = defaultdict(set)
-    if fn.parent is not None:
-      for name, owners in infer_local_classes(fn.parent).items():
-        inferred[name] |= owners
+    if fn.parent is None:
+      clients = client_names[fn.module.path].copy()
+    else:
+      outer, outer_clients = infer_locals(fn.parent)
+      free = _free_names(fn.node)
+      clients = outer_clients & free
+      for name in outer.keys() & free:
+        inferred[name] |= outer[name]
     arguments = fn.node.args
     for arg in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs):
-      inferred[arg.arg] |= annotated_classes(arg.annotation)
-    for node in _own_nodes(fn.node):
-      if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-        val = node.value
-        if isinstance(val, ast.Call):
-          if isinstance(val.func, ast.Name) and val.func.id in classes:
-            inferred[node.targets[0].id].add(val.func.id)
-          elif isinstance(val.func, ast.Attribute) and val.func.attr == "session":
-            inferred[node.targets[0].id].add("S3Session")
-    return inferred
+      inferred[arg.arg] = annotated_classes(arg.annotation)
+      clients.discard(arg.arg)
+
+    def bind(target: ast.AST, value: ast.AST | None):
+      if isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple):
+        for item, expr in zip(target.elts, value.elts):
+          bind(item, expr)
+      elif isinstance(value, ast.IfExp):
+        bind(target, value.body)
+        bind(target, value.orelse)
+      elif isinstance(target, ast.Name) and isinstance(value, ast.Name):
+        if value.id in clients:
+          clients.add(target.id)
+        if value.id in inferred:
+          inferred[target.id] |= inferred[value.id]
+      elif isinstance(target, ast.Name) and isinstance(value, ast.Call):
+        func = value.func
+        if isinstance(func, ast.Name) and func.id in classes:
+          inferred[target.id].add(func.id)
+        else:
+          for factory in resolve(fn, func, inferred):
+            inferred[target.id] |= annotated_classes(factory.node.returns)
+        imported = fn.module.imports.get(_root_name(func), "")
+        factory_name = func.attr if isinstance(func, ast.Attribute) else imported.rsplit("/", 1)[-1]
+        if factory_name in CLIENT_FACTORIES.get(imported.split("/", 1)[0], ()):
+          clients.add(target.id)
+
+    assignments = [node for node in _own_nodes(fn.node) if isinstance(node, (ast.Assign, ast.AnnAssign))]
+    for node in reversed(assignments):
+      for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+        bind(target, node.value)
+    return inferred, clients
 
   def resolve_calls(fn: _Function, nodes=None) -> list[_Function]:
-    inferred = infer_local_classes(fn)
-    callees: list[_Function] = []
-    for node in _passed_calls(_own_nodes(fn.node) if nodes is None else nodes):
-      if not isinstance(node, ast.Call):
-        continue
-      func = node.func
-      if isinstance(func, ast.Name):
-        if func.id in ENQUEUE_CALLS or func.id == "submit_with_context":
-          continue
-        scope = fn
-        resolved = None
-        while scope is not None:
-          if (scope, func.id) in nested:
-            resolved = [nested[(scope, func.id)]]
-            break
-          scope = scope.parent
-        if resolved is None:
-          if (fn.module.name, func.id) in by_module_fn:
-            resolved = by_module_fn[(fn.module.name, func.id)]
-          elif func.id in fn.module.imports:
-            target = fn.module.imports[func.id]
-            mod_name, _, sym = target.rpartition("/")
-            resolved = by_module_fn.get((mod_name, sym), [])
-        callees.extend(resolved or ())
-      elif isinstance(func, ast.Attribute):
-        if func.attr in ENQUEUE_CALLS:
-          continue
-        val = func.value
-        if isinstance(val, ast.Name) and val.id == "self":
-          callees.extend(methods(family.get(fn.owner, set()), func.attr))
-        elif isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id in classes:
-          callees.extend(methods(ancestors(val.func.id), func.attr))
-        elif isinstance(val, ast.Name) and val.id in inferred:
-          callees.extend(methods(set().union(*(ancestors(owner) for owner in inferred[val.id])), func.attr))
-        elif isinstance(val, ast.Name) and fn.module.imports.get(val.id) in local_modules:
-          callees.extend(by_module_fn.get((local_modules[fn.module.imports[val.id]], func.attr), []))
-    return callees
+    inferred, _ = infer_locals(fn)
+    calls = _passed_calls(_own_nodes(fn.node) if nodes is None else nodes)
+    return [callee for node in calls if isinstance(node, ast.Call) for callee in resolve(fn, node.func, inferred)]
 
   return modules, functions, direct_io_calls, resolve_calls, nested
 
@@ -391,10 +421,8 @@ def _forbidden_under_lock(nodes) -> list[str]:
   return hits
 
 
-def test_locks_and_transactions_stay_pure():
-  """A lock or DB transaction (`with` or `async with`) is never held across external I/O, an enqueue, a request, a
-  publish or a Fact check: neither in its body nor in what its body calls, through the codebase."""
-  _, functions, direct_io_calls, resolve_calls, *_ = _codebase()
+def _lock_violations(codebase) -> list[str]:
+  _, functions, direct_io_calls, resolve_calls, *_ = codebase
   io_by_fn = {fn: hits for fn in functions if (hits := direct_io_calls(fn))}
   violations = []
   for fn in functions:
@@ -426,7 +454,91 @@ def test_locks_and_transactions_stay_pure():
           if callee not in seen:
             seen.add(callee)
             stack.append((callee, [*path, callee.name]))
+  return violations
+
+
+def test_locks_and_transactions_stay_pure():
+  """A lock or DB transaction (`with` or `async with`) is never held across external I/O, an enqueue, a request, a
+  publish or a Fact check: neither in its body nor in what its body calls, through the codebase."""
+  violations = _lock_violations(_codebase())
   assert not violations, "Locks and DB transactions must not hold across I/O, enqueues, Fact checks, or publishes:\n" + "\n".join(violations)
+
+
+def test_lock_check_follows_annotated_factories():
+  store = _Module("store.py", """
+import requests
+
+class Session:
+  def read(self):
+    return requests.get(url)
+
+  def identity(self):
+    return self.name
+
+class Store:
+  def session(self) -> "Session":
+    return Session()
+
+def configured() -> Session | None:
+  return Store().session()
+""")
+  caller = _Module("caller.py", """
+from store import Store, configured as current
+
+def lookup(lock):
+  session, now = current(), clock()
+  with lock:
+    if session is not None:
+      run_in_executor_with_context(session.read)
+
+def fallback(lock, required):
+  session = Store().session() if required else None
+  with lock:
+    if session is not None:
+      session.read()
+
+def local(lock):
+  session = current()
+  with lock:
+    return session.identity() if session else None
+""")
+  violations = _lock_violations(_analyze([store, caller]))
+  assert any("(lookup)" in hit and "requests.get" in hit for hit in violations)
+  assert any("(fallback)" in hit and "requests.get" in hit for hit in violations)
+  assert not any("(local)" in hit for hit in violations)
+
+
+def test_lock_check_follows_local_clients_into_retries_and_closures():
+  module = _Module("clients.py", """
+import boto3
+import httpx
+
+def probe(lock):
+  client = boto3.session.Session().client("s3")
+  with lock:
+    retry(lambda: client.list_objects_v2())
+
+def fetch(lock):
+  http = httpx.Client()
+  client = http
+  def read():
+    return client.get(url)
+  with lock:
+    return read()
+
+def local(lock):
+  response = httpx.get(url)
+  client = httpx.Client()
+  def cached():
+    client = response.json()
+    return client.get("name")
+  with lock:
+    return cached()
+""")
+  violations = _lock_violations(_analyze([module]))
+  assert any("(probe)" in hit and "client.list_objects_v2" in hit for hit in violations)
+  assert any("(fetch)" in hit and "client.get" in hit for hit in violations)
+  assert not any("(local)" in hit for hit in violations)
 
 
 def _fact_entries():
