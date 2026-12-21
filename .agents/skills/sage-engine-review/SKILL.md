@@ -11,23 +11,24 @@ Adversarial soundness review of Sage's operation engine: keep it **deadlock-free
 
 Deterministic structural checks are **already enforced by [test_engine_invariants.py](../../../app/tests/test_engine_invariants.py) in `pytest`**. Spend your reasoning budget on what static tests cannot prove: **P0–P2 concurrency, partial-failure, liveness, and state-consistency hazards**. Treat map/boundary hygiene (**P3**) as a lightweight secondary pass. Record findings only; fixes are separate user-approved changes.
 
-Reference contract (treat docs as claims to verify against source, not proof):
+Reference contract (verify against source and `engine_inventory.py`, never treat prose as proof):
 
-- [docs/operations.md](../../../docs/operations.md#resources-and-scopes) (`Resources and scopes`, `Writers without a scope`, `Admission`, `Task catalog`)
-- [docs/backend.md](../../../docs/backend.md#operation-queue) (`Operation Queue`, `Pause And Stop`, `Execution Modes And Pools`, `Choosing A Task Shape`, `Pushed Updates`)
+- [docs/backend.md](../../../docs/backend.md#operation-queue) (`Operation Queue`, `Pause, Restore And Stop`, `Execution Modes, Pools And Logging`, `Pushed Updates`)
 - [app/AGENTS.md](../../../app/AGENTS.md#operation-queue--scheduler) (`State & Resource Lifecycle`, `Operation Queue & Scheduler`, `Services, Locks & Updates`, `Code Layout`, `Async & task_id`)
 - [AGENTS.md](../../../AGENTS.md#working-rules) (`Core Context To Preserve`, `Design And Ownership`)
 
 ## Scope
 
 - **In:** the engine (`utils/queue.py`, `utils/executor.py`, `services/manager/queue.py`, `scheduler.py`, `Fact` in `services/updates.py`) and its boundary: enqueues, remote writes, shared memory writers, locks/offloads, decision tables and consumers, and what task bodies freeze, re-read, and settle.
-- **Out:** speculative ideas, extra hardening without an integrity/liveness hazard, UI/payloads, resource lifecycle rules beyond locks/consistency, and task wait times. Log out-of-scope observations in one line under `## Out of scope` without investigating.
+- **Out:** speculative ideas, extra hardening without an integrity/liveness hazard, UI/payloads, doc/prose drift, resource lifecycle rules beyond locks/consistency, and task wait times. Log out-of-scope observations in one line under `## Out of scope` without investigating.
+- **Engineering posture:** follow [Core Context To Preserve](../../../AGENTS.md#core-context-to-preserve) — logical correctness irrespective of load, ~1-minute normal convergence, automatic self-recovery within a ~5-minute cap for single faults, and operator-action recovery for stacked/disastrous faults.
 - **Settled non-goals** (out of scope when a finding rests only on one of these):
-  - Scale beyond [Core Context](../../../AGENTS.md#core-context-to-preserve) or lag within its convergence allowance.
+  - Normal convergence lag within [Core Context](../../../AGENTS.md#core-context-to-preserve) (~1 minute) where existing periodic passes converge without corrupting committed state.
   - Unstarted queued user requests dropped on restart ([State & Resource Lifecycle](../../../app/AGENTS.md#state--resource-lifecycle)); started work is still checked.
   - Best-effort housekeeping, notifications, and telemetry lost, delayed, or repeated without corruption ([Core Context](../../../AGENTS.md#core-context-to-preserve)).
   - Single-call provider retries after a lost reply ([Database & Commands](../../../app/AGENTS.md#database--commands)); multi-step/batch retries losing completed steps are still checked.
-  - Declared exceptions in [Writers without a scope](../../../docs/operations.md#writers-without-a-scope) within their stated bound (verify the bound itself).
+  - Stacked multi-fault coincidences (two or more independent improbable faults beyond a realistic user or single-fault DR flow) unless they cause a Manager deadlock or irreversible loss or corruption of data or committed state.
+  - Missing or outdated prose narration of code internals in `docs/`.
 
 ## Inputs
 
@@ -36,7 +37,7 @@ Resolve execution and focus independently. Both modes cover Q1–Q4 with the sam
 - **Execution:** explicitly invoking this skill requests subagents by default. Run all four investigations sequentially in this session if the user says “inline”, “without subagents” or equivalent, or if the client lacks subagents.
 - **Session context:** classify the parent session at invocation as fresh, existing or unknown using available conversation history. Briefly name relevant earlier topics or state that none were discussed if known. If history is insufficient, use unknown without asking for confirmation.
 - **Subject:** the working tree at the current commit. Record the full SHA and `git status --short` (a dirty tree is normal here; review it as it is).
-- **Focus:** default to the whole engine and its boundary. If the user names a tracker item, an engine area, a change against a baseline revision or a planned design, review only that focus and its dependencies. Follow relevant callers, competing writers, shared locks, admission, settlement and recovery across file boundaries. Leave open design choices open.
+- **Focus:** default to the whole engine and its boundary. Prefer focused reviews scoped to a change or area during a PR, and at most one whole-engine review per milestone (triaging clusters of findings in one mechanism as simplification work rather than running back-to-back whole-engine sweeps on patches). If the user names a tracker item, an engine area, a change against a baseline revision or a planned design, review only that focus and its dependencies. Follow relevant callers, competing writers, shared locks, admission, settlement and recovery across file boundaries. Leave open design choices open.
 - **Run directory:** `<session scratchpad>/engine-review-<short-sha>-<YYYYMMDD>/` (append `-2` on same-day reruns). Never write in the code or memory repo.
 
 ## Phases
@@ -70,10 +71,10 @@ Resolve execution and focus independently. Both modes cover Q1–Q4 with the sam
 
 ## Review Questions
 
-Treat Questions 1–3 as **adversarial failure-mode investigations** — actively try to construct broken interleavings, partial failures, wedged states, and wait cycles against [app/AGENTS.md](../../../app/AGENTS.md#operation-queue--scheduler) and [docs/operations.md](../../../docs/operations.md#resources-and-scopes). Keep Question 4 brief (**P3 at most**).
+Treat Questions 1–3 as **adversarial failure-mode investigations** — actively try to construct broken interleavings, partial failures, wedged states, and wait cycles against [app/AGENTS.md](../../../app/AGENTS.md#operation-queue--scheduler) and the live code/inventory. Keep Question 4 brief (**P3 at most**).
 
 ### 1. Races on shared resources
-- Group remote writes by **target resource** (including implicit side effects), not by function. Check every writer's scopes; unscoped writes to Sage-managed state outside [Writers without a scope](../../../docs/operations.md#writers-without-a-scope) and startup bootstrap are findings.
+- Group remote writes by **target resource** (including implicit side effects), not by function. Check every writer's scopes; any unscoped writer outside the three allowed categories in [Scope coverage](../../../app/AGENTS.md#operation-queue--scheduler) is a finding.
 - **In-flight outliving scopes:** can a remote command or offloaded blocking call keep running after connection loss, timeout, or `CancelledError` releases its scope? Classify failure outcomes ("never started", "ended", "may still run"), trace multi-step retries and settled records, and check the worst/final effect against a subsequent writer.
 - Verify pre-write containment/cleanup invariants hold unconditionally before the first mutating step across every writer of that resource.
 
@@ -87,14 +88,15 @@ Treat Questions 1–3 as **adversarial failure-mode investigations** — activel
 - Check direct mutating routes for suspension points or external I/O between their admission/mode gate and DB commit where a concurrent restore could intervene.
 - Verify unknown-state bounds on decision tables actually resolve for every waiting consumer (no permanently wedged state).
 
-### 4. Map & data-flow hygiene (lightweight pass — P3 at most)
-- Spot-check state placement ([State & Resource Lifecycle](../../../app/AGENTS.md#state--resource-lifecycle)) and flag genuine inaccuracies in [Resources and scopes](../../../docs/operations.md#resources-and-scopes) or [Operation Queue](../../../docs/backend.md#operation-queue) examples that would mislead callers.
+### 4. Data-flow hygiene (lightweight pass — P3 at most)
+- Spot-check state placement ([State & Resource Lifecycle](../../../app/AGENTS.md#state--resource-lifecycle)).
 - Flag workflows or routes that override a decision's output or recompose a decided question from raw facts instead of calling `decisions.py`.
 
 ## Judge with evidence
 
-- **Soundness-gated:** every finding must carry either an integrity/concurrency/liveness hazard (**P0–P2**: data/committed state lost or corrupted, target contradicting its record, concurrent writers on one resource, deadlock or stuck Manager/consumer) or a **P3** issue (unreachable trigger, broken one-way data-flow boundary without corruption, misleading resource-map/doc inaccuracy, or a reachable race placed at P3 below the practical soundness gate). A run merely lost, delayed, repeated, or reported failed with nothing corrupted goes in `## Out of scope`.
-- **No synthetic rule-gap hunting:** judge against real engine soundness and [docs/operations.md](../../../docs/operations.md#resources-and-scopes) — never manufacture findings solely to append new prose to `AGENTS.md`.
+- **Soundness-gated:** every finding must carry either an integrity/concurrency/liveness hazard (**P0–P2**: data/committed state lost or corrupted, target contradicting its record, concurrent writers on one resource, deadlock or stuck Manager/consumer that does not self-recover) or a **P3** issue (unreachable trigger, broken one-way data-flow boundary without corruption, or a normal-path transient issue). A run merely lost, delayed, repeated, or reported failed with nothing corrupted, or a stacked coincidence without a Manager deadlock or irreversible loss or corruption of data or committed state, goes in `## Out of scope`.
+- **Clean pass is valid:** zero findings is a valid, expected outcome on a sound engine. Stretching low-probability interleavings to avoid an empty report is a review failure.
+- **No synthetic rule-gap hunting:** judge against real engine soundness — never manufacture findings solely to append new prose to `AGENTS.md` or `docs/`.
 - **Real paths only:** a race needs a reachable interleaving through real entry points and guards (calling an internal writer directly shows mechanism only, not reproduction). A deadlock needs the complete wait cycle. Cite `file:line` for every finding and every specific invariant claim asserted.
 - **Verify doubts in scratch space:** when source proof is uncertain, run probes against the real `TaskQueue`, `Fact`, or `next_to_start` with mocked task bodies in scratch space. Never contact live providers or write to the live DB. Run tests without polluting the tree:
   ```bash
@@ -104,19 +106,19 @@ Treat Questions 1–3 as **adversarial failure-mode investigations** — activel
 - **Planned designs:** Review the proposal against current source on a best-effort basis. Apply implementation grades to existing defects. Grade hazards requiring proposed behaviour `design-inferred`, citing the proposal and relevant source. Assess reachability and priority assuming implementation as described. Put risks dependent on unresolved decisions in `Not verified`.
 - **Priority decision order** (independent of grade; group variants of one issue under its worst priority; apply top-to-bottom):
   1. Trigger not shown reachable via a real entry point and its guards → **P3** (regardless of outcome).
-  2. Broken data-flow boundary with no corruption, or misleading resource-map/doc inaccuracy → **P3**.
+  2. Broken data-flow boundary with no corruption → **P3**.
   3. Otherwise, classify a reachable integrity/liveness hazard by **Severity × Trigger**:
      - **Severity** (first match wins)
-       1. *Lasting* — Manager deadlock or loss or corruption of data or committed state, including through downstream operations acting on transient bad state.
-       2. *Transient* — no data or committed state can be lost or corrupted, nothing can commit bad state during the window, and an existing automatic recovery mechanism repairs the fault in about five minutes or less under normal conditions. The fault must not recur each cycle. Cite the mechanism and expected recovery time in `## Impact`.
-       3. *Persistent* — any remaining hazard, including one whose automatic recovery is unproven.
-     - **Trigger:** *normal* (ordinary use, scheduled jobs, normal concurrency) · *uncommon* (one realistic uncommon event or narrow race: concurrent platform restore/DR, shutdown/restart, timeout or connection loss mid-step, or lost reply) · *stacked* (two or more independent improbable coincidences beyond a realistic user or DR flow; enumerate each independent condition).
+       1. *Lasting* — Manager deadlock or loss or corruption of data or committed state, including through downstream operations acting on transient bad state. For *stacked* triggers, only hazards that cannot be undone by Retry, Resync, or Discover (a Manager deadlock or irreversible loss/corruption of data or committed state) are in scope.
+       2. *Transient* — no data or committed state can be lost or corrupted, nothing can commit bad state during the window, and an existing automatic self-recovery mechanism repairs the fault within a ~5-minute cap under normal conditions without recurring each cycle. Cite the mechanism and expected recovery time in `## Impact`.
+       3. *Persistent* — any remaining hazard that stays wedged without automatic self-recovery (including one that requires manual operator retry).
+     - **Trigger:** *normal* (ordinary use, scheduled jobs, normal concurrency) · *uncommon* (one realistic single fault or narrow race: concurrent platform restore/DR, shutdown/restart, timeout or connection loss mid-step, or lost reply) · *stacked* (two or more independent improbable coincidences beyond a realistic user or single-fault DR flow; enumerate each independent condition).
 
-     | Severity \ Trigger | normal | uncommon | stacked |
+     | Severity \ Trigger | normal | uncommon (single fault) | stacked (2+ coincidences) |
      | --- | --- | --- | --- |
-     | **lasting** | **P0** | **P1** | **P2** |
-     | **persistent** | **P1** | **P2** | **P2** |
-     | **transient** | **P2** | **P2** | **P3** *(below practical soundness gate)* |
+     | **lasting** | **P0** | **P1** | **Out of scope** *(P2 only if Manager deadlock or irreversible loss or corruption of data or committed state)* |
+     | **persistent** | **P1** | **P2** | **Out of scope** |
+     | **transient** | **P3** | **Out of scope** | **Out of scope** |
 
 ## Record and hand off
 
@@ -126,7 +128,7 @@ Save the run in its run directory. Change no runtime code, tests, or docs during
 - **`README.md`:** `# Engine review — <short-commit> (<YYYY-MM-DD>)`, subject paragraph (subject, full SHA, branch/tree state, session context, actual execution mode, focus, paths covered, invariant/probe results), `## Findings` table (`# | Priority | Question | Finding | Grade`), brief `## 1.`–`## 4.` summaries (citing findings and key verified areas with `file:line`), `## Not verified`, `## Out of scope` (one line each), `## Tracker fit`, and `## Skill changes`.
 - **Each finding (inline or in `findings/NN-<slug>.md`):** `# NN — <one-line claim>`, metadata (`Priority`, `Question`, `Grade`), then `## Locations`, `## Interleaving` (or `## Wait cycle`), `## Why the protection doesn't hold`, `## Impact`, `## Direction`, and `## Evidence and limits`.
   - **`## Impact`:** open with **Trigger:** (class and each independent required condition), **Damage:** (what is lost or contradicted, and whether downstream work can commit bad state during the window), and **Recovery:** (automatic mechanism with `file:line` and expected recovery time, or state whether recovery is manual, impossible, or unverified). For reachable P3s, explicitly note **Below the practical soundness gate** and why.
-  - **`## Direction`:** treat as a **starting hypothesis**, not a binding spec — name the violated invariant, reason from first principles, and compare the cleanest structural fix against simplifying an over-specified invariant or accepting a bounded non-goal.
+  - **`## Direction`:** treat as a **starting hypothesis**, not a binding spec — name the violated invariant, list any new moving parts a patch would add (flags, locks, timers, markers, retries, states, static checks), and weigh three stances before recommending one: **patch** (cleanest structural fix), **simplify-upstream** (remove a concurrency path, cancellation point, or over-specified invariant so the hazard disappears), or **accept-risk** (the cure adds disproportionate machinery for a rare fault where visible failure + operator recovery is preferable). When 2+ findings cluster in the same mechanism, flag the cluster as a simplification signal rather than proposing separate defensive patches.
 - **Tracker cross-check (last, after findings are final):** read `sage/todos/todo.md`, its listed detail files, and `sage/todos/BACKLOG.md` in the memory repo. Fill `## Tracker fit` without altering any finding or writing to the tracker.
 - **Hand-off:** reply with the README's path and its findings table, then ask which findings to promote. A promoted finding gets its full self-contained details copied into its todo/backlog item, with no links back to the ephemeral report.
 

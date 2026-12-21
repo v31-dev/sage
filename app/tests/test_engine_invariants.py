@@ -1,4 +1,4 @@
-"""Structural invariants for Sage's operation engine, locks, facts, routes, and task catalog."""
+"""Structural invariants for Sage's operation engine, locks, facts, and routes."""
 import ast
 import importlib
 import logging
@@ -8,14 +8,8 @@ from functools import cache
 from pathlib import Path
 
 from services.containers.decisions import PRECEDENCE
-from services.manager.queue import TASK_NAMES
-from services.manager.settings import SETTING_SECTIONS
-from services.settings import SETTING_DEFINITIONS
-from services.updates import UpdateFeed, UpdateTopic
 
 APP_DIR = Path(__file__).resolve().parents[1]
-OPERATIONS_DOC = APP_DIR.parent / "docs" / "operations.md"
-BACKEND_DOC = APP_DIR.parent / "docs" / "backend.md"
 
 SKIP_PARTS = {"tests", ".venv", "__pycache__", "site-packages"}
 CLIENT_LIBS = {"httpx", "requests", "boto3", "asyncssh", "acme", "dns", "socket", "subprocess"}
@@ -353,40 +347,6 @@ def test_no_asyncio_to_thread_or_raw_run_in_executor():
             and "task_id" in [arg.arg for arg in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)]):
       violations.append(f"{fn.where} ({fn.name}): a task_id parameter hides the task_id context")
   assert not violations, "Use utils/executor.py helpers and the task_id context:\n" + "\n".join(violations)
-
-
-def test_task_catalog_matches_task_names():
-  ops = OPERATIONS_DOC.read_text()
-  catalog = ops.split("## Task catalog", 1)[1].split("## Follow-up flows", 1)[0]
-  documented = set()
-  for line in catalog.splitlines():
-    if not line.startswith("| `"):
-      continue
-    first_col = line.split("|")[1]
-    head = re.split(r"\(|→|, as ", first_col)[0]
-    for name in re.findall(r"`([a-z0-9_<>]+)`", head):
-      if "<section>" in name:
-        # Every section is checked; only those saved in the UI (`SETTING_DEFINITIONS`) are tested there.
-        sections = SETTING_DEFINITIONS if name.startswith("test_") else SETTING_SECTIONS
-        documented.update(name.replace("<section>", sec) for sec in sections)
-      else:
-        documented.add(name)
-  assert documented == set(TASK_NAMES), (
-      f"docs/operations.md Task Catalog drifted from TASK_NAMES.\n"
-      f"  Missing from catalog: {sorted(TASK_NAMES - documented)}\n"
-      f"  Extra in catalog:     {sorted(documented - TASK_NAMES)}"
-  )
-
-
-def test_pushed_updates_doc_names_every_topic_and_feed():
-  """Every topic and feed is listed under Pushed Updates' Topics in docs/backend.md, by the name a page follows (a
-  source's name after `→` doesn't count)."""
-  section = BACKEND_DOC.read_text().split("## Pushed Updates", 1)[1]
-  listing = section.split("- **Topics**", 1)[1].split("- **Sources**", 1)[0]
-  documented = {name for line in listing.splitlines()
-                for name in re.findall(r"`([a-z][a-z-]*)(?::<[^`]+)?`", line.split("→", 1)[0])}
-  names = {str(name) for name in (*UpdateTopic, *UpdateFeed)}
-  assert names <= documented, f"docs/backend.md Pushed Updates misses: {sorted(names - documented)}"
 
 
 def test_scoped_tasks_use_main_lane():

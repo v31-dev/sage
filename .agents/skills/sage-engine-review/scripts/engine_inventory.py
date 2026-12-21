@@ -1,6 +1,6 @@
 """Call-graph inventory for Sage's operation engine (`enqueues`, `effects`, `writers`).
 
-Deterministic invariants (locks, Fact callbacks, queue readers, lanes, task catalog, sync route I/O)
+Deterministic invariants (locks, Fact callbacks, queue readers, lanes, sync route I/O)
 are enforced by `app/tests/test_engine_invariants.py`. This script produces the call-graph maps used
 during adversarial concurrency reviews.
 

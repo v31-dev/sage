@@ -387,4 +387,5 @@ The actions in all three workflows are pinned by commit SHA, with the version in
 
 ## Documentation Notes
 
-This documentation set is based on the current repository scan. If runtime behavior changes, update these docs together with the corresponding code.
+Docs cover high-level architecture and developer workflows rather than mirroring internal code tables or function
+logic. Update them when architecture, contracts, or developer workflows change.

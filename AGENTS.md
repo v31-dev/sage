@@ -24,7 +24,7 @@ Sage is a single-manager + workers micro-PaaS using Tailscale for node connectiv
 - **Queue vs. CRUD:** long or remote-touching operations run through the in-memory operation queue (`app/utils/queue.py`). Local entity CRUD is an instant route-side DB write, except where remote work is needed (`add_worker`, `remove_worker`, `delete_container`, and S3 cleanups on backup/volume/application delete).
 - **Application vs. Container:** Application owns shared config/membership and exposes active/total counts only (no application status). Container owns lifecycle, status, and target evidence. Bulk actions (Deploy all / Stop all / volume Backup all) admit all-or-nothing in both API and UI.
 - **Automatic upgrades:** from 0.1.3 on, breaking changes ship with automatic migrations (`PRAGMA user_version` + convergence); see [app/AGENTS.md](app/AGENTS.md#migrations). Breaking changes don't constrain design, and intermediate dev states need not run.
-- **Eventual-consistency lag (~1 min):** state changes are infrequent; Sage converges via observations and periodic passes. The allowance is a reason not to build machinery for per-second precision, never a reason to accept a worse design.
+- **Eventual-consistency lag (~1 min) & recovery posture:** state changes are infrequent; Sage converges via observations and periodic passes. The allowance is a reason not to build machinery for per-second precision, never a reason to accept a worse design. Logic must remain sound irrespective of load (scaling is vertical or additional instances), with single faults self-recovering automatically within a ~5-minute cap; for stacked multi-fault or disastrous scenarios, failing visibly and relying on operator recovery (Retry, Resync, Discover, or manual cleanup) is accepted over complex containment machinery.
 - **Integrity first:** work that can lose/corrupt data or committed state, leave a target contradicting its record, or deadlock/wedge the Manager is held strictly to scopes and restart recovery. Best-effort housekeeping, notifications, and telemetry (cleanup, retention, summaries, release checks, metrics) corrupt nothing if lost, delayed, or repeated and simply wait for their next trigger — while still never overlapping writers of what they touch.
 
 ## Architecture Map
@@ -37,7 +37,7 @@ Sage is a single-manager + workers micro-PaaS using Tailscale for node connectiv
 | `app/scheduler.py` | APScheduler cron/interval triggers feeding the queue |
 | `app/tests/` | Backend pytest suite (including engine invariants in `tests/test_engine_invariants.py`) |
 | `ui/` & `ui/tests/` | Vue 3 frontend and Vitest (`happy-dom`) unit tests — see [ui/AGENTS.md](ui/AGENTS.md) |
-| `docs/` | Human-facing architecture, backend, operations, frontend, and development docs |
+| `docs/` | Human-facing architecture, backend, frontend, and development docs |
 
 ## Working Rules
 

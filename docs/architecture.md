@@ -157,9 +157,9 @@ while unhealthy get neither.
 An application can have a **memory limit** and a **CPU limit** (`memory_limit_mb`, `cpu_limit`; blank for none), which
 a container takes at its next Deploy: memory with no swap (Compose's `mem_limit` with an equal `memswap_limit`), so an
 application that runs past it is killed alone, inside its own limit; CPUs as a share of the worker's (`cpus`, 0.5 for
-half of one). Without a limit, a container is capped only by the applications' slice its worker's setup sets
-([Backend](backend.md)). A Deploy whose CPU limit is more than its worker's CPUs, by the worker's current report, is
-refused before it stops anything; without a current report, Docker refuses it.
+half of one). Without a limit, a container is capped only by the applications' slice its worker's setup sets. A Deploy
+whose CPU limit is more than its worker's CPUs, by the worker's current report, is refused before it stops anything;
+without a current report, Docker refuses it.
 
 `vector` and `telegraf` run with a 128 MiB memory limit, swap included: their executables are large, and the kernel keeps the pages it has read in the container's memory, which on a small worker the applications could use.
 
@@ -171,7 +171,7 @@ Each container runs on a network of its own, `sage-<container id>`, whose bridge
 first 11 characters, a prefix no other interface on a worker uses. Only Traefik joins it beside the container: Traefik
 reaches the container there by its name, also `sage-<container id>`, and keeps its own default route on the stack's
 network. The network is the container's Compose project's: a Stop or a Deploy keeps it while Traefik is on it, and it
-goes once the container is deleted ([backend](backend.md)).
+goes once the container is deleted.
 
 From its network an application reaches the Internet, Traefik on that same network and its DNS resolvers, and nothing
 private: Sage's own nftables table on the worker (`inet sage`) drops what it sends to the
@@ -222,8 +222,7 @@ Renewal takes one certificate at a time under `certificate`, on the `main` lane.
 worker's `certificate:worker:<host>` and `worker:<host>:tls`, so the workers' copies go on in parallel.
 An individual failure is reported while other certificate owners continue. A valid leaf stays in use if ordinary
 renewal fails. Retired public leaves survive restart until revocation succeeds or they expire; their private keys
-are removed. [Certificate state and worker application](backend.md)
-are described in the backend guide.
+are removed.
 
 Let's Encrypt's [rate limits](https://letsencrypt.org/docs/rate-limits/) apply across worker certificates:
 new names share the registered-domain allowance, and repeated issuance for one exact name set has its own limit.
@@ -494,9 +493,6 @@ Relationships are centered on:
 - domain -> the applications allowed to call it
 - worker -> containers, internal/TCP domains, events
 
-The [model writer index](operations.md#model-writer-index) lists every model's direct, queued and implicit
-writers. The [flow diagrams](operations.md) show how scheduler, route and startup work reach them.
-
 ### Env References
 
 An application's env, build args, build secrets, command and [files](#application-files) can refer to env values by level: `${global.KEY}` (the
@@ -681,9 +677,6 @@ APScheduler is a pure cron/interval trigger: each scheduled coroutine only calls
 - the daily summary, cleanup and certificate renewal
 
 All execution and mutual exclusion live in an in-memory operation queue on the `Manager` singleton (`app/utils/queue.py`). Routes (deploy, stop, delete, backup, restore, worker removal and reboot) and the cron triggers above enqueue through the same `add_task` path; a single one-second dispatcher starts each pending task whose scopes conflict with no running task and no task queued before it. See [backend.md](backend.md) for the queue model and execution semantics.
-
-For the visual execution flows, exact schedules, complete task catalog and synchronous model writers, see
-[Scheduler and data writes](operations.md).
 
 ## Service Pattern
 

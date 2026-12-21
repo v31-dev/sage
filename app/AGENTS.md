@@ -1,6 +1,6 @@
 # AGENTS — app (manager backend)
 
-Durable backend invariants and non-obvious traps. Read root [../AGENTS.md](../AGENTS.md) first; detailed workflows and tables live in [docs/backend.md](../docs/backend.md) and [docs/operations.md](../docs/operations.md).
+Durable backend invariants and non-obvious traps. Read root [../AGENTS.md](../AGENTS.md) first; core backend architecture lives in [docs/backend.md](../docs/backend.md) and system architecture in [docs/architecture.md](../docs/architecture.md).
 
 ## Networking (userspace Tailscale)
 
@@ -19,22 +19,11 @@ Durable backend invariants and non-obvious traps. Read root [../AGENTS.md](../AG
 
 ## State & Resource Lifecycle
 
-Scope tables and workflows live in [Resources and scopes](../docs/operations.md#resources-and-scopes).
-
 - **State placement:** DB owns user config, configured membership, and accepted intent; targets own ownership, in-progress, and applied records; memory owns live observations. Reconcile orphans only after verifying Sage ownership and DB absence — remote leftovers never recreate deleted config.
 - **Operation contracts:** pre-checks run before effects (failed pre-checks make no lifecycle changes). Execution and restart recovery share one contract. A successful user action supersedes a prior failure (history retains it); maintenance preserves committed intent; observations alone never authorize starting a container.
 - **Restarts & steady state:** unstarted queued tasks are cancelled on exit (accepted loss for user requests); started work resumes from persisted intent or recovers from target records. Share one reconciliation path across startup, reconnect, and restore. Normal restarts wait until required sources are known — never treat unknown as bad.
 - **Bounded unknown:** unknown facts hold back convergence for a couple of minutes at most; unresponsive sources become known from history on their own owner. Unreported downstream facts stay unknown without altering dependents (e.g., a reporting failure faults the worker, not its containers).
 - **Deploy behavior:** Deploy all shares one frozen snapshot. Config drift marks a container dirty without stopping it. Zero downtime is not a requirement, but the image is pulled before the stop (a failure there refuses the Deploy and leaves the container running); a Git image is built by its own `build` task on a build worker, which the Deploy waits for and runs by digest, and a resumed Deploy never builds; then stop the target and confirm before apply; apply failures report error without auto-rollback.
-
-### Resource Contracts (read before changing lifecycles)
-
-- [Containers](../docs/backend.md#containers)
-- [Workers](../docs/backend.md#workers) & [Settings And Worker Resync](../docs/backend.md#settings-and-worker-resync)
-- [Domain Apply And Discovery](../docs/backend.md#domain-apply-and-discovery)
-- [Certificates And Stamps](../docs/backend.md#certificates-and-stamps)
-- [Backups And Restore](../docs/backend.md#backups-and-restore) & [Platform Backup And Restore](../docs/architecture.md#platform-backup-and-restore)
-- [Settings Status](../docs/backend.md#settings-status)
 
 ## Services, Locks & Updates
 
@@ -61,13 +50,13 @@ Scope tables and workflows live in [Resources and scopes](../docs/operations.md#
 
 ## Operation Queue & Scheduler
 
-Mechanics and tables live in [Operation Queue](../docs/backend.md#operation-queue) and [Task Catalog](../docs/operations.md#task-catalog).
+Core queue mechanics live in [Operation Queue](../docs/backend.md#operation-queue).
 
 - All remote/long concurrency runs through `TaskQueue` (`utils/queue.py`). Routes and scheduler triggers call Manager `request_*` functions; only `main.py` imports `scheduler`.
-- Register task names (`TASK_NAMES`) and scope roots in `services/manager/queue.py`, lanes in `utils/executor.py`, and keep [Task Catalog](../docs/operations.md#task-catalog) in sync.
+- Register task names (`TASK_NAMES`) and scope roots in `services/manager/queue.py` and lanes in `utils/executor.py`.
 - **Keys vs. scopes:** admission compares **keys** (`DEDUP`, `REPLACE`, `REVISE`, `QUEUE`); mutual exclusion is strictly **hierarchical scopes** (FIFO on conflict; non-conflicting tasks run concurrently). Use `add_tasks` for all-or-nothing bulk admission, and its `after` for a task that waits for another admitted with it.
 - `refused_by` and `cancels` match by `(name, key_prefix)`, never by scope. Queue readers identify tasks by key/scope/name, never `params`.
-- **Scope coverage:** every remote writer holds the resource's package-built scope (outside [Writers without a scope](../docs/operations.md#writers-without-a-scope)). Hold both sides when mutating a two-root or sibling-scope resource (single side only removes). Re-verify scopes built from mutable bindings at task start before I/O. Never release a scope while children still run outside declared exceptions.
+- **Scope coverage:** every writer to Sage-managed state holds the resource's package-built scope, except: (a) the queue's exclusive entry (`restore_platform`) or bootstrap before the queue starts; (b) in-memory observations or consumer state written under an owner's lock/revision guard where the next periodic pass corrects a stale write; or (c) local DB writes that re-fetch, merge and commit in one `IMMEDIATE` transaction, local side stores/disposable files serialized by their own thread, lock, or transaction, or best-effort stateless calls touching no shared managed artifact (e.g., isolated probe markers, summary notifications). Hold both sides when mutating a two-root or sibling-scope resource (single side only removes). Re-verify scopes built from mutable bindings at task start before I/O. Never release a scope while children still run.
 - **Lanes:** every scoped task runs on `main`; `common` (1 thread) is only for scopeless housekeeping. Never rely on lane size for mutual exclusion.
 - **Task lifecycle:**
   - Persist task-lifetime intent (`Container.intent`, with `intent_params` its resume needs) as the task's first step, never around `add_task`.
@@ -95,6 +84,6 @@ Mechanics live in [docs/development.md](../docs/development.md#migrations).
 ## Testing
 
 - **Fixtures:** `app/tests/conftest.py` provides `data_dir`, `db`, and `register`.
-- **Static invariants:** `tests/test_engine_invariants.py` automatically enforces the engine's structural rules (lock/tx purity, no `await` while a query is stepped, `Fact` lock order, publish-only queue facts and I/O-free `Fact` computations and callbacks, `TASK_NAMES` ↔ Task Catalog sync, `common` lane scoping, coroutine bodies for the tasks `PRECEDENCE` cancels, `asyncio.to_thread` ban and no `task_id` parameter hiding its context, queue-reader `params` ban, route/middleware/`GET /api`/topic-loader/`request_*` sync I/O ban, served apps behind `RefuseOtherSites`, pure `decisions.py`/db-codec/`values/` modules, schema-only models, no wildcard imports, the scheduler confined to `main.py` and the queue to the Manager, route import boundaries, settings read as `config.NAME` where used, plain UI text in errors and refusals, retries only through `utils.retry` (botocore's off), Manager mixins taking worker and container questions from their owners, quoted `rm` paths and `0o700` scripts on workers, pure-SQL migrations and disposable side stores, `run_in_executor` only in `utils/executor.py`, temp files under `config.TMP_DIR`, listen addresses from `config.py` and an async `dispatch_tick`, and command writes in their transaction with intent recorded by the task). `tests/conftest.py` fails an `xfail`, an unconditional skip and a reasonless `pytest.skip()`.
+- **Static invariants:** `tests/test_engine_invariants.py` automatically enforces the engine's structural rules (lock/tx purity, no `await` while a query is stepped, `Fact` lock order, publish-only queue facts and I/O-free `Fact` computations and callbacks, `common` lane scoping, coroutine bodies for the tasks `PRECEDENCE` cancels, `asyncio.to_thread` ban and no `task_id` parameter hiding its context, queue-reader `params` ban, route/middleware/`GET /api`/topic-loader/`request_*` sync I/O ban, served apps behind `RefuseOtherSites`, pure `decisions.py`/db-codec/`values/` modules, schema-only models, no wildcard imports, the scheduler confined to `main.py` and the queue to the Manager, route import boundaries, settings read as `config.NAME` where used, plain UI text in errors and refusals, retries only through `utils.retry` (botocore's off), Manager mixins taking worker and container questions from their owners, quoted `rm` paths and `0o700` scripts on workers, pure-SQL migrations and disposable side stores, `run_in_executor` only in `utils/executor.py`, temp files under `config.TMP_DIR`, listen addresses from `config.py` and an async `dispatch_tick`, and command writes in their transaction with intent recorded by the task). `tests/conftest.py` fails an `xfail`, an unconditional skip and a reasonless `pytest.skip()`.
 - **Engine & contracts:** exercise real engine classes (`TaskQueue`, reconcilers, decisions) with mocked task bodies, including `tests/utils/test_queue_scenarios.py`. Test cross-layer contracts (UI/API admission parity, restore + cleanup) across both layers.
 - **Runtime verification:** test ingress/proxy changes against real TLS uvicorn + dev Traefik with browser-like headers, Vector config against the workers' Vector image ([Vector Config](../docs/development.md#vector-config)), and migrations from populated 0.1.3 DB + every frozen `schema_<n>.sql` (plus refusal cases).
