@@ -1,9 +1,11 @@
 ---
 name: sage-engine-review
-description: Independently check Sage's core operation engine and its callers for deadlocks, races, consistency gaps over time (within Sage's convergence lag allowance), and broken one-way data flow. Use when a change adds or alters a task, scope, remote write, Fact, lock, or decision table, when evaluating the engine, or when reviewing a planned engine design.
+description: "Use only when the user explicitly invokes sage-engine-review. Independently check Sage's core operation engine and its callers for deadlocks, races, consistency gaps over time (within Sage's convergence lag allowance), and broken one-way data flow, across the whole engine or focused on a tracker item, engine area, change or planned design."
 ---
 
 # Sage Engine Review
+
+Run only when the user explicitly invokes this skill. A general review or validation request does not qualify.
 
 Adversarial soundness review of Sage's operation engine: keep it **deadlock-free**, **race-free**, and **consistent over time** (within the ~1-minute lag allowance in [Core Context](../../../AGENTS.md#core-context-to-preserve)), with **one-way data flow** from fact owners through pure decisions to workflows.
 
@@ -26,29 +28,45 @@ Reference contract (treat docs as claims to verify against source, not proof):
   - Best-effort housekeeping, notifications, and telemetry lost, delayed, or repeated without corruption ([Core Context](../../../AGENTS.md#core-context-to-preserve)).
   - Single-call provider retries after a lost reply ([Database & Commands](../../../app/AGENTS.md#database--commands)); multi-step/batch retries losing completed steps are still checked.
   - Declared exceptions in [Writers without a scope](../../../docs/operations.md#writers-without-a-scope) within their stated bound (verify the bound itself).
-- State the subject (whole engine, change vs. baseline commit, or planned design) and commit SHA upfront. Leave a planned design's open choices open.
 
-## Run the review
+## Inputs
 
-Run change reviews and planned designs inline. For an explicitly requested whole-engine review, use the following split when delegation is authorized and available. Otherwise cover all four questions inline.
+Resolve execution and focus independently. Both modes cover Q1–Q4 with the same evidence, verification and reporting requirements.
 
-1. **Parent prepares once.** Create the run directory described in Record and hand off, establish the subject and tree state, and complete Ground it. Share the inventory read-only.
-2. **Investigate in parallel.** Start one independent subagent per question (Q1, Q2, Q3). Give each only this assignment with the values filled in:
-   > Follow `.agents/skills/sage-engine-review/SKILL.md` as the investigator for Q<number> across the whole working tree at <full SHA>. Read the engine and references in full. Use <run dir>/evidence/inventory.txt. The parent ran the suite and inventory. Apply Scope, Ground it and Judge with evidence to your question only. Write only under <run dir>/evidence/q<number>/, including any probes. Return the path to your notes covering candidate findings with cited evidence and limits, verified paths, coverage gaps and leads for other questions. Do not delegate, read other investigations, consult the tracker or write the final report.
-3. **Parent verifies and integrates.** Complete Q4 and take over any unfinished investigation inline. Re-read the source behind every candidate and test its reachability and impact. Follow leads across questions, including how work that outlives a scope affects later writers and recovery, and how blocked work affects settlement. Merge common causes, assign final grades and priorities, and carry unresolved gaps into `Not verified`. Only the parent performs Record and hand off, including the final tracker cross-check.
+- **Execution:** explicitly invoking this skill requests subagents by default. Run all four investigations sequentially in this session if the user says “inline”, “without subagents” or equivalent, or if the client lacks subagents.
+- **Session context:** classify the parent session at invocation as fresh, existing or unknown using available conversation history. Briefly name relevant earlier topics or state that none were discussed if known. If history is insufficient, use unknown without asking for confirmation.
+- **Subject:** the working tree at the current commit. Record the full SHA and `git status --short` (a dirty tree is normal here; review it as it is).
+- **Focus:** default to the whole engine and its boundary. If the user names a tracker item, an engine area, a change against a baseline revision or a planned design, review only that focus and its dependencies. Follow relevant callers, competing writers, shared locks, admission, settlement and recovery across file boundaries. Leave open design choices open.
+- **Run directory:** `<session scratchpad>/engine-review-<short-sha>-<YYYYMMDD>/` (append `-2` on same-day reruns). Never write in the code or memory repo.
+
+## Phases
+
+1. **Prepare** (this session): record the subject, session context, execution mode and focus. Initialize memory and run the parent checks in Ground it. Save a conversation-only design to `<run dir>/design.md`.
+   - For a tracker item, only the parent may look up the requested item in `sage/todos/todo.md` and read its detail file. For a backlog item or if the index has no match, the parent may consult `sage/todos/BACKLOG.md`. If the item is ambiguous or missing, ask for clarification before investigating.
+   - For an engine area, ask for clarification only if its boundaries are ambiguous.
+   - For a tracker item or engine area, write a neutral `<run dir>/focus.md` naming the behaviour, affected resources and entry points. Default to current behaviour and exclude proposed fixes. If the user requests a proposed or planned design, label the brief as a planned design and include the supplied proposal, distinguishing implemented behaviour, remaining proposed behaviour and open questions. Exclude prior findings and suspected causes outside the proposal. Use this brief as the scope in either mode.
+   - Before investigating, tell the user the session context, actual execution mode, resolved focus and working tree revision. Proceed without waiting for confirmation.
+2. **Investigate** (one investigation per question, Q1–Q4): in subagent mode, launch one general-purpose agent per question in parallel up to client capacity, starting remaining agents as slots free up. Each agent must be able to run shell commands and write files in its own evidence directory. Follow the global rules for model and effort. Give each agent a fresh context with only the filled-in prompt below. Inline, perform the same assignments in order. Save cross-question analysis for verification. Write each question's notes and probes under `<run dir>/evidence/q<number>/`, including during inline fallback. If delegation fails or an investigation returns incomplete coverage, complete the outstanding investigation inline and disclose the fallback in the report.
+   > Follow `.agents/skills/sage-engine-review/SKILL.md` as the investigator for Q<number> at commit `<full sha>`, focus
+   > `<whole engine | tracker item or engine area in <run dir>/focus.md | change from <rev> | planned design in <run dir>/focus.md or <run dir>/design.md>`. The parent ran the suite and inventory into
+   > `<run dir>/evidence/`. Apply Scope, Ground it and Judge with evidence to your question only. Write only under
+   > `<run dir>/evidence/q<number>/`, including any probes. Reply with the path to your notes covering candidate
+   > findings with cited evidence and limits, verified paths, coverage gaps and leads for other questions. Do not
+   > delegate, read other investigations, consult the tracker or write the final report.
+3. **Verify and merge** (this session, after all four investigations): re-read the source behind every candidate and test its reachability and impact. Keep investigation, verification and reporting within the selected focus. Follow cross-question leads only where they affect that focus, including how work that outlives a scope affects later writers and recovery, and how blocked work affects settlement. Merge common causes, assign final grades and priorities, and carry unresolved gaps into `Not verified`. Then Record and hand off, including the final tracker cross-check.
 
 ## Ground it
 
-- Initialize the memory repo via [AGENTS.md](../../../AGENTS.md#agent-memory) (read global rules and memory index only — skip todos, backlog, and prior reviews until the final tracker cross-check).
-- **Every run is independent.** Never read, reuse, or cite prior reviews, probes, or todo items before findings are final.
-- Read the engine files in full plus the reference docs above, and inspect the working tree without modifying it (read older versions with `git show <rev>:<path>`).
-- Run the structural invariant suite first and write the call-graph inventory (`enqueues`, `effects`, `writers`) to scratch rather than dumping it to stdout (for change-scoped reviews, filter by target resource/module):
+- Initialize memory via [AGENTS.md](../../../AGENTS.md#agent-memory) (global rules and memory index only).
+- **Independence is best-effort.** Base findings on current source and evidence. Until findings are final, do not consult prior reviews, probes, todos or backlog except for the parent's tracker-item preparation above. Investigators use the neutral brief and never consult the tracker directly. The user accepts that prior conversation and tracker preparation may introduce bias, especially in inline reviews. Proceed in the current session without requiring a fresh session or confirmation.
+- Read the reference docs above. For whole-engine reviews read the engine files in full. For focused reviews, start from `<run dir>/focus.md`, the diff against the baseline or the supplied design. Use the inventory to trace dependencies and read only the relevant paths. Inspect the working tree without modifying it (read older versions with `git show <rev>:<path>`).
+- **Parent only, every focus:** run the full structural invariant suite and write the full call-graph inventory (`enqueues`, `effects`, `writers`) to the run directory. These checks do not expand a focused investigation:
   ```bash
   (cd app && PYTHONDONTWRITEBYTECODE=1 .venv/bin/pytest --no-cov -p no:cacheprovider tests/test_engine_invariants.py)
-  python3 -I .agents/skills/sage-engine-review/scripts/engine_inventory.py app > <scratch>/evidence/inventory.txt
+  python3 -I .agents/skills/sage-engine-review/scripts/engine_inventory.py app > <run dir>/evidence/inventory.txt
   ```
+  For a change focus, also extract the baseline (`git archive <rev> app | tar -x -C <run dir>/baseline`) and write its inventory to `<run dir>/evidence/inventory-baseline.txt` for comparison.
 - Read the source behind every cited line (name resolution can over-approximate), and manually check what AST matching misses: explicit `.acquire()`/`.release()`, shared connection/pool error handling across sibling tasks, dynamic callbacks, and `asyncio.Lock` contention across awaits.
-- For a change review, extract the baseline to scratch (`git archive <rev> app | tar -x -C <scratch>`) and compare inventories.
 
 ## Review Questions
 
@@ -82,7 +100,8 @@ Treat Questions 1–3 as **adversarial failure-mode investigations** — activel
   ```bash
   PYTHONDONTWRITEBYTECODE=1 .venv/bin/pytest --no-cov -p no:cacheprovider
   ```
-- **Grades:** `source-proven`, `reproduced` (via real entry points/guards), or `live-verified`.
+- **Implementation grades:** `source-proven`, `reproduced` (via real entry points/guards), or `live-verified`.
+- **Planned designs:** Review the proposal against current source on a best-effort basis. Apply implementation grades to existing defects. Grade hazards requiring proposed behaviour `design-inferred`, citing the proposal and relevant source. Assess reachability and priority assuming implementation as described. Put risks dependent on unresolved decisions in `Not verified`.
 - **Priority decision order** (independent of grade; group variants of one issue under its worst priority; apply top-to-bottom):
   1. Trigger not shown reachable via a real entry point and its guards → **P3** (regardless of outcome).
   2. Broken data-flow boundary with no corruption, or misleading resource-map/doc inaccuracy → **P3**.
@@ -92,14 +111,14 @@ Treat Questions 1–3 as **adversarial failure-mode investigations** — activel
 
 ## Record and hand off
 
-Save each run ephemerally in `<scratch>/engine-review-<short-commit>-<YYYYMMDD>/` (never in the code or memory repo; append `-2` on same-day reruns). Change no runtime code, tests, or docs during the review.
+Save the run in its run directory. Change no runtime code, tests, or docs during the review.
 
-- **Default to a single compact `README.md`** (with `evidence/inventory*.txt`, plus `evidence/probes.py`/logs only when run) for change-scoped or small reviews (0–2 findings). Split into `findings/NN-<slug>.md` only for larger whole-engine audits (3+ findings).
-- **`README.md`:** `# Engine review — <short-commit> (<YYYY-MM-DD>)`, subject paragraph (subject, full SHA, branch/tree state, focus, invariant/probe results), `## Findings` table (`# | Priority | Question | Finding | Grade`), brief `## 1.`–`## 4.` summaries (citing findings and key verified areas with `file:line`), `## Not verified`, `## Out of scope` (one line each), `## Tracker fit`, and `## Skill changes`.
+- **Default to a single compact `README.md`** (beside `evidence/`) for focused or small reviews (0–2 findings). Split into `findings/NN-<slug>.md` only for larger whole-engine audits (3+ findings).
+- **`README.md`:** `# Engine review — <short-commit> (<YYYY-MM-DD>)`, subject paragraph (subject, full SHA, branch/tree state, session context, actual execution mode, focus, paths covered, invariant/probe results), `## Findings` table (`# | Priority | Question | Finding | Grade`), brief `## 1.`–`## 4.` summaries (citing findings and key verified areas with `file:line`), `## Not verified`, `## Out of scope` (one line each), `## Tracker fit`, and `## Skill changes`.
 - **Each finding (inline or in `findings/NN-<slug>.md`):** `# NN — <one-line claim>`, metadata (`Priority`, `Question`, `Grade`), then `## Locations`, `## Interleaving` (or `## Wait cycle`), `## Why the protection doesn't hold`, `## Impact`, `## Direction`, and `## Evidence and limits`.
   - **`## Direction`:** treat as a **starting hypothesis**, not a binding spec — name the violated invariant, reason from first principles, and compare the cleanest structural fix against simplifying an over-specified invariant or accepting a bounded non-goal.
 - **Tracker cross-check (last, after findings are final):** read `sage/todos/todo.md`, its listed detail files, and `sage/todos/BACKLOG.md` in the memory repo. Fill `## Tracker fit` without altering any finding or writing to the tracker.
-- If the user later promotes a finding to a todo/backlog item, copy its full self-contained details into that item with no links back to the ephemeral report.
+- **Hand-off:** reply with the README's path and its findings table, then ask which findings to promote. A promoted finding gets its full self-contained details copied into its todo/backlog item, with no links back to the ephemeral report.
 
 ## Refine this skill
 
