@@ -9,7 +9,34 @@ VOLUME_DIR="$VOLUMES_DIR/$VOLUME_ID"
 RUN_DIR="${RUN_DIR}"
 SOURCE_DIR="$RUN_DIR/unpacked/$ARCHIVED_VOLUME_ID"
 
+kill_volume_commands() {
+  processes="$(docker top "${RUNTIME_NAME}" -eo pid 2>/dev/null)" || return 0
+  killed=""
+  for pid in $processes; do
+    case "$pid" in
+      ''|*[!0-9]*|0) continue ;;
+    esac
+    if grep -z '^SAGE_VOLUME_COMMAND=' "/proc/$pid/environ" >/dev/null 2>&1; then
+      kill -KILL "$pid" 2>/dev/null || true
+      killed="$killed $pid"
+    fi
+  done
+  if [ -n "$killed" ]; then
+    for try in 0 1 2 3; do
+      alive=0
+      for pid in $killed; do
+        if [ -d "/proc/$pid" ] && ! grep -q '^State:[[:space:]]*Z' "/proc/$pid/status" 2>/dev/null; then
+          alive=1
+        fi
+      done
+      [ "$alive" -eq 0 ] && break
+      [ "$try" -lt 3 ] && sleep 1
+    done
+  fi
+}
+
 cleanup() {
+  kill_volume_commands
   rm -rf "$RUN_DIR"
 }
 
@@ -20,6 +47,8 @@ if [ ! -d "$SOURCE_DIR" ]; then
   echo "Staged backup directory is missing" >&2
   exit 1
 fi
+
+kill_volume_commands
 
 # The folder stays, so a running container's bind mount sees the files put back.
 mkdir -p "$VOLUME_DIR"
@@ -34,8 +63,12 @@ cat <<'__SAGE_RESTORE_COMMAND__' > "$RUN_DIR/command"
 ${RESTORE_COMMAND}
 __SAGE_RESTORE_COMMAND__
 if grep -q '[^[:space:]]' "$RUN_DIR/command"; then
-  docker exec -i -e "${COMMAND_MARKER}" "${RUNTIME_NAME}" sh -s < "$RUN_DIR/command" || {
-    echo "The restore command failed with exit code $?" >&2
+  docker exec -i -e SAGE_VOLUME_COMMAND=1 "${RUNTIME_NAME}" sh -s < "$RUN_DIR/command" &
+  exec_pid=$!
+  status=0
+  wait "$exec_pid" || status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "The restore command failed with exit code $status" >&2
     exit 1
-  }
+  fi
 fi

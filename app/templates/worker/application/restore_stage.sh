@@ -49,6 +49,7 @@ HTTP_STATUS="$(
   curl \
     --silent \
     --show-error \
+    --connect-timeout 30 \
     --output "$DOWNLOADED_PATH" \
     --write-out "%{http_code}" \
     --request GET \

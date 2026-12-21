@@ -8,11 +8,39 @@ RUN_DIR="${RUN_DIR}"
 # Tailscale SSH ignores a new folder's mode, so the secrets go in one that mktemp makes private.
 TMP_DIR="$(mktemp -d "$RUN_DIR/work.XXXXXX")"
 
+kill_volume_commands() {
+  processes="$(docker top "${RUNTIME_NAME}" -eo pid 2>/dev/null)" || return 0
+  killed=""
+  for pid in $processes; do
+    case "$pid" in
+      ''|*[!0-9]*|0) continue ;;
+    esac
+    if grep -z '^SAGE_VOLUME_COMMAND=' "/proc/$pid/environ" >/dev/null 2>&1; then
+      kill -KILL "$pid" 2>/dev/null || true
+      killed="$killed $pid"
+    fi
+  done
+  if [ -n "$killed" ]; then
+    for try in 0 1 2 3; do
+      alive=0
+      for pid in $killed; do
+        if [ -d "/proc/$pid" ] && ! grep -q '^State:[[:space:]]*Z' "/proc/$pid/status" 2>/dev/null; then
+          alive=1
+        fi
+      done
+      [ "$alive" -eq 0 ] && break
+      [ "$try" -lt 3 ] && sleep 1
+    done
+  fi
+}
+
 cleanup() {
+  kill_volume_commands
   rm -rf "$RUN_DIR"
 }
 
 trap cleanup EXIT
+trap 'exit 1' INT TERM
 
 if [ ! -d "$PLACEMENT_DIR" ]; then
   echo "Container directory not found: $PLACEMENT_DIR" >&2
@@ -54,10 +82,15 @@ cat <<'__SAGE_BACKUP_COMMAND__' > "$TMP_DIR/command"
 ${BACKUP_COMMAND}
 __SAGE_BACKUP_COMMAND__
 if grep -q '[^[:space:]]' "$TMP_DIR/command"; then
-  docker exec -i -e "${COMMAND_MARKER}" "${RUNTIME_NAME}" sh -s < "$TMP_DIR/command" || {
-    echo "The backup command failed with exit code $?" >&2
+  kill_volume_commands
+  docker exec -i -e SAGE_VOLUME_COMMAND=1 "${RUNTIME_NAME}" sh -s < "$TMP_DIR/command" &
+  exec_pid=$!
+  status=0
+  wait "$exec_pid" || status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "The backup command failed with exit code $status" >&2
     exit 1
-  }
+  fi
 fi
 
 tar -C "$PLACEMENT_DIR/volumes" -czf "$ARCHIVE_PATH" "$VOLUME_ID"
@@ -82,6 +115,7 @@ HTTP_STATUS="$(
   curl \
     --silent \
     --show-error \
+    --connect-timeout 30 \
     --output "$TMP_DIR/upload_response" \
     --write-out "%{http_code}" \
     --request PUT \

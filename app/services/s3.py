@@ -66,7 +66,12 @@ def client_kwargs(endpoint: str, access_key: str, secret_key: str) -> dict:
       "aws_secret_access_key": secret_key,
       "endpoint_url": endpoint,
       # Retries are `utils.retry`'s, on the failures it takes as clearing by themselves.
-      "config": Config(signature_version='s3v4', retries={"total_max_attempts": 1}),
+      "config": Config(
+          signature_version='s3v4',
+          connect_timeout=config.S3_CONNECT_TIMEOUT_SECONDS,
+          read_timeout=config.S3_READ_TIMEOUT_SECONDS,
+          retries={"total_max_attempts": 1},
+      ),
   }
   if region := region_of(endpoint):
     kwargs["region_name"] = region

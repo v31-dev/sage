@@ -161,6 +161,15 @@ class TestClientKwargs:
   def test_a_backblaze_endpoint_adds_its_region(self):
     assert client_kwargs("https://s3.us-west-004.backblazeb2.com", "AK", "SK")["region_name"] == "us-west-004"
 
+  def test_they_apply_configured_connect_and_read_timeouts(self, monkeypatch):
+    default_config = client_kwargs("https://s3.example.test", "AK", "SK")["config"]
+    assert (default_config.connect_timeout, default_config.read_timeout, default_config.retries) == (
+        config.S3_CONNECT_TIMEOUT_SECONDS, config.S3_READ_TIMEOUT_SECONDS, {"total_max_attempts": 1})
+    monkeypatch.setattr(config, "S3_CONNECT_TIMEOUT_SECONDS", 7)
+    monkeypatch.setattr(config, "S3_READ_TIMEOUT_SECONDS", 23)
+    custom_config = client_kwargs("https://s3.example.test", "AK", "SK")["config"]
+    assert (custom_config.connect_timeout, custom_config.read_timeout) == (7, 23)
+
 
 class TestCheckConfig:
   @pytest.mark.parametrize("path,prefix", [("/", ""), ("/team/prod/", "team/prod/")])

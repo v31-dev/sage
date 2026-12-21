@@ -11,7 +11,7 @@ import pytest
 import config
 from services.certs import Certs
 from services.cloudflare import Cloudflare
-from services.containers.placement import UNIT_PREFIX, list_volume_commands, networks_command, placement_scope, placement_unit
+from services.containers.placement import UNIT_PREFIX, networks_command, placement_scope, placement_unit
 from services.db.models import Application, Container, Domain, DomainCaller, Instance, Project, Worker, WorkerEvent
 from services.domains.config import routes_command
 from services.manager.domains import DomainsMixin
@@ -861,14 +861,14 @@ class TestTraefikNetworks:
     for container in (placed, other):
       assert list_units_command(f"{placement_unit(container.id)}-*.service") in hosts.commands[:first_network]
       assert list_units_command(f"{worker_network_unit(container.id)}-*.service") in hosts.commands[:first_network]
-      assert list_volume_commands(container.id) in hosts.commands[:first_network]
 
   async def test_the_change_whose_container_leftovers_cannot_be_stopped_changes_no_network(self, manager, hosts, placed):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
-    hosts.fails = list_volume_commands(placed.id)
+    failing = list_units_command(f"{worker_network_unit(placed.id)}-*.service")
+    hosts.fails = failing
     with pytest.raises(CommandError) as error:
       await manager.attach_traefik_networks("w1", [placed.id])
-    assert error.value.running and hosts.commands[-1] == list_volume_commands(placed.id)
+    assert error.value.running and hosts.commands[-1] == failing
 
   async def test_the_change_holding_every_network_due_asks_for_nothing_more(self, manager, hosts, placed, other):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")

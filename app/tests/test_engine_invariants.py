@@ -1786,8 +1786,7 @@ SUPPRESSED_SHELL_ERROR = re.compile(r"2>/dev/null|\|\|\s*true\b|;\s*true\b|\|\|\
 # Cleanup, optional stray-file listings, and probes whose exit code is checked and falls back to explicit absence
 # verification (suppressing stderr only so `exec_command`'s merged stdout listing stays clean).
 SUPPRESSED_SHELL_ALLOWED = {
-    ("services/containers/placement.py", "_scan_volume_commands"),
-    ("services/containers/placement.py", "list_volume_commands"),
+    ("services/builds/rendering.py", "collect_command"),
     ("services/manager/workers.py", "WorkersMixin._attach_traefik"),
     ("services/workers/rendering.py", "traefik_files_command"),
 }

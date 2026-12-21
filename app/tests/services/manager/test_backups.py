@@ -1,7 +1,7 @@
 import asyncio
 import hashlib
 import os
-import re
+import signal
 import stat
 import subprocess
 import tarfile
@@ -18,7 +18,7 @@ from services.applications.commands import delete_volume, patch_volume
 from services.applications.deploy_input import capture_deploy_config
 from services.backups.commands import add_backups, settle_backups
 from services.backups.keys import APPLICATIONS_PREFIX, archive_name, metadata_key, parse_volume_archive, taken_at, volume_archive_key
-from services.containers.placement import list_volume_commands, record_path, runtime_name, volume_dir
+from services.containers.placement import placement_unit, record_path, runtime_name, volume_dir
 from services.containers.record import Applied, Baseline, Operation, Settled, TargetRecord
 from services.db.models import Backup, Container, Task, Volume
 from services.history import record_task
@@ -32,7 +32,7 @@ from services.worker_reports import ContainerReading, HostReading, Snapshot, Wor
 from tests.services.containers.test_placement import runtime_labels
 from tests.services.manager.test_containers import NEW_BOOT_ID, PAGE, VERIFIED, Lifecycle, Worker, authority, deployed, events, place, worker_record
 from utils.archive import decrypt_file
-from utils.common import OPAQUE_ID, get_env, new_id, utcnow
+from utils.common import fill, get_env, list_units_command, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
 from utils.queue import QueuedTask, QueueState, TaskQueue, next_to_start
@@ -291,7 +291,7 @@ def steps(worker_host, lost=None):
 def edit_before(worker_host, container, edit, matches=None):
   """Makes `edit` just before the first command `matches` of those asked of the worker, by default the container's
   leftover stop, which a task asks once it has begun."""
-  matches = matches or (lambda command: command == list_volume_commands(container.id))
+  matches = matches or (lambda command: command == list_units_command(f"{placement_unit(container.id)}-*.service"))
   original, pending = worker_host.exec_command, [edit]
 
   async def exec_command(hostname, command, timeout=300, unit=None, listing=False):
@@ -401,7 +401,7 @@ class TestLiveBackup:
     await take(manager.backup_volumes, container, [dump])
     [row] = Backup.select()
     assert row.status == "succeeded" and set(store.archive(row)) == {f"{dump.id}/db.sql"}
-    assert re.fullmatch(rf"dump with {OPAQUE_ID}\n", store.archive(row)[f"{dump.id}/db.sql"].decode())
+    assert store.archive(row)[f"{dump.id}/db.sql"].decode() == "dump with 1\n"
     assert worker_host.runtime(container) == "running d0" and worker_record(container) == before
     assert [(action, transition) for action, transition, _ in events(container)] == [("backup_live", "admitted"),
                                                                                      ("backup_live", "succeeded")]
@@ -461,63 +461,6 @@ class TestLiveBackup:
     finally:
       other.kill()
       other.wait()
-
-  async def test_a_delayed_volume_command_cleanup_cannot_kill_a_later_operations_process(
-          self, manager, worker_host, container, monkeypatch):
-    running(container, worker_host)
-    old_proc = subprocess.Popen(["sleep", "60"], env={**os.environ, "SAGE_VOLUME_COMMAND": new_id()})
-    new_proc = None
-    execute = worker_host.exec_command
-    delayed = []
-
-    async def lose_kill(hostname, command, **options):
-      if "kill -KILL" in command:
-        delayed.append(command)
-        raise CommandError("lost")
-      return await execute(hostname, command, **options)
-
-    try:
-      processes(worker_host, container, old_proc.pid)
-      monkeypatch.setattr(worker_host, "exec_command", lose_kill)
-      with pytest.raises(CommandError) as error:
-        await manager.stop_leftovers("w1", container.id)
-      assert error.value.running and len(delayed) == 1
-      old_proc.kill()
-      old_proc.wait()
-      new_proc = subprocess.Popen(["sleep", "60"], env={**os.environ, "SAGE_VOLUME_COMMAND": new_id()})
-      processes(worker_host, container, new_proc.pid)
-      with pytest.raises(CommandError):
-        await execute("w1", delayed[0])
-      assert new_proc.poll() is None
-    finally:
-      for proc in (old_proc, new_proc):
-        if proc is not None and proc.poll() is None:
-          proc.kill()
-          proc.wait()
-
-  @pytest.mark.parametrize("unexpected", ["SAGE_VOLUME_COMMAND=*", "invalid"])
-  async def test_a_bad_volume_command_listing_kills_nothing(
-          self, manager, worker_host, container, monkeypatch, unexpected):
-    running(container, worker_host)
-    proc = subprocess.Popen(["sleep", "60"], env={**os.environ, "SAGE_VOLUME_COMMAND": new_id()})
-    execute = worker_host.exec_command
-
-    async def bad_listing(hostname, command, **options):
-      status, lines = await execute(hostname, command, **options)
-      if command == list_volume_commands(container.id):
-        return status, [*lines, unexpected]
-      return status, lines
-
-    try:
-      processes(worker_host, container, proc.pid)
-      monkeypatch.setattr(worker_host, "exec_command", bad_listing)
-      with pytest.raises(CommandError, match="Unexpected volume command listing"):
-        await manager.stop_leftovers("w1", container.id)
-      assert proc.poll() is None
-    finally:
-      if proc.poll() is None:
-        proc.kill()
-        proc.wait()
 
   async def test_a_command_that_outlives_its_failure_is_killed_before_the_task_ends(
           self, manager, worker_host, container, dump):
@@ -584,7 +527,7 @@ class TestAutomaticLiveBackup:
     [row] = Backup.select()
     assert (row.status, row.automatic, row.slot_at) == ("succeeded", True, utcnow().replace(second=0, microsecond=0))
     assert set(store.archive(row)) == {f"{dump.id}/db.sql"}
-    assert re.fullmatch(rf"dump with {OPAQUE_ID}\n", store.archive(row)[f"{dump.id}/db.sql"].decode())
+    assert store.archive(row)[f"{dump.id}/db.sql"].decode() == "dump with 1\n"
     assert worker_host.runtime(container) == "running d0" and worker_record(container) == before
     assert [(action, transition) for action, transition, _ in events(container)] == [
         ("backup_live_automatic", "admitted"), ("backup_live_automatic", "succeeded")]
@@ -1296,7 +1239,7 @@ class TestAutomaticRequests:
     assert row.status == "succeeded" and worker_host.runtime(container) == "running d0"
     if edit == "given a command":
       assert "stop" not in log and set(store.archive(row)) == {f"{dump.id}/db.sql"}
-      assert re.fullmatch(rf"dump with {OPAQUE_ID}\n", store.archive(row)[f"{dump.id}/db.sql"].decode())
+      assert store.archive(row)[f"{dump.id}/db.sql"].decode() == "dump with 1\n"
       assert [action for action, _, _ in events(container)] == ["backup_live_automatic"] * 2
     else:
       assert "stop" in log and [action for action, _, _ in events(container)] == ["backup_preserve"] * 2
@@ -1654,7 +1597,7 @@ class TestLiveRestore:
     before, folder = worker_record(container), self.folder(container, dump)
     await manager.restore_volume(container.id, dumped.id, dump.id, "s1")
     assert set(self.files(container, dump)) == {"db.sql"} and self.folder(container, dump) == folder
-    assert re.fullmatch(rf"dump with {OPAQUE_ID}\n", self.files(container, dump)["db.sql"])
+    assert self.files(container, dump)["db.sql"] == "dump with 1\n"
     assert worker_host.runtime(container) == "running d0"
     after = worker_record(container)
     assert (after.applied, after.settled) == (before.applied, before.settled)
@@ -1680,7 +1623,7 @@ class TestLiveRestore:
     await manager.restore_volume(container.id, dumped.id, dump.id, "s1")
     after = worker_record(container)
     assert set(self.files(container, dump)) == {"db.sql"}
-    assert re.fullmatch(rf"dump with {OPAQUE_ID}\n", self.files(container, dump)["db.sql"])
+    assert self.files(container, dump)["db.sql"] == "dump with 1\n"
     assert (after.applied, after.settled) == ((before.applied, before.settled) if before is not None else (None, None))
     assert (after.operation.contract, after.operation.phase, after.operation.outcome) == ("restore_live", "settled", "succeeded")
 
@@ -1731,8 +1674,7 @@ class TestLiveRestore:
     Volume.update(restore_command=f'echo "loaded $(cat {directory}/db.sql) with $SAGE_VOLUME_COMMAND" > {loaded}').where(
         Volume.id == dump.id).execute()
     await manager.restore_volume(container.id, dumped.id, dump.id, "s1")
-    match = re.fullmatch(rf"loaded dump with ({OPAQUE_ID}) with ({OPAQUE_ID})\n", loaded.read_text())
-    assert match is not None and match[1] != match[2] and worker_host.runtime(container) == "running d0"
+    assert loaded.read_text() == "loaded dump with 1 with 1\n" and worker_host.runtime(container) == "running d0"
 
   async def test_a_failed_restore_command_composes_down_and_settles_stopped_failed_with_its_output(
           self, manager, worker_host, container, dump, dumped, notices):
@@ -1740,7 +1682,7 @@ class TestLiveRestore:
     with pytest.raises(TaskFailed):
       await manager.restore_volume(container.id, dumped.id, dump.id, "s1")
     assert set(self.files(container, dump)) == {"db.sql"}
-    assert re.fullmatch(rf"dump with {OPAQUE_ID}\n", self.files(container, dump)["db.sql"])
+    assert self.files(container, dump)["db.sql"] == "dump with 1\n"
     assert worker_host.runtime(container) is None
     record = worker_record(container)
     assert (record.settled.runtime_goal, record.settled.result) == ("stopped", "failed")
@@ -1769,7 +1711,7 @@ class TestLiveRestore:
       seen["unpacked_mode"] = stat.S_IMODE((run_dir / "unpacked").stat().st_mode)
       seen["entries"] = sorted(p.name for p in run_dir.iterdir())
 
-    edit_before(worker_host, container, inspect_staged, matches=lambda command: command == list_volume_commands(container.id))
+    edit_before(worker_host, container, inspect_staged)
     await manager.restore_volume(container.id, dumped.id, dump.id, "s1")
     assert seen == {"mode": 0o700, "unpacked_mode": 0o700, "entries": ["unpacked"]}
     assert list(worker_host.tmp.iterdir()) == []
@@ -2136,3 +2078,98 @@ class TestVolumeBackupNotes:
     assert (store.root / metadata_key(row.s3_path)).read_bytes() == b'{"note": "Before fix"}'
     recorded = Task.select().where(Task.name == "backup").get()
     assert "note" not in recorded.params
+
+
+class TestWorkerScriptContainment:
+  @pytest.mark.parametrize("name", ["backup.sh", "restore_stage.sh", "restore_apply.sh"])
+  def test_worker_scripts_pass_sh_syntax_check(self, name):
+    script = config.TEMPLATES_DIR / "worker" / "application" / name
+    result = subprocess.run(["sh", "-n", str(script)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+  def _wait_file(self, path: Path, timeout: float = 5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+      if path.exists() and path.read_text().strip():
+        return path.read_text().strip()
+      time.sleep(0.05)
+    raise AssertionError(f"Timed out waiting for {path}")
+
+  def test_backup_script_kills_leftover_and_active_command_and_deletes_run_dir_on_sigterm(self, worker_host, tmp_path):
+    container_id, volume_id = new_id(), new_id()
+    runtime = runtime_name(container_id)
+    (worker_host.state / f"runtime-{runtime}").write_text("running|d0\n")
+    placement = tmp_path / "placement"
+    (placement / "volumes" / volume_id).mkdir(parents=True)
+    run_dir = tmp_path / "run-backup"
+    run_dir.mkdir()
+    started = tmp_path / "started"
+    listed = worker_host.state / f"processes-{runtime}"
+    leftover = subprocess.Popen(["sleep", "300"], env={**os.environ, "SAGE_VOLUME_COMMAND": "1"})
+    other = subprocess.Popen(["sleep", "300"])
+    script_proc = None
+    try:
+      listed.write_text(f"{leftover.pid}\n{other.pid}\n")
+      command = f"echo $$ >> {listed}\necho $$ > {started}\nexec sleep 300"
+      rendered = fill((config.TEMPLATES_DIR / "worker/application/backup.sh").read_text(), {
+          "RUN_DIR": str(run_dir), "PLACEMENT_DIR": str(placement), "VOLUME_ID": volume_id,
+          "ARCHIVE_NAME": "arc", "ENCRYPTION_KEY": "secret", "UPLOAD_URL": str(tmp_path / "out.enc"),
+          "RUNTIME_NAME": runtime,
+      }).replace("${BACKUP_COMMAND}", command)
+      script = run_dir / "backup.sh"
+      script.write_text(rendered)
+      script.chmod(0o700)
+      script_proc = subprocess.Popen([str(script)], env=worker_host.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+      active_pid = int(self._wait_file(started))
+      assert leftover.wait(timeout=5) == -9
+      assert other.poll() is None
+      script_proc.send_signal(signal.SIGTERM)
+      assert script_proc.wait(timeout=5) != 0
+      assert gone(active_pid)
+      assert not run_dir.exists()
+      assert other.poll() is None
+    finally:
+      for proc in (leftover, other, script_proc):
+        if proc is not None and proc.poll() is None:
+          proc.kill()
+          proc.wait()
+
+  def test_restore_apply_script_kills_leftover_and_active_command_and_deletes_run_dir_on_sigterm(self, worker_host, tmp_path):
+    container_id, volume_id = new_id(), new_id()
+    runtime = runtime_name(container_id)
+    (worker_host.state / f"runtime-{runtime}").write_text("running|d0\n")
+    placement = tmp_path / "placement"
+    (placement / "volumes" / volume_id).mkdir(parents=True)
+    run_dir = tmp_path / "run-restore"
+    source = run_dir / "unpacked" / volume_id
+    source.mkdir(parents=True)
+    (source / "db.sql").write_text("restored")
+    started = tmp_path / "started"
+    listed = worker_host.state / f"processes-{runtime}"
+    leftover = subprocess.Popen(["sleep", "300"], env={**os.environ, "SAGE_VOLUME_COMMAND": "1"})
+    other = subprocess.Popen(["sleep", "300"])
+    script_proc = None
+    try:
+      listed.write_text(f"{leftover.pid}\n{other.pid}\n")
+      command = f"echo $$ >> {listed}\necho $$ > {started}\nexec sleep 300"
+      rendered = fill((config.TEMPLATES_DIR / "worker/application/restore_apply.sh").read_text(), {
+          "RUN_DIR": str(run_dir), "PLACEMENT_DIR": str(placement), "ARCHIVED_VOLUME_ID": volume_id,
+          "VOLUME_ID": volume_id, "RUNTIME_NAME": runtime,
+      }).replace("${RESTORE_COMMAND}", command)
+      script = run_dir / "restore_apply.sh"
+      script.write_text(rendered)
+      script.chmod(0o700)
+      script_proc = subprocess.Popen([str(script)], env=worker_host.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+      active_pid = int(self._wait_file(started))
+      assert leftover.wait(timeout=5) == -9
+      assert other.poll() is None
+      script_proc.send_signal(signal.SIGTERM)
+      assert script_proc.wait(timeout=5) != 0
+      assert gone(active_pid)
+      assert not run_dir.exists()
+      assert other.poll() is None
+    finally:
+      for proc in (leftover, other, script_proc):
+        if proc is not None and proc.poll() is None:
+          proc.kill()
+          proc.wait()

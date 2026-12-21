@@ -68,8 +68,10 @@ LIST_MAX_ROWS = 1000
 
 # Cloudflare network errors, rate limits and server errors are retried after these delays (seconds).
 CLOUDFLARE_RETRY_DELAYS = (1, 2)
-# S3 deletes are retried after these delays (seconds).
+# S3 deletes are retried after these delays (seconds), and S3 requests wait at most these connect/read timeouts.
 S3_RETRY_DELAYS = (1, 2)
+S3_CONNECT_TIMEOUT_SECONDS = 15
+S3_READ_TIMEOUT_SECONDS = 60
 # A settings section's checks against its provider, an explicit Test's and the scheduled one's: each call waits at most
 # this long (seconds) and is retried after these delays.
 SETTINGS_TEST_TIMEOUT_SECONDS = 5
@@ -185,4 +187,4 @@ SSH_CLOSE_WAIT_SECONDS = 5
 # UI download presigned link expiry
 BROWSER_LINK_SECONDS = 60
 # A worker's upload or download presigned link expiry
-WORKER_LINK_SECONDS = 1200
+WORKER_LINK_SECONDS = 960

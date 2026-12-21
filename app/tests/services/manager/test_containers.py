@@ -721,7 +721,7 @@ class TestImageRefusals:
     await deploy(manager, container)
     assert worker_host.units() == []
 
-  @pytest.mark.parametrize("failure", ["units-stay", "list-fails", "top-fails"])
+  @pytest.mark.parametrize("failure", ["units-stay", "list-fails"])
   async def test_unconfirmed_cleanup_refuses_deploy_before_any_pull(
           self, manager, worker_host, container, application, notices, running, failure):
     worker_host.leave_unit(container.id)
