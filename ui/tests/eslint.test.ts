@@ -207,12 +207,6 @@ describe('the lint boundaries', () => {
       'no-restricted-properties',
     ],
     [
-      'route params read once at setup',
-      'src/pages/X/A.vue',
-      '<script setup lang="ts">\nimport { useRoute } from \'vue-router\'\nconst route = useRoute()\nconst id = route.params.id\n</script>\n\n<template><div>{{ id }}</div></template>',
-      'no-restricted-syntax',
-    ],
-    [
       'a placeholder that is no example',
       'src/pages/X/A.vue',
       '<script setup lang="ts">\nimport { Input } from \'@/components/ui/input\'\n</script>\n\n<template><Input placeholder="Name" /></template>',
@@ -244,6 +238,24 @@ describe('the lint boundaries', () => {
     ],
   ])('refuse %s', async (_name, file, code, rule) => {
     expect(await restricted(file, code)).toEqual([rule])
+  })
+
+  it.each([
+    'route.params',
+    'route.params.id',
+    'String(route.params.hostname)',
+    'ref(String(route.params.hostname))',
+    'String(useRoute().params.id)',
+    "route['params'].id ?? ''",
+  ])('refuse a route parameter read at setup in %s', async expression => {
+    const code = `<script setup lang="ts">
+import { ref } from 'vue'
+import { useRoute } from 'vue-router'
+const route = useRoute()
+const id = ${expression}
+</script>
+<template><div>{{ id }}</div></template>`
+    expect(await restricted('src/pages/X/A.vue', code)).toEqual(['no-restricted-syntax'])
   })
 
   it('refuse Date in the API layer, whose JSON timestamps are strings', async () => {
@@ -321,7 +333,12 @@ describe('the lint boundaries', () => {
     [
       'route params read in a computed',
       'src/pages/X/A.vue',
-      "<script setup lang=\"ts\">\nimport { computed } from 'vue'\nimport { useRoute } from 'vue-router'\nconst route = useRoute()\nconst id = computed(() => route.params.id)\n</script>\n\n<template><div>{{ id }}</div></template>",
+      "<script setup lang=\"ts\">\nimport { computed } from 'vue'\nimport { useRoute } from 'vue-router'\nconst route = useRoute()\nconst id = computed(() => String(route.params.id))\n</script>\n\n<template><div>{{ id }}</div></template>",
+    ],
+    [
+      'task params at setup',
+      'src/pages/X/A.vue',
+      '<script setup lang="ts">\nconst task = { params: { id: 1 } }\nconst id = task.params.id\n</script>\n\n<template><div>{{ id }}</div></template>',
     ],
     [
       'an example placeholder and a search box',
