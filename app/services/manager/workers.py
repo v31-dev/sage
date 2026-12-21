@@ -439,9 +439,9 @@ class WorkersMixin:
                     on_conflict=OnConflict.REPLACE)
 
   async def attach_traefik_networks(self, hostname: str, container_ids: list[str]):
-    """Changes Traefik's attachment to the networks of `container_ids`, holding their scopes, so that no Deploy, Stop
-    or Delete of theirs, and nothing their earlier work left running, runs Compose on a network while Traefik joins it.
-    Changes due on others since the check have it run again."""
+    """Changes Traefik's attachment to the networks of `container_ids`, holding their scopes, so that no Deploy, Stop,
+    Delete or orphan cleanup of theirs, and nothing their earlier work left running, runs Compose on a network while
+    Traefik joins or removes it. Changes due on others since the check have it run again."""
     if not is_workable(hostname):
       logger.info(f"Worker {hostname} is not there to attach Traefik on; nothing to do.")
       return
@@ -454,8 +454,9 @@ class WorkersMixin:
   async def _attach_traefik(self, hostname: str, held: set[str] | None = None) -> set[str]:
     """Attaches Traefik to the network of each of the worker's containers in `held` (each one when None), under the
     names that application may call, attaches it again where those names changed, and removes the networks of
-    containers gone, which their Compose project leaves while Traefik is on them. A network that went meanwhile is not
-    a failure. The ids of the containers outside `held` whose networks it left unchanged."""
+    containers gone in `held` (each one when None), which their Compose project leaves while Traefik is on them. A
+    network that went meanwhile is not a failure. The ids of the containers outside `held` whose networks it left
+    unchanged."""
     listed_at = utcnow()
     _, listing = await Tailscale().exec_command(hostname, networks_command(), timeout=30, listing=True)
     applications = {container.id: container.application_id
@@ -476,9 +477,10 @@ class WorkersMixin:
       current = parse_aliases(lines)
     again = alias_changes(networks, aliases, current)
     containers = {network.name: network.container_id for network in networks}
-    due = {containers[name] for name in (*attach, *again) if held is not None and containers[name] not in held}
+    due = {containers[name] for name in (*attach, *again, *remove) if held is not None and containers[name] not in held}
     attach = [name for name in attach if containers[name] not in due]
     again = [name for name in again if containers[name] not in due]
+    remove = [name for name in remove if containers[name] not in due]
     gone = "! docker network inspect {} >/dev/null 2>&1"
 
     def connect(name):

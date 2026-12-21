@@ -810,19 +810,19 @@ class TestTraefikNetworks:
     hosts.networks.append(f"sage-{container.id} {container.id} 172.23.0.0/16, sage-{container.id},")
     return container
 
-  async def test_the_check_removes_the_networks_of_containers_gone_and_queues_the_change_of_the_others_holding_them(
+  async def test_the_check_queues_the_change_of_every_network_due_holding_them(
           self, manager, hosts, placed, other, caplog):
     caplog.set_level("INFO")
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     await manager.sync_traefik_networks("w1")
-    assert "2 networks wait for their containers: their change is requested." in caplog.messages
-    (command,) = self.changes(hosts)
-    assert f"docker network rm sage-{self.GONE}" in command and "docker network connect " not in command
+    assert "3 networks wait for their containers: their change is requested." in caplog.messages
+    assert self.changes(hosts) == []
     ((task,),) = [manager.task_queue.snapshot()["queued"]]
     assert (task["name"], task["key"], set(task["scopes"]), task["params"], task["quiet"]) == (
         "attach_traefik_networks", ["attach_traefik_networks", "w1"],
-        {stack_scope("w1"), placement_scope("w1", placed.id), placement_scope("w1", other.id)},
-        {"hostname": "w1", "container_ids": sorted([placed.id, other.id])}, False)
+        {stack_scope("w1"), placement_scope("w1", placed.id), placement_scope("w1", other.id),
+         placement_scope("w1", self.GONE)},
+        {"hostname": "w1", "container_ids": sorted([placed.id, other.id, self.GONE])}, False)
 
   async def test_the_check_with_nothing_to_change_queues_nothing(self, manager, hosts, worker, application, caplog):
     caplog.set_level("INFO")
@@ -837,19 +837,20 @@ class TestTraefikNetworks:
           self, manager, hosts, placed, other):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     await manager.attach_traefik_networks("w1", [placed.id])
-    attached, removed = self.changes(hosts)
-    assert f"docker network connect sage-{placed.id} traefik" in attached and f"sage-{other.id}" not in attached
+    (attached,) = self.changes(hosts)
+    assert f"docker network connect sage-{placed.id} traefik" in attached
+    assert f"sage-{other.id}" not in attached and f"sage-{self.GONE}" not in attached
     assert hosts.units[attached] == worker_network_unit(placed.id)
-    assert f"docker network rm sage-{self.GONE}" in removed and hosts.units[removed] == worker_network_unit(self.GONE)
     assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False)]
 
   async def test_each_network_change_runs_in_its_own_containers_network_unit(self, manager, hosts, placed, other):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
-    await manager.attach_traefik_networks("w1", [placed.id, other.id])
+    await manager.attach_traefik_networks("w1", [placed.id, other.id, self.GONE])
     by_unit = {hosts.units[command]: command for command in self.changes(hosts)}
     assert set(by_unit) == {worker_network_unit(placed.id), worker_network_unit(other.id), worker_network_unit(self.GONE)}
     assert f"docker network connect sage-{placed.id} traefik" in by_unit[worker_network_unit(placed.id)]
     assert f"docker network connect sage-{other.id} traefik" in by_unit[worker_network_unit(other.id)]
+    assert f"docker network rm sage-{self.GONE}" in by_unit[worker_network_unit(self.GONE)]
 
   async def test_the_change_stops_the_leftovers_of_each_container_it_holds_before_touching_a_network(
           self, manager, hosts, placed, other):
@@ -871,7 +872,7 @@ class TestTraefikNetworks:
 
   async def test_the_change_holding_every_network_due_asks_for_nothing_more(self, manager, hosts, placed, other):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
-    await manager.attach_traefik_networks("w1", [placed.id, other.id])
+    await manager.attach_traefik_networks("w1", [placed.id, other.id, self.GONE])
     assert requested(manager) == []
 
   async def test_the_change_on_a_worker_not_set_up_does_nothing(self, manager, hosts, placed):
@@ -895,6 +896,37 @@ class TestTraefikNetworks:
         return run
 
       requests = {"delete": (("delete", placed.id), {placement_scope("w1", placed.id)}),
+                  "attach_traefik_networks": (tuple(change["key"]), set(change["scopes"]))}
+      for name in (first, *(other for other in requests if other != first)):
+        key, scopes = requests[name]
+        queue.add_task(task=body(name), key=key, name=name, scopes=scopes, executor="main")
+      queue.dispatch_tick()
+      await asyncio.sleep(0)
+      assert started == [first]
+      release.set()
+      for _ in range(5):
+        await asyncio.sleep(0)
+      queue.dispatch_tick()
+      await asyncio.sleep(0)
+      assert len(started) == 2
+
+  async def test_the_change_never_runs_beside_orphan_cleanup_of_a_container_it_removes(self, manager, hosts, placed):
+    """On the real queue, with the scopes the check requested: an orphan cleanup running holds the change back until it
+    ends, and a change running holds the orphan cleanup back."""
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    await manager.sync_traefik_networks("w1")
+    ((change,),) = [manager.task_queue.snapshot()["queued"]]
+    for first in ("cleanup_orphan", "attach_traefik_networks"):
+      started, release = [], asyncio.Event()
+      queue = TaskQueue(SCOPES, {"main": manager.pool}, names=TASK_NAMES)
+
+      def body(name):
+        async def run(**_):
+          started.append(name)
+          await release.wait()
+        return run
+
+      requests = {"cleanup_orphan": (("cleanup_orphan", "w1", self.GONE), {placement_scope("w1", self.GONE)}),
                   "attach_traefik_networks": (tuple(change["key"]), set(change["scopes"]))}
       for name in (first, *(other for other in requests if other != first)):
         key, scopes = requests[name]
