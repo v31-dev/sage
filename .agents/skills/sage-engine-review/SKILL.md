@@ -72,16 +72,16 @@ Resolve execution and focus independently. Both modes cover Q1–Q4 with the sam
 
 Treat Questions 1–3 as **adversarial failure-mode investigations** — actively try to construct broken interleavings, partial failures, wedged states, and wait cycles against [app/AGENTS.md](../../../app/AGENTS.md#operation-queue--scheduler) and [docs/operations.md](../../../docs/operations.md#resources-and-scopes). Keep Question 4 brief (**P3 at most**).
 
-### 1. Races on shared resources (P0–P2)
+### 1. Races on shared resources
 - Group remote writes by **target resource** (including implicit side effects), not by function. Check every writer's scopes; unscoped writes to Sage-managed state outside [Writers without a scope](../../../docs/operations.md#writers-without-a-scope) and startup bootstrap are findings.
 - **In-flight outliving scopes:** can a remote command or offloaded blocking call keep running after connection loss, timeout, or `CancelledError` releases its scope? Classify failure outcomes ("never started", "ended", "may still run"), trace multi-step retries and settled records, and check the worst/final effect against a subsequent writer.
 - Verify pre-write containment/cleanup invariants hold unconditionally before the first mutating step across every writer of that resource.
 
-### 2. Deadlocks & wait cycles (P0–P2)
+### 2. Deadlocks & wait cycles
 - Trace the wait graph across scopes, queue lock, `Fact` locks, service locks, `asyncio.Lock`s, executor lanes (e.g., a sync task blocking its own lane), the event loop, and SQLite.
 - Verify no task body waits on another queued task, and inspect manual `.acquire()`/`.release()` or cross-service lock paths that static AST checks cannot see.
 
-### 3. Consistency & liveness over time (P0–P2)
+### 3. Consistency & liveness over time
 - Trace **enqueue → start → result** for TOCTOU, staleness, and lost updates: frozen `inputs`, start-time re-reads/re-verifications, result authority (fingerprint/generation/revision), conflict policy for pending and running tasks (`DEDUP`, `REPLACE`, `REVISE`), concurrent direct route CRUD crossing an `await`, and shared in-memory state written without a common scope.
 - Verify task-tracked rows (intents, queued markers) settle on every exit path (outcome, refusal, cancel, supersede, absorb, restore), that admission cancellation cannot drop unrelated or shared tasks, and that `Fact` baselines advance only after effects succeed.
 - Check direct mutating routes for suspension points or external I/O between their admission/mode gate and DB commit where a concurrent restore could intervene.
@@ -93,7 +93,7 @@ Treat Questions 1–3 as **adversarial failure-mode investigations** — activel
 
 ## Judge with evidence
 
-- **Soundness-gated:** every finding must carry either an integrity/concurrency/liveness hazard (**P0–P2**: data/committed state lost or corrupted, target contradicting its record, concurrent writers on one resource, deadlock or stuck Manager/consumer) or a boundary/accuracy issue (**P3**: unreachable trigger, broken one-way data-flow boundary without corruption, or misleading resource-map/doc inaccuracy). A run merely lost, delayed, repeated, or reported failed with nothing corrupted goes in `## Out of scope`.
+- **Soundness-gated:** every finding must carry either an integrity/concurrency/liveness hazard (**P0–P2**: data/committed state lost or corrupted, target contradicting its record, concurrent writers on one resource, deadlock or stuck Manager/consumer) or a **P3** issue (unreachable trigger, broken one-way data-flow boundary without corruption, misleading resource-map/doc inaccuracy, or a reachable race placed at P3 below the practical soundness gate). A run merely lost, delayed, repeated, or reported failed with nothing corrupted goes in `## Out of scope`.
 - **No synthetic rule-gap hunting:** judge against real engine soundness and [docs/operations.md](../../../docs/operations.md#resources-and-scopes) — never manufacture findings solely to append new prose to `AGENTS.md`.
 - **Real paths only:** a race needs a reachable interleaving through real entry points and guards (calling an internal writer directly shows mechanism only, not reproduction). A deadlock needs the complete wait cycle. Cite `file:line` for every finding and every specific invariant claim asserted.
 - **Verify doubts in scratch space:** when source proof is uncertain, run probes against the real `TaskQueue`, `Fact`, or `next_to_start` with mocked task bodies in scratch space. Never contact live providers or write to the live DB. Run tests without polluting the tree:
@@ -105,9 +105,18 @@ Treat Questions 1–3 as **adversarial failure-mode investigations** — activel
 - **Priority decision order** (independent of grade; group variants of one issue under its worst priority; apply top-to-bottom):
   1. Trigger not shown reachable via a real entry point and its guards → **P3** (regardless of outcome).
   2. Broken data-flow boundary with no corruption, or misleading resource-map/doc inaccuracy → **P3**.
-  3. Reachable Manager deadlock under normal concurrency, or lasting data/committed-state loss or corruption without requiring an uncommon timing coincidence → **P0**.
-  4. Reachable integrity/liveness hazard requiring an uncommon timing coincidence (narrow race window such as concurrent platform restore, shutdown mid-step, or lost reply), or self-repaired by a periodic pass within its cadence → **P2**.
-  5. Otherwise, a reachable integrity/liveness fault persisting until manual intervention (concurrent writers, target contradicting record, dangling ref, permanent refusal, wedged Manager/consumer) → **P1**.
+  3. Otherwise, classify a reachable integrity/liveness hazard by **Severity × Trigger**:
+     - **Severity** (first match wins)
+       1. *Lasting* — Manager deadlock or loss or corruption of data or committed state, including through downstream operations acting on transient bad state.
+       2. *Transient* — no data or committed state can be lost or corrupted, nothing can commit bad state during the window, and an existing automatic recovery mechanism repairs the fault in about five minutes or less under normal conditions. The fault must not recur each cycle. Cite the mechanism and expected recovery time in `## Impact`.
+       3. *Persistent* — any remaining hazard, including one whose automatic recovery is unproven.
+     - **Trigger:** *normal* (ordinary use, scheduled jobs, normal concurrency) · *uncommon* (one realistic uncommon event or narrow race: concurrent platform restore/DR, shutdown/restart, timeout or connection loss mid-step, or lost reply) · *stacked* (two or more independent improbable coincidences beyond a realistic user or DR flow; enumerate each independent condition).
+
+     | Severity \ Trigger | normal | uncommon | stacked |
+     | --- | --- | --- | --- |
+     | **lasting** | **P0** | **P1** | **P2** |
+     | **persistent** | **P1** | **P2** | **P2** |
+     | **transient** | **P2** | **P2** | **P3** *(below practical soundness gate)* |
 
 ## Record and hand off
 
@@ -116,6 +125,7 @@ Save the run in its run directory. Change no runtime code, tests, or docs during
 - **Default to a single compact `README.md`** (beside `evidence/`) for focused or small reviews (0–2 findings). Split into `findings/NN-<slug>.md` only for larger whole-engine audits (3+ findings).
 - **`README.md`:** `# Engine review — <short-commit> (<YYYY-MM-DD>)`, subject paragraph (subject, full SHA, branch/tree state, session context, actual execution mode, focus, paths covered, invariant/probe results), `## Findings` table (`# | Priority | Question | Finding | Grade`), brief `## 1.`–`## 4.` summaries (citing findings and key verified areas with `file:line`), `## Not verified`, `## Out of scope` (one line each), `## Tracker fit`, and `## Skill changes`.
 - **Each finding (inline or in `findings/NN-<slug>.md`):** `# NN — <one-line claim>`, metadata (`Priority`, `Question`, `Grade`), then `## Locations`, `## Interleaving` (or `## Wait cycle`), `## Why the protection doesn't hold`, `## Impact`, `## Direction`, and `## Evidence and limits`.
+  - **`## Impact`:** open with **Trigger:** (class and each independent required condition), **Damage:** (what is lost or contradicted, and whether downstream work can commit bad state during the window), and **Recovery:** (automatic mechanism with `file:line` and expected recovery time, or state whether recovery is manual, impossible, or unverified). For reachable P3s, explicitly note **Below the practical soundness gate** and why.
   - **`## Direction`:** treat as a **starting hypothesis**, not a binding spec — name the violated invariant, reason from first principles, and compare the cleanest structural fix against simplifying an over-specified invariant or accepting a bounded non-goal.
 - **Tracker cross-check (last, after findings are final):** read `sage/todos/todo.md`, its listed detail files, and `sage/todos/BACKLOG.md` in the memory repo. Fill `## Tracker fit` without altering any finding or writing to the tracker.
 - **Hand-off:** reply with the README's path and its findings table, then ask which findings to promote. A promoted finding gets its full self-contained details copied into its todo/backlog item, with no links back to the ephemeral report.
