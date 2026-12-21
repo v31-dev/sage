@@ -192,7 +192,7 @@ uses a 30-second misfire grace period.
 | `cleanup` | Daily 04:00, `0 4 * * *` | No | `request_cleanup`: independent tasks, `metrics_cleanup`, `logs_cleanup`, `purge_history`, `safety_copies_cleanup`, `cleanup_worker_tmp` and `prune_worker` for each worker reachable and set up, `clean_registry` for each build worker reachable and set up, and `prune_backups` (nothing without a store) |
 | `send_summary_notification` | Daily 08:00, `0 8 * * *` | No | `request_summary`: `send_summary_notification`; nothing without a notification channel |
 | `start_work` | Startup only | Yes | `request_startup`: the workers' observation and paths, the tunnel listing, the containers' observation, certificate renewal, the Domain pass, backup discovery, the settings checks, the release check; also after a platform restore |
-| `catch_up_backups` | Startup only | No | `request_backup_catch_up`: for each volume on each container, and for the platform, the schedule's most recent slot before the start, which its task skips while a backup holds it; not after a platform restore, whose Backup table starts empty |
+| `catch_up_backups` | Startup only | Yes | `request_backup_catch_up`: for each volume on each container, and for the platform, the schedule's most recent slot before the start, which its task skips while a backup holds it; not after a platform restore, whose Backup table starts empty |
 
 A volume's schedule (`Volume.backup_schedule`) is one of `BACKUP_SCHEDULES` (`services/applications/rules.py`): every
 1, 2, 3, 4, 6, 8 or 12 hours at a minute (the hours at multiples of the interval from 00:00), or daily, weekly or
