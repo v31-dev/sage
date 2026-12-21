@@ -97,6 +97,22 @@ FIREWALL_UNIT_PATH = f"/etc/systemd/system/{FIREWALL_UNIT}"
 DEFAULT_DNS_CONTAINER = "cloudflared"
 TRAEFIK_CONTAINER = "traefik"
 REGISTRY_CONTAINER = "registry"
+REGISTRY_GC_CONTAINER = "sage-registry-gc"
+
+
+def list_registry_gc_command() -> str:
+  """Lists the container ids of any `REGISTRY_GC_CONTAINER` left on the worker."""
+  return f"docker ps -aq --no-trunc --filter 'name=^/{REGISTRY_GC_CONTAINER}$'"
+
+
+def stop_registry_gc_command(*container_ids: str) -> str:
+  """Removes the frozen `container_ids` and verifies no `REGISTRY_GC_CONTAINER` remains."""
+  if not container_ids:
+    raise ValueError("stop_registry_gc_command requires at least one container id.")
+  ids = " ".join(shlex.quote(container_id) for container_id in container_ids)
+  return f"docker rm -f {ids} >/dev/null 2>&1; left=$({list_registry_gc_command()}) && [ -z \"$left\" ]"
+
+
 # The firewall's files under the worker's home, and the templates they come from under the worker templates.
 FIREWALL_FILES = ("firewall/sage.nft", f"firewall/{FIREWALL_UNIT}")
 

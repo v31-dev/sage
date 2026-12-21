@@ -20,7 +20,7 @@ from services.history import record_container_event
 from services.logs import Logs
 from services.notification import Notifications
 from services.tailscale import CommandError, Tailscale, still_running
-from services.workers.rendering import BUILD_UNIT, WORKER_UNIT, worker_network_unit
+from services.workers.rendering import BUILD_UNIT, WORKER_UNIT, list_registry_gc_command, stop_registry_gc_command, worker_network_unit
 from utils.common import OPAQUE_ID, list_units_command, new_id, stop_unit_command, utcnow
 from utils.errors import Conflict
 from utils.executor import LOGS_EXECUTOR, run_in_executor_with_context
@@ -355,13 +355,31 @@ class LifecycleMixin:
       markers.append(marker)
     await Tailscale().exec_command(hostname, stop_volume_commands(container_id, *sorted(set(markers))), timeout=30)
 
+  async def stop_registry_gc_leftovers(self, hostname: str):
+    """Freeze any leftover registry GC container ids while the stack scope is held, remove only those exact ids and
+    verify none remain."""
+    _, lines = await Tailscale().exec_command(hostname, list_registry_gc_command(), timeout=30, listing=True)
+    if not lines:
+      return
+    container_ids = []
+    for line in lines:
+      container_id = line.strip()
+      if not re.fullmatch(r"[0-9a-f]{12,64}", container_id):
+        raise CommandError(f"Unexpected registry GC container listing on {hostname}: {line}")
+      container_ids.append(container_id)
+    await Tailscale().exec_command(hostname, stop_registry_gc_command(*sorted(set(container_ids))), timeout=30)
+
+  async def stop_stack_leftovers(self, hostname: str):
+    await self.stop_units(hostname, WORKER_UNIT)
+    await self.stop_registry_gc_leftovers(hostname)
+
   async def stop_leftovers(self, hostname: str, container_id: str | None = None):
     """Stops what the placement's earlier runtime commands, Traefik network attachments and volume commands left running
-    on the worker, or without a container what the stack's earlier starts, network attachments and a removal's cleanup
-    left; a `running` CommandError when that is not confirmed."""
+    on the worker, or without a container what the stack's earlier starts, network attachments, registry collection and
+    a removal's cleanup left; a `running` CommandError when that is not confirmed."""
     try:
       if container_id is None:
-        await self.stop_units(hostname, WORKER_UNIT)
+        await self.stop_stack_leftovers(hostname)
       else:
         await self.stop_units(hostname, placement_unit(container_id))
         await self.stop_units(hostname, worker_network_unit(container_id))
@@ -380,7 +398,8 @@ class LifecycleMixin:
     """Stops what earlier stack, placement and build commands left running on the worker; a `running` CommandError
     when that is not confirmed."""
     try:
-      for prefix in (WORKER_UNIT, UNIT_PREFIX, BUILD_UNIT):
+      await self.stop_stack_leftovers(hostname)
+      for prefix in (UNIT_PREFIX, BUILD_UNIT):
         await self.stop_units(hostname, prefix)
     except Exception as error:
       raise CommandError(f"What earlier work on it left running could not be stopped: {error}", running=True) from error

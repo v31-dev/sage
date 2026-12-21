@@ -15,7 +15,7 @@ from services.manager.platform import PlatformMixin
 from services.manager.workers import WorkersMixin
 from services.metrics import Metrics
 from services.tailscale import CommandError, Tailscale
-from services.workers.rendering import BUILD_UNIT, LOCAL_REGISTRY, WORKER_UNIT, build_scope, stack_scope, worker_scope
+from services.workers.rendering import BUILD_UNIT, LOCAL_REGISTRY, REGISTRY_GC_CONTAINER, WORKER_UNIT, build_scope, stack_scope, worker_scope
 from services.workers.state import Workers
 from tests.services.manager.test_containers import Lifecycle
 from tests.services.manager.test_containers import Worker as ShellWorker
@@ -38,6 +38,14 @@ case "$1 $2" in
   "run --rm")
     echo "collect $*" >> "$state/registry-log"
     [ -e "$state/collect-fails" ] && exit 1 ;;
+  "ps -aq")
+    [ -e "$state/gc-list-fails" ] && exit 1
+    for gc in "$state"/gc-*; do
+      [ -e "$gc" ] && echo "${gc##*/gc-}"
+    done ;;
+  "rm -f")
+    shift 2
+    [ -e "$state/gc-stays" ] || for cid do rm -f "$state/gc-$cid"; done ;;
 esac
 exit 0
 """
@@ -90,11 +98,19 @@ class Hosts(ShellWorker):
 
   async def exec_command(self, hostname, command, timeout=300, unit=None, listing=False):
     self.units_run.append(unit)
-    if command.startswith("docker ps -a"):
+    if command == "docker ps -a --format '{{.Image}}'":
       if hostname in self.unlisted:
         raise CommandError(f"Error executing command on {hostname}: no route")
       return 0, list(self.images.get(hostname, ()))
     return await super().exec_command(hostname, command, timeout=timeout, unit=unit, listing=listing)
+
+  def leave_gc(self, container_id: str | None = None) -> str:
+    cid = container_id or f"{len(self.gc_containers()):012x}"
+    (self.state / f"gc-{cid}").touch()
+    return cid
+
+  def gc_containers(self) -> list[str]:
+    return sorted(path.name.removeprefix("gc-") for path in self.state.glob("gc-*"))
 
   def hold(self, repository, tag, digest):
     (self.state / "reg" / repository).mkdir(exist_ok=True)
@@ -223,7 +239,8 @@ class TestRegistryCleanup:
     assert sorted(build.task_id for build in Build.select()) == ["b-used", "b-young"]
     assert hosts.log("curled") and all(url.startswith(f"http://{LOCAL_REGISTRY}/v2/") for url in hosts.log("curled"))
     log = hosts.log("registry-log")
-    assert (log[0], log[1].startswith("collect run --rm --entrypoint registry"), log[2]) == ("stop", True, "start")
+    assert (log[0], log[1].startswith(f"collect run --rm --name {REGISTRY_GC_CONTAINER} --entrypoint registry"), log[2]) == (
+        "stop", True, "start")
     assert "registry:3.1.3 garbage-collect /etc/distribution/config.yml --delete-untagged" in log[1]
     assert f"{config.WORKER_HOME_DIR}/registry:/var/lib/registry" in log[1]
     assert BUILD_UNIT in hosts.units_run and WORKER_UNIT in hosts.units_run
@@ -246,8 +263,63 @@ class TestRegistryCleanup:
   async def test_leftover_build_and_stack_units_are_stopped_first(self, manager, hosts, registry):
     hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=BUILD_UNIT)
     hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=WORKER_UNIT)
+    hosts.leave_gc("aabbccddeeff")
     await manager.clean_registry("w1")
     assert hosts.units() == []
+    assert hosts.gc_containers() == []
+
+  async def test_a_surviving_registry_gc_container_refuses_stack_and_worker_work(self, manager, hosts, registry):
+    hosts.leave_gc("aabbccddeeff")
+    hosts.flag("gc-stays")
+    with pytest.raises(CommandError) as error:
+      await manager.stop_leftovers("w1")
+    assert error.value.running
+    with pytest.raises(CommandError) as error:
+      await manager.stop_worker_leftovers("w1")
+    assert error.value.running
+
+  async def test_a_docker_error_listing_registry_gc_fails_closed(self, manager, hosts, registry):
+    hosts.flag("gc-list-fails")
+    with pytest.raises(CommandError) as error:
+      await manager.stop_leftovers("w1")
+    assert error.value.running
+
+  async def test_a_delayed_registry_gc_stop_leaves_a_newer_gc_container_running(self, manager, hosts, registry, monkeypatch):
+    old = hosts.leave_gc("111111111111")
+    execute = hosts.exec_command
+    delayed = []
+
+    async def lose_rm(hostname, command, **options):
+      if command.startswith("docker rm -f"):
+        delayed.append(command)
+        raise CommandError("lost")
+      return await execute(hostname, command, **options)
+
+    monkeypatch.setattr(hosts, "exec_command", lose_rm)
+    with pytest.raises(CommandError) as error:
+      await manager.stop_leftovers("w1")
+    assert error.value.running
+    newer = hosts.leave_gc("222222222222")
+    with pytest.raises(CommandError):
+      await execute("w1", delayed[0])
+    assert hosts.gc_containers() == [newer]
+    assert old not in hosts.gc_containers()
+
+  @pytest.mark.parametrize("unexpected", ["not-a-container-id", "aabbccddeeff; rm -rf /", "short"])
+  async def test_a_bad_registry_gc_listing_removes_nothing(self, manager, hosts, registry, monkeypatch, unexpected):
+    cid = hosts.leave_gc("aabbccddeeff")
+    execute = hosts.exec_command
+
+    async def bad_listing(hostname, command, **options):
+      status, lines = await execute(hostname, command, **options)
+      if command.startswith("docker ps -aq"):
+        return status, [*lines, unexpected]
+      return status, lines
+
+    monkeypatch.setattr(hosts, "exec_command", bad_listing)
+    with pytest.raises(CommandError, match="Unexpected registry GC container listing"):
+      await manager.stop_leftovers("w1")
+    assert hosts.gc_containers() == [cid]
 
   @pytest.mark.parametrize("unknown", ["offline", "unlisted"])
   async def test_nothing_is_deleted_while_a_workers_containers_are_not_known(self, manager, hosts, registry, unknown):

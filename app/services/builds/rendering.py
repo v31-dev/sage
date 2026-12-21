@@ -6,7 +6,7 @@ import shlex
 import config
 from services.applications.deploy_input import DeployConfig
 from services.containers.rendering import PlacementFile, docker_config
-from services.workers.rendering import LOCAL_REGISTRY
+from services.workers.rendering import LOCAL_REGISTRY, REGISTRY_GC_CONTAINER
 from values.key_values import parse_multiline_kv
 
 # Every kind of manifest a build's image can have: an index (an image with attestations) or a manifest, OCI or Docker.
@@ -134,6 +134,6 @@ def collect_command(container: str, storage: str) -> str:
   """Stops the registry's `container`, removes from its `storage` the blobs no manifest uses and the manifests no tag
   names, with the registry's own image, and starts it again whatever the collection did; fails when either failed."""
   return (f"image=$(docker inspect -f '{{{{.Config.Image}}}}' {container}) && docker stop {container} >/dev/null && "
-          f"{{ docker run --rm --entrypoint registry -v {storage}:/var/lib/registry \"$image\" "
+          f"{{ docker run --rm --name {REGISTRY_GC_CONTAINER} --entrypoint registry -v {storage}:/var/lib/registry \"$image\" "
           "garbage-collect /etc/distribution/config.yml --delete-untagged; status=$?; "
           f"docker start {container} >/dev/null || status=1; exit $status; }}")
