@@ -122,8 +122,8 @@ class WorkersMixin:
     """Every worker's state, checked at each observation and report: a worker whose state changed is shown again, with
     the domains routed to it when its readiness changed, a change of its observed status from the last one it was
     observed in (whatever it was checking in between) is recorded in its history (with a notice when it went offline), a
-    notice is sent when one last observed offline answers again, and discovery is published again when the ready
-    workers, or those reachable and set up, changed."""
+    notice is sent when one last observed offline answers again, and discovery is published again when a worker's
+    readiness (its becoming known included), or those reachable and set up, changed."""
     previous, observed = {}, {}
 
     def changed(current):
@@ -148,7 +148,7 @@ class WorkersMixin:
           observed[hostname] = seen
       readiness = {hostname for hostname in affected if hostname in previous and hostname in current
                    and previous[hostname].view.ready != current[hostname].view.ready}
-      published = [({hostname for hostname, state in states.items() if state.view.ready},
+      published = [({hostname: state.view.ready for hostname, state in states.items() if state.view.ready is not None},
                     {(hostname, state.address) for hostname, state in states.items()
                      if state.workable}) for states in (previous, current)]
       self._workers_changed(affected)
@@ -178,10 +178,12 @@ class WorkersMixin:
       await Tailscale().observe_workers(hostnames)
     except Exception:
       self.worker_state.check()
+      self.check_discovery_holds()
       raise
     for hostname in hostnames:
       Workers().ssh_observed(hostname, Tailscale().ssh(hostname))
     self.worker_state.check()
+    self.check_discovery_holds()
     now, platform_tunnel = monotonic(), Cloudflare().get_tunnel_id(required=False)
     workers = {worker.hostname: worker for worker in Worker.select(Worker.hostname, Worker.subdomain, Worker.builds)}
     for hostname, state in self.worker_state.last.items():

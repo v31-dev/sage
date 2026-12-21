@@ -221,6 +221,9 @@ class Manager(WorkersMixin, DomainsMixin, LifecycleMixin, QueueMixin):
     if force:
       self.forced.append(("discovery", hostname))
 
+  def check_discovery_holds(self):
+    pass
+
   def request_certificate_renewal(self):
     self.renewals += 1
 

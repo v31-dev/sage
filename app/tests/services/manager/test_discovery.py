@@ -96,7 +96,9 @@ class Zone:
 
 
 class Manager(DiscoveryMixin, DomainsManager):
-  pass
+  def __init__(self):
+    super().__init__()
+    self.discovery_holds = self.discovery_holds_fact()
 
 
 @pytest.fixture
@@ -454,3 +456,77 @@ class TestDns:
     with pytest.raises(TaskFailed):
       await manager.publish_discovery_dns()
     assert notices() == [("error", "Service discovery's DNS records could not be updated: rate limited", f"{MANAGER}/domains")]
+
+
+class TestHoldExpiry:
+  async def test_an_unknown_domain_hold_expiring_republishes_discovery_once(self, clock, manager, hosts, shop):
+    await manager.publish_discovery("w1")
+    assert hosts.endpoints("w1", "_discovery-public-shop.yml") == '"a.example.test";online, "b.example.test";online'
+    manager.ready["w1"] = None
+    manager.check_discovery_holds()
+    assert queued(manager) == []
+    clock.advance(timedelta(seconds=config.UNKNOWN_HOLD_SECONDS - 1))
+    manager.check_discovery_holds()
+    assert queued(manager) == []
+    clock.advance(timedelta(seconds=1))
+    manager.check_discovery_holds()
+    assert any(key == ("publish_discovery", "w1") for key, *_ in queued(manager))
+    await manager.run()
+    assert hosts.endpoints("w1", "_discovery-public-shop.yml") == '"a.example.test";online=?0, "b.example.test";online'
+    manager.check_discovery_holds()
+    assert queued(manager) == []
+
+  async def test_a_queued_apply_hold_expiring_republishes_discovery_from_when_it_was_queued(
+          self, clock, manager, hosts, shop):
+    await manager.publish_discovery("w1")
+    clock.advance(timedelta(minutes=5))
+    manager.request_domain_applies([shop[0].id])
+    manager.check_discovery_holds()
+    assert not any(key[0] == "publish_discovery" for key, *_ in queued(manager))
+    clock.advance(timedelta(seconds=config.UNKNOWN_HOLD_SECONDS - 1))
+    manager.check_discovery_holds()
+    assert not any(key[0] == "publish_discovery" for key, *_ in queued(manager))
+    clock.advance(timedelta(seconds=1))
+    manager.check_discovery_holds()
+    assert any(key == ("publish_discovery", "w1") for key, *_ in queued(manager))
+    await manager.publish_discovery("w1")
+    assert hosts.endpoints("w1", "_discovery-public-shop.yml") == '"a.example.test";online=?0, "b.example.test";online'
+
+  @pytest.mark.parametrize("found, setup, tunnel, expires", [
+      ("unobserved", None, None, True), ("reachable", None, None, True),
+      ("unknown", "succeeded", None, False), ("unreachable", None, "healthy", False)])
+  def test_dns_membership_hold_expiry_requests_discovery_and_preserves_exceptions(
+          self, clock, manager, hosts, zone, workers, found, setup, tunnel, expires):
+    hosts.found["w2"] = found
+    Workers().record_setup("w2", setup)
+    if tunnel is not None:
+      zone.tunnels["w2"] = tunnel
+    manager.check_discovery_holds()
+    assert queued(manager) == []
+    clock.advance(timedelta(seconds=config.UNKNOWN_HOLD_SECONDS))
+    manager.check_discovery_holds()
+    assert any(key == ("publish_discovery_dns",) for key, *_ in queued(manager)) is expires
+    if expires:
+      manager.task_queue.cancel(key=("publish_discovery_dns",))
+      manager.task_queue.cancel(key=("publish_discovery", "w1"))
+      manager.check_discovery_holds()
+      assert queued(manager) == []
+
+  def test_a_failed_hold_expiry_request_is_retried_at_the_next_check(self, clock, manager, hosts, shop, monkeypatch):
+    manager.ready["w1"] = None
+    calls, request = [], manager.request_discovery
+
+    def failing_once(*args, **kwargs):
+      calls.append(True)
+      if len(calls) == 1:
+        raise RuntimeError("database is locked")
+      return request(*args, **kwargs)
+
+    monkeypatch.setattr(manager, "request_discovery", failing_once)
+    clock.advance(timedelta(seconds=config.UNKNOWN_HOLD_SECONDS))
+    manager.check_discovery_holds()
+    assert len(calls) == 1 and queued(manager) == []
+    manager.check_discovery_holds()
+    assert len(calls) == 2 and any(key == ("publish_discovery", "w1") for key, *_ in queued(manager))
+    manager.check_discovery_holds()
+    assert len(calls) == 2

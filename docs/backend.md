@@ -700,10 +700,12 @@ Manager is cut off from the tailnet, and otherwise (not observed, or not set up 
 
 Discovery is requested at the end of every Domain apply, failed ones included, and of every Domain pass, which every
 five minutes also repairs it; when whether a container with a service's Domain can be routed to changes, its becoming
-known included (the minutely container observation); and when the ready workers, or the workers reachable and set up
-with their addresses, change (each worker observation and report). A worker's setup and a subdomain change reach it
-through the pass and the applies they request. Published availability reflects detection and report lag, queue and
-worker I/O, and the client's cache lifetime; rapid changes coalesce into the latest state.
+known included (the minutely container observation); when a worker's readiness (its becoming known included) or the
+workers reachable and set up with their addresses change (each worker observation and report); and when an unknown
+availability or DNS-membership hold expires (`UNKNOWN_HOLD_SECONDS`, checked during each worker observation). A worker's
+setup and a subdomain change reach it through the pass and the applies they request. Published availability reflects
+detection and report lag, queue and worker I/O, and the client's cache lifetime; rapid changes coalesce into the latest
+state.
 
 ### Certificates And Stamps
 
