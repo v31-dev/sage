@@ -12,11 +12,15 @@ class ManagerStandIn:
 
   def __init__(self):
     self.state = "running"
+    self.restoring = False
     self.calls = []
     self.answers = {}
 
   def task_state(self):
     return self.state
+
+  def is_restoring(self):
+    return self.restoring or self.state == "restoring"
 
   def __getattr__(self, name):
     real = getattr(Manager, name, None)

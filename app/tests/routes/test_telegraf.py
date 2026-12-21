@@ -138,6 +138,16 @@ class TestRefused:
     assert (response.status_code, response.json()) == (503, {"detail": "Sage is restoring a backup."})
     assert (ingested, manager.calls, WorkerReports().latest("w1")) == ([], [], None)
 
+  def test_a_report_while_stopping_during_a_running_restore_is_refused(
+          self, client, worker, ingested, manager, monkeypatch):
+    from services.db.models import Worker
+    manager.state = "stopping"
+    manager.restoring = True
+    monkeypatch.setattr(Worker, "get_or_none", lambda *a, **k: pytest.fail("the worker was looked up while restoring"))
+    response = post(client, json.dumps(BATCH).encode())
+    assert (response.status_code, response.json()) == (503, {"detail": "Sage is restoring a backup."})
+    assert (ingested, manager.calls, WorkerReports().latest("w1")) == ([], [], None)
+
   @pytest.mark.parametrize("node", ["", "stranger", "Not A Name"])
   def test_a_name_that_is_not_a_worker_is_refused_and_kept_out(self, client, worker, ingested, manager, node):
     assert post(client, json.dumps(BATCH).encode(), node=node).status_code == 404

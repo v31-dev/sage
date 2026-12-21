@@ -503,6 +503,40 @@ class TestRestore:
     await manager.run()
     assert states == [["interrupted", "succeeded"]]
 
+  async def test_a_cleanup_error_after_install_still_finalizes_the_restore(
+          self, manager, stores, worker, application, monkeypatch):
+    Settings().set("s3", STORE_A)
+    Build.create(task_id="b1", application=application, worker="w1", ref="", build_hash="h", status="running", started_at=utcnow())
+    await take(manager)
+    row = Backup.get()
+    Worker.create(hostname="w2", subdomain="blue")
+    Settings().set("s3", STORE_B)
+    Workers().record_setup("w1", "succeeded")
+
+    import os
+
+    real_path_unlink, real_os_unlink = Path.unlink, os.unlink
+
+    def failing_path_unlink(self, *args, **kwargs):
+      if ".restore-" in self.name:
+        raise OSError("busy")
+      return real_path_unlink(self, *args, **kwargs)
+
+    def failing_os_unlink(path, *args, **kwargs):
+      if Path(path).is_relative_to(config.TMP_DIR):
+        raise OSError("temp busy")
+      return real_os_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", failing_path_unlink)
+    monkeypatch.setattr(os, "unlink", failing_os_unlink)
+    manager.request_platform_restore(row.id)
+    await manager.run()
+    assert [w.hostname for w in Worker.select()] == ["w1"]
+    assert [build.status for build in Build.select()] == ["interrupted"]
+    assert Settings().get("s3") == STORE_B and Workers().setup("w1") is None
+    assert manager.task_state() == "running"
+    assert manager.notices[-1] == (f"Platform restored from the backup taken at {taken_at(row.s3_path)}.", "success", "/backups")
+
   async def test_a_failed_download_changes_nothing_and_reconciles(self, manager, stores, backup, caplog):
     caplog.set_level("INFO")
     manager.request_platform_restore(backup.id)

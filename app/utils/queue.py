@@ -415,6 +415,12 @@ class TaskQueue:
   def state(self) -> QueueState:
     return self._state
 
+  @property
+  def restoring(self) -> bool:
+    """True while a restore is waiting or running, even after `stop()` switches state to stopping."""
+    with self._lock:
+      return self._state == QueueState.RESTORING or any(task.task_id == self._restore_id for task in self._running)
+
   def pause(self):
     """Start no new tasks until resume(); running tasks finish. No-op unless running."""
     with self._lock:

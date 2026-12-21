@@ -956,11 +956,33 @@ class TestRestore:
   def test_stopping_cancels_a_waiting_restore_with_the_tasks_before_it(self, lane):
     lane.add(done, key=("waiting",))
     self.restore(lane)
+    assert lane.queue.restoring is True
     lane.queue.stop()
     assert lane.recorded == [("waiting", "cancelled"), ("restore_platform", "cancelled")]
     assert lane.queue.snapshot()["queued"] == [] and lane.queue.state == QueueState.STOPPING
+    assert lane.queue.restoring is False
     lane.queue.dispatch_tick()
     assert lane.queue.snapshot()["running"] == []
+
+  async def test_stopping_while_a_restore_runs_keeps_restoring_until_it_finishes(self, lane):
+    work, release = holding()
+
+    async def restore():
+      try:
+        await work()
+      finally:
+        lane.queue.end_restore()
+
+    self.restore(lane, task=restore)
+    lane.queue.dispatch_tick()
+    assert lane.queue.state == QueueState.RESTORING and lane.queue.restoring is True
+    lane.queue.stop()
+    assert lane.queue.state == QueueState.STOPPING and lane.queue.restoring is True
+    release.set()
+    while lane.queue.snapshot()["running"]:
+      await asyncio.sleep(0)
+    assert lane.queue.state == QueueState.STOPPING and lane.queue.restoring is False
+    assert lane.recorded == [("restore_platform", "completed")]
 
 
 class TestQueries:

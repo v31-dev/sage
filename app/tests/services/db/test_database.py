@@ -519,6 +519,32 @@ class TestPlatformCopies:
     assert (Instance.get().state_generation, ContainerEvent.select().count()) == (generation, 1)
     assert [path for path in config.DB_PATH.parent.iterdir() if ".restore-" in path.name] == []
 
+  def test_a_safety_copy_unlink_error_does_not_fail_a_committed_install_or_mask_a_rollback(
+          self, live, tmp_path, monkeypatch, caplog):
+    Database().snapshot(tmp_path / "snapshot.db")
+    Worker.create(hostname="w2", subdomain="blue")
+    generation = Instance.get().state_generation
+    real_unlink = Path.unlink
+
+    def failing_unlink(self, *args, **kwargs):
+      if ".restore-" in self.name:
+        raise OSError("busy")
+      return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+    with caplog.at_level(logging.WARNING, logger="services.db.database"):
+      run = Database().install(tmp_path / "snapshot.db", {})
+    assert run and [worker.hostname for worker in Worker.select()] == ["w1"]
+    assert Instance.get().state_generation != generation
+    assert "Could not remove the restore safety copy" in caplog.text
+
+    def refuse(*_):
+      raise SchemaRefused(config.DB_PATH, "its tables differ")
+
+    monkeypatch.setattr(Database(), "migrate", refuse)
+    with pytest.raises(SchemaRefused):
+      Database().install(tmp_path / "snapshot.db", {})
+
 
 def test_a_checkpoint_leaves_every_committed_change_in_the_file_alone_and_the_wal_empty(db, tmp_path):
   Project.create(name="demo", label="Demo")

@@ -220,13 +220,13 @@ class PlatformMixin:
       if session is None:
         raise Exception("the configured store is not the one this restore was asked for")
       store = Settings().get("s3")
-      with TemporaryDirectory(dir=config.TMP_DIR) as directory:
+      with TemporaryDirectory(dir=config.TMP_DIR, ignore_cleanup_errors=True) as directory:
         encrypted, plain = Path(directory) / "platform.db.enc", Path(directory) / "platform.db"
         await session.download_key(s3_path, str(encrypted), raw_path=True)
         await run_in_executor_with_context(decrypt_file, encrypted, plain)
         logger.info(f"Downloaded and decrypted the backup taken at {taken_at(s3_path)}.")
         run = await run_in_executor_with_context(Database().install, plain, {"s3": store})
-      restored = True
+        restored = True
       Settings().load_all()
       for consumer, key in ((S3(), "s3"), (Notifications(), "notifications")):
         saved = Settings().snapshot(key)
