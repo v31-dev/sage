@@ -495,8 +495,12 @@ class ContainersMixin:
   async def cleanup_orphan(self, hostname: str, container_id: str):
     """Removes what this Sage left on the worker for a container it has no row for: its runtime and its placement,
     volume data included, after what its runtime commands left running, which is stopped whatever is found. Nothing is
-    done while the row is there or when its record or runtime is another Sage's, and nothing but that stop when nothing
-    of it is left (what asked for it saw the worker before the container's Delete ended)."""
+    done while the row is there, once the worker's row is gone, or when its record or runtime is another Sage's, and
+    nothing but that stop when nothing of it is left (what asked for it saw the worker before the container's Delete
+    ended)."""
+    if not Worker.select().where(Worker.hostname == hostname).exists():
+      logger.info(f"Worker {hostname} is no longer configured; nothing to clean up.")
+      return
     if Container.select().where((Container.id == container_id) & (Container.worker == hostname)).exists():
       logger.info(f"Container {container_id} is on {hostname} again; nothing to clean up.")
       return

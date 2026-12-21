@@ -1780,6 +1780,14 @@ class TestOrphanCleanup:
     assert not directory.exists() and worker_host.runtime(SimpleNamespace(id=ORPHAN)) is None
     assert notices() == [("warning", "Removed a leftover container from worker w1.", f"{MANAGER}/workers/w1")]
 
+  async def test_a_cleanup_that_outlives_its_workers_row_reaches_nothing(self, manager, worker_host, notices):
+    from services.db.models import Worker
+    directory = orphan_placement(worker_host)
+    Worker.delete().where(Worker.hostname == "w1").execute()
+    await manager.cleanup_orphan("w1", ORPHAN)
+    assert directory.exists() and worker_host.runtime(SimpleNamespace(id=ORPHAN)) is not None
+    assert manager.traefik_networks == [] and notices() == []
+
   async def test_a_cleanup_asks_for_traefiks_networks_so_its_network_goes(self, manager, worker_host, container):
     orphan_placement(worker_host, running=False)
     await manager.cleanup_orphan("w1", ORPHAN)

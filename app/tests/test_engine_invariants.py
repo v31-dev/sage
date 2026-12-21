@@ -931,10 +931,8 @@ def _dict_entries(fn: _Function, expr: ast.AST | None, seen: frozenset[str] = fr
   return keys, values, dynamic
 
 
-def test_task_closures_and_params_carry_no_orm_models_or_content():
-  """Tasks receive IDs and operational flags in `params` and frozen snapshots or editable content in `inputs`, never
-  ORM model instances in `params`, `inputs`, or a nested task closure."""
-  modules, functions, _, _, nested = _codebase()
+def _models(modules: list[_Module], functions: list[_Function]) -> tuple[set[str], dict[str, set[str]], set[str]]:
+  """The model classes, the Manager functions annotated to return one (by name), and the models' backref names."""
   models_module = next(m for m in modules if m.path == "services/db/models.py")
   model_classes = {node.name for node in models_module.tree.body if isinstance(node, ast.ClassDef)}
   return_models: dict[str, set[str]] = {}
@@ -945,6 +943,16 @@ def test_task_closures_and_params_carry_no_orm_models_or_content():
       found = {n.id for n in ast.walk(ann) if isinstance(n, ast.Name) and n.id in model_classes}
       if found:
         return_models[fn.node.name] = found
+  backrefs = {keyword.value.value for node in ast.walk(models_module.tree) if isinstance(node, ast.Call)
+              for keyword in node.keywords if keyword.arg == "backref" and isinstance(keyword.value, ast.Constant)}
+  return model_classes, return_models, backrefs
+
+
+def test_task_closures_and_params_carry_no_orm_models_or_content():
+  """Tasks receive IDs and operational flags in `params` and frozen snapshots or editable content in `inputs`, never
+  ORM model instances in `params`, `inputs`, or a nested task closure."""
+  modules, functions, _, _, nested = _codebase()
+  model_classes, return_models, _ = _models(modules, functions)
 
   builders: dict[str, list[str]] = {}
   for fn in functions:
@@ -1015,6 +1023,88 @@ def test_task_closures_and_params_carry_no_orm_models_or_content():
 
   assert checked_sites > 0, "No manager enqueue sites found."
   assert not violations, "Task closures, params, and inputs must not carry ORM models or non-operational content:\n" + "\n".join(violations)
+
+
+MATERIALIZERS = {"list", "tuple", "set", "frozenset", "sorted", "dict"}
+
+
+def _lazy_query_loop_violations(modules: list[_Module], functions: list[_Function]) -> list[str]:
+  """Loops in a coroutine that await while they step a query: over a model's `select` chain, a name bound to one, or
+  a model instance's backref, not read into a collection first."""
+  model_classes, return_models, backrefs = _models(modules, functions)
+
+  def lazy(expr: ast.AST, models: set[str], queries: set[str]) -> bool:
+    if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id in MATERIALIZERS:
+      return False
+    if isinstance(expr, ast.Name):
+      return expr.id in queries
+    if isinstance(expr, ast.Attribute) and expr.attr in backrefs and _root_name(expr) in models:
+      return True
+    return any(isinstance(node, ast.Call) and (_dotted(node.func) or [""])[0] in model_classes
+               and (_dotted(node.func) or [""])[-1] == "select" for node in ast.walk(expr))
+
+  violations = []
+  for fn in functions:
+    if not isinstance(fn.node, ast.AsyncFunctionDef):
+      continue
+    models, queries = _model_locals(fn, model_classes, return_models), set()
+    for node in sorted(_own_nodes(fn.node), key=lambda node: (getattr(node, "lineno", 0), getattr(node, "col_offset", 0))):
+      if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+        if lazy(node.value, models, queries):
+          queries.add(node.targets[0].id)
+      elif (isinstance(node, ast.For) and lazy(node.iter, models, queries)
+            and any(isinstance(inner, (ast.Await, ast.AsyncFor, ast.AsyncWith)) for inner in _own_nodes(node))):
+        violations.append(f"{fn.module.path}:{node.lineno} ({fn.name}): `for ... in {ast.unparse(node.iter)}` awaits")
+  return violations
+
+
+def test_no_await_while_a_query_is_stepped():
+  """A coroutine never awaits inside a loop over a lazily stepped query: the open statement holds a read snapshot on
+  the event loop's shared SQLite connection, and once another thread commits, every write on that connection fails
+  at once (a stale snapshot is not retried by busy_timeout). Read the rows into a list first."""
+  modules, functions, *_ = _codebase()
+  violations = _lazy_query_loop_violations(modules, functions)
+  assert not violations, "Read a query into a list before awaiting in its loop:\n" + "\n".join(violations)
+
+
+def test_lazy_query_loop_check_catches_selects_bound_names_and_backrefs():
+  models = _Module("services/db/models.py", """
+class Worker(Model):
+  pass
+
+class Container(Model):
+  worker = ForeignKeyField(Worker, backref="containers")
+""")
+  caller = _Module("services/manager/caller.py", """
+async def chain():
+  for worker in Worker.select(Worker.hostname).where(~Worker.removing):
+    await probe(worker)
+
+async def bound():
+  rows = Worker.select()
+  for row in rows:
+    await probe(row)
+
+async def backref(hostname):
+  worker = Worker.get_or_none(Worker.hostname == hostname)
+  for container in worker.containers:
+    await mark(container)
+
+async def read_first():
+  for worker in list(Worker.select()):
+    await probe(worker)
+
+async def no_await():
+  for worker in Worker.select():
+    probe(worker)
+
+def sync():
+  for worker in Worker.select():
+    probe(worker)
+""")
+  modules, functions, *_ = _analyze([models, caller])
+  violations = _lazy_query_loop_violations(modules, functions)
+  assert {hit.split(" ")[1] for hit in violations} == {"(chain):", "(bound):", "(backref):"}
 
 
 def _unit_stops(body: _Function) -> tuple[list[str], set[str], bool]:
