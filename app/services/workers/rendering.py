@@ -25,15 +25,11 @@ def build_scope(hostname: str) -> str:
 
 # The network of the stack's tunnels and Traefik, named in the Compose template.
 EDGE_NETWORK = "sage_edge"
-# The line `edge_network_command` prints when it had to create the network.
-EDGE_NETWORK_CREATED = "created"
 
 
 def edge_network_command() -> str:
-  """Creates the edge network when it is missing, saying `EDGE_NETWORK_CREATED` then, and lists its subnets, one a line,
-  for `decisions.edge_subnets`."""
-  return (f"docker network inspect {EDGE_NETWORK} >/dev/null 2>&1 || "
-          f"{{ docker network create {EDGE_NETWORK} >/dev/null && echo {EDGE_NETWORK_CREATED}; }}; "
+  """Creates the edge network when it is missing and lists its subnets, one a line, for `decisions.edge_subnets`."""
+  return (f"docker network inspect {EDGE_NETWORK} >/dev/null 2>&1 || docker network create {EDGE_NETWORK} >/dev/null; "
           f"docker network inspect -f '{{{{range .IPAM.Config}}}}{{{{println .Subnet}}}}{{{{end}}}}' {EDGE_NETWORK}")
 
 

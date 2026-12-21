@@ -25,8 +25,8 @@ from services.workers import commands
 from services.workers.decisions import (TASKS, addressable, alias_changes, correction, dns_exceptions, edge_subnets, parse_aliases, parse_networks,
                                         reboot_outcome, split_stack, stack_services, status_change, stray_traefik_files, traefik_network_changes,
                                         worker_claim_refusal, worker_owner)
-from services.workers.rendering import (BUILD_UNIT, DEFAULT_DNS_CONTAINER, EDGE_NETWORK_CREATED, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH,
-                                        REGISTRY_DIR, TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, edge_network_command,
+from services.workers.rendering import (BUILD_UNIT, DEFAULT_DNS_CONTAINER, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH, REGISTRY_DIR,
+                                        TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, edge_network_command,
                                         firewall_fingerprint, infra_fingerprint, prune_command, remove_edge_network_command, render_firewall,
                                         render_infrastructure, stack_scope, tmp_cleanup_command, traefik_files_command, worker_scope)
 from services.workers.state import Workers, WorkerState, is_addressable, is_workable, worker_payload, worker_state
@@ -187,7 +187,10 @@ class WorkersMixin:
       Workers().ssh_observed(hostname, Tailscale().ssh(hostname))
     self.worker_state.check()
     now, platform_tunnel = monotonic(), Cloudflare().get_tunnel_id(required=False)
+    workers = {worker.hostname: worker for worker in Worker.select(Worker.hostname, Worker.subdomain, Worker.builds)}
     for hostname, state in self.worker_state.last.items():
+      if (worker := workers.get(hostname)) is None:
+        continue
       since_setup_failure, since_removal_failure, since_stack_repair = (
           None if (at := held.get(hostname)) is None else now - at
           for held in (self.setup_failures, self.removal_failures, self.stack_repairs))
@@ -196,7 +199,11 @@ class WorkersMixin:
                           ready=state.view.ready, stack_down=state.report.stack_down,
                           silent_seconds=WorkerReports().silent_for(hostname), since_setup_failure=since_setup_failure,
                           since_removal_failure=since_removal_failure, since_stack_repair=since_stack_repair,
-                          platform_tunnel=platform_tunnel, setup_platform_tunnel=Workers().setup_platform_tunnel(hostname))
+                          platform_tunnel=platform_tunnel, setup_platform_tunnel=Workers().setup_platform_tunnel(hostname),
+                          subdomain=worker.subdomain, setup_subdomain=Workers().setup_subdomain(hostname),
+                          builds=worker.builds, setup_builds=Workers().setup_builds(hostname),
+                          edge_subnets=Workers().edge_subnets(hostname),
+                          setup_edge_subnets=Workers().setup_edge_subnets(hostname))
       if wanted == "remove":
         self.request_removal(hostname)
       elif wanted == "converge":
@@ -256,7 +263,8 @@ class WorkersMixin:
         if Workers().setup(hostname) != "refused":
           record_worker_event(hostname, "ownership", "rejected", reason={"refusal": refusal})
         logger.warning(f"Worker {hostname} is not set up: {refusal}.")
-        Workers().record_setup(hostname, "refused", address, cloudflare.get_tunnel_id(required=False))
+        Workers().record_setup(hostname, "refused", address, cloudflare.get_tunnel_id(required=False),
+                               subdomain=worker.subdomain, builds=worker.builds)
         self.setup_failures[hostname] = monotonic()
         return
       await self.stop_leftovers(hostname)
@@ -271,9 +279,11 @@ class WorkersMixin:
       tunnel = await run_in_executor_with_context(cloudflare.create_tunnel, cloudflare.worker_tunnel_name(hostname))
       await run_in_executor_with_context(cloudflare.sync_worker_records, hostname, worker.subdomain, address)
       _, networks = await Tailscale().exec_command(hostname, edge_network_command(), timeout=30)
+      subnets = edge_subnets(networks)
+      Workers().record_edge_subnets(hostname, subnets)
       platform_tunnel = cloudflare.get_tunnel_id()
       inputs = InfraInputs(hostname, address, Tailscale().ip(), cloudflare.domain, platform_tunnel, tunnel, config.VERSION,
-                           config.REPORT_INTERVAL_SECONDS, edge_subnets(networks), worker.subdomain, worker.builds)
+                           config.REPORT_INTERVAL_SECONDS, subnets, worker.subdomain, worker.builds)
       fingerprint = infra_fingerprint(inputs)
       if force or revisions.get("infra") != fingerprint:
         logger.info(f"Its stack is out of date ({'forced' if force else 'changed'}): writing its files and restarting it.")
@@ -281,6 +291,7 @@ class WorkersMixin:
         tunnel_token = (await run_in_executor_with_context(cloudflare.get_tunnel_token, tunnel)).token
         discovery_token = (await run_in_executor_with_context(cloudflare.get_tunnel_token, platform_tunnel)).token
         _, group = await Tailscale().exec_command(hostname, "stat -c %g /var/run/docker.sock", timeout=30, listing=True)
+        await Workers().clear_revision(hostname, "infra")
         for file in render_infrastructure(inputs, tunnel_token, discovery_token, group[-1].strip(), home):
           await Tailscale().sync_file(hostname, config.TEMPLATES_DIR / "worker/file", f"{home}/{file.path}",
                                       {"CONTENT": file.content}, mode=file.mode)
@@ -324,6 +335,7 @@ class WorkersMixin:
           hostname, f"cat \"$(docker inspect -f '{{{{.ResolvConfPath}}}}' {DEFAULT_DNS_CONTAINER})\"", timeout=30, listing=True)
       firewall = render_firewall(dns_exceptions(resolv_conf), home)
       if force or revisions.get("firewall") != firewall_fingerprint(firewall):
+        await Workers().clear_revision(hostname, "firewall")
         for file in firewall:
           await Tailscale().sync_file(hostname, config.TEMPLATES_DIR / "worker/file", f"{home}/{file.path}",
                                       {"CONTENT": file.content}, mode=file.mode)
@@ -349,7 +361,8 @@ class WorkersMixin:
         logger.info("Its certificates aren't copied yet: their copy requested.")
         self.request_certificate_distribution(hostname)
       moved = Workers().setup_address(hostname) != address
-      Workers().record_setup(hostname, "succeeded", address, platform_tunnel)
+      Workers().record_setup(hostname, "succeeded", address, platform_tunnel, subdomain=worker.subdomain,
+                             builds=worker.builds, edge_subnets=inputs.edge_subnets)
       self.setup_failures.pop(hostname, None)
       if worker.builds:
         self.request_build_discovery(hostname)
@@ -366,7 +379,8 @@ class WorkersMixin:
       logger.info(f"Set up at {address}.")
     except Exception as error:
       Workers().record_setup(hostname, "failed", address,
-                             platform_tunnel if platform_tunnel is not None else cloudflare.get_tunnel_id(required=False))
+                             platform_tunnel if platform_tunnel is not None else cloudflare.get_tunnel_id(required=False),
+                             subdomain=worker.subdomain, builds=worker.builds)
       self.setup_failures[hostname] = monotonic()
       record_worker_event(hostname, "infrastructure", "failed", reason={"error": str(error)})
       Notifications().notify(f"Worker {hostname} could not be set up: {error}", "error", f"/workers/{hostname}",
@@ -388,6 +402,8 @@ class WorkersMixin:
       return
     await self.stop_leftovers(hostname)
     _, networks = await Tailscale().exec_command(hostname, edge_network_command(), timeout=30)
+    subnets = edge_subnets(networks)
+    Workers().record_edge_subnets(hostname, subnets)
     started, failed = await self._start_stack(hostname, worker.builds)
     if started or failed:
       record_worker_event(hostname, "repair", "succeeded", reason={"started": started, "failed": failed})
@@ -397,10 +413,9 @@ class WorkersMixin:
       logger.info(f"Worker {hostname}'s stack has nothing to start.")
     self.request_traefik_networks(hostname)
     # Its new subnet is what Traefik must trust: the worker's setup writes that.
-    if EDGE_NETWORK_CREATED in {line.strip() for line in networks}:
-      logger.info(f"Worker {hostname}'s edge network was missing and is created again; its setup follows.")
-      if self.request_convergence(hostname) is None:
-        Workers().record_setup(hostname, None)
+    if subnets != Workers().setup_edge_subnets(hostname):
+      logger.info(f"Worker {hostname}'s edge network subnet changed; its setup follows.")
+      self.request_convergence(hostname)
 
   def request_traefik_networks(self, hostname: str | None = None):
     """Queues the check of Traefik's attachment to the applications' networks on `hostname` or on every worker reachable

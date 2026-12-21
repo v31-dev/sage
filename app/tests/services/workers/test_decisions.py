@@ -315,6 +315,20 @@ def test_a_service_down_is_repaired_only_once_the_workers_setup_succeeded():
   assert corrected(setup="failed", since_setup_failure=0, stack_down=("vector",)) is None
 
 
+@pytest.mark.parametrize("overrides", [
+    {"subdomain": "blue", "setup_subdomain": "red"},
+    {"builds": True, "setup_builds": False},
+    {"edge_subnets": ("172.25.0.0/16",), "setup_edge_subnets": ("172.22.0.0/16",)},
+], ids=["subdomain", "builds", "edge-subnets"])
+def test_a_set_up_worker_converges_when_its_config_or_edge_subnets_differ_from_what_setup_applied(overrides):
+  assert corrected(**overrides) == "converge"
+
+
+def test_matching_config_and_edge_subnets_ask_for_no_convergence():
+  assert corrected(subdomain="red", setup_subdomain="red", builds=True, setup_builds=True,
+                   edge_subnets=("172.22.0.0/16",), setup_edge_subnets=("172.22.0.0/16",)) is None
+
+
 @pytest.mark.parametrize("ssh, connected, down, unknown", [
     ("reachable", "reachable", "reachable", "reachable"),
     ("unobserved", "unobserved", "unobserved", "unobserved"),

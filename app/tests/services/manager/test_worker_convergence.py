@@ -93,6 +93,11 @@ class Hosts:
       if self.on_boot:
         self.on_boot(boot)
       return 0, [boot]
+    if command.startswith("rm -f "):
+      for path in shlex.split(command)[2:]:
+        if path != "--":
+          self.files.pop(f"{hostname}:{path}", None)
+      return 0, []
     if f"{HOME}/revisions" in command:
       prefix = f"{hostname}:{HOME}/revisions/"
       return 0, [f"{path[len(hostname) + 1:]}:{content}" for path, (content, _) in self.files.items() if path.startswith(prefix)]
@@ -105,17 +110,14 @@ class Hosts:
     if command.startswith("stat -c %g"):
       return 0, ["998"]
     if command.startswith("docker network inspect sage_edge >/dev/null 2>&1 || "):
-      created, self.edge_network = not self.edge_network, True
-      return 0, ["created"] * created + list(self.edge_subnets)
+      self.edge_network = True
+      return 0, list(self.edge_subnets)
     if command.endswith(" /proc/meminfo"):
       return 0, [str(self.mem_total_kb)]
     if command == routes_command(f"{HOME}/traefik/dynamic"):
       prefix = f"{hostname}:{HOME}/traefik/dynamic/domain-"
       return 0, [f"{path[len(hostname) + 1:]}:{content.splitlines()[0]}" for path, (content, _) in self.files.items()
                  if path.startswith(prefix)]
-    if command.startswith("rm -f "):
-      for path in command[len("rm -f "):].removeprefix("-- ").split():
-        self.files.pop(f"{hostname}:{path}", None)
     if command.startswith(f"cd {HOME} && find "):
       under = [path.split(f"{hostname}:{HOME}/", 1)[1] for path in self.files if path.startswith(f"{hostname}:{HOME}/")]
       return 0, sorted({"/".join(path.split("/")[:3]) for path in under
@@ -654,7 +656,7 @@ class TestStackRepair:
         "Could not start vector: Error executing command on w1: exit code 1"]
 
   async def test_a_repair_succeeds_when_only_a_service_that_is_not_essential_could_not_be_started(self, manager, hosts, worker, notices):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", edge_subnets=("172.22.0.0/16",))
     hosts.running -= {"vector"}
     hosts.fails = "--force-recreate --quiet-pull vector"
     await manager.repair_worker_stack("w1")
@@ -698,31 +700,55 @@ class TestStackRepair:
 
   async def test_a_repair_that_had_to_create_the_edge_network_starts_the_stack_then_asks_for_the_workers_setup(
           self, manager, hosts, worker):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", edge_subnets=("172.22.0.0/16",))
     hosts.running -= {"traefik", "cloudflared", "cloudflared-discovery"}
     hosts.edge_network = False
+    hosts.edge_subnets = ["172.25.0.0/16"]
     await manager.repair_worker_stack("w1")
     assert hosts.edge_network and hosts.running == set(stack_services(False))
     assert Workers().setup("w1") == "succeeded"
     assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False),
                                   ("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
 
-  async def test_a_repair_that_created_the_edge_network_drops_only_its_setup_when_convergence_is_refused(
+  async def test_a_repair_whose_edge_subnet_changed_still_converges_after_refusal_without_dropping_setup(
           self, manager, hosts, worker):
     Worker.create(hostname="w2", subdomain="w2")
-    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform")
-    Workers().record_setup("w2", "succeeded", "100.64.0.3", "tunnel-platform")
+    hosts.found["w2"], hosts.addresses["w2"] = "reachable", "100.64.0.3"
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform", subdomain="red", builds=False,
+                           edge_subnets=("172.22.0.0/16",))
+    Workers().record_setup("w2", "succeeded", "100.64.0.3", "tunnel-platform", subdomain="w2", builds=False,
+                           edge_subnets=("172.22.0.0/16",))
     hosts.edge_network = False
+    hosts.edge_subnets = ["172.25.0.0/16"]
     manager.add_restore(task=asyncio.sleep, name="restore_platform", executor="main", params={"delay": 0})
     await manager.repair_worker_stack("w1")
-    assert (Workers().setup("w1"), Workers().setup("w2")) == (None, "succeeded")
+    assert (Workers().setup("w1"), Workers().setup("w2")) == ("succeeded", "succeeded")
     manager.end_restore()
     await manager.observe_workers()
     assert [name for name, key, *_ in requested(manager) if key == ["converge_worker", "w1"]] == ["converge_worker"]
     assert [name for name, key, *_ in requested(manager) if key == ["converge_worker", "w2"]] == []
 
+  async def test_a_failed_repair_after_edge_network_subnet_change_still_converges_traefik(
+          self, manager, hosts, worker):
+    await manager.converge_worker("w1")
+    assert '"172.22.0.0/16"' in hosts.stack("w1")["traefik/traefik.yml"][0]
+    hosts.edge_network = False
+    hosts.edge_subnets = ["172.25.0.0/16"]
+    hosts.running -= {"traefik"}
+    hosts.fails = "--force-recreate --quiet-pull traefik"
+    with pytest.raises(Exception, match="exit code 1"):
+      await manager.repair_worker_stack("w1")
+    hosts.fails = None
+    await manager.repair_worker_stack("w1")
+    assert [name for name, *_ in requested(manager)] == ["sync_traefik_networks", "converge_worker"]
+    manager.task_queue.cancel(scope="worker")
+    await manager.observe_workers()
+    assert requested(manager) == [("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
+    await manager.converge_worker("w1")
+    assert '"172.25.0.0/16"' in hosts.stack("w1")["traefik/traefik.yml"][0]
+
   async def test_a_repair_whose_edge_network_is_there_asks_for_no_setup(self, manager, hosts, worker):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", edge_subnets=("172.22.0.0/16",))
     hosts.running -= {"traefik"}
     await manager.repair_worker_stack("w1")
     assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False)]
@@ -765,7 +791,7 @@ class TestTraefikNetworks:
     assert f"docker network connect sage-{placed.id} traefik" in command and f"docker network rm sage-{self.GONE}" in command
 
   async def test_a_stack_repair_asks_for_the_check_once_the_stack_runs_and_changes_no_network_itself(self, manager, hosts, placed):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", edge_subnets=("172.22.0.0/16",))
     hosts.running -= {"traefik"}
     await manager.repair_worker_stack("w1")
     assert any(" up -d " in command for command in hosts.commands) and self.changes(hosts) == []
@@ -1100,7 +1126,7 @@ class TestRequests:
     assert requested(manager) == [("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
 
   async def test_a_failed_setup_is_tried_again_only_after_the_retry_time(self, manager, hosts, worker, monotonic):
-    Workers().record_setup("w1", "failed", "100.64.0.2", "tunnel-platform")
+    Workers().record_setup("w1", "failed", "100.64.0.2", "tunnel-platform", subdomain="red", builds=False)
     manager.setup_failures["w1"] = monotonic.now
     monotonic.now += config.WORKER_SETUP_RETRY_SECONDS - 1
     await manager.observe_workers()
@@ -1152,7 +1178,7 @@ class TestRequests:
                            ids=["an essential service down", "a service that is not essential down"])
   async def test_a_set_up_worker_with_a_service_of_its_stack_down_gets_it_repaired_once_per_cooldown(
           self, manager, hosts, worker, monotonic, running):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform", subdomain="red", builds=False)
     report(running=running)
     await manager.observe_workers()
     assert requested(manager) == [("repair_worker_stack", ["repair_worker_stack", "w1"], ["worker:w1:stack"], False)]
@@ -1165,7 +1191,7 @@ class TestRequests:
     assert [name for name, *_ in requested(manager)] == ["repair_worker_stack"]
 
   async def test_a_worker_silent_for_less_than_a_minute_is_not_repaired(self, manager, hosts, worker, monotonic, clock):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform", subdomain="red", builds=False)
     report()
     clock.advance(timedelta(seconds=config.REPORT_STALE_SECONDS + 1))
     await manager.observe_workers()
@@ -1173,6 +1199,24 @@ class TestRequests:
     clock.advance(timedelta(seconds=config.WORKER_STACK_SILENCE_SECONDS))
     await manager.observe_workers()
     assert [name for name, *_ in requested(manager)] == ["repair_worker_stack"]
+
+  @pytest.mark.parametrize("changes", [{"builds": True}, {"subdomain": "blue"}], ids=["builds", "subdomain"])
+  async def test_a_worker_edit_skipped_during_a_tailnet_outage_converges_after_reconnect(
+          self, manager, hosts, worker, changes):
+    await manager.converge_worker("w1")
+    manager.task_queue.cancel(scope="worker")
+    commands.update_worker("w1", changes)
+    hosts.found["w1"] = "unknown"
+    await manager.observe_workers()
+    await manager.converge_worker("w1")
+    assert Workers().setup("w1") == "succeeded"
+    hosts.found["w1"] = "reachable"
+    await manager.observe_workers()
+    assert requested(manager) == [("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
+    await manager.converge_worker("w1")
+    manager.task_queue.cancel(scope="worker")
+    await manager.observe_workers()
+    assert requested(manager) == []
 
   def test_a_forced_convergence_is_a_task_of_its_own_whose_id_is_answered(self, manager, worker):
     manager.request_convergence("w1")
@@ -1627,9 +1671,57 @@ class TestBuilds:
 
   async def test_a_stopped_registry_is_repaired_while_the_worker_stays_online(self, manager, hosts, builder, monotonic):
     hosts.running -= {"registry"}
-    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform", subdomain="red", builds=True)
     report(running=hosts.running)
     manager.worker_state.check()
     assert manager.worker_state.last["w1"].view.status == "online"
     await manager.observe_workers()
     assert [name for name, *_ in requested(manager)] == ["repair_worker_stack"]
+
+  async def test_a_failed_subdomain_update_and_revert_still_rewrites_the_stack(self, manager, hosts, builder, notices):
+    await manager.converge_worker("w1")
+    assert "Host(`registry.red.int.example.test`)" in hosts.stack("w1")["traefik/dynamic/registry.yml"][0]
+    commands.update_worker("w1", {"subdomain": "blue"})
+    hosts.fails = "restart traefik"
+    with pytest.raises(TaskFailed):
+      await manager.converge_worker("w1")
+    assert hosts.stamp("w1", "infra") is None
+    assert "Host(`registry.blue.int.example.test`)" in hosts.stack("w1")["traefik/dynamic/registry.yml"][0]
+    hosts.fails = None
+    commands.update_worker("w1", {"subdomain": "red"})
+    await manager.converge_worker("w1")
+    assert Workers().setup("w1") == "succeeded"
+    assert "Host(`registry.red.int.example.test`)" in hosts.stack("w1")["traefik/dynamic/registry.yml"][0]
+    assert hosts.stamp("w1", "infra") == fingerprint(subdomain="red", builds=True)
+
+  async def test_a_failed_builds_change_and_revert_still_rewrites_the_compose_file(self, manager, hosts, builder, notices):
+    await manager.converge_worker("w1")
+    assert "registry:" in hosts.stack("w1")["docker-compose.yml"][0]
+    commands.update_worker("w1", {"builds": False})
+    hosts.fails = "restart traefik"
+    with pytest.raises(TaskFailed):
+      await manager.converge_worker("w1")
+    assert hosts.stamp("w1", "infra") is None
+    assert "registry:" not in hosts.stack("w1")["docker-compose.yml"][0]
+    hosts.fails = None
+    commands.update_worker("w1", {"builds": True})
+    await manager.converge_worker("w1")
+    assert Workers().setup("w1") == "succeeded"
+    assert "registry:" in hosts.stack("w1")["docker-compose.yml"][0]
+    assert hosts.stamp("w1", "infra") == fingerprint(subdomain="red", builds=True)
+
+  async def test_a_failed_firewall_update_and_revert_still_rewrites_the_firewall(self, manager, hosts, worker, notices):
+    await manager.converge_worker("w1")
+    old_table = hosts.stack("w1")["firewall/sage.nft"][0]
+    hosts.resolvers = "10.0.0.2"
+    hosts.fails = "systemctl daemon-reload"
+    with pytest.raises(TaskFailed):
+      await manager.converge_worker("w1")
+    assert hosts.stamp("w1", "firewall") is None
+    assert "10.0.0.2" in hosts.stack("w1")["firewall/sage.nft"][0]
+    hosts.fails = None
+    hosts.resolvers = "1.1.1.1 8.8.8.8"
+    await manager.converge_worker("w1")
+    assert Workers().setup("w1") == "succeeded"
+    assert hosts.stack("w1")["firewall/sage.nft"][0] == old_table
+    assert hosts.stamp("w1", "firewall") == firewall_fingerprint(render_firewall((), HOME))

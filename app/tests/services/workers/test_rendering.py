@@ -245,6 +245,13 @@ class TestRevisions:
     await Workers().write_revision("w1", "infra", "new")
     assert (await Workers().read_revisions("w1"))["infra"] == "new"
 
+  async def test_clearing_a_stamp_removes_only_that_stamp_and_succeeds_when_absent(self):
+    await Workers().clear_revision("w1", "infra")
+    await Workers().write_revision("w1", "owner", "0123456789abcdef example.test")
+    await Workers().write_revision("w1", "infra", "abc123")
+    await Workers().clear_revision("w1", "infra")
+    assert await Workers().read_revisions("w1") == {"owner": "0123456789abcdef example.test"}
+
 
 def test_a_workers_stack_is_under_the_worker_and_apart_from_another_workers():
   assert _scope_conflict(worker_scope("w1"), stack_scope("w1"))

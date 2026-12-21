@@ -1,5 +1,6 @@
 """Each worker's state as its pages show it, worked out from the facts its owners hold; the setup outcomes the
 Manager's convergence leaves, the certificates the worker applied, and the stamps Sage keeps on the worker."""
+import shlex
 from dataclasses import asdict, dataclass
 from datetime import datetime
 
@@ -16,21 +17,32 @@ from services.workers.rendering import applications_memory_mb
 from utils.common import enter_dir_or_absent, utcnow
 
 
+@dataclass(frozen=True)
+class SetupRecord:
+  """What a worker's last setup produced: its outcome and the mutable inputs it applied."""
+  outcome: str
+  address: str | None = None
+  platform_tunnel: str | None = None
+  subdomain: str | None = None
+  builds: bool | None = None
+  edge_subnets: tuple[str, ...] | None = None
+
+
 class Workers(Base):
   """Each worker's setup outcome since the Manager started: succeeded, failed or refused (another Sage owns it); None
   until a setup has run, and again once its SSH server stops answering, since it is set up again when it returns. And
   the stamps on the worker: one line each under `revisions/`, its owner (`<instance id> <domain>`) and the fingerprint
   of the infrastructure applied. And the proofs of the certificates it applied, by role, from its `certs` stamp at its
   setup and from each distribution; none until one of them. And its applications' networks as its newest listing
-  found them; none until one."""
+  found them; none until one. And its edge network's subnets as its newest setup or repair saw them; none until one."""
 
   def __init__(self):
     super().__init__()
-    # By hostname: the outcome, the address and the platform tunnel id the setup applied.
-    self._setups: dict[str, tuple[str, str | None, str | None]] = {}
+    self._setups: dict[str, SetupRecord] = {}
     self._certificates: dict[str, dict[str, str]] = {}
     # By hostname: when the newest listing of its applications' networks started, and their subnets by container id.
     self._networks: dict[str, tuple[datetime, dict[str, tuple[str, ...]]]] = {}
+    self._edge_subnets: dict[str, tuple[str, ...]] = {}
 
   async def read_revisions(self, hostname: str) -> dict[str, str]:
     """The worker's stamps by name; none when it has none yet."""
@@ -56,27 +68,57 @@ class Workers(Base):
     await Tailscale().sync_file(hostname, config.TEMPLATES_DIR / "worker/file", f"{config.WORKER_HOME_DIR}/revisions/{name}",
                                 {"CONTENT": value})
 
+  async def clear_revision(self, hostname: str, name: str):
+    """Removes a worker stamp before mutating the files it certifies."""
+    await Tailscale().exec_command(hostname, f"rm -f -- {shlex.quote(f'{config.WORKER_HOME_DIR}/revisions/{name}')}", timeout=30)
+
   def setup(self, hostname: str) -> str | None:
     with self.lock:
-      return self._setups.get(hostname, (None, None, None))[0]
+      return record.outcome if (record := self._setups.get(hostname)) is not None else None
 
   def setup_address(self, hostname: str) -> str | None:
     """The worker's address its last setup applied."""
     with self.lock:
-      return self._setups.get(hostname, (None, None, None))[1]
+      return record.address if (record := self._setups.get(hostname)) is not None else None
 
   def setup_platform_tunnel(self, hostname: str) -> str | None:
     """The platform tunnel id the worker's last setup applied."""
     with self.lock:
-      return self._setups.get(hostname, (None, None, None))[2]
+      return record.platform_tunnel if (record := self._setups.get(hostname)) is not None else None
+
+  def setup_subdomain(self, hostname: str) -> str | None:
+    """The worker's subdomain its last setup applied."""
+    with self.lock:
+      return record.subdomain if (record := self._setups.get(hostname)) is not None else None
+
+  def setup_builds(self, hostname: str) -> bool | None:
+    """Whether the worker ran builds as its last setup applied it."""
+    with self.lock:
+      return record.builds if (record := self._setups.get(hostname)) is not None else None
+
+  def setup_edge_subnets(self, hostname: str) -> tuple[str, ...] | None:
+    """The edge network's subnets the worker's last setup applied."""
+    with self.lock:
+      return record.edge_subnets if (record := self._setups.get(hostname)) is not None else None
 
   def record_setup(self, hostname: str, outcome: str | None, address: str | None = None,
-                   platform_tunnel: str | None = None):
+                   platform_tunnel: str | None = None, subdomain: str | None = None,
+                   builds: bool | None = None, edge_subnets: tuple[str, ...] | None = None):
     with self.lock:
       if outcome is None:
         self._setups.pop(hostname, None)
       else:
-        self._setups[hostname] = (outcome, address, platform_tunnel)
+        self._setups[hostname] = SetupRecord(outcome, address, platform_tunnel, subdomain, builds,
+                                             None if edge_subnets is None else tuple(edge_subnets))
+
+  def edge_subnets(self, hostname: str) -> tuple[str, ...] | None:
+    """The edge network's subnets as its newest setup or repair saw them; None until one."""
+    with self.lock:
+      return self._edge_subnets.get(hostname)
+
+  def record_edge_subnets(self, hostname: str, subnets: tuple[str, ...]):
+    with self.lock:
+      self._edge_subnets[hostname] = tuple(subnets)
 
   def ssh_observed(self, hostname: str, ssh: str):
     """Drops the worker's setup outcome once its SSH server stops answering (`unreachable`), since it is set up again
@@ -116,12 +158,13 @@ class Workers(Base):
       self._setups.pop(hostname, None)
       self._certificates.pop(hostname, None)
       self._networks.pop(hostname, None)
+      self._edge_subnets.pop(hostname, None)
 
   def retain(self, hostnames):
     """Drops what is held of every worker but `hostnames`, the rows there are."""
     kept = set(hostnames)
     with self.lock:
-      for held in (self._setups, self._certificates, self._networks):
+      for held in (self._setups, self._certificates, self._networks, self._edge_subnets):
         for hostname in held.keys() - kept:
           del held[hostname]
 
@@ -131,6 +174,7 @@ class Workers(Base):
       self._setups.clear()
       self._certificates.clear()
       self._networks.clear()
+      self._edge_subnets.clear()
 
 
 @dataclass(frozen=True)
