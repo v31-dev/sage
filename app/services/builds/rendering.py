@@ -133,11 +133,11 @@ def delete_command(urls: list[str]) -> str:
 def collect_command(container: str, storage: str) -> str:
   """Stops the registry's `container`, removes from its `storage` the blobs no manifest uses and the manifests no tag
   names, with the registry's own image, and starts it again whatever the collection did; fails when either failed."""
-  return (f"image=$(docker inspect -f '{{{{.Config.Image}}}}' {container}) && docker stop {container} >/dev/null && "
-          f"{{ trap 'docker rm -f {REGISTRY_GC_CONTAINER} >/dev/null 2>&1 || true; "
+  return (f"trap 'docker rm -f {REGISTRY_GC_CONTAINER} >/dev/null 2>&1 || true; "
           f"docker start {container} >/dev/null 2>&1 || true; exit 1' INT TERM; "
-          f"docker rm -f {REGISTRY_GC_CONTAINER} >/dev/null 2>&1 || true; "
+          f"image=$(docker inspect -f '{{{{.Config.Image}}}}' {container}) && docker stop {container} >/dev/null && "
+          f"{{ docker rm -f {REGISTRY_GC_CONTAINER} >/dev/null 2>&1 || true; "
           f"docker run --rm --name {REGISTRY_GC_CONTAINER} --entrypoint registry -v {storage}:/var/lib/registry \"$image\" "
           "garbage-collect /etc/distribution/config.yml --delete-untagged & "
           'gc_pid=$!; status=0; wait "$gc_pid" || status=$?; '
-          f"trap - INT TERM; docker start {container} >/dev/null || status=1; exit $status; }}")
+          f"docker start {container} >/dev/null || status=1; exit $status; }}")

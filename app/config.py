@@ -187,4 +187,4 @@ SSH_CLOSE_WAIT_SECONDS = 5
 # UI download presigned link expiry
 BROWSER_LINK_SECONDS = 60
 # A worker's upload or download presigned link expiry
-WORKER_LINK_SECONDS = 960
+WORKER_LINK_SECONDS = BACKUP_TIMEOUT_SECONDS + 60

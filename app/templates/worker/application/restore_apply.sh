@@ -29,15 +29,21 @@ kill_volume_commands() {
           alive=1
         fi
       done
-      [ "$alive" -eq 0 ] && break
-      [ "$try" -lt 3 ] && sleep 1
+      if [ "$alive" -eq 0 ]; then
+        return 0
+      fi
+      if [ "$try" -lt 3 ]; then
+        sleep 1
+      fi
     done
+    echo "Earlier volume command could not be stopped" >&2
+    return 1
   fi
 }
 
 cleanup() {
-  kill_volume_commands
   rm -rf "$RUN_DIR"
+  kill_volume_commands || true
 }
 
 trap cleanup EXIT

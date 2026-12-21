@@ -2173,3 +2173,85 @@ class TestWorkerScriptContainment:
         if proc is not None and proc.poll() is None:
           proc.kill()
           proc.wait()
+
+  @pytest.mark.parametrize("script_name", ["backup.sh", "restore_apply.sh"])
+  def test_surviving_volume_command_fails_with_message_and_still_deletes_run_dir(
+          self, worker_host, tmp_path, script_name):
+    container_id, volume_id = new_id(), new_id()
+    runtime = runtime_name(container_id)
+    (worker_host.state / f"runtime-{runtime}").write_text("running|d0\n")
+    placement = tmp_path / "placement"
+    (placement / "volumes" / volume_id).mkdir(parents=True)
+    run_dir = tmp_path / f"run-{script_name}"
+    run_dir.mkdir()
+    listed = worker_host.state / f"processes-{runtime}"
+    stubborn = subprocess.Popen(["sleep", "300"], env={**os.environ, "SAGE_VOLUME_COMMAND": "1"})
+    try:
+      listed.write_text(f"{stubborn.pid}\n")
+      if script_name == "backup.sh":
+        rendered = fill((config.TEMPLATES_DIR / "worker/application/backup.sh").read_text(), {
+            "RUN_DIR": str(run_dir), "PLACEMENT_DIR": str(placement), "VOLUME_ID": volume_id,
+            "ARCHIVE_NAME": "arc", "ENCRYPTION_KEY": "secret", "UPLOAD_URL": str(tmp_path / "out.enc"),
+            "RUNTIME_NAME": runtime,
+        }).replace("${BACKUP_COMMAND}", "echo should-not-run")
+      else:
+        source = run_dir / "unpacked" / volume_id
+        source.mkdir(parents=True)
+        (source / "db.sql").write_text("restored")
+        rendered = fill((config.TEMPLATES_DIR / "worker/application/restore_apply.sh").read_text(), {
+            "RUN_DIR": str(run_dir), "PLACEMENT_DIR": str(placement), "ARCHIVED_VOLUME_ID": volume_id,
+            "VOLUME_ID": volume_id, "RUNTIME_NAME": runtime,
+        }).replace("${RESTORE_COMMAND}", "echo should-not-run")
+      # Simulate a process stuck in uninterruptible I/O that survives SIGKILL, without waiting real seconds.
+      rendered = rendered.replace("set -eu\n", "set -eu\nkill() { return 0; }\nsleep() { return 0; }\n", 1)
+      script = run_dir / script_name
+      script.write_text(rendered)
+      script.chmod(0o700)
+      result = subprocess.run([str(script)], env=worker_host.env, capture_output=True, text=True, timeout=5)
+      assert result.returncode == 1
+      assert "Earlier volume command could not be stopped" in result.stderr
+      assert not run_dir.exists()
+      assert not (placement / "volumes" / volume_id / "db.sql").exists()
+    finally:
+      if stubborn.poll() is None:
+        stubborn.kill()
+        stubborn.wait()
+
+  def test_sigterm_deletes_run_dir_even_when_active_command_survives_kill(self, worker_host, tmp_path):
+    container_id, volume_id = new_id(), new_id()
+    runtime = runtime_name(container_id)
+    (worker_host.state / f"runtime-{runtime}").write_text("running|d0\n")
+    placement = tmp_path / "placement"
+    (placement / "volumes" / volume_id).mkdir(parents=True)
+    run_dir = tmp_path / "run-backup-stubborn"
+    run_dir.mkdir()
+    started = tmp_path / "started"
+    listed = worker_host.state / f"processes-{runtime}"
+    listed.write_text("")
+    script_proc = None
+    active_pid = None
+    try:
+      command = f"echo $$ >> {listed}\necho $$ > {started}\nexec sleep 300"
+      rendered = fill((config.TEMPLATES_DIR / "worker/application/backup.sh").read_text(), {
+          "RUN_DIR": str(run_dir), "PLACEMENT_DIR": str(placement), "VOLUME_ID": volume_id,
+          "ARCHIVE_NAME": "arc", "ENCRYPTION_KEY": "secret", "UPLOAD_URL": str(tmp_path / "out.enc"),
+          "RUNTIME_NAME": runtime,
+      }).replace("${BACKUP_COMMAND}", command)
+      rendered = rendered.replace("set -eu\n", "set -eu\nkill() { return 0; }\nsleep() { return 0; }\n", 1)
+      script = run_dir / "backup.sh"
+      script.write_text(rendered)
+      script.chmod(0o700)
+      script_proc = subprocess.Popen([str(script)], env=worker_host.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+      active_pid = int(self._wait_file(started))
+      script_proc.send_signal(signal.SIGTERM)
+      assert script_proc.wait(timeout=5) != 0
+      assert not run_dir.exists()
+    finally:
+      if script_proc is not None and script_proc.poll() is None:
+        script_proc.kill()
+        script_proc.wait()
+      if active_pid is not None:
+        try:
+          os.kill(active_pid, signal.SIGKILL)
+        except ProcessLookupError:
+          pass
