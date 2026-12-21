@@ -695,7 +695,7 @@ class WorkersMixin:
       raise TaskFailed()
     baseline = await self._boot_id(hostname)
     record_worker_event(hostname, "reboot", "admitted", reason={"boot_id": baseline})
-    for container in worker.containers:
+    for container in list(worker.containers):
       await mark(container, "Worker rebooted by Sage")
     logger.info(f"Rebooting (boot id {baseline}).")
     await Tailscale().exec_command(hostname, "(sleep 2 && reboot) </dev/null >/dev/null 2>&1 &", timeout=30)

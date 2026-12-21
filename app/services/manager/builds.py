@@ -358,7 +358,7 @@ class BuildsMixin:
       await self.stop_build_leftovers(hostname)
       await self.stop_leftovers(hostname)
       in_use = set()
-      for other in Worker.select(Worker.hostname).where(~Worker.removing):
+      for other in list(Worker.select(Worker.hostname).where(~Worker.removing)):
         if not is_workable(other.hostname):
           logger.info(f"Worker {other.hostname} isn't online, so which images its containers use isn't known; nothing is "
                       "deleted until the next cleanup.")
