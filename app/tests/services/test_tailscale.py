@@ -417,39 +417,66 @@ async def test_an_ephemeral_command_whose_channel_closes_without_an_exit_status_
   assert f"systemctl stop {unit_of(conn.calls[0][0])}.service 2>/dev/null;" in conn.calls[1][0]
 
 
-async def cancelled_while_running(tailscale, conn, unit):
+async def test_cooperative_cancel_whose_stop_fails_logs_warning_and_raises_task_cancelled(tailscale, caplog):
   gate = asyncio.Event()
-  conn.outcomes.insert(0, FakeProcess(["started\n"], gate=gate))
+  conn = FakeConn(FakeProcess(["started\n"], gate=gate), FakeProcess(status=1))
   use(tailscale, conn, conn)
-  running = asyncio.create_task(tailscale.exec_command(HOST, "docker compose up", unit=unit))
-  while not conn.calls:
+  token = CancelToken(asyncio.get_running_loop())
+  var = cancel_token.set(token)
+  try:
+    running = asyncio.create_task(tailscale.exec_command(HOST, "docker compose up", unit="sage-container-c1"))
+    while not conn.calls:
+      await asyncio.sleep(0)
     await asyncio.sleep(0)
-  await asyncio.sleep(0)
-  running.cancel()
-  with pytest.raises(asyncio.CancelledError):
-    await running
-
-
-async def test_a_cancelled_tracked_command_stops_its_unit_on_the_same_connection_and_stays_cancelled(tailscale):
-  conn = FakeConn(FakeProcess())
-  await cancelled_while_running(tailscale, conn, "sage-container-c1")
-  (started, _), (stop, _) = conn.calls
-  assert f"systemctl stop {unit_of(started)}.service 2>/dev/null;" in stop and tailscale.evicted == []
-
-
-async def test_a_cancelled_tracked_command_whose_stop_fails_stays_cancelled_and_says_so(tailscale, caplog):
-  conn = FakeConn(FakeProcess(status=1))
-  with caplog.at_level(logging.WARNING, logger="services.tailscale"):
-    await cancelled_while_running(tailscale, conn, "sage-container-c1")
+    token.cancel()
+    with caplog.at_level(logging.WARNING, logger="services.tailscale"):
+      with pytest.raises(TaskCancelled):
+        await running
+  finally:
+    cancel_token.reset(var)
   assert any("may still be running in sage-container-c1" in record.getMessage() for record in caplog.records)
 
 
-async def test_a_cancelled_ephemeral_command_stops_its_unit_and_stays_cancelled(tailscale):
-  conn = FakeConn(FakeProcess())
-  await cancelled_while_running(tailscale, conn, None)
+async def test_cooperative_cancel_stops_ephemeral_unit(tailscale):
+  gate = asyncio.Event()
+  conn = FakeConn(FakeProcess(["started\n"], gate=gate), FakeProcess())
+  use(tailscale, conn, conn)
+  token = CancelToken(asyncio.get_running_loop())
+  var = cancel_token.set(token)
+  try:
+    running = asyncio.create_task(tailscale.exec_command(HOST, "docker compose up"))
+    while not conn.calls:
+      await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    token.cancel()
+    with pytest.raises(TaskCancelled):
+      await running
+  finally:
+    cancel_token.reset(var)
   (started, _), (stop, _) = conn.calls
   assert unit_of(started).startswith("sage-cmd-")
   assert f"systemctl stop {unit_of(started)}.service 2>/dev/null;" in stop and tailscale.evicted == []
+
+
+async def test_cooperative_cancel_aborts_blocked_connect(pool, monkeypatch):
+  connecting = asyncio.Event()
+
+  async def stalled(*args, **kwargs):
+    connecting.set()
+    await asyncio.Event().wait()
+
+  monkeypatch.setattr(asyncssh, "connect", stalled)
+  token = CancelToken(asyncio.get_running_loop())
+  var = cancel_token.set(token)
+  try:
+    running = asyncio.create_task(pool.exec_command(HOST, "docker ps"))
+    await connecting.wait()
+    token.cancel(shutdown=True)
+    with pytest.raises(TaskCancelled) as info:
+      await running
+    assert info.value.shutdown is True
+  finally:
+    cancel_token.reset(var)
 
 
 @pytest.mark.parametrize("shutdown", [False, True])
@@ -539,7 +566,7 @@ async def test_cooperative_cancel_during_start_command_stops_unit(tailscale, mon
   assert process.closed and f"systemctl stop {unit_of(start)}.service 2>/dev/null;" in stop
 
 
-async def test_sync_file_checks_cancel_before_upload_and_finishes_in_flight_write(tailscale, tmp_path):
+async def test_sync_file_cancels_before_connect_and_mid_upload_and_respects_shield(tailscale, tmp_path, monkeypatch):
   src = tmp_path / "f.txt"
   src.write_text("hello")
   token = CancelToken(asyncio.get_running_loop())
@@ -551,21 +578,43 @@ async def test_sync_file_checks_cancel_before_upload_and_finishes_in_flight_writ
   finally:
     cancel_token.reset(var)
 
+  # Mid-upload cancel stops promptly, cleans up temp file, and bounds a hung remove.
+  monkeypatch.setattr(config, "SSH_CLOSE_WAIT_SECONDS", 0.05)
   conn = FakeSftpConnection()
   sftp = conn.sftp
   sftp.write_gate = asyncio.Event()
+
+  async def stalled_remove(path):
+    await asyncio.Event().wait()
+
+  sftp.remove = stalled_remove
   use(tailscale, conn)
   token = CancelToken(asyncio.get_running_loop())
   var = cancel_token.set(token)
   try:
-    upload = asyncio.create_task(tailscale.sync_file(HOST, str(src), "/opt/sage/f.txt"))
-    await asyncio.sleep(0.01)
-    token.cancel()
-    sftp.write_gate.set()
-    await upload
+    async with asyncio.timeout(2):
+      upload = asyncio.create_task(tailscale.sync_file(HOST, str(src), "/opt/sage/f.txt"))
+      await asyncio.sleep(0.01)
+      token.cancel(shutdown=True)
+      with pytest.raises(TaskCancelled) as info:
+        await upload
+      assert info.value.shutdown is True
   finally:
     cancel_token.reset(var)
-  assert sftp.files["/opt/sage/f.txt"]["data"] == b"hello"
+  assert "/opt/sage/f.txt" not in sftp.files
+
+  # Shielded upload completes even when token is cancelled.
+  conn2 = FakeSftpConnection()
+  use(tailscale, conn2)
+  token = CancelToken(asyncio.get_running_loop())
+  token.cancel()
+  var = cancel_token.set(token)
+  try:
+    with token.shield():
+      await tailscale.sync_file(HOST, str(src), "/opt/sage/f.txt")
+  finally:
+    cancel_token.reset(var)
+  assert conn2.sftp.files["/opt/sage/f.txt"]["data"] == b"hello"
 
 
 async def test_race_cancel_cancels_both_tasks_on_base_exception():
@@ -693,7 +742,7 @@ async def test_a_timeout_while_starting_a_command_evicts_the_connection_and_does
   assert raised.value.transient and len(conn.calls) == 1 and tailscale.evicted == [HOST]
 
 
-@pytest.mark.parametrize("scenario", ["timeout", "cleanup timeout", "cancel"])
+@pytest.mark.parametrize("scenario", ["timeout", "cleanup timeout"])
 async def test_an_unacknowledged_exec_stops_its_possible_writer(pool, monkeypatch, scenario):
   monkeypatch.setattr(config, "SSH_COMMAND_START_SECONDS", 0.05)
   opened = asyncio.Event()
@@ -708,31 +757,22 @@ async def test_an_unacknowledged_exec_stops_its_possible_writer(pool, monkeypatc
   cleanup_stalls = scenario == "cleanup timeout"
   conn = FakeConn(unanswered, FakeProcess())
   fresh = FakeConn(asyncio.Event() if cleanup_stalls else FakeProcess())
-  if scenario != "cancel":
-    async def connect(*args, **kwargs):
-      return fresh
-    monkeypatch.setattr(asyncssh, "connect", connect)
+
+  async def connect(*args, **kwargs):
+    return fresh
+  monkeypatch.setattr(asyncssh, "connect", connect)
   pool._conns[HOST] = conn
   async with asyncio.timeout(2):
     task = asyncio.create_task(pool.exec_command(HOST, "docker compose up", unit="sage-container-c1"))
     await opened.wait()
-    if scenario == "cancel":
-      task.cancel()
-      with pytest.raises(asyncio.CancelledError):
-        await task
-    else:
-      with pytest.raises(CommandError, match="startup timed out") as raised:
-        await task
-      assert ("It may still be running" in str(raised.value)) is cleanup_stalls
-      assert raised.value.transient is not cleanup_stalls
+    with pytest.raises(CommandError, match="startup timed out") as raised:
+      await task
+    assert ("It may still be running" in str(raised.value)) is cleanup_stalls
+    assert raised.value.transient is not cleanup_stalls
 
-  if scenario == "cancel":
-    (start, _), (stop, _) = conn.calls
-    assert process.closed and not conn.closed
-  else:
-    [(start, _)] = conn.calls
-    [(stop, _)] = fresh.calls
-    assert process.closed and conn.closed
+  [(start, _)] = conn.calls
+  [(stop, _)] = fresh.calls
+  assert process.closed and conn.closed
   assert f"systemctl stop {unit_of(start)}.service 2>/dev/null;" in stop
 
 

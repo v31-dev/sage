@@ -18,7 +18,7 @@ cleanup() {
 }
 
 trap cleanup EXIT
-trap 'exit 1' INT TERM
+trap 'trap "" INT TERM; exit 1' INT TERM
 
 if ! command -v openssl >/dev/null 2>&1; then
   echo "openssl is required on worker for encrypted restores" >&2

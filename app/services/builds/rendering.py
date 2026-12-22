@@ -133,7 +133,7 @@ def delete_command(urls: list[str]) -> str:
 def collect_command(container: str, storage: str) -> str:
   """Stops the registry's `container`, removes from its `storage` the blobs no manifest uses and the manifests no tag
   names, with the registry's own image, and starts it again whatever the collection did; fails when either failed."""
-  return (f"trap 'docker rm -f {REGISTRY_GC_CONTAINER} >/dev/null 2>&1 || true; "
+  return (f"trap 'trap \"\" INT TERM; docker rm -f {REGISTRY_GC_CONTAINER} >/dev/null 2>&1 || true; "
           f"docker start {container} >/dev/null 2>&1 || true; exit 1' INT TERM; "
           f"image=$(docker inspect -f '{{{{.Config.Image}}}}' {container}) && docker stop {container} >/dev/null && "
           f"{{ docker rm -f {REGISTRY_GC_CONTAINER} >/dev/null 2>&1 || true; "

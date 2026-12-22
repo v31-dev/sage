@@ -18,7 +18,7 @@ import config
 from services.base import Base
 from services.containers.placement import UNIT_PREFIX
 from services.workers.rendering import BUILD_UNIT, WORKER_UNIT
-from utils.cancel import TaskCancelled, cancel_token, check_cancelled, shield_cancel
+from utils.cancel import TaskCancelled, cancel_token, shield_cancel
 from utils.common import dict_to_obj, fill, new_id, stop_unit_command
 from utils.executor import run_in_executor_with_context
 
@@ -377,11 +377,11 @@ class Tailscale(Base):
       if token is not None:
         token.check()
       try:
-        conn = await self._get_conn(hostname)
+        completed, conn = await self._race_cancel(self._get_conn(hostname), token, prefer_result=True)
       except (OSError, asyncssh.Error) as e:
         raise CommandError(f"Error connecting to {hostname}: {e}", transient=True)
-      if token is not None:
-        token.check()
+      if not completed:
+        raise TaskCancelled(shutdown=token.shutdown)
       process = None
 
       async def _open():
@@ -402,12 +402,6 @@ class Tailscale(Base):
                 await self._cancel_unit(hostname, unit)
           raise TaskCancelled(shutdown=token.shutdown)
         return conn, opened
-      except asyncio.CancelledError:
-        if process is not None:
-          process.close()
-          if unit is not None:
-            await self._cancel_unit(hostname, unit)
-        raise
       except (OSError, asyncssh.Error) as e:
         error = e
       if process is not None:
@@ -470,10 +464,6 @@ class Tailscale(Base):
       lost = (Exception(f"Command on {hostname} timed out after {timeout}s: {command}") if isinstance(e, TimeoutError)
               else CommandError(f"Error executing command on {hostname}: {e}", transient=True))
       cause = e
-    except asyncio.CancelledError:
-      if unit is not None:
-        await self._cancel_unit(hostname, unit)
-      raise
     finally:
       process.close()
 
@@ -569,18 +559,24 @@ class Tailscale(Base):
             await remote_file.write(data)
           await sftp.posix_rename(temporary, dst)
         except BaseException:
-          with contextlib.suppress(Exception):
-            await sftp.remove(temporary)
+          with contextlib.suppress(Exception, TimeoutError):
+            await asyncio.wait_for(sftp.remove(temporary), config.SSH_CLOSE_WAIT_SECONDS)
           raise
 
-    check_cancelled()
+    token = cancel_token.get()
     for attempt in range(2):
+      if token is not None:
+        token.check()
       try:
-        conn = await self._get_conn(hostname)
+        completed, conn = await self._race_cancel(self._get_conn(hostname), token, prefer_result=True)
       except (OSError, asyncssh.Error) as e:
         raise CommandError(f"Error connecting to {hostname}: {e}", transient=True)
+      if not completed:
+        raise TaskCancelled(shutdown=token.shutdown)
       try:
-        await asyncio.wait_for(_upload(conn), timeout)
+        completed, _ = await self._race_cancel(asyncio.wait_for(_upload(conn), timeout), token, prefer_result=True)
+        if not completed:
+          raise TaskCancelled(shutdown=token.shutdown)
         break
       except TimeoutError:
         raise Exception(f"Writing {dst} on {hostname} timed out after {timeout}s.")

@@ -1156,6 +1156,60 @@ class TestSettling:
       assert outcomes() == [("data", "cancelled", "cancelled")]
       assert notices() == []
 
+  async def test_backup_container_preserving_finishes_resume_when_shutdown_arrives_after_archive(
+          self, manager, worker_host, container, volumes, store, monkeypatch):
+    running(container, worker_host)
+    token = CancelToken(asyncio.get_running_loop())
+    real_resume = manager.resume_runtime
+
+    async def cancel_then_resume(*args, **kwargs):
+      token.cancel(shutdown=True)
+      return await real_resume(*args, **kwargs)
+
+    monkeypatch.setattr(manager, "resume_runtime", cancel_then_resume)
+    var = cancel_token.set(token)
+    try:
+      await manager.backup_container_preserving(container, volumes[0], utcnow().isoformat(), "s1")
+    finally:
+      cancel_token.reset(var)
+    assert worker_host.runtime(container) == "running d0"
+    record = worker_record(container)
+    assert (record.operation.phase, record.operation.outcome) == ("settled", "succeeded")
+    assert outcomes() == [("data", "succeeded", None)]
+
+  @pytest.mark.parametrize("shutdown", [True, False])
+  async def test_backup_container_live_notifies_on_shutdown_and_stays_quiet_on_user_cancel(
+          self, manager, worker_host, container, dump, store, notices, monkeypatch, shutdown):
+    running(container, worker_host)
+    token = CancelToken(asyncio.get_running_loop())
+    real_sync = worker_host.sync_file
+
+    async def sync_then_cancel(hostname, src, dst, *args, **kwargs):
+      await real_sync(hostname, src, dst, *args, **kwargs)
+      if dst.endswith("/backup.sh"):
+        token.cancel(shutdown=shutdown)
+
+    monkeypatch.setattr(worker_host, "sync_file", sync_then_cancel)
+    var = cancel_token.set(token)
+    try:
+      if shutdown:
+        with pytest.raises(TaskFailed, match="interrupted by shutdown"):
+          await manager.backup_container_live(container, [dump], "s1", slot=utcnow().isoformat())
+      else:
+        with pytest.raises(TaskCancelled) as info:
+          await manager.backup_container_live(container, [dump], "s1", slot=utcnow().isoformat())
+        assert info.value.shutdown is False
+    finally:
+      cancel_token.reset(var)
+    if shutdown:
+      assert events(container)[-1][:2] == ("backup_live_automatic", "failed")
+      assert outcomes() == [("dump", "failed", "interrupted by shutdown")]
+      assert len(notices()) == 1
+    else:
+      assert events(container)[-1][:2] == ("backup_live_automatic", "admitted")
+      assert outcomes() == [("dump", "cancelled", "cancelled")]
+      assert notices() == []
+
 
 class TestEdges:
   @pytest.mark.parametrize("task", ["backup_volumes", "backup_automatic"])
@@ -2354,6 +2408,50 @@ class TestWorkerScriptContainment:
       active_pid = int(self._wait_file(started))
       script_proc.send_signal(signal.SIGTERM)
       assert script_proc.wait(timeout=5) != 0
+      assert not run_dir.exists()
+    finally:
+      if script_proc is not None and script_proc.poll() is None:
+        script_proc.kill()
+        script_proc.wait()
+      if active_pid is not None:
+        try:
+          os.kill(active_pid, signal.SIGKILL)
+        except ProcessLookupError:
+          pass
+
+  def test_double_sigterm_still_completes_backup_script_cleanup(self, worker_host, tmp_path):
+    container_id, volume_id = new_id(), new_id()
+    runtime = runtime_name(container_id)
+    (worker_host.state / f"runtime-{runtime}").write_text("running|d0\n")
+    placement = tmp_path / "placement"
+    (placement / "volumes" / volume_id).mkdir(parents=True)
+    run_dir = tmp_path / "run-backup-double-term"
+    run_dir.mkdir()
+    started = tmp_path / "started"
+    in_cleanup = tmp_path / "in-cleanup"
+    listed = worker_host.state / f"processes-{runtime}"
+    listed.write_text("")
+    script_proc = None
+    active_pid = None
+    try:
+      command = f"echo $$ >> {listed}\necho $$ > {started}\nexec sleep 300"
+      rendered = fill((config.TEMPLATES_DIR / "worker/application/backup.sh").read_text(), {
+          "RUN_DIR": str(run_dir), "PLACEMENT_DIR": str(placement), "VOLUME_ID": volume_id,
+          "ARCHIVE_NAME": "arc", "ENCRYPTION_KEY": "secret", "UPLOAD_URL": str(tmp_path / "out.enc"),
+          "RUNTIME_NAME": runtime,
+      }).replace("${BACKUP_COMMAND}", command)
+      # Pause inside cleanup so a second SIGTERM reliably lands mid-cleanup (as systemd + timeout deliver).
+      rendered = rendered.replace("cleanup() {\n", f"cleanup() {{\n  echo yes > {in_cleanup}\n  sleep 0.2\n", 1)
+      script = run_dir / "backup.sh"
+      script.write_text(rendered)
+      script.chmod(0o700)
+      script_proc = subprocess.Popen([str(script)], env=worker_host.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+      active_pid = int(self._wait_file(started))
+      script_proc.send_signal(signal.SIGTERM)
+      self._wait_file(in_cleanup)
+      script_proc.send_signal(signal.SIGTERM)
+      assert script_proc.wait(timeout=5) != 0
+      assert gone(active_pid)
       assert not run_dir.exists()
     finally:
       if script_proc is not None and script_proc.poll() is None:

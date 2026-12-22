@@ -47,7 +47,7 @@ cleanup() {
 }
 
 trap cleanup EXIT
-trap 'exit 1' INT TERM
+trap 'trap "" INT TERM; exit 1' INT TERM
 
 if [ ! -d "$SOURCE_DIR" ]; then
   echo "Staged backup directory is missing" >&2

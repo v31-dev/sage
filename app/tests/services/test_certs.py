@@ -1,9 +1,11 @@
+import asyncio
 import logging
 import stat
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import dns.resolver
 import pytest
 from acme import messages
 from cryptography import x509
@@ -15,6 +17,7 @@ import config
 from services.certs import Certificate, Certs, certificate_files_scope, certificate_scope
 from services.updates import Updates
 from services.workers.rendering import stack_scope, worker_scope
+from utils.cancel import CancelToken, TaskCancelled, cancel_token
 from utils.queue import _scope_conflict
 
 NAMES = ["manager.core.example.test"]
@@ -440,6 +443,34 @@ class TestCertificateInventory:
     moved = catalog.worker_state("w1", "blue", {"worker": proof}, TEMPLATES)["worker"]
     assert moved == {"covered": False, "synced": False, "expiry": None, "error": None}
     assert certificate.fullchain_path.exists()
+
+  def test_wait_for_dns_checks_cancellation(self, catalog, monkeypatch):
+    loop = asyncio.new_event_loop()
+    token = CancelToken(loop)
+    calls = 0
+
+    class StubResolver:
+      lifetime = 10
+      nameservers = []
+
+      def resolve(self, name, record_type):
+        nonlocal calls
+        calls += 1
+        token.cancel(shutdown=True)
+        raise dns.resolver.NXDOMAIN()
+
+    monkeypatch.setattr(dns.resolver, "resolve", lambda *args, **kwargs: (_ for _ in ()).throw(dns.resolver.NXDOMAIN()))
+    monkeypatch.setattr(dns.resolver, "Resolver", lambda *args, **kwargs: StubResolver())
+    monkeypatch.setattr(config, "DNS_POLL_INTERVAL", 0)
+    var = cancel_token.set(token)
+    try:
+      with pytest.raises(TaskCancelled) as info:
+        catalog._wait_for_dns([("_acme-challenge.a.example.test", "v1"), ("_acme-challenge.b.example.test", "v2")])
+      assert info.value.shutdown is True
+      assert calls == 1
+    finally:
+      cancel_token.reset(var)
+      loop.close()
 
 
 class TestRetirement:

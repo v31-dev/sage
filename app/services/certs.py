@@ -19,6 +19,7 @@ from services.base import Base
 from services.cloudflare import Cloudflare
 from services.updates import Fact, UpdateSource
 from services.workers.rendering import worker_scope
+from utils.cancel import check_cancelled
 from utils.common import get_env, utcnow
 from utils.retry import retry
 
@@ -401,8 +402,10 @@ class Certs(Base):
     deadline = time.monotonic() + config.DNS_PROPAGATION_TIMEOUT
     pending = list(records)
     while pending:
+      check_cancelled()
       remaining = []
       for name, value in pending:
+        check_cancelled()
         try:
           answers = resolver.resolve(name, "TXT")
           visible = any(value == txt.decode() for rdata in answers for txt in rdata.strings)

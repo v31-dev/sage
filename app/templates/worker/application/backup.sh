@@ -46,7 +46,7 @@ cleanup() {
 }
 
 trap cleanup EXIT
-trap 'exit 1' INT TERM
+trap 'trap "" INT TERM; exit 1' INT TERM
 
 if [ ! -d "$PLACEMENT_DIR" ]; then
   echo "Container directory not found: $PLACEMENT_DIR" >&2

@@ -4,7 +4,6 @@ and the restore of a backup into a stopped container's volume, or in place into 
 the requests that queue them. Tasks name volumes
 by their names in their labels: their ids mean nothing to people, and a backup can be restored into another volume, on
 another container and worker."""
-import contextlib
 import logging
 from contextlib import contextmanager
 from dataclasses import replace
@@ -277,6 +276,10 @@ class BackupsMixin:
         failures = await self._archive(container, session, plan, note=cleaned)
         if failures:
           failure = "; ".join(f"volume {name}: {reason}" for name, reason in failures.items())
+      except TaskCancelled as cancelled:
+        if not cancelled.shutdown:
+          raise
+        failure = "interrupted by shutdown"
       except Exception as error:
         failure = str(error) or type(error).__name__
       if failure is not None:
@@ -333,7 +336,6 @@ class BackupsMixin:
         return
       container, record = begun
       operation, host = record.operation, container.worker_id
-      interrupted = False
       try:
         await Containers().write(container, record)
         if operation.baseline.runtime == "running":
@@ -342,11 +344,11 @@ class BackupsMixin:
       except TaskCancelled as cancelled:
         if not cancelled.shutdown:
           raise
-        interrupted, failure = True, "interrupted by shutdown"
+        failure = "interrupted by shutdown"
         settle_backups(backup_ids, "failed", failure)
       except Exception as error:
         failure = str(error) or type(error).__name__
-      with shield_cancel() if interrupted else contextlib.nullcontext():
+      with shield_cancel():
         try:
           verified_at, boot_id = await self.resume_runtime(host, container.id, operation.baseline, record.authority)
         except Exception as error:
