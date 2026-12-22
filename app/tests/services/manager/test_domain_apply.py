@@ -203,9 +203,12 @@ class Manager(WorkersMixin, DomainsMixin, DiscoveryMixin, CertificatesMixin, Que
     self.available, self.ready, self.finished, self.converged = {}, {}, [], []
     self.cert_failures = {}
     self.started_at = utcnow()
-    self.worker_state = SimpleNamespace(check=lambda: None)
+    self.worker_state = SimpleNamespace(check=lambda: None, last={})
     self.queue_facts = self.domains_queue_facts()
-    self.discovery_holds = self.discovery_holds_fact()
+    self._expired_holds = (frozenset(), frozenset())
+    self._container_availability = {}
+    self._worker_readiness = {}
+    self._worker_workable = set()
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool},
                                 record=lambda task, status: self.finished.append((task.name, status)),
                                 notify=self._queue_changed)

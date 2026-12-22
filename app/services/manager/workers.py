@@ -120,9 +120,8 @@ class WorkersMixin:
   def workers_state_fact(self) -> Fact:
     """Every worker's state, checked at each observation and report: a worker whose state changed is shown again, with
     the domains routed to it when its readiness changed, a change of its observed status from the last one it was
-    observed in (whatever it was checking in between) is recorded in its history (with a notice when it went offline), a
-    notice is sent when one last observed offline answers again, and discovery is published again when a worker's
-    readiness (its becoming known included), or those reachable and set up, changed."""
+    observed in (whatever it was checking in between) is recorded in its history (with a notice when it went offline),
+    and a notice is sent when one last observed offline answers again."""
     previous, observed = {}, {}
 
     def changed(current):
@@ -147,22 +146,31 @@ class WorkersMixin:
           observed[hostname] = seen
       readiness = {hostname for hostname in affected if hostname in previous and hostname in current
                    and previous[hostname].view.ready != current[hostname].view.ready}
-      published = [({hostname: state.view.ready for hostname, state in states.items() if state.view.ready is not None},
-                    {(hostname, state.address) for hostname, state in states.items()
-                     if state.workable}) for states in (previous, current)]
       self._workers_changed(affected)
       for domain in Domain.select().join(Container, JOIN.LEFT_OUTER).where(
               Container.worker.in_(readiness) | Domain.namespace_worker.in_(readiness)):
         domain_changed(domain)
-      if published[0] != published[1]:
-        self.request_discovery()
       previous = current
 
     return Fact(self.worker_states, on_change=changed)
 
+  def check_worker_state(self):
+    """Checks `worker_state` and wakes routing/DNS if worker readiness or workable membership changed."""
+    self.worker_state.check()
+    current = self.worker_state.last
+    readiness = {hostname: state.view.ready for hostname, state in current.items() if state.view.ready is not None}
+    workable = {(hostname, state.address) for hostname, state in current.items() if state.workable}
+    if readiness != self._worker_readiness or workable != self._worker_workable:
+      try:
+        self.wake_routing()
+      except Exception:
+        logger.exception("Failed to wake routing after worker state change.")
+        return
+    self._worker_readiness, self._worker_workable = readiness, workable
+
   def worker_reported(self, hostname: str):
     """A report from the worker arrived: its state may have changed."""
-    self.worker_state.check()
+    self.check_worker_state()
 
   def request_worker_observation(self):
     """Queues the look at every worker's SSH server."""
@@ -176,12 +184,12 @@ class WorkersMixin:
     try:
       await Tailscale().observe_workers(hostnames)
     except Exception:
-      self.worker_state.check()
+      self.check_worker_state()
       self.check_discovery_holds()
       raise
     for hostname in hostnames:
       Workers().ssh_observed(hostname, Tailscale().ssh(hostname))
-    self.worker_state.check()
+    self.check_worker_state()
     self.check_discovery_holds()
     now, platform_tunnel = monotonic(), Cloudflare().get_tunnel_id(required=False)
     workers = {worker.hostname: worker for worker in Worker.select(Worker.hostname, Worker.subdomain, Worker.builds)}
@@ -359,7 +367,7 @@ class WorkersMixin:
                              ("converge_worker", hostname))
       raise TaskFailed()
     finally:
-      self.worker_state.check()
+      self.check_worker_state()
 
     if worker.builds:
       self.request_build_discovery(hostname)
@@ -478,7 +486,7 @@ class WorkersMixin:
       if discovery_error := await self._sync_worker_discovery(hostname, force=force):
         worker_failures.append(discovery_error)
     finally:
-      self.worker_state.check()
+      self.check_worker_state()
     return worker_failures, route_failures
 
   async def _attach_traefik(self, hostname: str) -> tuple[dict[str, tuple[str, ...]] | None, str | None]:
@@ -700,7 +708,7 @@ class WorkersMixin:
                              ("remove_worker", hostname))
     else:
       Notifications().notify(f"Worker {hostname} removed.", "success", "/workers", ("remove_worker", hostname))
-    self.worker_state.check()
+    self.check_worker_state()
 
   def request_reboot(self, hostname: str) -> str:
     """Queues the worker's reboot; refused while it is being removed. The task's id."""
@@ -818,7 +826,7 @@ class WorkersMixin:
     hostnames = [worker.hostname for worker in Worker.select(Worker.hostname)]
     await Tailscale().refresh_paths([Tailscale().address(hostname) for hostname in hostnames
                                      if is_addressable(hostname)])
-    self.worker_state.check()
+    self.check_worker_state()
 
   def tunnels_fact(self) -> Fact:
     """Each tunnel's health as known now: the info topic is sent again when it changed."""
@@ -835,7 +843,7 @@ class WorkersMixin:
       await run_in_executor_with_context(Cloudflare().tunnels)
     finally:
       self.tunnel_state.check()
-      self.worker_state.check()
+      self.check_worker_state()
 
   def _worker_tasks(self) -> dict[str, set[str]]:
     """The worker tasks queued or running on each worker, by hostname."""

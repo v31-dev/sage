@@ -513,10 +513,6 @@ def _fact_entries(codebase=None):
   each argument its enclosing function passes it."""
   _, functions, *_ = _codebase() if codebase is None else codebase
   for fn in functions:
-    top = fn
-    while top.parent is not None:
-      top = top.parent
-    queue_fact = top.node.name.endswith("_queue_facts")
     parameters = [arg.arg for arg in fn.node.args.args]
     for node in _own_nodes(fn.node):
       if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Fact"):
@@ -528,19 +524,19 @@ def _fact_entries(codebase=None):
                        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
                        and call.func.id == fn.node.name and len(call.args) > position]
           for argument in arguments:
-            yield (fn.parent, queue_fact, f"{fn.where} ({fn.name}: Fact {entry.id}={ast.unparse(argument)})",
+            yield (fn.parent, f"{fn.where} ({fn.name}: Fact {entry.id}={ast.unparse(argument)})",
                    [ast.Call(func=argument, args=[], keywords=[])])
           if arguments:
             continue
         nodes = list(ast.walk(entry.body)) if isinstance(entry, ast.Lambda) else [ast.Call(func=entry, args=[], keywords=[])]
-        yield fn, queue_fact, f"{fn.where} ({fn.name}: Fact {ast.unparse(entry)})", nodes
+        yield fn, f"{fn.where} ({fn.name}: Fact {ast.unparse(entry)})", nodes
 
 
 def test_fact_entries_resolve():
   """The Fact tests follow each computation and callback from where it is made; one they cannot resolve to a function
   would pass them unchecked."""
   _, _, _, resolve_calls, *_ = _codebase()
-  unresolved = [label for fn, _, label, nodes in _fact_entries()
+  unresolved = [label for fn, label, nodes in _fact_entries()
                 if len(nodes) == 1 and isinstance(nodes[0], ast.Call) and not resolve_calls(fn, nodes)]
   assert not unresolved, "Fact computations or callbacks the Fact tests cannot follow:\n" + "\n".join(unresolved)
 
@@ -549,7 +545,7 @@ def _fact_callback_violations(codebase) -> list[str]:
   _, _, _, resolve_calls, *_ = codebase
   violations = []
 
-  def misuse(nodes, is_queue_fact):
+  def misuse(nodes):
     for call in nodes:
       if not isinstance(call, ast.Call):
         continue
@@ -557,16 +553,16 @@ def _fact_callback_violations(codebase) -> list[str]:
       last = parts[-1] if parts else ""
       if last == "check" and isinstance(call.func, ast.Attribute) and not call.args and not call.keywords:
         yield f"checks '{'.'.join(parts)}()'"
-      if is_queue_fact and (last in QUEUE_MUTATIONS or last.startswith("request_")):
+      if last in QUEUE_MUTATIONS or last.startswith("request_") or last == "wake_routing":
         yield f"mutates queue via '{'.'.join(parts)}'"
 
-  for fn, is_queue_fact, label, nodes in _fact_entries(codebase):
-    violations.extend(f"{label}: {hit}" for hit in misuse(nodes, is_queue_fact))
+  for fn, label, nodes in _fact_entries(codebase):
+    violations.extend(f"{label}: {hit}" for hit in misuse(nodes))
     stack = [(callee, [callee.name]) for callee in resolve_calls(fn, nodes)]
     seen = {callee for callee, _ in stack}
     while stack:
       cur, path = stack.pop()
-      if hits := list(misuse(_own_nodes(cur.node), is_queue_fact)):
+      if hits := list(misuse(_own_nodes(cur.node))):
         violations.extend(f"{label} -> {' -> '.join(path)}: {hit}" for hit in hits)
         continue
       for callee in resolve_calls(cur):
@@ -576,16 +572,16 @@ def _fact_callback_violations(codebase) -> list[str]:
   return violations
 
 
-def test_fact_callbacks_respect_lock_order_and_queue_facts_publish_only():
-  """A Fact's computation and callback run under its lock: through all they call, they never check a Fact, and a queue
-  fact's never mutate the queue or request either, only publish."""
+def test_fact_callbacks_respect_lock_order_and_never_enqueue():
+  """A Fact's computation and callback run under its lock: through all they call, they never check another Fact,
+  mutate the queue, call `request_*`, or call `wake_routing`."""
   violations = _fact_callback_violations(_codebase())
   assert not violations, "Fact callback invariant violation:\n" + "\n".join(violations)
 
 
 def test_queue_mutations_cover_every_emitting_queue_method():
   """Every QueueMixin method that calls a TaskQueue method reaching `_emit` must be in QUEUE_MUTATIONS so lock and
-  queue-Fact checks never miss a new queue mutator."""
+  Fact checks never miss a new queue mutator."""
   modules, *_ = _codebase()
   by_path = {module.path: module for module in modules}
   task_queue_cls = next(node for node in by_path["utils/queue.py"].tree.body
@@ -640,6 +636,16 @@ class Probe:
     return [Fact(self.task_snapshot, on_change=bad_cancel),
             Fact(self.task_snapshot, on_change=bad_dispatch),
             Fact(self.task_snapshot, on_change=ok_publish)]
+
+  def sample_state_fact(self):
+    def bad_request(current):
+      self.request_worker_reconcile()
+
+    def bad_wake(current):
+      self.wake_routing()
+
+    return [Fact(self.state, on_change=bad_request),
+            Fact(self.state, on_change=bad_wake)]
 """)
   analyzed = _analyze([module])
   lock_hits = _lock_violations(analyzed)
@@ -649,6 +655,8 @@ class Probe:
   fact_hits = _fact_callback_violations(analyzed)
   assert any("bad_cancel" in hit and "self.cancel_task" in hit for hit in fact_hits)
   assert any("bad_dispatch" in hit and "self.dispatch_tick" in hit for hit in fact_hits)
+  assert any("bad_request" in hit and "self.request_worker_reconcile" in hit for hit in fact_hits)
+  assert any("bad_wake" in hit and "self.wake_routing" in hit for hit in fact_hits)
   assert not any("ok_publish" in hit for hit in fact_hits)
 
 
@@ -656,7 +664,7 @@ def test_fact_computations_and_callbacks_reach_no_external_io():
   _, functions, direct_io_calls, resolve_calls, *_ = _codebase()
   io_by_fn = {fn: hits for fn in functions if (hits := direct_io_calls(fn))}
   violations = []
-  for fn, _, label, nodes in _fact_entries():
+  for fn, label, nodes in _fact_entries():
     if hits := direct_io_calls(fn, nodes):
       violations.append(f"{label}: {', '.join(sorted(set(hits)))}")
     stack = [(callee, [callee.name]) for callee in resolve_calls(fn, nodes)]

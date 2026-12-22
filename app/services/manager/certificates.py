@@ -97,7 +97,7 @@ class CertificatesMixin:
     check_cancelled()
     logger.info(f"Certificates: {issued} issued, {kept} still valid, {len(failures)} failed.")
     self.request_worker_reconcile()
-    self.worker_state.check()
+    self.check_worker_state()
     if failures:
       Notifications().notify("Certificates could not all be renewed: " + "; ".join(failures), "error", "/cloudflare",
                              ("renew_certificates",))

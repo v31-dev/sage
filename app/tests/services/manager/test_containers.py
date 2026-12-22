@@ -316,6 +316,9 @@ class Lifecycle(ContainersMixin, BuildsMixin, LifecycleMixin, QueueMixin):
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=2)
     self.queue_facts = []
+    self._container_availability = {}
+    self._worker_readiness = {}
+    self._worker_workable = set()
     self.reconciled_workers, self.woke_routing = [], 0
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None, notify=self._queue_changed)
     self.container_state = self.containers_state_fact()

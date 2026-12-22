@@ -70,7 +70,10 @@ class Manager(
       self.container_state = self.containers_state_fact()
       self.worker_state = self.workers_state_fact()
       self.tunnel_state = self.tunnels_fact()
-      self.discovery_holds = self.discovery_holds_fact()
+      self._expired_holds: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset())
+      self._container_availability: dict[str, bool | None] = {}
+      self._worker_readiness: dict[str, bool] = {}
+      self._worker_workable: set[tuple[str, str | None]] = set()
       # When each worker's setup last failed or was refused, when its stack was last started for being down, and when
       # its removal last failed, on this process's monotonic clock: how often they are tried again.
       self.setup_failures = {}

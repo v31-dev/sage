@@ -152,6 +152,9 @@ class Manager(CertificatesMixin, QueueMixin):
   def request_worker_reconcile(self, hostname=None, scheduled=False):
     self.reconciled_workers.append(hostname)
 
+  def check_worker_state(self):
+    self.worker_state.check()
+
 
 @pytest.fixture
 def certs(data_dir, clock, register):

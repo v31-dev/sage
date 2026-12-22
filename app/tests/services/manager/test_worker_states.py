@@ -70,12 +70,14 @@ class Manager(WorkersMixin, QueueMixin):
     self.worker_state = self.workers_state_fact()
     self.tunnel_state = self.tunnels_fact()
     self.setup_failures, self.stack_repairs, self.removal_failures, self.cert_failures = {}, {}, {}, {}
-    self.discovered = 0
+    self._worker_readiness = {}
+    self._worker_workable = set()
+    self.woke = 0
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None,
                                 notify=self._queue_changed)
 
-  def request_discovery(self):
-    self.discovered += 1
+  def wake_routing(self):
+    self.woke += 1
 
   def check_discovery_holds(self):
     pass
@@ -321,61 +323,68 @@ class TestPublication:
 
 
 class TestDiscoveryRequests:
-  async def test_a_worker_becoming_reachable_and_set_up_ready_or_unreachable_republishes_discovery(self, manager, tailnet, workers):
+  async def test_worker_state_fact_check_alone_enqueues_nothing(self, manager, tailnet, workers):
+    tailnet.answers, tailnet.addresses = {"w1": "reachable"}, {"w1": "100.64.0.2"}
+    ready("w1")
+    manager.worker_state.check()
+    assert manager.woke == 0
+
+  async def test_a_worker_becoming_reachable_and_set_up_ready_or_unreachable_wakes_routing(self, manager, tailnet, workers):
     tailnet.answers, tailnet.addresses = {"w1": "reachable"}, {"w1": "100.64.0.2"}
     await manager.observe_workers()
-    assert manager.discovered == 0
+    assert manager.woke == 0
     Workers().record_setup("w1", "succeeded")
     manager.worker_reported("w1")
     ready("w1")
     manager.worker_reported("w1")
     tailnet.answers["w1"] = "unreachable"
     await manager.observe_workers()
-    assert manager.discovered == 3
+    assert manager.woke == 3
 
-  async def test_a_checking_worker_becoming_not_ready_after_the_grace_republishes_discovery(
+  async def test_a_checking_worker_becoming_not_ready_after_the_grace_wakes_routing(
           self, clock, manager, tailnet, workers):
     tailnet.answers, tailnet.addresses = {"w1": "reachable"}, {"w1": "100.64.0.2"}
     Workers().record_setup("w1", "succeeded")
     await manager.observe_workers()
-    assert (manager.worker_states()["w1"].view.ready, manager.discovered) == (None, 1)
+    assert (manager.worker_states()["w1"].view.ready, manager.woke) == (None, 1)
     clock.advance(timedelta(seconds=config.REPORT_STARTUP_GRACE_SECONDS))
     await manager.observe_workers()
-    assert (manager.worker_states()["w1"].view.ready, manager.discovered) == (False, 2)
+    assert (manager.worker_states()["w1"].view.ready, manager.woke) == (False, 2)
     await manager.observe_workers()
-    assert manager.discovered == 2
+    assert manager.woke == 2
 
-  async def test_a_new_address_republishes_it_and_a_check_that_changes_neither_set_does_not(self, manager, tailnet, workers):
+  async def test_a_new_address_wakes_routing_and_a_check_that_changes_neither_set_does_not(self, manager, tailnet, workers):
     tailnet.answers, tailnet.addresses = {"w1": "reachable"}, {"w1": "100.64.0.2"}
     ready("w1")
     await manager.observe_workers()
-    before = manager.discovered
+    before = manager.woke
     await manager.observe_workers()
-    assert manager.discovered == before
+    assert manager.woke == before
     tailnet.addresses["w1"] = "100.64.0.9"
     await manager.observe_workers()
-    assert manager.discovered == before + 1
+    assert manager.woke == before + 1
 
-  async def test_a_discovery_request_that_raised_is_made_at_the_next_check_and_once(self, manager, tailnet, workers, monkeypatch):
-    request_discovery, raised = manager.request_discovery, []
+  async def test_a_wakeup_that_raised_does_not_fail_observe_and_retries_at_the_next_check_once(
+          self, manager, tailnet, workers, monkeypatch):
+    wake_routing, raised = manager.wake_routing, []
 
     def raising_once():
       if not raised:
         raised.append(True)
         raise RuntimeError("database is locked")
-      request_discovery()
+      wake_routing()
 
     tailnet.answers, tailnet.addresses = {"w1": "reachable"}, {"w1": "100.64.0.2"}
     ready("w1")
     await manager.observe_workers()
-    monkeypatch.setattr(manager, "request_discovery", raising_once)
+    monkeypatch.setattr(manager, "wake_routing", raising_once)
     tailnet.addresses["w1"] = "100.64.0.9"
-    before = manager.discovered
+    before = manager.woke
     await manager.observe_workers()
-    assert raised and manager.discovered == before
+    assert raised and manager.woke == before
     await manager.observe_workers()
     await manager.observe_workers()
-    assert manager.discovered == before + 1
+    assert manager.woke == before + 1
 
 
 class TestEvents:

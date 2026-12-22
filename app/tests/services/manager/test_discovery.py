@@ -38,18 +38,7 @@ def discovery_writes(hosts, hostname):
           if host == hostname and (cmd.startswith(f"write {DYNAMIC}/_discovery-") or "_discovery-" in cmd and cmd.startswith("rm "))]
 
 
-class TestDiscoveryBridge:
-  def test_request_discovery_bridges_to_worker_and_dns_reconcilers(self, manager, hosts, workers):
-    Worker.create(hostname="w3", subdomain="green")
-    Workers().record_setup("w3", "succeeded")
-    Worker.create(hostname="w4", subdomain="gold")
-    hosts.found["w4"] = "reachable"
-    manager.request_discovery()
-    assert [(key, scopes, params, quiet) for key, scopes, params, _, quiet in queued(manager)] == [
-        (("reconcile_worker", "w1"), ["worker:w1:control"], {"hostname": "w1"}, False),
-        (("reconcile_worker", "w2"), ["worker:w2:control"], {"hostname": "w2"}, False),
-        (("reconcile_dns",), ["cloudflare"], {}, False)]
-
+class TestPublication:
   async def test_a_worker_held_by_its_setup_waits_and_the_others_do_not(self, manager, hosts, shop):
     release = asyncio.Event()
 
@@ -59,7 +48,7 @@ class TestDiscoveryBridge:
     manager.add_task(task=converge_worker, key=("converge_worker", "w1"), scopes={"worker:w1"}, executor="main",
                      params={"hostname": "w1"})
     manager.task_queue.dispatch_tick()
-    manager.request_discovery()
+    manager.wake_routing()
     manager.task_queue.dispatch_tick()
     while not hosts.discovery("w2"):
       await asyncio.sleep(0)
@@ -68,8 +57,6 @@ class TestDiscoveryBridge:
     await manager.run()
     assert set(hosts.discovery("w1")) == {"_discovery-public-shop.yml"}
 
-
-class TestPublication:
   async def test_every_service_is_written_with_its_names_and_its_proof_in_its_first_line(self, manager, hosts, shop):
     await manager.reconcile_worker("w1")
     assert hosts.endpoints("w1", "_discovery-public-shop.yml") == '"a.example.test";online, "b.example.test";online'
@@ -215,7 +202,7 @@ class TestHoldExpiry:
     assert queued(manager) == []
     clock.advance(timedelta(seconds=1))
     manager.check_discovery_holds()
-    assert any(key == ("reconcile_worker", "w1") for key, *_ in queued(manager))
+    assert sorted(key for key, *_ in queued(manager)) == [("reconcile_worker", "w1"), ("reconcile_worker", "w2")]
     await manager.run()
     assert hosts.endpoints("w1", "_discovery-public-shop.yml") == '"a.example.test";online=?0, "b.example.test";online'
     manager.check_discovery_holds()
@@ -234,7 +221,7 @@ class TestHoldExpiry:
     assert queued(manager) == []
     clock.advance(timedelta(seconds=config.UNKNOWN_HOLD_SECONDS))
     manager.check_discovery_holds()
-    assert any(key == ("reconcile_dns",) for key, *_ in queued(manager)) is expires
+    assert [key for key, *_ in queued(manager)] == ([("reconcile_dns",)] if expires else [])
     if expires:
       for task in list(manager.task_queue.snapshot()["queued"]):
         manager.task_queue.cancel_task(task["task_id"])
@@ -243,7 +230,7 @@ class TestHoldExpiry:
 
   def test_a_failed_hold_expiry_request_is_retried_at_the_next_check(self, clock, manager, hosts, shop, monkeypatch):
     manager.ready["w1"] = None
-    calls, request = [], manager.request_discovery
+    calls, request = [], manager.request_worker_reconcile
 
     def failing_once(*args, **kwargs):
       calls.append(True)
@@ -251,7 +238,7 @@ class TestHoldExpiry:
         raise RuntimeError("database is locked")
       return request(*args, **kwargs)
 
-    monkeypatch.setattr(manager, "request_discovery", failing_once)
+    monkeypatch.setattr(manager, "request_worker_reconcile", failing_once)
     clock.advance(timedelta(seconds=config.UNKNOWN_HOLD_SECONDS))
     manager.check_discovery_holds()
     assert len(calls) == 1 and queued(manager) == []

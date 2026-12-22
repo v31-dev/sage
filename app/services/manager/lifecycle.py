@@ -199,7 +199,7 @@ class LifecycleMixin:
         if intended is not None:
           commands.settle_intent(container_id, intended)
       finally:
-        self.container_state.check()
+        self.check_container_state()
 
     return dict(
         task=task, key=(slot, container.id, *intent, *(("force",) if forced else ())), name=name, scopes={scope, *scopes},

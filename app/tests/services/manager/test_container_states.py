@@ -71,12 +71,18 @@ class Manager(ContainersMixin, BuildsMixin, LifecycleMixin, QueueMixin):
     self.pool = ThreadPoolExecutor(max_workers=2)
     self.queue_facts = self.containers_queue_facts()
     self.container_state = self.containers_state_fact()
-    self.discovered = 0
+    self._container_availability = {}
+    self.reconciled = 0
+    self.dns_reconciled = 0
+    self.finished = []
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES | {"record_read"}, executors={"main": self.pool},
-                                record=lambda task, status: None, notify=self._queue_changed)
+                                record=lambda task, status: self.finished.append((task.name, status)), notify=self._queue_changed)
 
-  def request_discovery(self):
-    self.discovered += 1
+  def request_worker_reconcile(self, hostname=None, scheduled=False):
+    self.reconciled += 1
+
+  def request_dns_reconcile(self, scheduled=False):
+    self.dns_reconciled += 1
 
   def domain_payloads(self, domains):
     return [{"id": domain.id, "name": domain.name} for domain in domains]
@@ -346,37 +352,44 @@ class TestHealthChanges:
 
 
 class TestDiscoveryRequests:
-  async def test_a_change_of_whether_it_serves_republishes_discovery_its_becoming_known_included(self, manager, containers, clock):
+  async def test_container_state_fact_check_alone_enqueues_nothing(self, manager, containers):
     Domain.create(name="shop", type="public", port=80, container=containers[0], service="shop")
     await deployed(containers[0])
     report(containers[0])
     manager.container_state.check()
-    first = manager.discovered
+    assert (manager.reconciled, manager.dns_reconciled) == (0, 0)
+
+  async def test_a_change_of_whether_it_serves_republishes_discovery_its_becoming_known_included(self, manager, containers, clock):
+    Domain.create(name="shop", type="public", port=80, container=containers[0], service="shop")
+    await deployed(containers[0])
+    report(containers[0])
+    manager.check_container_state()
+    first = manager.reconciled
     report(containers[0], state="exited", at=WORKER_CLOCK + timedelta(seconds=20))
-    manager.container_state.check()
+    manager.check_container_state()
     clock.advance(timedelta(seconds=config.REPORT_STALE_SECONDS + 1))
-    manager.container_state.check()
+    manager.check_container_state()
     assert manager.container_state.last[containers[0].id].available is None
     report(containers[0], at=WORKER_CLOCK + timedelta(seconds=config.REPORT_STALE_SECONDS + 5))
-    manager.container_state.check()
-    assert manager.discovered - first == 3
+    manager.check_container_state()
+    assert (manager.reconciled - first, manager.dns_reconciled) == (3, 0)
 
   async def test_a_container_created_and_serving_between_two_checks_republishes_discovery(
           self, manager, containers, application):
-    manager.container_state.check()
-    first = manager.discovered
+    manager.check_container_state()
+    first = manager.reconciled
     added = Container.create(application=application, worker=Worker.create(hostname="w3", subdomain="green"))
     Domain.create(name="shop", type="public", port=80, container=added, service="shop")
     await deployed(added)
     report(added)
-    manager.container_state.check()
+    manager.check_container_state()
     assert manager.container_state.last[added.id].available is True
-    assert manager.discovered - first == 1
+    assert (manager.reconciled - first, manager.dns_reconciled) == (1, 0)
 
   async def test_a_deploy_that_ends_serving_republishes_discovery_without_waiting_for_a_check(self, manager, containers):
     Domain.create(name="shop", type="public", port=80, container=containers[0], service="shop")
-    manager.container_state.check()
-    first = manager.discovered
+    manager.check_container_state()
+    first = manager.reconciled
 
     async def deploy_container(container_id, **_):
       await deployed(containers[0])
@@ -386,31 +399,57 @@ class TestDiscoveryRequests:
     manager.request_deploy(containers[0].id)
     await manager.run()
     assert manager.container_state.last[containers[0].id].available is True
-    assert manager.discovered - first == 1
+    assert (manager.reconciled - first, manager.dns_reconciled) == (1, 0)
 
   async def test_a_container_turning_unhealthy_and_back_republishes_discovery(
           self, manager, containers):
     Domain.create(name="shop", type="public", port=80, container=containers[0], service="shop")
     await deployed(containers[0])
     report(containers[0])
-    manager.container_state.check()
-    first = manager.discovered
+    manager.check_container_state()
+    first = manager.reconciled
     report(containers[0], health="unhealthy", at=WORKER_CLOCK + timedelta(seconds=20))
-    manager.container_state.check()
+    manager.check_container_state()
     state = manager.container_state.last[containers[0].id]
     assert (state.view.reason, state.available) == ("unhealthy", False)
     report(containers[0], health="healthy", at=WORKER_CLOCK + timedelta(seconds=30))
-    manager.container_state.check()
-    assert manager.discovered - first == 2
+    manager.check_container_state()
+    assert (manager.reconciled - first, manager.dns_reconciled) == (2, 0)
 
   async def test_a_container_without_a_services_domain_republishes_nothing(self, manager, containers):
     Domain.create(name="shop", type="public", port=80, container=containers[0])
     await deployed(containers[0])
     report(containers[0])
-    manager.container_state.check()
+    manager.check_container_state()
     report(containers[0], state="exited", at=WORKER_CLOCK + timedelta(seconds=20))
-    manager.container_state.check()
-    assert manager.discovered == 0
+    manager.check_container_state()
+    assert (manager.reconciled, manager.dns_reconciled) == (0, 0)
+
+  async def test_a_raising_wakeup_does_not_fail_deploy_and_retries_at_the_next_check(
+          self, manager, containers, monkeypatch):
+    Domain.create(name="shop", type="public", port=80, container=containers[0], service="shop")
+    manager.check_container_state()
+    reconcile, raised = manager.request_worker_reconcile, []
+
+    def raising_once(*args, **kwargs):
+      if not raised:
+        raised.append(True)
+        raise RuntimeError("database is locked")
+      return reconcile(*args, **kwargs)
+
+    async def deploy_container(container_id, **_):
+      await deployed(containers[0])
+      report(containers[0])
+
+    monkeypatch.setattr(manager, "request_worker_reconcile", raising_once)
+    manager.deploy_container = deploy_container
+    first = manager.reconciled
+    manager.request_deploy(containers[0].id)
+    await manager.run()
+    assert raised and manager.finished == [("deploy", "completed")] and manager.reconciled == first
+    manager.check_container_state()
+    manager.check_container_state()
+    assert manager.reconciled == first + 1
 
 
 class TestReads:

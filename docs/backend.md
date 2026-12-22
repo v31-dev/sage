@@ -50,7 +50,8 @@ trigger layer that only calls `Manager.request_*` functions.
     `REPLACE` (supersede pending), `REVISE` (refuse `busy` while running, else supersede pending). `add_tasks` admits
     batches all-or-nothing and supports `after` dependencies between tasks admitted together.
   - **Mutual exclusion is strictly scope-based:** scopes are `:`-delimited hierarchies (`worker:<host>` conflicts with
-    `worker:<host>:workload:container:<id>`, while siblings run concurrently). A single 1-second `dispatch_tick` starts every
+    `worker:<host>:control` and `worker:<host>:workload:container:<id>`, while siblings run concurrently; global roots
+    include `cloudflare`, `backup`, `certificate`, `metrics`). A single 1-second `dispatch_tick` starts every
     pending task whose scopes conflict with no running task and no earlier pending task (FIFO on conflict). A task
     waiting on an `after` dependency does not reserve its scopes or hold back later tasks until its dependency leaves
     the queue.
@@ -116,7 +117,7 @@ Executor pools live in `app/utils/executor.py`:
 - **Feeds (`UpdateFeed`):** append-only streams (`notifications`, `task-history`, event and log streams) published
   directly via `Updates().publish(feed, rows, key)` without re-querying; frames are never coalesced/dropped.
 - **`Fact` diffing:** `Fact(compute, source, on_change)` computes values under its own lock and fires only on diffs
-  (retrying raising callbacks on the next check).
+  (retrying raising callbacks on the next check). `Fact` callbacks never enqueue tasks or check other `Fact`s.
 
 ## Naming, Stamps And Templates
 

@@ -221,15 +221,17 @@ class Manager(WorkersMixin, DomainsMixin, LifecycleMixin, QueueMixin):
     self.queue_facts = self.workers_queue_facts()
     self.worker_state = self.workers_state_fact()
     self.setup_failures, self.stack_repairs, self.removal_failures, self.cert_failures = {}, {}, {}, {}
-    self.dns_reconciled, self.discovered, self.renewals = 0, 0, 0
+    self._worker_readiness = {}
+    self._worker_workable = set()
+    self.dns_reconciled, self.woke_routing, self.renewals = 0, 0, 0
     self.control_synced, self.container_observations, self.build_discoveries = [], 0, []
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None, notify=self._queue_changed)
 
   def request_dns_reconcile(self, scheduled=False):
     self.dns_reconciled += 1
 
-  def request_discovery(self, hostname=None):
-    self.discovered += 1
+  def wake_routing(self):
+    self.woke_routing += 1
 
   def check_discovery_holds(self):
     pass
@@ -882,7 +884,8 @@ class TestTraefikNetworks:
     await manager.converge_worker("w1")
     assert asked == ["w2", "w2"]
 
-  def test_a_new_subdomain_wakes_routing(self, manager, worker, asked):
+  def test_a_new_subdomain_wakes_routing(self, manager, worker, asked, monkeypatch):
+    monkeypatch.setattr(manager, "wake_routing", lambda: DomainsMixin.wake_routing(manager))
     manager.worker_edited("w1", {"subdomain"})
     assert asked == [None] and manager.dns_reconciled == 1
 
@@ -1297,13 +1300,13 @@ class TestRemove:
     await manager.remove_worker("w1")
     assert (manager.renewals, Workers().certificates("w1")) == (1, None)
 
-  async def test_removing_a_worker_that_was_set_up_republishes_discovery_without_it(self, manager, hosts, provider, worker):
+  async def test_removing_a_worker_that_was_set_up_wakes_routing_without_it(self, manager, hosts, provider, worker):
     await manager.converge_worker("w1")
     hosts.answering.add("w1")
-    before = manager.discovered
+    before = manager.woke_routing
     commands.mark_removal("w1")
     await manager.remove_worker("w1")
-    assert manager.discovered == before + 1
+    assert manager.woke_routing == before + 1
 
   @pytest.mark.parametrize("trouble, notice", [
       ("another Sage's", ("success", "Worker w1 removed.")),
@@ -1597,7 +1600,8 @@ class TestSubdomain:
     manager.worker_edited("w1", {"subdomain"})
     assert manager.renewals == 1
 
-  def test_a_new_subdomain_wakes_routing_for_workable_workers_and_dns(self, manager, worker, application):
+  def test_a_new_subdomain_wakes_routing_for_workable_workers_and_dns(self, manager, worker, application, monkeypatch):
+    monkeypatch.setattr(manager, "wake_routing", lambda: DomainsMixin.wake_routing(manager))
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     manager.worker_edited("w1", {"subdomain"})
     assert [name for name, *_ in requested(manager)] == ["converge_worker", "reconcile_worker"]

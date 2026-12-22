@@ -7,7 +7,6 @@ from services.cloudflare import Cloudflare
 from services.db.models import Domain, Worker
 from services.domains.discovery import discovery_files, discovery_services, endpoint_availability, files_command, parse_file_listing
 from services.tailscale import Tailscale
-from services.updates import Fact
 from services.workers.decisions import discovery_member
 from services.workers.state import Workers
 from utils.common import get_env, utcnow
@@ -16,22 +15,28 @@ logger = logging.getLogger(__name__)
 
 
 class DiscoveryMixin:
-  def discovery_holds_fact(self) -> Fact:
-    """Service Domains and workers whose `UNKNOWN_HOLD_SECONDS` hold has expired: when one enters either set, discovery
-    is published again so stale availability or DNS membership does not wait for the next periodic pass."""
-    previous = (frozenset(), frozenset())
-
-    def changed(current):
-      nonlocal previous
-      if current[0] - previous[0] or current[1] - previous[1]:
-        self.request_discovery()
-      previous = current
-
-    return Fact(self._expired_discovery_holds, on_change=changed)
-
   def check_discovery_holds(self):
-    """Checks whether any discovery availability or DNS membership hold has expired."""
-    self.discovery_holds.check()
+    """Wakes worker or DNS reconciliation when any service Domain or worker newly crosses `UNKNOWN_HOLD_SECONDS`."""
+    try:
+      expired_domains, expired_members = self._expired_discovery_holds()
+    except Exception:
+      logger.exception("Failed to check discovery holds.")
+      return
+    prev_domains, prev_members = self._expired_holds
+    next_domains, next_members = expired_domains, expired_members
+    if expired_domains - prev_domains:
+      try:
+        self.request_worker_reconcile()
+      except Exception:
+        logger.exception("Failed to wake worker reconciliation after discovery hold expiry.")
+        next_domains = prev_domains
+    if expired_members - prev_members:
+      try:
+        self.request_dns_reconcile()
+      except Exception:
+        logger.exception("Failed to wake DNS reconciliation after discovery hold expiry.")
+        next_members = prev_members
+    self._expired_holds = (next_domains, next_members)
 
   def _expired_discovery_holds(self) -> tuple[frozenset[str], frozenset[str]]:
     now, since = utcnow(), Workers().observing_since
@@ -50,11 +55,6 @@ class DiscoveryMixin:
         and discovery_member(Tailscale().ssh(worker.hostname), cloudflare.tunnel(cloudflare.worker_tunnel_name(worker.hostname)),
                              Workers().setup(worker.hostname), Tailscale().address(worker.hostname), since_start, worker.removing) is False)
     return expired_domains, expired_members
-
-  def request_discovery(self, hostname: str | None = None):
-    """Thin bridge to worker and DNS reconcilers."""
-    self.request_worker_reconcile(hostname)
-    self.request_dns_reconcile()
 
   async def _sync_worker_discovery(self, hostname: str, force: bool = False) -> str | None:
     """Writes each of the worker's discovery files whose first line does not name the fingerprint its service gives

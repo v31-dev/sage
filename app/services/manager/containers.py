@@ -144,9 +144,8 @@ class ContainersMixin:
 
   def containers_state_fact(self) -> Fact:
     """Every container's state, checked once a minute, at each report that changed a container and at the end of each
-    container operation: a container whose state changed is shown again, its health turning unhealthy or healthy again
-    (`health_change`) is recorded in its history with a notice, and discovery is published again when whether a
-    container with a service's domain serves changed (`available`), its becoming known included."""
+    container operation: a container whose state changed is shown again, and its health turning unhealthy or healthy
+    again (`health_change`) is recorded in its history with a notice."""
     previous, seen = {}, {}
 
     def changed(current):
@@ -172,16 +171,25 @@ class ContainersMixin:
             reason = {"health": "healthy"}
           record_container_event(container, "health", "observed", reason=reason)
         seen[container.id] = now
-      # A container not seen before counts as not known, so one created and serving between two checks is a change.
-      availability = {container_id for container_id in affected & current.keys()
-                      if (previous[container_id].available if container_id in previous else None) != current[container_id].available}
       for container in Container.select().where(Container.id.in_(affected)):
         container_changed(container)
-      if Domain.select().where(Domain.container.in_(availability) & Domain.service.is_null(False)).exists():
-        self.request_discovery()
       previous = current
 
     return Fact(lambda: self.container_states(Container.select()), on_change=changed)
+
+  def check_container_state(self):
+    """Checks `container_state` and wakes worker reconciliation if any container with a service Domain changed availability."""
+    self.container_state.check()
+    availability = {container_id: state.available for container_id, state in self.container_state.last.items()}
+    changed = {container_id for container_id, avail in availability.items()
+               if self._container_availability.get(container_id) != avail}
+    try:
+      if changed and Domain.select().where(Domain.container.in_(changed) & Domain.service.is_null(False)).exists():
+        self.request_worker_reconcile()
+    except Exception:
+      logger.exception("Failed to wake worker reconciliation after container state change.")
+      return
+    self._container_availability = availability
 
   def containers_reported(self, hostname: str, names):
     """A report from the worker changed these runtimes: their containers are shown again, and the containers' state is
@@ -189,7 +197,7 @@ class ContainersMixin:
     ids = {runtime_owner(name) for name in names} - {None}
     for container in Container.select().where(Container.id.in_(ids) & (Container.worker == hostname)):
       container_changed(container)
-    self.container_state.check()
+    self.check_container_state()
 
   def request_container_observation(self):
     """Queues the minutely look at every container's state."""
@@ -201,7 +209,7 @@ class ContainersMixin:
     asked again: one a restart cut off, once it needs nothing of reconciliation, or a Stop or Delete that hasn't
     succeeded yet, before any correction, since it takes the record over. A Deploy whose inputs can no longer be
     deployed is not, and its intent is cleared with a notice."""
-    self.container_state.check()
+    self.check_container_state()
     instance = Instance.get()
     containers = {container.id: container for container in
                   Container.select(Container, Application, Project).join(Application).join(Project)}
@@ -432,7 +440,7 @@ class ContainersMixin:
                            dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Started after worker reboot")
     self.request_worker_reconcile(container.worker_id)
-    self.container_state.check()
+    self.check_container_state()
 
   def request_record_read(self, container: Container):
     """Queues a read of the container's record from its worker, under its scope so it never crosses a write."""

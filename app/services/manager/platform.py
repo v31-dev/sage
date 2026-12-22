@@ -238,6 +238,10 @@ class PlatformMixin:
       await Tailscale().retain([worker.hostname for worker in Worker.select(Worker.hostname)])
       for held in (self.setup_failures, self.stack_repairs, self.removal_failures, self.cert_failures):
         held.clear()
+      self._expired_holds = (frozenset(), frozenset())
+      self._container_availability.clear()
+      self._worker_readiness.clear()
+      self._worker_workable.clear()
       logger.info(f"Installed it (migration run {run}); settings and memory reloaded.")
     except Exception as error:
       Notifications().notify(f"The platform restore from the backup taken at {taken_at(s3_path)} failed"
