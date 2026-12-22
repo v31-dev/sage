@@ -9,13 +9,13 @@ import pytest
 import yaml
 
 import config
-from services.certs import certificate_files_scope
+from services.certs import certificate_scope
 from services.containers.placement import placement_scope
 from services.tailscale import Tailscale
 from services.workers.rendering import (APPLICATION_BRIDGE_PREFIX, BUILD_BRIDGE, DEFAULT_DNS_CONTAINER, FIREWALL_FILES, INFRA_TEMPLATES,
-                                        LOCAL_REGISTRY, PRIVATE_RANGES, InfraInputs, build_scope, firewall_fingerprint, infra_fingerprint,
-                                        render_firewall, render_infrastructure, stack_scope, tmp_cleanup_command, tmp_marker_command, worker_scope,
-                                        workload_scope)
+                                        LOCAL_REGISTRY, PRIVATE_RANGES, InfraInputs, build_scope, control_scope, firewall_fingerprint,
+                                        infra_fingerprint, render_firewall, render_infrastructure, tmp_cleanup_command, tmp_marker_command,
+                                        worker_scope, workload_scope)
 from services.workers.state import Workers
 from utils.queue import _scope_conflict
 
@@ -255,19 +255,19 @@ class TestRevisions:
     assert await Workers().read_revisions("w1") == {"owner": "0123456789abcdef example.test"}
 
 
-def test_a_workers_stack_is_under_the_worker_and_apart_from_another_workers():
-  assert _scope_conflict(worker_scope("w1"), stack_scope("w1"))
-  assert not _scope_conflict(worker_scope("w1"), stack_scope("w2"))
+def test_a_workers_control_scope_is_under_the_worker_and_apart_from_another_workers():
+  assert _scope_conflict(worker_scope("w1"), control_scope("w1"))
+  assert not _scope_conflict(worker_scope("w1"), control_scope("w2"))
   assert not _scope_conflict(worker_scope("w1"), worker_scope("w10"))
 
 
-def test_a_workers_workload_branch_encloses_builds_and_placements_and_leaves_stack_and_tls_free():
+def test_a_workers_workload_branch_encloses_builds_and_placements_and_leaves_control_and_certs_free():
   assert _scope_conflict(worker_scope("w1"), workload_scope("w1"))
   assert _scope_conflict(workload_scope("w1"), build_scope("w1"))
   assert _scope_conflict(workload_scope("w1"), placement_scope("w1", "c1"))
   assert not any(_scope_conflict(workload_scope("w1"), other)
-                 for other in (stack_scope("w1"), certificate_files_scope("w1"), workload_scope("w2")))
-  assert not _scope_conflict(build_scope("w1"), stack_scope("w1"))
+                 for other in (control_scope("w1"), certificate_scope(), workload_scope("w2")))
+  assert not _scope_conflict(build_scope("w1"), control_scope("w1"))
 
 
 class TestTmpCleanupCommand:

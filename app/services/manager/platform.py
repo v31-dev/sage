@@ -94,7 +94,7 @@ class PlatformMixin:
     self.request_tunnel_listing()
     self.request_container_observation()
     self.request_certificate_renewal()
-    self.request_domain_reconciliation()
+    self.request_dns_reconcile()
     self.request_backup_discovery()
     self.request_settings_checks()
     self.request_release_check()
@@ -236,7 +236,7 @@ class PlatformMixin:
       # Before the queue reopens: no build survives a restore either.
       interrupt_builds()
       await Tailscale().retain([worker.hostname for worker in Worker.select(Worker.hostname)])
-      for held in (self.setup_failures, self.stack_repairs, self.removal_failures):
+      for held in (self.setup_failures, self.stack_repairs, self.removal_failures, self.cert_failures):
         held.clear()
       logger.info(f"Installed it (migration run {run}); settings and memory reloaded.")
     except Exception as error:

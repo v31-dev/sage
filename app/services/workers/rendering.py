@@ -15,8 +15,9 @@ def worker_scope(hostname: str) -> str:
   return f"worker:{hostname}"
 
 
-def stack_scope(hostname: str) -> str:
-  return f"{worker_scope(hostname)}:stack"
+def control_scope(hostname: str) -> str:
+  """The queue's scope of the worker's control plane: stack repairs, Traefik networks, certificates, routes and discovery files."""
+  return f"{worker_scope(hostname)}:control"
 
 
 def workload_scope(hostname: str) -> str:

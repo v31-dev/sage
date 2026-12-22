@@ -1758,7 +1758,7 @@ class TestLiveRestore:
     after = worker_record(container)
     assert (after.applied, after.settled) == (before.applied, before.settled)
     assert (after.operation.contract, after.operation.phase, after.operation.outcome) == ("restore_live", "settled", "succeeded")
-    assert manager.applied == []
+    assert manager.reconciled_workers == []
     assert [(action, transition) for action, transition, _ in events(container)][-2:] == [
         ("restore_live", "admitted"), ("restore_live", "succeeded")]
     assert notices()[-1] == ("success", f"Volume dump of Demo / Web on w1 restored from the backup of dump taken at "

@@ -7,21 +7,21 @@ import pytest
 import yaml
 
 import config
-from services.domains.config import route_scope
-from services.domains.discovery import (Published, discovery_files, discovery_files_scope, discovery_scope, discovery_services, files_command,
-                                        parse_file_listing)
-from services.workers.rendering import stack_scope, worker_scope
-from utils.queue import _scope_conflict
+from services.domains.decisions import DomainFacts, RouteObservation, WorkerRoute, decide_domain
+from services.domains.discovery import Published, discovery_files, discovery_services, endpoint_availability, files_command, parse_file_listing
 
 STARTED = datetime(2026, 1, 1, 12)
+FP = "a" * 64
 
 
-def member(type="public", service="shop", host="shop.example.test", pool=None, status="synced", reason=None, available=True,
-           ready=True, syncing_since=None):
+def member(type="public", service="shop", host="shop.example.test", pool=None, available=True, ready=True,
+           own_observed=RouteObservation("present", FP), dns_conforms=True, own_error=None, dns_error=None,
+           syncing_since=None, extra_routes=()):
   """A Domain with a service and its state, as discovery reads them."""
+  routes = (WorkerRoute("w1", FP, own_observed, ready, own_error), *extra_routes)
+  facts = DomainFacts(FP, ready, routes, dns_conforms, dns_error, syncing_since, available)
   return (SimpleNamespace(type=type, service=service, pool=pool),
-          SimpleNamespace(config=SimpleNamespace(host=host), view=SimpleNamespace(status=status, reason=reason),
-                          facts=SimpleNamespace(available=available, worker_ready=ready, syncing_since=syncing_since)))
+          SimpleNamespace(config=SimpleNamespace(host=host, worker="w1"), view=decide_domain(facts), facts=facts))
 
 
 def services(members, published=None, now=STARTED, started_at=STARTED):
@@ -33,13 +33,18 @@ def online_of(given, published=None, now=STARTED):
   return online
 
 
-NOT_KNOWN = [{"status": "syncing", "syncing_since": STARTED}, {"status": "pending", "reason": "not_applied"},
-             {"status": "pending", "reason": "not_applied", "available": None}, {"available": None}, {"ready": None}]
+NOT_KNOWN = [{"own_observed": RouteObservation("unobserved"), "syncing_since": STARTED},
+             {"own_observed": RouteObservation("unobserved")},
+             {"own_observed": RouteObservation("unobserved"), "available": None},
+             {"dns_conforms": None}, {"available": None}, {"ready": None}]
 KNOWN = [({}, True), ({"available": False}, False), ({"ready": False}, False),
-         ({"status": "error", "reason": "route"}, False), ({"status": "pending", "reason": "drifted"}, False),
-         ({"status": "pending", "reason": "worker_not_ready", "ready": False}, False),
-         ({"status": "syncing", "syncing_since": STARTED, "ready": False}, False),
-         ({"status": "pending", "reason": "not_applied", "available": False}, False)]
+         ({"own_error": "ssh failed"}, False), ({"dns_error": "cf failed"}, False),
+         ({"own_observed": RouteObservation("absent")}, False),
+         ({"dns_conforms": False}, False),
+         ({"own_error": "ssh failed", "syncing_since": STARTED}, False),
+         ({"dns_error": "cf failed", "syncing_since": STARTED}, False),
+         ({"own_observed": RouteObservation("unobserved"), "syncing_since": STARTED, "ready": False}, False),
+         ({"own_observed": RouteObservation("unobserved"), "available": False}, False)]
 
 
 class TestServices:
@@ -74,20 +79,31 @@ class TestServices:
 
   def test_a_name_whose_apply_is_under_way_is_held_from_when_it_was_queued(self):
     queued = STARTED + timedelta(minutes=30)
-    given = {"status": "syncing", "syncing_since": queued}
+    given = {"own_observed": RouteObservation("unobserved"), "syncing_since": queued}
     assert online_of(given, {"shop.example.test": True}, queued + timedelta(seconds=config.UNKNOWN_HOLD_SECONDS - 1)) is True
     assert online_of(given, {"shop.example.test": True}, queued + timedelta(seconds=config.UNKNOWN_HOLD_SECONDS)) is False
 
-  @pytest.mark.parametrize("status, reason, available, ready", list(itertools.product(
-      ("synced", "pending", "error", "syncing"), (None, "drifted", "not_applied"), (True, False, None),
-      (True, False, None))))
+  def test_caller_worker_offline_leaves_healthy_service_online_in_discovery(self):
+    _, state = member(
+        type="internal", host="api.red.int.example.test",
+        extra_routes=(WorkerRoute("w2", "c" * 64, RouteObservation("unreachable"), False),))
+    assert (state.view.status, state.view.reason) == ("pending", "worker_not_ready")
+    assert endpoint_availability(state, STARTED, STARTED) is True
+
+  @pytest.mark.parametrize("own_obs, dns_c, own_err, dns_err, available, ready, syncing", list(itertools.product(
+      (RouteObservation("present", FP), RouteObservation("absent"), RouteObservation("unobserved")),
+      (True, False, None), (None, "route err"), (None, "dns err"), (True, False, None), (True, False, None),
+      (None, STARTED))))
   def test_a_name_is_online_only_when_known_good_or_held_as_published_and_offline_whenever_one_part_is_known_bad(
-          self, status, reason, available, ready):
-    given = {"status": status, "reason": reason, "available": available, "ready": ready,
-             "syncing_since": STARTED if status == "syncing" else None}
-    good = status == "synced" and available is True and ready is True
+          self, own_obs, dns_c, own_err, dns_err, available, ready, syncing):
+    given = {"own_observed": own_obs, "dns_conforms": dns_c, "own_error": own_err, "dns_error": dns_err,
+             "available": available, "ready": ready, "syncing_since": syncing}
+    own_ok = own_obs.kind == "present" and own_obs.fingerprint == FP
+    known_bad = (available is False or ready is False or own_err is not None or dns_err is not None
+                 or own_obs.kind == "absent" or dns_c is False)
+    good = not known_bad and own_ok and dns_c is True and available is True and ready is True
     assert (online_of(given) is True) == good
-    if available is False or ready is False or status == "error":
+    if known_bad:
       assert online_of(given, {"shop.example.test": True}) is False
 
 
@@ -191,9 +207,3 @@ class TestFilesCommand:
   def test_only_a_name_with_its_availability_is_read(self):
     line = '/x/_discovery-public-shop.yml:      Sage-Endpoints: \'"a.example.test";pool="eu", "b";online, nope, "c";online=?0\''
     assert parse_file_listing([line]) == {"_discovery-public-shop.yml": Published(None, {"b": True, "c": False})}
-
-
-def test_a_workers_discovery_files_are_under_it_apart_from_its_stack_and_routes_and_from_discoverys_records():
-  assert _scope_conflict(worker_scope("w1"), discovery_files_scope("w1"))
-  assert not any(_scope_conflict(discovery_files_scope("w1"), scope)
-                 for scope in (stack_scope("w1"), route_scope("w1", "0123456789abcdef"), discovery_scope(), discovery_files_scope("w2")))

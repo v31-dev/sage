@@ -1,39 +1,52 @@
 import asyncio
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 import config
-from services.cloudflare import Cloudflare
+from services.certs import Certs
+from services.cloudflare import Cloudflare, blocking_records
 from services.containers.decisions import ContainerView
 from services.db.models import Application, Container, Domain, DomainCaller, Worker
-from services.domains.config import DomainConfig, parse_route_listing
-from services.domains.decisions import ApplyOutcome, RouteObservation
+from services.domains.config import DomainConfig, parse_route_listing, routes_command
+from services.domains.decisions import RouteObservation
+from services.domains.discovery import files_command
 from services.domains.state import Domains
+from services.manager.certificates import CertificatesMixin
+from services.manager.discovery import DiscoveryMixin
 from services.manager.domains import DomainsMixin
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
+from services.manager.workers import WorkersMixin
 from services.tailscale import Tailscale
-from services.updates import UpdateSource
+from services.updates import Updates, UpdateSource
+from services.workers.rendering import control_scope
 from services.workers.state import Workers
-from utils.common import utcnow
+from tests.services.test_certs import write_certificate
+from utils.cancel import check_cancelled
+from utils.common import fill, utcnow
+from utils.errors import Conflict
 from utils.executor import active_executor
+from utils.logging import TaskFailed
 from utils.queue import TaskQueue
 
 HOME = "/opt/sage"
 DYNAMIC = f"{HOME}/traefik/dynamic"
-
+MANAGED = f"{HOME}/traefik/certs/managed"
 MANAGER = "https://manager.core.example.test"
 
 
 class Hosts:
-  """The workers as an apply sees them: each one's SSH fact, its files by path, the commands run on it, and a command
-  that fails (`fails`, a part of `<hostname>:<command or path>`); `during` runs once, at the first write."""
+  """In-memory workers for control-plane reconciliation tests: supports unit stop, network listing, certs listing,
+  route listing, discovery listing, file writes and removals."""
 
   def __init__(self):
     self.found, self.files, self.commands, self.fails, self.during = {}, {}, [], None, None
-    # Each worker's applications' networks as Docker lists them, and its tailnet address.
     self.networks, self.addresses = {}, {}
+    self.listing_fails, self.while_listing = None, None
 
   def ssh(self, hostname):
     return self.found.get(hostname, "unobserved")
@@ -41,14 +54,54 @@ class Hosts:
   def address(self, hostname):
     return self.addresses.get(hostname)
 
-  async def exec_command(self, hostname, command, timeout=300, listing=False):
+  async def stop_unit(self, hostname, unit):
+    self.commands.append((hostname, f"stop {unit}"))
+    if self.fails and self.fails in f"{hostname}:stop {unit}":
+      raise Exception(f"Error stopping {unit} on {hostname}")
+
+  async def exec_command(self, hostname, command, timeout=300, listing=False, unit=None):
+    check_cancelled()
     self.commands.append((hostname, command))
     if self.fails and self.fails in f"{hostname}:{command}":
       raise Exception(f"Error executing command on {hostname}: exit code 1")
-    if command.startswith("rm -f "):
-      self.files.pop((hostname, command[len("rm -f "):]), None)
+    if f"{HOME}/revisions" in command and "stamps=$(" in command:
+      prefix = f"{HOME}/revisions/"
+      return 0, [f"./{path.removeprefix(prefix)}:{content.strip()}"
+                 for (host, path), content in sorted(self.files.items())
+                 if host == hostname and path.startswith(prefix)]
+    if "@config " in command and "sha256sum" in command:
+      lines = []
+      certs_yml = self.files.get((hostname, f"{DYNAMIC}/certs.yml"))
+      if certs_yml is not None:
+        lines.append(f"@config {hashlib.sha256(certs_yml.encode()).hexdigest()}")
+      prefix = f"{MANAGED}/"
+      for (host, path) in sorted(self.files):
+        if host == hostname and path.startswith(prefix):
+          lines.append(path.removeprefix(prefix))
+      return 0, lines
+    if command == routes_command(DYNAMIC):
+      if self.while_listing:
+        while_listing, self.while_listing = self.while_listing, None
+        while_listing()
+      if hostname == self.listing_fails:
+        raise Exception(f"Error executing command on {hostname}: timed out")
+      return 0, [f"{path}:{content.splitlines()[0] if content else ''}"
+                 for (host, path), content in sorted(self.files.items())
+                 if host == hostname and path.startswith(f"{DYNAMIC}/domain-")]
+    if command == files_command(DYNAMIC):
+      if hostname == self.listing_fails:
+        raise Exception(f"Error executing command on {hostname}: timed out")
+      files = sorted((path, content) for (host, path), content in self.files.items()
+                     if host == hostname and path.startswith(f"{DYNAMIC}/_discovery-"))
+      return 0, [f"{path}:{content.splitlines()[0] if content else ''}" for path, content in files] + [
+          f"{path}:{line}" for path, content in files for line in content.splitlines() if "Sage-Endpoints: " in line]
     if command.startswith("ids=$(docker network ls"):
       return 0, list(self.networks.get(hostname, []))
+    if command.startswith("rm -f ") or command.startswith("rm -rf "):
+      tail = command.split(" -- ", 1)[-1] if " -- " in command else command.split(" ", 2)[-1]
+      for path in tail.split():
+        self.files.pop((hostname, path), None)
+      return 0, []
     return 0, []
 
   async def sync_file(self, hostname, src, dst, keys=None, formatter=None, timeout=120, mode=0o644):
@@ -58,58 +111,104 @@ class Hosts:
     if self.during:
       during, self.during = self.during, None
       during()
-    self.files[(hostname, dst)] = keys["CONTENT"]
+    content = fill(src.read_text(), keys or {})
+    self.files[(hostname, dst)] = content
 
   def route(self, hostname, domain):
-    """The domain id and fingerprint the routing file's first line names, None without a file."""
+    """The fingerprint the routing file's first line names, None without a file."""
     content = self.files.get((hostname, f"{DYNAMIC}/domain-{domain.id}.yml"))
     if content is None:
       return None
     return parse_route_listing([f"{DYNAMIC}/domain-{domain.id}.yml:{content.splitlines()[0]}"])[domain.id]
 
+  def put(self, hostname, domain_id, fp):
+    self.files[(hostname, f"{DYNAMIC}/domain-{domain_id}.yml")] = f"# sage-domain {domain_id} {fp}\nhttp: {{}}\n"
+
+  def routes(self, hostname):
+    return sorted(path.rsplit("/", 1)[1] for host, path in self.files if host == hostname and "/domain-" in path)
+
+  def discovery(self, hostname):
+    return {path.rsplit("/", 1)[1]: yaml.safe_load(content) for (host, path), content in self.files.items()
+            if host == hostname and path.startswith(f"{DYNAMIC}/_discovery-")}
+
+  def endpoints(self, hostname, name):
+    http = self.discovery(hostname)[name]["http"]
+    [middleware] = http["middlewares"].values()
+    return middleware["headers"]["customResponseHeaders"]["Sage-Endpoints"]
+
+  def proof(self, hostname, name):
+    return self.files[(hostname, f"{DYNAMIC}/{name}")].splitlines()[0]
+
 
 class Provider:
-  """Cloudflare as an apply uses it: the zone's records by comment, each worker's tunnel, and a failure (`fails`)."""
+  """In-memory Cloudflare provider for DNS reconciliation tests."""
 
   def __init__(self):
-    self.domain, self.zone, self.tunnels, self.fails, self.calls = "example.test", {}, {}, None, []
+    self.domain, self._tunnel_id = "example.test", "tunnel-platform"
     self.manager_hostname = "manager.core.example.test"
+    self.zone, self.others, self.listed = {}, [], {}
+    self.tunnel_statuses = {}
+    self.fails, self.listing_fails, self.calls, self.listings = None, (), [], 0
 
   worker_records = Cloudflare.worker_records
+  get_tunnel_id = Cloudflare.get_tunnel_id
+  _found = Cloudflare._found
 
   def worker_tunnel_name(self, hostname):
     return f"sage-{self.domain}-{hostname}"
 
-  def find_tunnel(self, name):
-    return self.tunnels.get(name)
+  def tunnel(self, name):
+    return self.tunnel_statuses.get(name)
+
+  def get_dns_records(self, name=None):
+    self.listings += 1
+    if "zone" in self.listing_fails:
+      raise Exception("zone listing failed")
+    return [{"id": f"{comment}/{host}", "comment": comment, "name": host, "content": content, "type": "CNAME", "proxied": True}
+            for comment, names in self.zone.items() for host, content in names.items()] + [dict(record) for record in self.others]
+
+  def tunnels(self):
+    if "tunnels" in self.listing_fails:
+      raise Exception("tunnel listing failed")
+    return dict(self.listed)
 
   def sync_dns_records(self, records, zone=None, **fields):
     self.calls.append((records, fields))
     if self.fails:
       raise Exception(self.fails)
+    checked = self.get_dns_records() if zone is None else zone
     for comment, wanted in records.items():
-      self.zone[comment] = dict(wanted)
+      for name in wanted:
+        if blocking_records(checked, name, fields.get("type", "CNAME"), comment):
+          raise Conflict(f"{name} already has a blocking record.")
+    for comment, wanted in records.items():
+      self.others = [record for record in self.others if record["comment"] != comment]
+      if fields.get("type", "CNAME") == "CNAME" and fields.get("proxied", True) is True:
+        self.zone[comment] = dict(wanted)
+      else:
+        self.zone.pop(comment, None)
+        for name, content in wanted.items():
+          self.others.append({"id": f"{comment}/{name}", "comment": comment, "name": name, "content": content, **fields})
+
+  def held(self):
+    return sorted((record["comment"], record["name"], record["content"], record.get("type"), record.get("proxied"))
+                  for record in self.get_dns_records())
 
 
-class Manager(DomainsMixin, QueueMixin):
-  """The queue and the domains' part of the Manager; whether the containers serve (`available`) and the workers' readiness are what
-  the test sets."""
+class Manager(WorkersMixin, DomainsMixin, DiscoveryMixin, CertificatesMixin, QueueMixin):
+  """The queue and the worker/domain/discovery/certificate parts of the Manager."""
 
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=2)
-    self.available, self.ready, self.finished, self.discovered, self.traefik_networks = {}, {}, [], 0, []
-    self.converged = []
+    self.available, self.ready, self.finished, self.converged = {}, {}, [], []
+    self.cert_failures = {}
     self.started_at = utcnow()
+    self.worker_state = SimpleNamespace(check=lambda: None)
     self.queue_facts = self.domains_queue_facts()
+    self.discovery_holds = self.discovery_holds_fact()
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool},
                                 record=lambda task, status: self.finished.append((task.name, status)),
                                 notify=self._queue_changed)
-
-  def request_discovery(self):
-    self.discovered += 1
-
-  def request_traefik_networks(self, hostname=None):
-    self.traefik_networks.append(hostname)
 
   def request_convergence(self, hostname, force=False, changed=False):
     self.converged.append(hostname)
@@ -137,12 +236,19 @@ def hosts(register):
 @pytest.fixture
 def provider(register):
   provider = register(Cloudflare, Provider())
-  provider.tunnels = {"sage-example.test-w1": {"id": "t1"}, "sage-example.test-w2": {"id": "t2"}}
+  provider.listed = {"sage-example.test-w1": {"id": "t1"}, "sage-example.test-w2": {"id": "t2"}}
   return provider
 
 
 @pytest.fixture
-def manager(hosts, provider, monkeypatch):
+def certs(data_dir, clock, register):
+  clock.set(datetime.now(timezone.utc).replace(tzinfo=None))
+  register(Updates, SimpleNamespace(changed=lambda source, key=None: None, publish=lambda feed, rows, key=None: None))
+  return Certs()
+
+
+@pytest.fixture
+def manager(hosts, provider, certs, monkeypatch):
   monkeypatch.setattr(config, "WORKER_HOME_DIR", HOME)
   monkeypatch.setenv("DOMAIN", "example.test")
   manager = Manager()
@@ -154,10 +260,10 @@ def manager(hosts, provider, monkeypatch):
 
 @pytest.fixture
 def workers(db, hosts):
-  for hostname, subdomain in (("w1", "red"), ("w2", "blue")):
+  for hostname, subdomain, address in (("w1", "red", "100.64.0.2"), ("w2", "blue", "100.64.0.3")):
     Worker.create(hostname=hostname, subdomain=subdomain)
-    hosts.found[hostname] = "reachable"
-    Workers().record_setup(hostname, "succeeded", "100.64.0.2")
+    hosts.found[hostname], hosts.addresses[hostname] = "reachable", address
+    Workers().record_setup(hostname, "succeeded", address)
 
 
 @pytest.fixture
@@ -181,6 +287,10 @@ def fingerprint(domain):
   return DomainConfig.capture(Domain.get_by_id(domain.id), "example.test").content_hash
 
 
+def dns_hash(domain):
+  return DomainConfig.capture(Domain.get_by_id(domain.id), "example.test").dns_hash
+
+
 def state(manager, domain):
   return manager.domain_states([Domain.get_by_id(domain.id)])[domain.id]
 
@@ -190,274 +300,252 @@ def queued(manager):
           for task in manager.task_queue.snapshot()["queued"]]
 
 
-async def applied(manager, domain):
-  manager.request_domain_applies([domain.id])
-  await manager.run()
-  return state(manager, domain)
+def conforming(hosts, provider, domain):
+  """Its route and DNS as reconcilers would leave them."""
+  snapshot = DomainConfig.capture(Domain.get_by_id(domain.id), "example.test")
+  hosts.files[(snapshot.worker, f"{DYNAMIC}/{snapshot.filename}")] = snapshot.route()
+  provider.zone[snapshot.dns_comment] = snapshot.dns_records({"id": "t1" if snapshot.worker == "w1" else "t2"})
 
 
-class TestRequests:
-  def test_a_linked_public_domain_holds_itself_and_its_route_on_its_worker(self, manager, public):
-    manager.request_domain_applies([public.id])
-    assert queued(manager) == [(
-        ("apply_domain", public.id), sorted({f"domain:{public.id}", f"worker:w1:routing:{public.id}"}),
-        {"domain_id": public.id, "worker": "w1", "workers": ["w1"]}, {"Domain": "shop.example.test"}, False)]
+class TestWorkerReconcileRequests:
+  def test_scheduled_pass_is_quiet_and_deduped_and_visible_wakeup_replaces_it(self, manager, workers):
+    manager.request_worker_reconcile("w1", scheduled=True)
+    manager.request_worker_reconcile("w1", scheduled=True)
+    assert queued(manager) == [(("reconcile_worker", "w1"), [control_scope("w1")],
+                                {"hostname": "w1"}, {"Worker": "w1"}, True)]
+    # A visible wake-up supersedes the pending quiet scheduled pass.
+    manager.request_worker_reconcile("w1")
+    assert queued(manager) == [(("reconcile_worker", "w1"), [control_scope("w1")],
+                                {"hostname": "w1"}, {"Worker": "w1"}, False)]
+    # Another scheduled pass does not downgrade the pending visible wake-up.
+    manager.request_worker_reconcile("w1", scheduled=True)
+    assert queued(manager) == [(("reconcile_worker", "w1"), [control_scope("w1")],
+                                {"hostname": "w1"}, {"Worker": "w1"}, False)]
 
-  def test_an_internal_domains_name_is_under_its_workers_subdomain(self, manager, internal):
-    manager.request_domain_applies([internal.id])
-    [(_, _, _, labels, _)] = queued(manager)
-    assert labels == {"Domain": "api.red.int.example.test"}
-
-  def test_the_latest_of_requests_waiting_is_the_one_kept(self, manager, public):
-    manager.request_domain_applies([public.id])
-    Domain.update(name="store").where(Domain.id == public.id).execute()
-    manager.request_domain_applies([public.id])
-    [(_, _, _, labels, _)] = queued(manager)
-    assert labels == {"Domain": "store.example.test"}
-
-  async def test_a_request_while_one_runs_waits_for_it_and_then_runs(self, manager, public, hosts):
+  async def test_wakeup_while_running_queues_follow_up_pass(self, manager, public, hosts):
     seen = []
 
     def again():
-      manager.request_domain_applies([public.id])
+      manager.request_worker_reconcile("w1")
       manager.task_queue.dispatch_tick()
       seen.append(tuple(len(tasks) for tasks in manager.task_queue.snapshot().values()))
 
     hosts.during = again
-    await applied(manager, public)
+    manager.request_worker_reconcile("w1")
+    await manager.run()
     assert seen == [(1, 1)]
-    assert [command for command in hosts.commands if command[1].startswith("write ")] == [
-        ("w1", f"write {DYNAMIC}/domain-{public.id}.yml")] * 2
-
-  def test_a_deleted_domain_is_not_requested(self, manager, public):
-    Domain.delete().where(Domain.id == public.id).execute()
-    manager.request_domain_applies([public.id])
-    assert queued(manager) == []
+    assert len([c for c in hosts.commands if c == ("w1", "stop sage-worker")]) == 2
 
 
-class TestApply:
-  async def test_a_domain_gets_its_route_and_its_name_points_at_its_workers_tunnel(self, manager, public, hosts, provider, caplog):
-    caplog.set_level("INFO")
-    view = (await applied(manager, public)).view
-    steps = ["Writing its files on w1.", "Applied: its files and DNS."]
-    assert [message for message in caplog.messages if message in steps] == steps
-    assert hosts.route("w1", public) == fingerprint(public)
-    assert provider.zone == {f"sage-domain-{public.id}": {"shop.example.test": "t1.cfargotunnel.com"}}
-    assert provider.calls[0][1] == {"type": "CNAME", "proxied": True}
-    assert (view.status, view.conforms) == ("synced", True)
-    assert Domains().outcome(public.id) == ApplyOutcome(fingerprint(public), True)
+class TestWorkerReconcile:
+  async def test_converges_networks_certs_routes_and_discovery_in_one_pass_and_skips_unchanged_on_repeat(
+          self, manager, container, hosts, certs, provider):
+    certs.set_workers({"w1": "red"})
+    for cert in certs.inventory().values():
+      write_certificate(cert.fullchain_path.parent, cert.names)
+      certs.reload(cert)
+    domain = Domain.create(name="shop", type="public", port=8080, container=container, service="shop")
+    hosts.networks["w1"] = [f"sage-{container.id} {container.id} 172.21.0.0/16, sage-{container.id},"]
+    hosts.put("w1", "0123456789abcdef", "0" * 64)
+    hosts.files[("w1", f"{DYNAMIC}/_discovery-public-stale.yml")] = "http: {}\n"
+    hosts.files[("w1", f"{MANAGED}/stale.pem")] = "old"
+    Domains().record_dns(domain, dns_hash(domain), True)
 
-  @pytest.mark.parametrize("available", [False, None])
-  async def test_a_container_stopped_or_not_known_keeps_its_route_so_traefik_answers_for_it(self, manager, public, hosts, provider,
-                                                                                            available):
-    await applied(manager, public)
-    Domain.update(port=9090).where(Domain.id == public.id).execute()
-    manager.available[public.container_id] = available
-    view = (await applied(manager, public)).view
-    assert not any(command.startswith("rm ") for _, command in hosts.commands)
-    assert hosts.route("w1", public) == fingerprint(public)
-    assert provider.zone == {f"sage-domain-{public.id}": {"shop.example.test": "t1.cfargotunnel.com"}}
-    assert (view.status, view.conforms) == ("synced", True)
+    await manager.reconcile_worker("w1")
+
+    assert any(f"docker network connect sage-{container.id} traefik" in cmd for _, cmd in hosts.commands)
+    assert Workers().networks("w1") == {container.id: ("172.21.0.0/16",)}
+    assert set(Workers().certificates("w1")) == {"worker", "discovery"}
+    assert ("w1", f"{MANAGED}/stale.pem") not in hosts.files
+    assert hosts.route("w1", domain) == fingerprint(domain)
+    assert hosts.routes("w1") == [f"domain-{domain.id}.yml"]
+    assert set(hosts.discovery("w1")) == {"_discovery-public-shop.yml"}
+    assert hosts.endpoints("w1", "_discovery-public-shop.yml") == '"shop.example.test";online'
+    assert state(manager, domain).view.status == "synced"
+
+    # Second pass with no drift writes or deletes nothing.
+    hosts.networks["w1"] = [f"sage-{container.id} {container.id} 172.21.0.0/16, sage-{container.id},traefik,"]
+    hosts.commands.clear()
+    await manager.reconcile_worker("w1")
+    writes = [cmd for _, cmd in hosts.commands if cmd.startswith("write ") or cmd.startswith("rm ")]
+    assert writes == []
+
+  async def test_phase_failure_does_not_abort_remaining_phases(self, manager, container, hosts, certs, notices):
+    certs.set_workers({"w1": "red"})
+    for cert in certs.inventory().values():
+      write_certificate(cert.fullchain_path.parent, cert.names)
+      certs.reload(cert)
+    domain = Domain.create(name="shop", type="public", port=8080, container=container, service="shop")
+    hosts.fails = "w1:" + f"{DYNAMIC}/certs.yml"
+
+    with pytest.raises(TaskFailed):
+      await manager.reconcile_worker("w1")
+
+    # Even though certs failed, routes and discovery still ran and converged.
+    assert Workers().certificates("w1") is None
+    assert hosts.route("w1", domain) == fingerprint(domain)
+    assert set(hosts.discovery("w1")) == {"_discovery-public-shop.yml"}
+    assert len(notices()) == 1
+
+  async def test_route_write_failure_records_route_error_and_continues_to_other_domains(
+          self, manager, container, hosts, notices):
+    d1 = Domain.create(name="shop", type="public", port=8080, container=container)
+    d2 = Domain.create(name="api", type="public", port=8081, container=container)
+    hosts.fails = f"w1:{DYNAMIC}/domain-{d1.id}.yml"
+
+    with pytest.raises(TaskFailed):
+      await manager.reconcile_worker("w1")
+
+    assert hosts.route("w1", d1) is None and hosts.route("w1", d2) == fingerprint(d2)
+    view = state(manager, d1).view
+    assert (view.status, view.reason) == ("error", "route")
+    assert "Error writing" in view.error
+    # Route write failure notifies /domains only (no duplicate /workers/w1 notice).
+    assert [(level, link) for level, _, link in notices()] == [("error", f"{MANAGER}/domains")]
+
+    # Next pass succeeds and clears the route error.
+    hosts.fails = None
+    await manager.reconcile_worker("w1")
+    assert hosts.route("w1", d1) == fingerprint(d1)
+    assert Domains().route_error(d1.id, "w1", fingerprint(d1)) is None
+
+  async def test_route_write_failure_immediately_publishes_offline_in_same_pass_while_running(
+          self, manager, container, hosts):
+    domain = Domain.create(name="shop", type="public", port=8080, container=container, service="shop")
+    Domains().record_dns(domain, dns_hash(domain), True)
+    # Seed discovery with the endpoint previously online.
+    hosts.files[("w1", f"{DYNAMIC}/_discovery-public-shop.yml")] = (
+        "# sage-discovery 0123456789abcdef\nhttp:\n  middlewares:\n    x:\n      headers:\n"
+        "        customResponseHeaders:\n          Sage-Endpoints: '\"shop.example.test\";online'\n")
+    hosts.fails = f"w1:{DYNAMIC}/domain-{domain.id}.yml"
+
+    manager.request_worker_reconcile("w1")
+    await manager.run()
+
+    # Even though reconcile_worker("w1") was running (syncing_since set) when discovery ran,
+    # the recorded route error on w1 is NOT masked by syncing -> published online=?0 immediately!
+    assert hosts.endpoints("w1", "_discovery-public-shop.yml") == '"shop.example.test";online=?0'
+    assert manager.finished[-1] == ("reconcile_worker", "failed")
+
+  async def test_failed_docker_network_connect_still_passes_listed_subnets_to_routes(
+          self, manager, internal, project, hosts):
+    app = Application.create(project=project, name="app", label="App", image="x")
+    caller = Container.create(application=app, worker="w1")
+    DomainCaller.create(domain=internal, application=app)
+    hosts.networks["w1"] = [f"sage-{caller.id} {caller.id} 172.21.0.0/16, sage-{caller.id},"]
+    hosts.fails = "docker network connect"
+
+    with pytest.raises(TaskFailed):
+      await manager.reconcile_worker("w1")
+
+    assert Workers().networks("w1") == {caller.id: ("172.21.0.0/16",)}
+    assert "ClientIP(`172.21.0.0/16`)" in hosts.files[("w1", f"{DYNAMIC}/domain-{internal.id}.yml")]
+
+  async def test_adding_or_deleting_caller_container_on_w2_does_not_invalidate_w1_route_or_dns_proof(
+          self, manager, internal, project, hosts):
+    internal.service = "api"
+    internal.save()
+    app = Application.create(project=project, name="app", label="App", image="x")
+    DomainCaller.create(domain=internal, application=app)
+    Domains().record_dns(internal, dns_hash(internal), True)
+    await manager.reconcile_worker("w1")
+    w1_fp_before = hosts.route("w1", internal)
+    assert state(manager, internal).view.status == "synced"
+    assert hosts.endpoints("w1", "_discovery-internal-api.yml") == '"api.red.int.example.test";online'
+
+    # Deploy a caller container on w2: w1's route fingerprint and DNS proof remain valid, and w1 stays online!
+    remote = Container.create(application=app, worker="w2")
+    manager.ready["w2"] = False
+    assert fingerprint(internal) == w1_fp_before
+    assert Domains().dns_conforms(internal.id, dns_hash(internal)) is True
+    hosts.commands.clear()
+    await manager.reconcile_worker("w1")
+    assert not any(f"write {DYNAMIC}/domain-{internal.id}.yml" in cmd for _, cmd in hosts.commands)
+    assert hosts.endpoints("w1", "_discovery-internal-api.yml") == '"api.red.int.example.test";online'
+
+    # Delete the caller container on w2: w1 stays synced with zero rewrites!
+    Container.delete().where(Container.id == remote.id).execute()
+    assert state(manager, internal).view.status == "synced"
 
   @pytest.mark.parametrize("found, setup", [("unreachable", "succeeded"), ("unknown", "succeeded"), ("reachable", None),
                                             ("reachable", "refused"), ("reachable", "failed")])
-  async def test_a_worker_not_reachable_and_set_up_is_not_written_to(self, manager, public, hosts, provider, found, setup):
-    hosts.found["w1"], manager.ready["w1"] = found, False
+  async def test_a_worker_not_reachable_and_set_up_is_not_written_to(self, manager, public, hosts, found, setup):
+    hosts.found["w1"] = found
     Workers().record_setup("w1", setup)
-    view = (await applied(manager, public)).view
-    assert [command for command in hosts.commands if command[0] == "w1"] == []
-    assert provider.zone == {f"sage-domain-{public.id}": {"shop.example.test": "t1.cfargotunnel.com"}}
-    assert (view.status, view.reason) == ("pending", "worker_not_ready")
-    assert Domains().outcome(public.id) is None
+    await manager.reconcile_worker("w1")
+    assert hosts.commands == []
 
-  async def test_an_internal_domain_has_no_public_name(self, manager, internal, hosts, provider):
-    view = (await applied(manager, internal)).view
-    assert hosts.route("w1", internal) == fingerprint(internal)
-    assert provider.zone == {f"sage-domain-{internal.id}": {}}
-    assert view.status == "synced"
+  async def test_domain_created_during_route_listing_is_not_removed_as_obsolete(self, manager, public, hosts):
+    created = []
 
-  async def test_a_failed_route_write_is_the_routes_error_and_dns_is_not_touched(self, manager, public, hosts, provider, notices):
-    hosts.fails = f"domain-{public.id}.yml"
-    view = (await applied(manager, public)).view
-    [(level, content, link)] = notices()
-    assert (level, content.startswith("Domain shop.example.test: its routing could not be updated: Error writing"), link) == (
-        "error", True, f"{MANAGER}/domains")
-    assert provider.calls == []
-    assert (view.status, view.reason) == ("error", "route")
-    assert "Error writing" in view.error
-    assert manager.finished == [("apply_domain", "failed")]
+    def create():
+      created.append(Domain.create(name="new", type="public", port=80, container=public.container))
+      hosts.put("w1", created[0].id, "0" * 64)
 
-  async def test_a_dns_failure_after_the_route_keeps_what_the_route_did(self, manager, public, hosts, provider, notices):
-    provider.fails = "rate limited"
-    view = (await applied(manager, public)).view
-    assert notices() == [("error", "Domain shop.example.test: its DNS records could not be updated: rate limited", f"{MANAGER}/domains")]
-    assert hosts.route("w1", public) == fingerprint(public)
-    assert Domains().route(public.id, "w1") == RouteObservation("present", fingerprint(public))
-    assert (view.status, view.reason, view.error) == ("error", "dns", "rate limited")
+    hosts.while_listing = create
+    await manager.reconcile_worker("w1")
+    assert f"domain-{created[0].id}.yml" in hosts.routes("w1")
 
-  async def test_a_worker_without_a_tunnel_is_a_dns_error(self, manager, public, provider):
-    provider.tunnels = {}
-    view = (await applied(manager, public)).view
-    assert (view.status, view.reason, view.error) == ("error", "dns", "Worker w1 has no tunnel.")
-
-  async def test_a_failed_apply_is_not_tried_again_by_itself(self, manager, public, provider):
-    provider.fails = "rate limited"
-    await applied(manager, public)
-    assert (manager.finished, queued(manager)) == ([("apply_domain", "failed")], [])
-
-  async def test_each_apply_republishes_discovery_failed_ones_included(self, manager, public, provider):
-    await applied(manager, public)
-    provider.fails = "rate limited"
-    await applied(manager, public)
-    assert manager.discovered == 2
-
-  async def test_a_success_after_a_failure_replaces_it(self, manager, public, provider):
-    provider.fails = "rate limited"
-    await applied(manager, public)
-    provider.fails = None
-    assert (await applied(manager, public)).view.status == "synced"
-
-  async def test_an_edit_during_the_apply_is_applied_after_it_and_the_old_result_does_not_count(self, manager, public, hosts, caplog):
-    caplog.set_level("INFO")
-    hosts.during = lambda: Domain.update(port=9090).where(Domain.id == public.id).execute()
-    first = fingerprint(public)
-    manager.request_domain_applies([public.id])
-    manager.task_queue.dispatch_tick()
-    while manager.task_queue.snapshot()["running"]:
-      await asyncio.sleep(0)
-    assert Domains().outcome(public.id) == ApplyOutcome(first, True)
-    assert state(manager, public).view.status == "syncing"
-    await manager.run()
-    assert hosts.route("w1", public) == fingerprint(public) != first
-    assert state(manager, public).view.status == "synced"
-    assert caplog.messages.count("Its configuration changed during the apply: another is requested.") == 1
-
-  async def test_a_domain_moved_before_its_apply_ran_is_requested_again_with_its_new_worker(self, manager, public, hosts, application,
-                                                                                            caplog):
-    caplog.set_level("INFO")
-    other = Container.create(application=application, worker="w2")
-    manager.available[other.id], manager.ready["w2"] = True, True
-    manager.request_domain_applies([public.id])
-    Domain.update(container=other).where(Domain.id == public.id).execute()
-    await manager.run()
-    assert hosts.route("w1", public) is None and hosts.route("w2", public) == fingerprint(public)
-    assert [hostname for hostname, _ in hosts.commands] == ["w2"]
-    assert "Its workers changed since it was queued: applied again as it is now." in caplog.messages
-
-  async def test_a_domain_renamed_before_its_apply_ran_gets_its_new_name_from_that_apply(self, manager, public, hosts, provider):
-    manager.request_domain_applies([public.id])
-    Domain.update(name="store").where(Domain.id == public.id).execute()
-    await manager.run()
-    assert provider.zone == {f"sage-domain-{public.id}": {"store.example.test": "t1.cfargotunnel.com"}}
-    assert len(provider.calls) == 1 and hosts.route("w1", public) == fingerprint(Domain.get_by_id(public.id))
-
-  async def test_a_domain_deleted_before_its_apply_ran_is_forgotten_and_nothing_is_touched(self, manager, public, hosts, provider):
-    Domains().record_outcome(public, ApplyOutcome("f1", True))
-    manager.request_domain_applies([public.id])
-    Domain.delete().where(Domain.id == public.id).execute()
-    await manager.run()
-    assert (hosts.commands, provider.calls, Domains().outcome(public.id)) == ([], [], None)
-
-  async def test_a_domain_deleted_during_its_apply_is_forgotten(self, manager, public, hosts):
-    hosts.during = lambda: Domain.delete().where(Domain.id == public.id).execute()
-    manager.request_domain_applies([public.id])
-    await manager.run()
-    assert (Domains().outcome(public.id), Domains().route(public.id, "w1")) == (None, RouteObservation("unobserved"))
-
-
-class TestCallers:
-  """An internal Domain on w1 allowing `app`, which has a container on w1 and one on w2."""
-
-  @pytest.fixture
-  def called(self, manager, internal, project, hosts):
+  async def test_local_and_remote_callers_routes_converge_across_workers(self, manager, internal, project, hosts):
     app = Application.create(project=project, name="app", label="App", image="x")
     local, remote = (Container.create(application=app, worker=worker) for worker in ("w1", "w2"))
     DomainCaller.create(domain=internal, application=app)
     hosts.networks = {"w1": [f"sage-{local.id} {local.id} 172.21.0.0/16, sage-{local.id},traefik,"],
                       "w2": [f"sage-{remote.id} {remote.id} 172.31.0.0/16, sage-{remote.id},traefik,"]}
-    hosts.addresses["w1"] = "100.64.0.1"
     manager.ready["w2"] = True
-    return SimpleNamespace(domain=internal, app=app, local=local, remote=remote)
+    Domains().record_dns(internal, dns_hash(internal), True)
 
-  def file(self, hosts, worker, domain):
-    return hosts.files.get((worker, f"{DYNAMIC}/domain-{domain.id}.yml"))
+    await manager.reconcile_worker("w1")
+    await manager.reconcile_worker("w2")
 
-  def test_its_request_holds_its_file_on_each_callers_worker(self, manager, called):
-    manager.request_domain_applies([called.domain.id])
-    [(_, scopes, params, _, _)] = queued(manager)
-    assert {f"worker:w1:routing:{called.domain.id}", f"worker:w2:routing:{called.domain.id}"} <= set(scopes)
-    assert params["workers"] == ["w1", "w2"]
-
-  async def test_its_route_with_the_local_callers_and_the_remote_callers_passthrough_are_written_and_synced(
-          self, manager, called, hosts):
-    view = (await applied(manager, called.domain)).view
-    own, remote = self.file(hosts, "w1", called.domain), self.file(hosts, "w2", called.domain)
-    assert "ClientIP(`172.21.0.0/16`)" in own and f"domain_{called.domain.id}:" in own
-    assert "ClientIP(`172.31.0.0/16`)" in remote and "100.64.0.1:443" in remote and "passthrough: true" in remote
-    assert (view.status, view.conforms) == ("synced", True)
-    assert Workers().networks("w2") == {called.remote.id: ("172.31.0.0/16",)}
-
-  async def test_a_remote_callers_file_waits_for_the_domains_worker_address_and_the_apply_is_not_a_success(
-          self, manager, called, hosts, caplog):
-    caplog.set_level("INFO")
-    hosts.addresses.clear()
-    state_after = await applied(manager, called.domain)
-    assert "No file on w2 yet: w1's address isn't known." in caplog.messages
-    assert "Applied: its files and DNS." not in caplog.messages
-    assert self.file(hosts, "w2", called.domain) is None and self.file(hosts, "w1", called.domain) is not None
-    assert state_after.view.status != "synced" and Domains().outcome(called.domain.id) is None
-
-  async def test_a_caller_container_placed_after_the_request_has_the_apply_queued_again_over_its_worker(
-          self, manager, internal, project, hosts):
-    app = Application.create(project=project, name="app", label="App", image="x")
-    DomainCaller.create(domain=internal, application=app)
-    manager.request_domain_applies([internal.id])
-    Container.create(application=app, worker="w2")
-    manager.ready["w2"], hosts.addresses["w1"] = True, "100.64.0.1"
-    await manager.run()
-    assert {hostname for hostname, _ in hosts.commands} == {"w1", "w2"}
-    assert self.file(hosts, "w2", internal) is not None
-
-  @pytest.mark.parametrize("failing, step", [("w1", "write"), ("w2", "write"), ("w1", "networks"), ("w2", "networks")])
-  async def test_a_failure_on_one_worker_still_writes_the_others_and_is_the_routes_error(
-          self, manager, called, hosts, provider, notices, failing, step):
-    await applied(manager, called.domain)
-    DomainCaller.delete().where(DomainCaller.domain == called.domain.id).execute()
-    other = Application.create(project=called.app.project, name="other", label="Other", image="x")
-    DomainCaller.create(domain=called.domain, application=other)
-    for worker in ("w1", "w2"):
-      Container.create(application=other, worker=worker)
-    before = {worker: self.file(hosts, worker, called.domain) for worker in ("w1", "w2")}
-    hosts.fails = f"{failing}:{DYNAMIC}/domain-" if step == "write" else f"{failing}:ids=$(docker network ls"
-    view = (await applied(manager, called.domain)).view
-    [healthy] = {"w1", "w2"} - {failing}
-    assert self.file(hosts, failing, called.domain) == before[failing]
-    assert self.file(hosts, healthy, called.domain) != before[healthy]
-    assert Domains().route(called.domain.id, healthy).fingerprint == hosts.route(healthy, called.domain)
-    [(level, content, _)] = notices()
-    assert level == "error" and content.startswith("Domain api.red.int.example.test: its routing could not be updated: ")
-    assert (view.status, view.reason) == ("error", "route") and failing in view.error
-    assert provider.calls[1:] == []
-
-  async def test_a_container_no_longer_serving_keeps_its_file_on_every_worker(self, manager, called, hosts):
-    await applied(manager, called.domain)
-    manager.available[called.domain.container_id] = False
-    await applied(manager, called.domain)
-    assert self.file(hosts, "w1", called.domain) is not None and self.file(hosts, "w2", called.domain) is not None
+    own = hosts.files[("w1", f"{DYNAMIC}/domain-{internal.id}.yml")]
+    passthrough = hosts.files[("w2", f"{DYNAMIC}/domain-{internal.id}.yml")]
+    assert "ClientIP(`172.21.0.0/16`)" in own and f"domain_{internal.id}:" in own
+    assert "ClientIP(`172.31.0.0/16`)" in passthrough and "100.64.0.2:443" in passthrough and "passthrough: true" in passthrough
+    assert state(manager, internal).view.status == "synced"
 
 
 class TestStates:
-  def test_an_apply_queued_or_running_shows_the_domain_syncing_and_shows_it_again(self, manager, public, signals):
+  def test_already_synced_domain_does_not_flicker_to_syncing_when_unrelated_reconcile_runs(
+          self, manager, public, internal, hosts, provider):
+    Domains().record_route(public, "w1", RouteObservation("present", fingerprint(public)))
+    Domains().record_dns(public, dns_hash(public), True)
+    assert state(manager, public).view.status == "synced"
+    assert state(manager, internal).view.status == "pending"
+
+    manager.request_worker_reconcile("w1")
+    manager.request_dns_reconcile()
+
+    # public already conforms on both route and DNS -> stays synced (no flicker!).
+    assert state(manager, public).view.status == "synced"
+    # internal does not conform yet -> shows syncing!
+    assert state(manager, internal).view.status == "syncing"
+
+  def test_syncing_status_tracks_only_the_non_conforming_side(self, manager, public, hosts):
+    Domains().record_route(public, "w1", RouteObservation("present", fingerprint(public)))
+    # Route conforms, DNS is still unobserved: reconcile_worker alone must NOT mark it syncing.
+    manager.request_worker_reconcile("w1")
     assert state(manager, public).view.status == "pending"
-    manager.request_domain_applies([public.id])
+    # Queueing reconcile_dns marks it syncing because DNS is not conforming.
+    manager.request_dns_reconcile()
     assert state(manager, public).view.status == "syncing"
+
+  def test_queue_facts_notify_affected_domains_when_reconcile_starts_and_ends(self, manager, public, signals):
+    signals.clear()
+    manager.request_worker_reconcile("w1")
     assert (UpdateSource.DOMAINS, None) in signals and (UpdateSource.APPLICATION, "demo/web") in signals
 
-  async def test_the_domains_end_shows_it_again(self, manager, public, signals):
-    manager.request_domain_applies([public.id])
-    signals.clear()
-    await manager.run()
-    assert (UpdateSource.DOMAINS, None) in signals and (UpdateSource.WORKER_CONTAINERS, "w1") in signals
+  def test_reconcile_counts_by_key_not_params(self, manager, public, internal, application):
+    other = Container.create(application=application, worker="w2")
+    on_w2 = Domain.create(name="other", type="public", port=80, container=other)
+    manager.available[other.id], manager.ready["w2"] = True, True
+
+    async def noop(hostname):
+      pass
+
+    manager.add_task(task=noop, key=("reconcile_worker", "w1"), scopes={control_scope("w1")}, executor="main",
+                     params={"hostname": "w2"})
+    assert state(manager, public).view.status == "syncing" and state(manager, on_w2).view.status != "syncing"
 
   def test_each_domain_takes_its_own_containers_and_workers_facts(self, manager, public, internal, application):
     other = Container.create(application=application, worker="w2")
@@ -476,19 +564,6 @@ class TestPayloads:
     assert [(payload["id"], payload["address"]) for payload in payloads] == [
         (public.id, "https://shop.example.test"), (internal.id, "https://api.red.int.example.test")]
     assert [payload["view"]["reason"] for payload in payloads] == ["worker_not_ready", "worker_not_ready"]
-
-  def test_an_apply_counts_for_the_domain_its_key_names_whatever_its_params_say(self, manager, public, internal):
-    async def apply_domain(domain_id, worker, host):
-      pass
-
-    manager.add_task(task=apply_domain, key=("apply_domain", public.id), scopes={f"domain:{public.id}"}, executor="main",
-                     params={"domain_id": internal.id, "worker": None, "host": None})
-    assert state(manager, public).view.status == "syncing" and state(manager, internal).view.status != "syncing"
-
-  def test_a_domain_whose_apply_is_queued_shows_it_syncing(self, manager, public):
-    manager.request_domain_applies([public.id])
-    [payload] = manager.domain_payloads([Domain.get_by_id(public.id)])
-    assert payload["view"]["status"] == "syncing"
 
   def test_the_domains_page_has_every_domain_and_every_container_one_can_link_to_with_its_state(
           self, manager, public, internal, application):

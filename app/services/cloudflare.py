@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 def cloudflare_scope() -> str:
-  """The queue's scope of the platform's tunnel and the manager's DNS record."""
+  """The queue's scope for global Cloudflare operations (`connect_cloudflare` and `reconcile_dns`)."""
   return "cloudflare"
 
 

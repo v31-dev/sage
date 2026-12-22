@@ -33,8 +33,8 @@ def _is_named(task: "QueuedTask", named: Named) -> bool:
 
 def _scope_conflict(a: str, b: str) -> bool:
   # Two scopes conflict when one covers the other: "worker:w1" conflicts with
-  # "worker:w1:stack" and with itself; "worker:w1:stack" and
-  # "worker:w1:discovery" are siblings and do not conflict.
+  # "worker:w1:control" and with itself; "worker:w1:control" and
+  # "worker:w1:workload:build" are siblings and do not conflict.
   return _is_ancestor_or_equal(a, b) or _is_ancestor_or_equal(b, a)
 
 
@@ -188,7 +188,7 @@ class TaskQueue:
   """In-memory, single-dispatcher operation queue with hierarchical scope locking.
 
   Scopes form a ":"-delimited hierarchy. A task holding a parent scope ("worker:w1")
-  conflicts with every child ("worker:w1:container:c1", "worker:w1:stack"); siblings
+  conflicts with every child ("worker:w1:workload:container:c1", "worker:w1:control"); siblings
   never conflict, so the containers of one worker are worked on in parallel while
   that worker's setup (holding the parent) excludes them all.
 
@@ -235,11 +235,11 @@ class TaskQueue:
     ### Parameters
     - task: the callable to run (sync or async).
     - key: what the request competes for, which DEDUP, REPLACE and REVISE compare: the operation's name, then its
-      subject's ids and its intent, e.g. `("apply_domain", domain_id)`; requests that take turns on one subject share
+      subject's ids and its intent, e.g. `("reconcile_worker", hostname)`; requests that take turns on one subject share
       one, e.g. a container's lifecycle requests `("lifecycle", container_id)`.
     - name: what the task does, shown and recorded; the key's first part when omitted.
     - scopes: scopes this task needs exclusive access to. A parent scope ("worker:w1")
-      conflicts with all children ("worker:w1:stack"); siblings never conflict. Each
+      conflicts with all children ("worker:w1:control"); siblings never conflict. Each
       scope's root must be one of the roots passed to the constructor.
     - executor: name of the executor (key in the constructor's executors dict).
     - params: JSON-safe keyword arguments of `task` (ids and flags), recorded and shown.
@@ -384,8 +384,8 @@ class TaskQueue:
       return any(_scopes_conflict(scopes, task.scopes) for task in (*self._running, *self._queue))
 
   def has_task(self, prefix: tuple[str, ...], running_only: bool = False) -> bool:
-    """True if a task whose key starts with `prefix` is running, or pending unless `running_only`: `("apply_domain",
-    domain_id)` for that domain's apply, `("backup_platform",)` for any platform backup."""
+    """True if a task whose key starts with `prefix` is running, or pending unless `running_only`: `("reconcile_worker",
+    hostname)` for that worker's reconciliation, `("backup_platform",)` for any platform backup."""
     prefix = tuple(prefix)
     with self._lock:
       tasks = self._running if running_only else (*self._running, *self._pending())

@@ -26,7 +26,6 @@ from services.containers.rendering import deployment_hash, docker_config, pinned
 from services.containers.state import ContainerState, QueuedRequest, container_payload, container_state
 from services.containers.targets import Containers
 from services.db.models import Application, Build, Container, Domain, File, Instance, Project, Volume, Worker
-from services.domains.callers import allowing
 from services.history import record_container_event
 from services.metrics import Metrics
 from services.notification import Notifications
@@ -432,7 +431,7 @@ class ContainersMixin:
     record_container_event(container, "reboot_start", "succeeded", operation, reason={"boot_id": boot_id},
                            dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Started after worker reboot")
-    self.request_traefik_networks(container.worker_id)
+    self.request_worker_reconcile(container.worker_id)
     self.container_state.check()
 
   def request_record_read(self, container: Container):
@@ -523,7 +522,7 @@ class ContainersMixin:
     except Exception as error:
       logger.error(f"The orphan {container_id} on {hostname} could not be removed: {error}")
       raise TaskFailed()
-    self.request_traefik_networks(hostname)
+    self.request_worker_reconcile(hostname)
     if not left and not removed:
       logger.info(f"Nothing of container {container_id} is left on {hostname}; nothing to clean up.")
       return
@@ -689,8 +688,7 @@ class ContainersMixin:
       await self.fail_lifecycle(container, record, error)
     record_container_event(container, "deploy", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Deployed in Emergency mode" if deploy.emergency_mode else "Deployed")
-    self.request_domain_applies(allowing(container.application_id))
-    self.request_traefik_networks(container.worker_id)
+    self.request_worker_reconcile(container.worker_id)
     name, page = self.container_notice(container)
     mode = " in Emergency mode" if deploy.emergency_mode else ""
     Notifications().notify(f"{name} deployed {operation.details['version']}{mode}.", "success", page, ("deploy", container.id))
@@ -758,7 +756,7 @@ class ContainersMixin:
     record_container_event(container, "stop", result, operation, reason=operation.reason and {"error": operation.reason},
                            dedupe_key=f"{operation.id}:{result}")
     await mark(container, f"Stopped; {operation.reason}" if operation.reason else "Stopped")
-    self.request_domain_applies(allowing(container.application_id))
+    self.request_worker_reconcile(container.worker_id)
     name, page = self.container_notice(container)
     if operation.reason:
       Notifications().notify(f"{name} stopped: {operation.reason}.", "error", page, ("stop", container.id))
@@ -791,19 +789,16 @@ class ContainersMixin:
             container.worker_id, f"rm -rf {placement_dir(config.WORKER_HOME_DIR, container.id)}",
             timeout=30, unit=placement_unit(container.id))
       except Exception as error:
-        self.request_domain_applies(allowing(container.application_id))
+        self.request_worker_reconcile(container.worker_id)
         await self.fail_lifecycle(container, record, error, write_record=False)
       record_container_event(container, "delete", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
       await mark(container, "Removed from this worker")
     domains = detach_container(container.id)
     Containers().forget(container.id)
-    allowed = allowing(container.application_id)
-    self.request_domain_applies(allowed)
-    # Its domains went with it, so every worker's callers follow; else only its network goes.
-    self.request_traefik_networks(None if domains else container.worker_id)
-    # The allowing Domains' files on its worker go by binding, once no other container of its application is there.
-    if domains or allowed:
-      self.request_domain_reconciliation()
+    if domains:
+      self.wake_routing()
+    else:
+      self.request_worker_reconcile(container.worker_id)
     if record is None:
       Notifications().notify(f"{name} deleted from Sage; the worker could not be reached, so its files stay there.",
                              "warning", page, ("delete", container.id))

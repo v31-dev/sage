@@ -11,7 +11,7 @@ from .settings import SETTING_SECTIONS
 
 logger = logging.getLogger(__name__)
 
-SCOPES = frozenset({"worker", "domain", "certificate", "backup", "discovery", "settings", "metrics", "cloudflare"})
+SCOPES = frozenset({"worker", "certificate", "backup", "settings", "metrics", "cloudflare"})
 # Every task's name: a task of another name is refused, and the history's filter offers each.
 TASK_NAMES = frozenset({*REQUESTS,
                         "backup_automatic",
@@ -22,10 +22,8 @@ TASK_NAMES = frozenset({*REQUESTS,
                         "list_records",
                         "observe_containers",
                         "cleanup_orphan",
-                        "apply_domain",
-                        "reconcile_domains",
-                        "publish_discovery",
-                        "publish_discovery_dns",
+                        "reconcile_worker",
+                        "reconcile_dns",
                         "observe_workers",
                         "converge_worker",
                         "build",
@@ -33,7 +31,6 @@ TASK_NAMES = frozenset({*REQUESTS,
                         "clean_registry",
                         "repair_worker_stack",
                         "repair_registry",
-                        "sync_traefik_networks",
                         "cleanup_worker_tmp",
                         "prune_worker",
                         "add_worker",
@@ -42,7 +39,6 @@ TASK_NAMES = frozenset({*REQUESTS,
                         "refresh_worker_paths",
                         "list_tunnels",
                         "renew_certificates",
-                        "distribute_certificates",
                         "connect_cloudflare",
                         "discover_backups",
                         "prune_backups",

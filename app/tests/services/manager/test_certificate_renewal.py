@@ -113,8 +113,8 @@ class TestConnectCloudflare:
       def request_certificate_renewal(self):
         state.requested.append("renewal")
 
-      def request_domain_reconciliation(self):
-        state.requested.append("domains")
+      def request_dns_reconcile(self):
+        state.requested.append("dns")
 
     register(Cloudflare, SimpleNamespace(connect=connect))
     pool = ThreadPoolExecutor(max_workers=1)
@@ -124,10 +124,10 @@ class TestConnectCloudflare:
     active_executor.reset(token)
     pool.shutdown(wait=False)
 
-  def test_a_changed_id_asks_for_the_certificates_and_domains_passes(self, connecting):
+  def test_a_changed_id_asks_for_the_certificates_and_dns_passes(self, connecting):
     connecting.changed = True
     connecting.run()
-    assert sorted(connecting.requested) == ["domains", "renewal"]
+    assert sorted(connecting.requested) == ["dns", "renewal"]
 
   def test_nothing_changed_asks_for_nothing(self, connecting):
     connecting.run()
@@ -145,8 +145,12 @@ class Manager(CertificatesMixin, QueueMixin):
     self.pool = ThreadPoolExecutor(max_workers=1)
     self.queue_facts = []
     self.worker_state = SimpleNamespace(check=lambda: None)
+    self.reconciled_workers = []
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool},
                                 record=lambda task, status: None, notify=self._queue_changed)
+
+  def request_worker_reconcile(self, hostname=None, scheduled=False):
+    self.reconciled_workers.append(hostname)
 
 
 @pytest.fixture

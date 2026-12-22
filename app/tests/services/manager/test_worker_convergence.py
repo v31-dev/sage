@@ -22,8 +22,8 @@ from services.tailscale import CommandError, Tailscale
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from services.workers import commands
 from services.workers.decisions import stack_services
-from services.workers.rendering import (BUILD_UNIT, PRUNE_UNIT, WORKER_UNIT, InfraInputs, build_scope, firewall_fingerprint, infra_fingerprint,
-                                        remove_edge_network_command, render_firewall, stack_scope, worker_scope)
+from services.workers.rendering import (BUILD_UNIT, PRUNE_UNIT, WORKER_UNIT, InfraInputs, build_scope, control_scope, firewall_fingerprint,
+                                        infra_fingerprint, remove_edge_network_command, render_firewall, worker_scope)
 from services.workers.state import Workers, is_workable
 from tests.services.manager.test_containers import Worker as ShellWorker
 from utils.cancel import CancelToken, TaskCancelled, cancel_token, check_cancelled
@@ -220,22 +220,16 @@ class Manager(WorkersMixin, DomainsMixin, LifecycleMixin, QueueMixin):
     self.pool = ThreadPoolExecutor(max_workers=2)
     self.queue_facts = self.workers_queue_facts()
     self.worker_state = self.workers_state_fact()
-    self.setup_failures, self.stack_repairs, self.removal_failures = {}, {}, {}
-    self.applied, self.reconciled, self.discovered, self.renewals, self.distributions = [], 0, 0, 0, []
-    self.forced, self.container_observations, self.build_discoveries = [], 0, []
+    self.setup_failures, self.stack_repairs, self.removal_failures, self.cert_failures = {}, {}, {}, {}
+    self.dns_reconciled, self.discovered, self.renewals = 0, 0, 0
+    self.control_synced, self.container_observations, self.build_discoveries = [], 0, []
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None, notify=self._queue_changed)
 
-  def request_domain_applies(self, domain_ids):
-    if ids := sorted(domain_ids):
-      self.applied.append(ids)
+  def request_dns_reconcile(self, scheduled=False):
+    self.dns_reconciled += 1
 
-  def request_domain_reconciliation(self):
-    self.reconciled += 1
-
-  def request_discovery(self, hostname=None, force=False):
+  def request_discovery(self, hostname=None):
     self.discovered += 1
-    if force:
-      self.forced.append(("discovery", hostname))
 
   def check_discovery_holds(self):
     pass
@@ -243,11 +237,13 @@ class Manager(WorkersMixin, DomainsMixin, LifecycleMixin, QueueMixin):
   def request_certificate_renewal(self):
     self.renewals += 1
 
-  def request_certificate_distribution(self, hostname, force=False):
-    if force:
-      self.forced.append(("certificates", hostname))
-    else:
-      self.distributions.append(hostname)
+  async def _sync_worker_certificates(self, hostname, force=False, revisions=None):
+    self.control_synced.append(("certificates", hostname, force))
+    return None
+
+  async def _sync_worker_discovery(self, hostname, force=False):
+    self.control_synced.append(("discovery", hostname, force))
+    return None
 
   def request_container_observation(self):
     self.container_observations += 1
@@ -424,8 +420,7 @@ class TestConvergence:
     caplog.clear()
     await manager.converge_worker("w1", force=True)
     assert len(hosts.stack("w1")) == 8
-    assert {"Its stack is out of date (forced): writing its files and restarting it.", "Firewall installed (forced).",
-            "Resync: its certificates, its Domains' routes and its discovery files are written again."} <= set(caplog.messages)
+    assert {"Its stack is out of date (forced): writing its files and restarting it.", "Firewall installed (forced)."} <= set(caplog.messages)
     assert [transition for _, transition in events()] == ["admitted", "succeeded"] * 2
 
   def test_the_resync_request_forces_its_convergence_and_an_unknown_worker_is_refused(self, manager, worker):
@@ -434,33 +429,34 @@ class TestConvergence:
     with pytest.raises(LookupError, match="Worker not found."):
       manager.request_resync("w2")
 
-  async def test_a_resync_writes_again_its_certificates_its_domains_routes_and_its_discovery(
+  async def test_a_resync_reconciles_control_plane_inline_with_force(
           self, manager, hosts, worker, application):
     hosts.files[f"w1:{HOME}/revisions/certs"] = ('{"discovery": "p2", "worker": "old"}', 0o644)
     here = Container.create(application=application, worker="w1")
-    routed = sorted(Domain.create(name=name, type=type, port=80, container=container, namespace_worker=namespace).id
-                    for name, type, container, namespace in (("shop", "public", here, None), ("api", "internal", here, "w1")))
+    routed = [Domain.create(name=name, type=type, port=80, container=container, namespace_worker=namespace)
+              for name, type, container, namespace in (("shop", "public", here, None), ("api", "internal", here, "w1"))]
     Worker.create(hostname="w2", subdomain="blue")
     Domain.create(name="other", type="public", port=80, container=Container.create(application=application, worker="w2"))
     await manager.converge_worker("w1", force=True)
-    assert sorted(manager.forced) == [("certificates", "w1"), ("discovery", "w1")]
-    assert (manager.applied, manager.distributions, manager.renewals) == ([routed], [], 0)
+    assert manager.control_synced == [("certificates", "w1", True), ("discovery", "w1", True)]
+    assert all(f"w1:{HOME}/traefik/dynamic/domain-{d.id}.yml" in hosts.files for d in routed)
+    assert (manager.dns_reconciled, manager.renewals) == (1, 0)
 
-  async def test_a_resync_of_a_worker_not_covered_renews_and_still_writes_what_is_valid(self, manager, hosts, worker, catalog):
+  async def test_a_resync_of_a_worker_not_covered_renews_and_still_syncs_control_with_force(self, manager, hosts, worker, catalog):
     catalog.covered["worker"] = False
     await manager.converge_worker("w1", force=True)
-    assert manager.renewals == 1 and ("certificates", "w1") in manager.forced
+    assert manager.renewals == 1 and ("certificates", "w1", True) in manager.control_synced
 
-  async def test_a_setup_that_is_not_a_resync_writes_nothing_again(self, manager, hosts, worker, application):
+  async def test_a_setup_that_is_not_a_resync_reconciles_without_force(self, manager, hosts, worker, application):
     Domain.create(name="shop", type="public", port=80, container=Container.create(application=application, worker="w1"))
     await manager.converge_worker("w1")
-    assert (manager.forced, manager.applied) == ([], [])
+    assert manager.control_synced == [("certificates", "w1", False), ("discovery", "w1", False)]
 
-  async def test_a_failed_resync_writes_nothing_else_again(self, manager, hosts, worker):
+  async def test_a_failed_resync_does_not_reconcile_control_plane(self, manager, hosts, worker):
     hosts.fails = "up -d --wait"
     with pytest.raises(TaskFailed):
       await manager.converge_worker("w1", force=True)
-    assert manager.forced == []
+    assert manager.control_synced == []
 
   async def test_a_new_address_applies_again(self, manager, hosts, worker):
     await manager.converge_worker("w1")
@@ -572,30 +568,23 @@ class TestConvergence:
     hosts.found["w1"] = "unreachable"
     await manager.converge_worker("w1")
     assert hosts.files == {} and Workers().setup("w1") is None
-    assert manager.reconciled == 0
+    assert manager.dns_reconciled == 0
 
-  async def test_once_it_is_set_up_the_pass_over_the_domains_is_asked_for(self, manager, hosts, worker):
+  async def test_once_it_is_set_up_dns_reconciliation_is_asked_for(self, manager, hosts, worker):
     await manager.converge_worker("w1")
-    assert manager.reconciled == 1
+    assert manager.dns_reconciled == 1
 
-  async def test_a_worker_that_applied_the_current_certificates_asks_for_neither_renewal_nor_copy(self, manager, hosts, worker):
+  async def test_a_worker_that_applied_the_current_certificates_asks_for_no_renewal(self, manager, hosts, worker):
     hosts.files[f"w1:{HOME}/revisions/certs"] = ('{"discovery": "p2", "worker": "p1"}', 0o644)
     await manager.converge_worker("w1")
     assert Workers().certificates("w1") == {"discovery": "p2", "worker": "p1"}
-    assert (manager.renewals, manager.distributions) == (0, [])
-
-  @pytest.mark.parametrize("stamp", [None, '{"discovery": "p2", "worker": "old"}', "not json"])
-  async def test_a_worker_that_did_not_apply_them_gets_its_copy(self, manager, hosts, worker, stamp):
-    if stamp is not None:
-      hosts.files[f"w1:{HOME}/revisions/certs"] = (stamp, 0o644)
-    await manager.converge_worker("w1")
-    assert (manager.renewals, manager.distributions) == (0, ["w1"])
+    assert manager.renewals == 0
 
   @pytest.mark.parametrize("role", ["worker", "discovery"])
   async def test_a_certificate_that_does_not_cover_its_names_is_renewed(self, manager, hosts, worker, catalog, role):
     catalog.covered[role] = False
     await manager.converge_worker("w1")
-    assert (manager.renewals, manager.distributions) == (1, [])
+    assert manager.renewals == 1
 
   async def test_a_setup_that_fails_or_is_refused_asks_for_no_pass(self, manager, hosts, worker):
     hosts.fails = "up -d --wait"
@@ -603,7 +592,7 @@ class TestConvergence:
       await manager.converge_worker("w1")
     hosts.fails, hosts.files = None, {f"w1:{HOME}/revisions/owner": ("ffffffffffffffff other.test", 0o644)}
     await manager.converge_worker("w1")
-    assert manager.reconciled == 0
+    assert manager.dns_reconciled == 0
 
 
 class TestRoutesLeftBehind:
@@ -626,19 +615,20 @@ class TestRoutesLeftBehind:
     await manager.converge_worker("w1")
     assert self.left(hosts) == [f"domain-{here.id}.yml"]
 
-  async def test_they_are_removed_before_the_stack_starts_in_one_command(self, manager, hosts, routed):
+  async def test_they_are_removed_in_one_command_during_inline_reconcile(self, manager, hosts, routed):
     _, moved, gone = routed
     await manager.converge_worker("w1")
-    removal = next(index for index, command in enumerate(hosts.commands) if command.startswith("rm -f "))
+    removal = next(index for index, command in enumerate(hosts.commands) if command.startswith("rm -f ") and "domain-" in command)
     assert hosts.commands[removal] == "rm -f -- " + " ".join(
         f"{HOME}/traefik/dynamic/domain-{domain_id}.yml" for domain_id in sorted((moved.id, gone)))
-    assert removal < next(index for index, command in enumerate(hosts.commands) if " up -d " in command)
 
-  async def test_a_removal_that_fails_fails_the_setup(self, manager, hosts, routed):
-    hosts.fails = "rm -f"
+  async def test_a_removal_that_fails_notifies_without_wiping_setup_and_fails_resync(self, manager, hosts, routed, notices):
+    hosts.fails = "traefik/dynamic/domain-"
+    await manager.converge_worker("w1")
+    assert Workers().setup("w1") == "succeeded" and len(self.left(hosts)) == 3 and len(notices()) == 1
     with pytest.raises(TaskFailed):
-      await manager.converge_worker("w1")
-    assert Workers().setup("w1") == "failed" and len(self.left(hosts)) == 3
+      await manager.converge_worker("w1", force=True)
+    assert Workers().setup("w1") == "succeeded"
 
   async def test_another_sages_worker_keeps_its_routes(self, manager, hosts, routed):
     hosts.files[f"w1:{HOME}/revisions/owner"] = ("ffffffffffffffff other.test", 0o644)
@@ -675,7 +665,7 @@ class TestStackRepair:
     assert events() == [("repair", "succeeded")]
     assert WorkerEvent.get(action="repair").reason == {"started": [], "failed": ["vector"]}
     assert notices() == [("warning", "Worker w1: could not restart vector.", WORKER_PAGE)]
-    assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False)]
+    assert requested(manager) == [("reconcile_worker", ["reconcile_worker", "w1"], ["worker:w1:control"], False)]
 
   async def test_a_repair_fails_when_an_essential_service_cannot_be_started_and_leaves_the_others_alone(
           self, manager, hosts, worker, notices):
@@ -711,7 +701,7 @@ class TestStackRepair:
     await manager.repair_worker_stack("w1")
     assert hosts.edge_network and hosts.running == set(stack_services(False))
     assert Workers().setup("w1") == "succeeded"
-    assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False),
+    assert requested(manager) == [("reconcile_worker", ["reconcile_worker", "w1"], ["worker:w1:control"], False),
                                   ("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
 
   async def test_a_repair_whose_edge_subnet_changed_still_converges_after_refusal_without_dropping_setup(
@@ -744,7 +734,7 @@ class TestStackRepair:
       await manager.repair_worker_stack("w1")
     hosts.fails = None
     await manager.repair_worker_stack("w1")
-    assert [name for name, *_ in requested(manager)] == ["sync_traefik_networks", "converge_worker"]
+    assert [name for name, *_ in requested(manager)] == ["reconcile_worker", "converge_worker"]
     for task in list(manager.task_queue.snapshot()["queued"]):
       manager.task_queue.cancel_task(task["task_id"])
     await manager.observe_workers()
@@ -756,7 +746,7 @@ class TestStackRepair:
     Workers().record_setup("w1", "succeeded", "100.64.0.2", edge_subnets=("172.22.0.0/16",))
     hosts.running -= {"traefik"}
     await manager.repair_worker_stack("w1")
-    assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False)]
+    assert requested(manager) == [("reconcile_worker", ["reconcile_worker", "w1"], ["worker:w1:control"], False)]
 
   async def test_a_repair_with_every_service_running_starts_nothing_and_records_nothing(self, manager, hosts, worker, notices, caplog):
     caplog.set_level("INFO")
@@ -796,12 +786,12 @@ class TestTraefikNetworks:
     assert f"docker network connect sage-{placed.id} traefik" in attached and hosts.units[attached] == WORKER_UNIT
     assert f"docker network rm sage-{self.GONE}" in removed and hosts.units[removed] == WORKER_UNIT
 
-  async def test_a_stack_repair_asks_for_the_check_once_the_stack_runs_and_changes_no_network_itself(self, manager, hosts, placed):
+  async def test_a_stack_repair_asks_for_reconcile_once_the_stack_runs_and_changes_no_network_itself(self, manager, hosts, placed):
     Workers().record_setup("w1", "succeeded", "100.64.0.2", edge_subnets=("172.22.0.0/16",))
     hosts.running -= {"traefik"}
     await manager.repair_worker_stack("w1")
     assert any(" up -d " in command for command in hosts.commands) and self.changes(hosts) == []
-    assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False)]
+    assert requested(manager) == [("reconcile_worker", ["reconcile_worker", "w1"], ["worker:w1:control"], False)]
 
   @pytest.fixture
   def other(self, hosts, worker, application, placed):
@@ -811,10 +801,10 @@ class TestTraefikNetworks:
     hosts.networks.append(f"sage-{container.id} {container.id} 172.23.0.0/16, sage-{container.id},")
     return container
 
-  async def test_sync_attaches_and_removes_networks_directly_in_the_worker_unit(
+  async def test_reconcile_attaches_and_removes_networks_directly_in_the_worker_unit(
           self, manager, hosts, placed, other):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
-    await manager.sync_traefik_networks("w1")
+    await manager.reconcile_worker("w1")
     changes = self.changes(hosts)
     assert len(changes) == 3 and all(hosts.units[command] == WORKER_UNIT for command in changes)
     assert any(f"docker network connect sage-{placed.id} traefik" in command for command in changes)
@@ -827,7 +817,7 @@ class TestTraefikNetworks:
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     container = Container.create(application=application, worker=worker)
     hosts.networks = [f"sage-{container.id} {container.id} 172.21.0.0/16, sage-{container.id},traefik,"]
-    await manager.sync_traefik_networks("w1")
+    await manager.reconcile_worker("w1")
     assert (self.changes(hosts), requested(manager)) == ([], [])
     assert "Traefik's networks need no change." in caplog.messages
 
@@ -838,14 +828,15 @@ class TestTraefikNetworks:
     assert self.changes(hosts) == []
 
   async def test_the_task_on_a_worker_not_set_up_does_nothing(self, manager, hosts, placed):
-    await manager.sync_traefik_networks("w1")
+    await manager.reconcile_worker("w1")
     assert hosts.commands == []
 
-  async def test_a_network_that_cannot_be_changed_fails_the_setup(self, manager, hosts, placed):
+  async def test_a_network_that_cannot_be_changed_fails_reconcile_without_wiping_setup(self, manager, hosts, placed, notices):
     hosts.fails = "docker network connect "
+    await manager.converge_worker("w1")
+    assert Workers().setup("w1") == "succeeded" and len(notices()) == 1
     with pytest.raises(TaskFailed):
-      await manager.converge_worker("w1")
-    assert Workers().setup("w1") == "failed"
+      await manager.reconcile_worker("w1")
 
   async def test_traefik_joins_a_network_under_the_names_its_application_may_call(self, manager, hosts, placed):
     domain = Domain.create(name="api", type="internal", port=80, container=placed, namespace_worker="w1")
@@ -868,38 +859,42 @@ class TestTraefikNetworks:
   def test_a_request_for_every_worker_queues_one_on_each_worker_set_up_and_reachable(self, manager, hosts, worker):
     Worker.create(hostname="w2", subdomain="blue")
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
-    manager.request_traefik_networks()
-    assert [tuple(key) for name, key, _, _ in requested(manager) if name == "sync_traefik_networks"] == [
-        ("sync_traefik_networks", "w1")]
+    manager.request_worker_reconcile()
+    assert [tuple(key) for name, key, _, _ in requested(manager) if name == "reconcile_worker"] == [
+        ("reconcile_worker", "w1")]
 
   @pytest.fixture
   def asked(self, manager, monkeypatch):
     calls = []
-    monkeypatch.setattr(manager, "request_traefik_networks", lambda hostname=None: calls.append(hostname))
+    monkeypatch.setattr(manager, "request_worker_reconcile", lambda hostname=None, scheduled=False: calls.append(hostname))
     return calls
 
-  async def test_a_setup_at_a_new_address_has_every_workers_callers_follow_it_and_one_at_the_same_does_not(
+  async def test_a_setup_at_a_new_address_wakes_other_workers_and_one_at_the_same_does_not(
           self, manager, hosts, worker, asked):
+    Worker.create(hostname="w2", subdomain="blue")
+    hosts.found["w2"], hosts.addresses["w2"] = "reachable", "100.64.0.3"
+    Workers().record_setup("w2", "succeeded", "100.64.0.3")
     await manager.converge_worker("w1")
-    assert asked == [None]
+    assert asked == ["w2"]
     await manager.converge_worker("w1")
-    assert asked == [None]
+    assert asked == ["w2"]
     hosts.addresses["w1"] = "100.64.0.9"
     await manager.converge_worker("w1")
-    assert asked == [None, None]
+    assert asked == ["w2", "w2"]
 
-  def test_a_new_subdomain_has_every_workers_callers_follow_it(self, manager, worker, asked):
+  def test_a_new_subdomain_wakes_routing(self, manager, worker, asked):
     manager.worker_edited("w1", {"subdomain"})
-    assert asked == [None]
+    assert asked == [None] and manager.dns_reconciled == 1
 
-  def test_the_request_holds_the_stack_so_it_waits_for_repair_and_setup_and_for_no_container_and_a_second_replaces_it(
+  def test_the_request_holds_control_scope_so_it_waits_for_repair_and_setup_and_for_no_container_and_a_second_replaces_it(
           self, manager, worker):
-    manager.request_traefik_networks("w1")
-    manager.request_traefik_networks("w1")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    manager.request_worker_reconcile("w1")
+    manager.request_worker_reconcile("w1")
     ((name, key, scopes, quiet),) = requested(manager)
-    assert (name, tuple(key), set(scopes), quiet) == ("sync_traefik_networks", ("sync_traefik_networks", "w1"), {stack_scope("w1")}, False)
-    assert _scope_conflict(stack_scope("w1"), worker_scope("w1"))
-    assert not _scope_conflict(stack_scope("w1"), placement_scope("w1", self.GONE))
+    assert (name, tuple(key), set(scopes), quiet) == ("reconcile_worker", ("reconcile_worker", "w1"), {control_scope("w1")}, False)
+    assert _scope_conflict(control_scope("w1"), worker_scope("w1"))
+    assert not _scope_conflict(control_scope("w1"), placement_scope("w1", self.GONE))
 
 
 STACK_STOP = stop_unit_command(f"{WORKER_UNIT}.service")
@@ -944,7 +939,7 @@ class TestLeftovers:
     ((level, text, _),) = notices()
     assert level == "warning" and "Sage's services on it could not be stopped" in text and text.endswith("remove Sage's files by hand.")
 
-  @pytest.mark.parametrize("task", ["repair_worker_stack", "sync_traefik_networks"])
+  @pytest.mark.parametrize("task", ["repair_worker_stack", "reconcile_worker"])
   async def test_a_stack_task_whose_leftovers_cannot_be_stopped_runs_nothing_else(self, manager, hosts, worker, task):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     hosts.running -= {"traefik"}
@@ -1158,7 +1153,7 @@ class TestRequests:
     Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform", subdomain="red", builds=False)
     report(running=running)
     await manager.observe_workers()
-    assert requested(manager) == [("repair_worker_stack", ["repair_worker_stack", "w1"], ["worker:w1:stack"], False)]
+    assert requested(manager) == [("repair_worker_stack", ["repair_worker_stack", "w1"], ["worker:w1:control"], False)]
     for task in list(manager.task_queue.snapshot()["queued"]):
       manager.task_queue.cancel_task(task["task_id"])
     monotonic.now += config.WORKER_STACK_REPAIR_COOLDOWN_SECONDS - 1
@@ -1567,7 +1562,7 @@ class TestSubdomain:
                   namespace_worker="w1")
     manager.worker_edited("w1", {"builds"})
     assert [name for name, *_ in requested(manager)] == ["converge_worker"]
-    assert (manager.applied, manager.renewals) == ([], 0)
+    assert (manager.dns_reconciled, manager.renewals) == (0, 0)
 
   async def test_a_change_during_a_running_setup_is_set_up_again_after_it(self, manager, hosts, provider, worker):
     inside, release = asyncio.Event(), asyncio.Event()
@@ -1602,16 +1597,11 @@ class TestSubdomain:
     manager.worker_edited("w1", {"subdomain"})
     assert manager.renewals == 1
 
-  def test_the_internal_and_tcp_domains_under_it_are_applied_again(self, manager, worker, application):
-    on_it = Container.create(application=application, worker="w1")
-    under = sorted(Domain.create(name=name, type=type, port=80, container=container, namespace_worker="w1").id
-                   for name, type, container in (("api", "internal", on_it), ("db", "tcp", on_it)))
-    Domain.create(name="shop", type="public", port=80, container=on_it)
-    Worker.create(hostname="w2", subdomain="blue")
-    Domain.create(name="api", type="internal", port=80, container=Container.create(application=application, worker="w2"),
-                  namespace_worker="w2")
+  def test_a_new_subdomain_wakes_routing_for_workable_workers_and_dns(self, manager, worker, application):
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
     manager.worker_edited("w1", {"subdomain"})
-    assert manager.applied == [under]
+    assert [name for name, *_ in requested(manager)] == ["converge_worker", "reconcile_worker"]
+    assert manager.dns_reconciled == 1
 
 
 class TestBuilds:
@@ -1716,7 +1706,7 @@ class TestBuilds:
     report(running=hosts.running)
     await manager.observe_workers()
     assert {(name, tuple(scopes)) for name, _, scopes, _ in requested(manager)} == {
-        ("repair_worker_stack", (stack_scope("w1"),)),
+        ("repair_worker_stack", (control_scope("w1"),)),
         ("repair_registry", (build_scope("w1"),)),
     }
 
@@ -1736,7 +1726,7 @@ class TestBuilds:
     queue.add_task(task=body("repair_registry"), key=("repair_registry", "w1"), name="repair_registry",
                    scopes={build_scope("w1")}, executor="main")
     queue.add_task(task=body("repair_worker_stack"), key=("repair_worker_stack", "w1"), name="repair_worker_stack",
-                   scopes={stack_scope("w1")}, executor="main")
+                   scopes={control_scope("w1")}, executor="main")
     queue.dispatch_tick()
     await asyncio.sleep(0)
     assert set(started) == {"clean_registry", "repair_worker_stack"}

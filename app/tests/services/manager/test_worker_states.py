@@ -69,7 +69,7 @@ class Manager(WorkersMixin, QueueMixin):
     self.queue_facts = self.workers_queue_facts()
     self.worker_state = self.workers_state_fact()
     self.tunnel_state = self.tunnels_fact()
-    self.setup_failures, self.stack_repairs, self.removal_failures = {}, {}, {}
+    self.setup_failures, self.stack_repairs, self.removal_failures, self.cert_failures = {}, {}, {}, {}
     self.discovered = 0
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None,
                                 notify=self._queue_changed)
@@ -151,7 +151,7 @@ class TestObservation:
   async def test_what_writes_crossing_a_removal_put_back_goes_at_the_next_look(self, manager, tailnet, workers):
     for hostname in ("w1", "w9"):
       ready(hostname)
-      Workers().record_networks(hostname, {"c1": ("10.0.0.0/24",)}, utcnow())
+      Workers().record_networks(hostname, {"c1": ("10.0.0.0/24",)})
       Metrics().ingest(hostname, [Snapshot(at=datetime(2026, 1, 1, 9), host=HostReading(*([None] * 13)), containers={},
                                            traefik_reachable=True)])
       tailnet.addresses[hostname] = "100.64.0.2"

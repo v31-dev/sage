@@ -90,19 +90,12 @@ class TestWorkers:
 
 
 class TestNetworks:
-  EARLY, LATE = datetime(2026, 1, 1, 9), datetime(2026, 1, 1, 9, 1)
-
   def test_none_are_known_until_listed_and_a_removal_forgets_them(self, db):
     assert Workers().networks("w1") is None
-    Workers().record_networks("w1", {"c1": ("172.21.0.0/16",)}, self.EARLY)
+    Workers().record_networks("w1", {"c1": ("172.21.0.0/16",)})
     assert Workers().networks("w1") == {"c1": ("172.21.0.0/16",)}
     Workers().forget("w1")
     assert Workers().networks("w1") is None
-
-  def test_an_older_listing_never_replaces_a_newer_one(self, db):
-    Workers().record_networks("w1", {"c1": ("172.22.0.0/16",)}, self.LATE)
-    Workers().record_networks("w1", {"c1": ("172.21.0.0/16",)}, self.EARLY)
-    assert Workers().networks("w1") == {"c1": ("172.22.0.0/16",)}
 
   def test_a_change_tells_the_pages_of_the_domains_allowing_an_application_with_a_container_there_and_a_repeat_says_nothing(
           self, db, project, signals):
@@ -115,10 +108,10 @@ class TestNetworks:
     DomainCaller.create(domain=domain, application=caller)
     Container.create(application=caller, worker=w2)
     signals.clear()
-    Workers().record_networks("w2", {"c1": ("172.21.0.0/16",)}, self.EARLY)
+    Workers().record_networks("w2", {"c1": ("172.21.0.0/16",)})
     assert (UpdateSource.DOMAINS, None) in signals and (UpdateSource.WORKER_CONTAINERS, "w1") in signals
     signals.clear()
-    Workers().record_networks("w2", {"c1": ("172.21.0.0/16",)}, self.LATE)
+    Workers().record_networks("w2", {"c1": ("172.21.0.0/16",)})
     assert signals == []
 
 

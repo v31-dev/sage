@@ -76,6 +76,7 @@ class Manager(
       self.setup_failures = {}
       self.stack_repairs = {}
       self.removal_failures = {}
+      self.cert_failures: dict[str, str] = {}
 
       self.task_queue = TaskQueue(scopes=SCOPES, executors=LANES, names=TASK_NAMES, record=self._persist_task,
                                   notify=self._queue_changed)

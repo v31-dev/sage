@@ -18,7 +18,6 @@ import config
 from services.base import Base
 from services.cloudflare import Cloudflare
 from services.updates import Fact, UpdateSource
-from services.workers.rendering import worker_scope
 from utils.cancel import check_cancelled
 from utils.common import get_env, utcnow
 from utils.retry import retry
@@ -34,11 +33,6 @@ def _aware_now():
 def certificate_scope() -> str:
   """The queue's scope of certificate issuance and retirement on the manager."""
   return "certificate"
-
-
-def certificate_files_scope(hostname: str) -> str:
-  """The queue's scope of the certificate files on the worker."""
-  return f"{worker_scope(hostname)}:tls"
 
 
 CHALLENGE_COMMENT = "sage-acme-challenge"

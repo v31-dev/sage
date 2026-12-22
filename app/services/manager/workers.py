@@ -14,7 +14,6 @@ from services.cloudflare import Cloudflare
 from services.containers.placement import networks_command, runtime_owner
 from services.db.models import Application, Container, Domain, Instance, Project, Worker
 from services.domains.callers import called_names, caller_aliases
-from services.domains.config import parse_route_listing, routes_command
 from services.domains.updates import domain_changed
 from services.history import record_worker_event, worker_events
 from services.metrics import Metrics
@@ -27,19 +26,18 @@ from services.workers.decisions import (TASKS, addressable, alias_changes, corre
                                         reboot_outcome, repair_targets, split_stack, stack_services, status_change, stray_traefik_files,
                                         traefik_network_changes, worker_claim_refusal, worker_owner)
 from services.workers.rendering import (BUILD_UNIT, DEFAULT_DNS_CONTAINER, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH, PRUNE_UNIT,
-                                        REGISTRY_DIR, TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, build_scope,
+                                        REGISTRY_DIR, TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, build_scope, control_scope,
                                         edge_network_command, firewall_fingerprint, infra_fingerprint, prune_command, remove_edge_network_command,
-                                        render_firewall, render_infrastructure, stack_scope, tmp_cleanup_command, tmp_marker_command,
-                                        traefik_files_command, worker_scope, workload_scope)
+                                        render_firewall, render_infrastructure, tmp_cleanup_command, tmp_marker_command, traefik_files_command,
+                                        worker_scope, workload_scope)
 from services.workers.state import Workers, WorkerState, is_addressable, is_workable, worker_payload, worker_state
-from utils.cancel import cancellable_sleep
+from utils.cancel import cancellable_sleep, check_cancelled
 from utils.common import get_env, utcnow
 from utils.errors import Conflict
 from utils.executor import run_in_executor_with_context
 from utils.logging import TaskFailed
 from utils.queue import OnConflict
 
-from .domains import capture
 from .lifecycle import mark
 
 logger = logging.getLogger(__name__)
@@ -216,7 +214,7 @@ class WorkersMixin:
           self.request_registry_repair(hostname)
     # Read again: a worker added during the look is kept, and what a write crossing a removal put back goes.
     configured = {worker.hostname for worker in Worker.select(Worker.hostname)}
-    for held in (self.setup_failures, self.removal_failures, self.stack_repairs):
+    for held in (self.setup_failures, self.removal_failures, self.stack_repairs, self.cert_failures):
       for hostname in held.keys() - configured:
         held.pop(hostname, None)
     for owner in (Workers(), WorkerReports(), Metrics()):
@@ -242,16 +240,16 @@ class WorkersMixin:
 
   async def converge_worker(self, hostname: str, force: bool = False):
     """Brings the worker's stack in line with Sage: claims it once what earlier stack starts, placements' runtime
-    commands and builds left running there is stopped, removes the routing files there of Domains gone or bound
-    to another worker, makes its tunnel and its `*.<subdomain>.int` record, and writes the stack's files and starts it
-    when its infra stamp differs (or on force), else starts what is stopped; a service that is not essential and can't be
-    started fails nothing, and is removed when the stack's files were written. It then installs the firewall of the
-    applications' networks when its firewall stamp differs (or on force) and loads it, whatever the stamp says. It asks for the certificates' renewal when
-    its own or the shared discovery certificate does not cover its names, else for their copy to it when it did not
-    apply the current ones (its `certs` stamp), and once it is set up for the pass over the Domains' artifacts;
-    forced, for its certificates, the routes of the Domains routed to it and its discovery files to be written again
-    whatever their stamps say. Without builds, a former registry's storage is removed, best effort; with builds, once
-    set up, the discovery of its builds is asked for. Another Sage's worker is refused and left alone."""
+    commands and builds left running there is stopped, makes its tunnel and its `*.<subdomain>.int` record, and writes
+    the stack's files and starts it when its infra stamp differs (or on force), else starts what is stopped; a service
+    that is not essential and can't be started fails nothing, and is removed when the stack's files were written. It
+    then installs the firewall of the applications' networks when its firewall stamp differs (or on force) and loads
+    it, whatever the stamp says. Once set up, it asks for certificate renewal when its own or the shared discovery
+    certificate does not cover its names, runs the worker's control reconciliation inline (Traefik networks,
+    certificates, domain routes and discovery files; forced on resync so every file is written again whatever its stamp
+    says), wakes other workable workers when its address changed, and requests global DNS reconciliation. Without
+    builds, a former registry's storage is removed, best effort; with builds, once set up, the discovery of its builds
+    is asked for. Another Sage's worker is refused and left alone."""
     worker = Worker.get_or_none(Worker.hostname == hostname)
     address = Tailscale().address(hostname)
     if worker is None or worker.removing or not addressable(Tailscale().ssh(hostname), address):
@@ -275,8 +273,6 @@ class WorkersMixin:
         await Workers().write_revision(hostname, "owner", f"{instance_id} {cloudflare.domain}")
         logger.info("Claimed for this Sage.")
       Workers().record_certificates(hostname, Certs.read_proofs(revisions.get("certs")))
-      _, lines = await Tailscale().exec_command(hostname, routes_command(f"{home}/traefik/dynamic"), timeout=30, listing=True)
-      await self.remove_obsolete_routes(hostname, parse_route_listing(lines), {domain.id: capture(domain) for domain in Domain.select()})
       tunnel = await run_in_executor_with_context(cloudflare.create_tunnel, cloudflare.worker_tunnel_name(hostname))
       await run_in_executor_with_context(cloudflare.sync_worker_records, hostname, worker.subdomain, address)
       _, networks = await Tailscale().exec_command(hostname, edge_network_command(), timeout=30)
@@ -327,7 +323,6 @@ class WorkersMixin:
           await Tailscale().exec_command(hostname, f"rm -rf {home}/{REGISTRY_DIR}", timeout=120, unit=WORKER_UNIT)
         except Exception as error:
           logger.warning(f"The storage of its former registry could not be removed; its next setup tries again: {error}")
-      await self._attach_traefik(hostname)
       _, resolv_conf = await Tailscale().exec_command(
           hostname, f"cat \"$(docker inspect -f '{{{{.ResolvConfPath}}}}' {DEFAULT_DNS_CONTAINER})\"", timeout=30, listing=True)
       firewall = render_firewall(dns_exceptions(resolv_conf), home)
@@ -350,30 +345,10 @@ class WorkersMixin:
       # Tailscale masquerades what it forwards from the tailnet, so Traefik would see the bridge's address as every
       # internal client.
       await Tailscale().exec_command(hostname, "tailscale set --snat-subnet-routes=false", timeout=30)
-      certificates = Certs().worker_state(hostname, worker.subdomain, Workers().certificates(hostname), TEMPLATE_DIGEST).values()
-      if not all(state["covered"] for state in certificates):
-        logger.info("Its certificates don't cover its names: renewal requested.")
-        self.request_certificate_renewal()
-      elif not force and not all(state["synced"] for state in certificates):
-        logger.info("Its certificates aren't copied yet: their copy requested.")
-        self.request_certificate_distribution(hostname)
       moved = Workers().setup_address(hostname) != address
       Workers().record_setup(hostname, "succeeded", address, platform_tunnel, subdomain=worker.subdomain,
                              builds=worker.builds, edge_subnets=inputs.edge_subnets)
       self.setup_failures.pop(hostname, None)
-      if worker.builds:
-        self.request_build_discovery(hostname)
-      if moved:
-        logger.info("Its address changed: Traefik's networks on every worker follow.")
-        self.request_traefik_networks()
-      self.request_domain_reconciliation()
-      if force:
-        logger.info("Resync: its certificates, its Domains' routes and its discovery files are written again.")
-        self.request_certificate_distribution(hostname, force=True)
-        self.request_domain_applies(domain.id for domain in Domain.select(Domain.id).join(Container, JOIN.LEFT_OUTER).where(
-            (Container.worker == hostname) | (Domain.namespace_worker == hostname)))
-        self.request_discovery(hostname, force=True)
-      logger.info(f"Set up at {address}.")
     except Exception as error:
       Workers().record_setup(hostname, "failed", address,
                              platform_tunnel if platform_tunnel is not None else cloudflare.get_tunnel_id(required=False),
@@ -386,11 +361,31 @@ class WorkersMixin:
     finally:
       self.worker_state.check()
 
+    if worker.builds:
+      self.request_build_discovery(hostname)
+    certificates = Certs().worker_state(hostname, worker.subdomain, Workers().certificates(hostname), TEMPLATE_DIGEST).values()
+    if not all(state["covered"] for state in certificates):
+      logger.info("Its certificates don't cover its names: renewal requested.")
+      self.request_certificate_renewal()
+    worker_failures, route_failures = await self._reconcile_worker_control(hostname, force=force, revisions=revisions)
+    if moved:
+      logger.info("Its address changed: other workers follow.")
+      for other in Worker.select(Worker.hostname):
+        if other.hostname != hostname and is_workable(other.hostname):
+          self.request_worker_reconcile(other.hostname)
+    self.request_dns_reconcile()
+    if worker_failures:
+      Notifications().notify(f"Worker {hostname} could not be fully reconciled: {'; '.join(worker_failures)}", "error",
+                             f"/workers/{hostname}", ("reconcile_worker", hostname))
+    if force and (worker_failures or route_failures):
+      raise TaskFailed()
+    logger.info(f"Set up at {address}.")
+
   def request_stack_repair(self, hostname: str):
-    """Queues the start of whatever of the worker's non-build stack is stopped. It holds the stack's own scope, so a
+    """Queues the start of whatever of the worker's non-build stack is stopped. It holds the control scope, so a
     deploy or registry cleanup on the worker does not delay it; convergence and reboot, holding the whole worker,
     exclude it."""
-    self.add_task(task=self.repair_worker_stack, key=("repair_worker_stack", hostname), scopes={stack_scope(hostname)},
+    self.add_task(task=self.repair_worker_stack, key=("repair_worker_stack", hostname), scopes={control_scope(hostname)},
                   executor="main", params={"hostname": hostname}, labels={"Worker": hostname})
 
   async def repair_worker_stack(self, hostname: str):
@@ -409,7 +404,7 @@ class WorkersMixin:
       Notifications().notify(f"Worker {hostname}: {outcome}.", "warning", f"/workers/{hostname}", ("repair_worker_stack", hostname))
     else:
       logger.info(f"Worker {hostname}'s stack has nothing to start.")
-    self.request_traefik_networks(hostname)
+    self.request_worker_reconcile(hostname)
     # Its new subnet is what Traefik must trust: the worker's setup writes that.
     if subnets != Workers().setup_edge_subnets(hostname):
       logger.info(f"Worker {hostname}'s edge network subnet changed; its setup follows.")
@@ -435,66 +430,106 @@ class WorkersMixin:
     else:
       logger.info(f"Worker {hostname}'s registry has nothing to start.")
 
-  def request_traefik_networks(self, hostname: str | None = None):
-    """Queues the check of Traefik's attachment to the applications' networks on `hostname` or on every worker reachable
-    and set up: a change to what a name allows, to its name or to a worker's address reaches the callers on every
-    worker. It holds the stack's scope, as everything that recreates Traefik does, and none of a container's, so it
-    waits for neither a deploy nor a delete; one requested while one runs follows it."""
-    hostnames = [hostname] if hostname is not None else [worker.hostname for worker in Worker.select(Worker.hostname)
-                                                         if is_workable(worker.hostname)]
+  def request_worker_reconcile(self, hostname: str | None = None, scheduled: bool = False):
+    """Queues the per-worker control reconciler on `hostname` (if workable) or on every workable worker."""
+    hostnames = ([hostname] if is_workable(hostname) else []) if hostname is not None else [
+        worker.hostname for worker in Worker.select(Worker.hostname) if is_workable(worker.hostname)]
     for name in hostnames:
-      self.add_task(task=self.sync_traefik_networks, key=("sync_traefik_networks", name), scopes={stack_scope(name)},
-                    executor="main", params={"hostname": name}, labels={"Worker": name},
-                    on_conflict=OnConflict.REPLACE)
+      self.add_task(task=self.reconcile_worker, key=("reconcile_worker", name),
+                    scopes={control_scope(name)}, executor="main", params={"hostname": name},
+                    labels={"Worker": name},
+                    on_conflict=OnConflict.DEDUP if scheduled else OnConflict.REPLACE,
+                    quiet=scheduled)
 
-  async def sync_traefik_networks(self, hostname: str):
+  async def reconcile_worker(self, hostname: str):
+    """Runs one ordered control-plane reconciliation pass on `hostname`: Traefik networks, certificates, domain routes
+    and discovery files."""
     if not is_workable(hostname):
-      logger.info(f"Worker {hostname} is not there to attach Traefik on; nothing to do.")
+      logger.info(f"Worker {hostname} is not there to reconcile; nothing to do.")
       return
     await Tailscale().stop_unit(hostname, WORKER_UNIT)
-    await self._attach_traefik(hostname)
+    worker_failures, route_failures = await self._reconcile_worker_control(hostname)
+    if worker_failures:
+      Notifications().notify(f"Worker {hostname} could not be reconciled: {'; '.join(worker_failures)}", "error",
+                             f"/workers/{hostname}", ("reconcile_worker", hostname))
+    if worker_failures or route_failures:
+      raise TaskFailed()
 
-  async def _attach_traefik(self, hostname: str):
+  async def _reconcile_worker_control(self, hostname: str, force: bool = False,
+                                      revisions: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
+    """One ordered desired-vs-applied control pass on `hostname`: Traefik networks, certificates, domain routes, and
+    discovery files. Failures in one phase do not abort subsequent phases; returns `(worker_failures, route_failures)`
+    so per-domain route write failures (already notified to `/domains`) do not emit a duplicate `/workers/<h>`
+    notice."""
+    worker_failures: list[str] = []
+    route_failures: list[str] = []
+    try:
+      subnets, net_error = await self._attach_traefik(hostname)
+      if net_error is not None:
+        worker_failures.append(net_error)
+      check_cancelled()
+      if cert_error := await self._sync_worker_certificates(hostname, force=force, revisions=revisions):
+        worker_failures.append(cert_error)
+      check_cancelled()
+      route_worker_failures, route_domain_failures = await self._sync_worker_routes(hostname, subnets, force=force)
+      worker_failures.extend(route_worker_failures)
+      route_failures.extend(route_domain_failures)
+      check_cancelled()
+      if discovery_error := await self._sync_worker_discovery(hostname, force=force):
+        worker_failures.append(discovery_error)
+    finally:
+      self.worker_state.check()
+    return worker_failures, route_failures
+
+  async def _attach_traefik(self, hostname: str) -> tuple[dict[str, tuple[str, ...]] | None, str | None]:
     """Attaches Traefik to the network of each of the worker's containers, under the names that application may call,
     attaches it again where those names changed, and removes the networks of containers gone, which their Compose
-    project leaves while Traefik is on them. A network that went meanwhile is not a failure."""
-    listed_at = utcnow()
-    _, listing = await Tailscale().exec_command(hostname, networks_command(), timeout=30, listing=True)
+    project leaves while Traefik is on them. Returns `(subnets, error)`: once networks are listed, `subnets` is
+    preserved even if a later inspect, connect, disconnect or removal fails."""
+    try:
+      _, listing = await Tailscale().exec_command(hostname, networks_command(), timeout=30, listing=True)
+    except Exception as error:
+      return None, f"Traefik networks: {error or type(error).__name__}"
     applications = {container.id: container.application_id
                     for container in Container.select(Container.id, Container.application).where(Container.worker == hostname)}
     networks = parse_networks(listing)
-    Workers().record_networks(hostname, {network.container_id: network.subnets for network in networks}, listed_at)
-    owners = {network.name: applications[network.container_id] for network in networks if network.container_id in applications}
-    names = called_names(get_env("DOMAIN"))
-    addresses = {name.worker: Tailscale().address(name.worker) for name in names}
+    subnets = {network.container_id: network.subnets for network in networks}
+    Workers().record_networks(hostname, subnets)
+    try:
+      owners = {network.name: applications[network.container_id] for network in networks if network.container_id in applications}
+      names = called_names(get_env("DOMAIN"))
+      addresses = {name.worker: Tailscale().address(name.worker) for name in names}
 
-    aliases = caller_aliases(names, hostname, owners, addresses)
-    attach, remove = traefik_network_changes(networks, set(applications))
-    current = {}
-    if any(TRAEFIK_CONTAINER in network.members for network in networks):
-      _, lines = await Tailscale().exec_command(
-          hostname, f"docker inspect -f '{{{{range $name, $network := .NetworkSettings.Networks}}}}{{{{$name}}}} "
-          f"{{{{join $network.Aliases \",\"}}}}{{{{println}}}}{{{{end}}}}' {TRAEFIK_CONTAINER}", timeout=30, listing=True)
-      current = parse_aliases(lines)
-    again = alias_changes(networks, aliases, current)
-    gone = "! docker network inspect {} >/dev/null 2>&1"
+      aliases = caller_aliases(names, hostname, owners, addresses)
+      attach, remove = traefik_network_changes(networks, set(applications))
+      current = {}
+      if any(TRAEFIK_CONTAINER in network.members for network in networks):
+        _, lines = await Tailscale().exec_command(
+            hostname, f"docker inspect -f '{{{{range $name, $network := .NetworkSettings.Networks}}}}{{{{$name}}}} "
+            f"{{{{join $network.Aliases \",\"}}}}{{{{println}}}}{{{{end}}}}' {TRAEFIK_CONTAINER}", timeout=30, listing=True)
+        current = parse_aliases(lines)
+      again = alias_changes(networks, aliases, current)
+      gone = "! docker network inspect {} >/dev/null 2>&1"
 
-    def connect(name):
-      return " ".join(["docker network connect", *(f"--alias {shlex.quote(alias)}" for alias in aliases.get(name, ())),
-                       name, TRAEFIK_CONTAINER])
+      def connect(name):
+        return " ".join(["docker network connect", *(f"--alias {shlex.quote(alias)}" for alias in aliases.get(name, ())),
+                         name, TRAEFIK_CONTAINER])
 
-    changes = [f"{{ {connect(name)} || {gone.format(name)}; }}" for name in attach] + [
-        f"{{ docker network disconnect {name} {TRAEFIK_CONTAINER} && {connect(name)} || {gone.format(name)}; }}"
-        for name in again] + [
-        f"{{ docker network disconnect -f {name} {TRAEFIK_CONTAINER} 2>/dev/null; "
-        f"docker network rm {name} >/dev/null 2>&1 || {gone.format(name)}; }}" for name in remove]
-    for command in changes:
-      await Tailscale().exec_command(hostname, command, timeout=60, unit=WORKER_UNIT)
-    if changes:
-      logger.info(f"Traefik on {hostname} is attached to {len(attach)} more networks and again to {len(again)} whose "
-                  f"names changed; {len(remove)} unused ones removed.")
-    else:
-      logger.info("Traefik's networks need no change.")
+      changes = [f"{{ {connect(name)} || {gone.format(name)}; }}" for name in attach] + [
+          f"{{ docker network disconnect {name} {TRAEFIK_CONTAINER} && {connect(name)} || {gone.format(name)}; }}"
+          for name in again] + [
+          f"{{ docker network disconnect -f {name} {TRAEFIK_CONTAINER} 2>/dev/null; "
+          f"docker network rm {name} >/dev/null 2>&1 || {gone.format(name)}; }}" for name in remove]
+      for command in changes:
+        await Tailscale().exec_command(hostname, command, timeout=60, unit=WORKER_UNIT)
+      if changes:
+        logger.info(f"Traefik on {hostname} is attached to {len(attach)} more networks and again to {len(again)} whose "
+                    f"names changed; {len(remove)} unused ones removed.")
+      else:
+        logger.info("Traefik's networks need no change.")
+    except Exception as error:
+      return subnets, f"Traefik networks: {error or type(error).__name__}"
+    return subnets, None
 
   def request_worker_tmp_cleanup(self):
     """Queues, for each worker reachable and set up, the removal of what its temp folder (`WORKER_TMP_DIR`) held when
@@ -656,7 +691,7 @@ class WorkersMixin:
     WorkerReports().forget(hostname)
     Metrics().forget(hostname)
     await Tailscale().forget(hostname)
-    for held in (self.setup_failures, self.stack_repairs, self.removal_failures):
+    for held in (self.setup_failures, self.stack_repairs, self.removal_failures, self.cert_failures):
       held.pop(hostname, None)
     record_worker_event(hostname, "remove", "succeeded", reason={"cleaned": cleaned})
     self.request_certificate_renewal()
@@ -734,14 +769,11 @@ class WorkersMixin:
 
   def worker_edited(self, hostname: str, changed: set[str]):
     """After the worker's edit changed these fields (its command): it converges after any convergence running, which
-    read the configuration before. A new subdomain also moves its `*.<subdomain>.int` record with that convergence,
-    its internal and TCP domains, whose names are under it, are applied again, its certificate is renewed for the new
-    names, and every worker's callers follow them."""
+    read the configuration before. A new subdomain also renews its certificate and wakes routing."""
     self.request_convergence(hostname, changed=True)
     if "subdomain" in changed:
-      self.request_domain_applies(domain.id for domain in Domain.select(Domain.id).where(Domain.namespace_worker == hostname))
       self.request_certificate_renewal()
-      self.request_traefik_networks()
+      self.wake_routing()
 
   async def _boot_id(self, hostname: str) -> str:
     _, lines = await Tailscale().exec_command(hostname, "cat /proc/sys/kernel/random/boot_id", timeout=10, listing=True)

@@ -316,19 +316,15 @@ class Lifecycle(ContainersMixin, BuildsMixin, LifecycleMixin, QueueMixin):
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=2)
     self.queue_facts = []
-    self.applied, self.reconciled, self.traefik_networks = [], 0, []
+    self.reconciled_workers, self.woke_routing = [], 0
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None, notify=self._queue_changed)
     self.container_state = self.containers_state_fact()
 
-  def request_domain_applies(self, domain_ids):
-    if ids := sorted(domain_ids):
-      self.applied.append(ids)
+  def request_worker_reconcile(self, hostname=None, scheduled=False):
+    self.reconciled_workers.append(hostname)
 
-  def request_domain_reconciliation(self):
-    self.reconciled += 1
-
-  def request_traefik_networks(self, hostname):
-    self.traefik_networks.append(hostname)
+  def wake_routing(self):
+    self.woke_routing += 1
 
   async def run(self, seconds=30):
     """Start what can start and wait until nothing is running, failing after `seconds`."""
@@ -1002,45 +998,8 @@ class TestDomainApplies:
     Domain.create(name="other", type="public", port=80, container=other)
     return sorted(Domain.create(name=name, type="public", port=80, container=container).id for name in ("shop", "api"))
 
-  async def test_a_deploy_a_stop_or_a_failure_leaves_its_own_domains_whose_routes_stand_alone(
-          self, manager, worker_host, container, domains):
-    await deploy(manager, container)
-    await manager.stop_container(container.id)
-    worker_host.flag("up-fails")
-    with pytest.raises(TaskFailed):
-      await deploy(manager, container)
-    assert manager.applied == []
-
-  async def test_a_deploy_and_a_delete_ask_for_traefiks_networks_when_they_end_and_a_failed_deploy_does_not(
+  async def test_a_deploy_a_stop_a_failure_and_a_delete_wake_the_containers_worker_reconciler(
           self, manager, worker_host, container):
-    worker_host.flag("up-fails")
-    with pytest.raises(TaskFailed):
-      await deploy(manager, container)
-    assert manager.traefik_networks == []
-    (worker_host.state / "up-fails").unlink()
-    await deploy(manager, container)
-    await manager.delete_container(container.id)
-    assert manager.traefik_networks == ["w1", "w1"]
-
-  async def test_a_delete_of_a_container_with_domains_has_every_workers_callers_follow_it(
-          self, manager, worker_host, container, domains):
-    await deploy(manager, container)
-    manager.traefik_networks.clear()
-    await manager.delete_container(container.id)
-    assert manager.traefik_networks == [None]
-
-  @pytest.fixture
-  def allowing(self, container, project):
-    """An internal Domain of another application, on another worker, that allows the container's application."""
-    from services.db.models import Application, DomainCaller, Worker
-    other = Application.create(project=project, name="pg", label="PG", image="postgres")
-    target = Container.create(application=other, worker=Worker.create(hostname="w9", subdomain="grey"))
-    domain = Domain.create(name="pg", type="tcp", port=5432, container=target, namespace_worker="w9")
-    DomainCaller.create(domain=domain, application=container.application)
-    return domain.id
-
-  async def test_a_deploy_a_stop_a_failure_and_a_delete_have_the_domains_allowing_its_application_applied(
-          self, manager, worker_host, container, allowing):
     await deploy(manager, container)
     await manager.stop_container(container.id)
     worker_host.flag("up-fails")
@@ -1048,36 +1007,29 @@ class TestDomainApplies:
       await deploy(manager, container)
     (worker_host.state / "up-fails").unlink()
     await manager.delete_container(container.id)
-    assert manager.applied == [[allowing]] * 4
+    assert manager.reconciled_workers == ["w1"] * 4 and manager.woke_routing == 0
 
-  async def test_a_delete_still_refreshes_callers_when_directory_removal_is_unconfirmed(
-          self, manager, worker_host, container, allowing):
+  async def test_a_delete_of_a_container_with_domains_wakes_routing(
+          self, manager, worker_host, container, domains):
+    await deploy(manager, container)
+    manager.reconciled_workers.clear()
+    await manager.delete_container(container.id)
+    assert manager.woke_routing == 1 and manager.reconciled_workers == []
+
+  async def test_a_delete_still_wakes_worker_reconciler_when_directory_removal_is_unconfirmed(
+          self, manager, worker_host, container):
     place(container, deployed(container))
     worker_host.run(container, "running d0")
     worker_host.loses = "rm -rf"
     with pytest.raises(TaskFailed):
       await manager.delete_container(container.id)
-    assert worker_host.runtime(container) is None and manager.applied == [[allowing]]
+    assert worker_host.runtime(container) is None and manager.reconciled_workers == ["w1"]
 
-  async def test_a_refused_operation_has_nothing_applied(self, manager, worker_host, container, allowing):
+  async def test_a_refused_operation_wakes_nothing(self, manager, worker_host, container):
     worker_host.reachable = False
     with pytest.raises(TaskFailed):
       await deploy(manager, container)
-    assert manager.applied == []
-
-  async def test_a_delete_with_domains_asks_the_pass_to_remove_their_routes_and_records(
-          self, manager, worker_host, container, domains):
-    await manager.delete_container(container.id)
-    assert (manager.applied, manager.reconciled) == ([], 1)
-
-  async def test_a_delete_without_domains_asks_for_no_pass(self, manager, worker_host, container):
-    await manager.delete_container(container.id)
-    assert (manager.applied, manager.reconciled) == ([], 0)
-
-  async def test_a_delete_of_a_container_a_domain_allows_asks_the_pass_to_remove_that_domains_file_on_its_worker(
-          self, manager, worker_host, container, allowing):
-    await manager.delete_container(container.id)
-    assert (manager.applied, manager.reconciled) == ([[allowing]], 1)
+    assert manager.reconciled_workers == [] and manager.woke_routing == 0
 
 
 class TestDeleteRequests:
@@ -1604,7 +1556,7 @@ class TestRebootStart:
                                  ("reboot_start", "succeeded", {"boot_id": NEW_BOOT_ID})]
     assert [line["message"] for line in Logs().query_application_lines("demo-web")["lines"]] == [
         "Started after worker reboot (task t1)"]
-    assert manager.applied == [] and manager.traefik_networks == ["w1"]
+    assert manager.reconciled_workers == ["w1"]
     assert notices() == []
 
   async def test_starts_an_emergency_mode_container_and_keeps_it_in_emergency_mode(
@@ -1777,12 +1729,12 @@ class TestOrphanCleanup:
     Worker.delete().where(Worker.hostname == "w1").execute()
     await manager.cleanup_orphan("w1", ORPHAN)
     assert directory.exists() and worker_host.runtime(SimpleNamespace(id=ORPHAN)) is not None
-    assert manager.traefik_networks == [] and notices() == []
+    assert manager.reconciled_workers == [] and notices() == []
 
-  async def test_a_cleanup_asks_for_traefiks_networks_so_its_network_goes(self, manager, worker_host, container):
+  async def test_a_cleanup_wakes_the_workers_reconciler_so_its_network_goes(self, manager, worker_host, container):
     orphan_placement(worker_host, running=False)
     await manager.cleanup_orphan("w1", ORPHAN)
-    assert manager.traefik_networks == ["w1"]
+    assert manager.reconciled_workers == ["w1"]
 
   async def test_unconfirmed_orphan_removal_does_not_report_success(self, manager, worker_host, container, notices):
     directory = orphan_placement(worker_host, running=False)

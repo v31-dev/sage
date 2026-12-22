@@ -13,7 +13,7 @@ import pytest
 import config
 from services.builds.commands import begin_build, settle_build
 from services.builds.rendering import collect_command
-from services.certs import certificate_files_scope
+from services.certs import certificate_scope
 from services.containers.placement import placement_scope
 from services.db.database import Database
 from services.db.models import Build, Worker
@@ -22,7 +22,7 @@ from services.manager.platform import PlatformMixin
 from services.manager.workers import WorkersMixin
 from services.metrics import Metrics
 from services.tailscale import CommandError, Tailscale
-from services.workers.rendering import (BUILD_UNIT, LOCAL_REGISTRY, PRUNE_UNIT, REGISTRY_GC_CONTAINER, WORKER_UNIT, build_scope, stack_scope,
+from services.workers.rendering import (BUILD_UNIT, LOCAL_REGISTRY, PRUNE_UNIT, REGISTRY_GC_CONTAINER, WORKER_UNIT, build_scope, control_scope,
                                         workload_scope)
 from services.workers.state import Workers
 from tests.services.manager.test_containers import Lifecycle
@@ -237,8 +237,8 @@ class TestWorkerPrune:
         ("prune_worker", [workload_scope("w1")])]
     assert _scope_conflict(workload_scope("w1"), build_scope("w1"))
     assert _scope_conflict(workload_scope("w1"), placement_scope("w1", "c1"))
-    assert not _scope_conflict(workload_scope("w1"), stack_scope("w1"))
-    assert not _scope_conflict(workload_scope("w1"), certificate_files_scope("w1"))
+    assert not _scope_conflict(workload_scope("w1"), control_scope("w1"))
+    assert not _scope_conflict(workload_scope("w1"), certificate_scope())
 
 
 class TestRegistryCleanup:
@@ -339,7 +339,7 @@ class TestRegistryCleanup:
     manager.request_registry_cleanup()
     assert [(task["name"], sorted(task["scopes"])) for task in manager.task_snapshot()["queued"]] == [
         ("clean_registry", [build_scope("w1")])]
-    assert not _scope_conflict(build_scope("w1"), stack_scope("w1"))
+    assert not _scope_conflict(build_scope("w1"), control_scope("w1"))
 
   def test_the_daily_cleanup_asks_for_both(self, manager, hosts, builder, register, monkeypatch):
     for service in (Metrics, Logs, Database):

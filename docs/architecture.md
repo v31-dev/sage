@@ -101,7 +101,7 @@ The manager process starts these concurrent services from `app/main.py`:
 Startup is service-driven:
 
 - `Manager()` initializes the platform services.
-- Before serving, with only the health check up, startup sets up the domain (`Manager.setup_domain`, on the `main` lane): connect to Cloudflare (zone, tunnel, the manager's record) and get the manager's certificate, retrying a failure that clears by itself (a network error, HTTP 5xx or 429) after 1, 4 and 16 minutes and then exiting; any other failure, such as a rejected token, and a rate limit exit at once, and a still-valid certificate lets startup continue. The `connect_cloudflare` task then connects every 2 minutes; until it has, every call to Cloudflare fails at once. Once connected, it repairs the platform tunnel, its ingress and the manager's record when they drift; a changed id requests certificate renewal and Domain reconciliation, and worker observation converges every worker whose applied platform tunnel id differs. Other startup work that touches the network (release check, worker and discovery certificates, S3 backup discovery, settings checks, each reachable worker's setup, by its stamps) runs as queued tasks once the servers are up. S3 and notifications are optional.
+- Before serving, with only the health check up, startup sets up the domain (`Manager.setup_domain`, on the `main` lane): connect to Cloudflare (zone, tunnel, the manager's record) and get the manager's certificate, retrying a failure that clears by itself (a network error, HTTP 5xx or 429) after 1, 4 and 16 minutes and then exiting; any other failure, such as a rejected token, and a rate limit exit at once, and a still-valid certificate lets startup continue. The `connect_cloudflare` task then connects every 2 minutes; until it has, every call to Cloudflare fails at once. Once connected, it repairs the platform tunnel, its ingress and the manager's record when they drift; a changed id requests certificate renewal and global DNS reconciliation (`reconcile_dns`), and worker observation converges every worker whose applied platform tunnel id differs. Other startup work that touches the network (release check, worker and discovery certificates, S3 backup discovery, settings checks, each reachable worker's setup, by its stamps) runs as queued tasks once the servers are up. S3 and notifications are optional.
 - If service initialization fails, the process exits.
 
 ## Worker Runtime
@@ -219,8 +219,8 @@ Deleting a worker also retires its leaf. Revocation can run while a worker is of
 remote certificate inventory. An offline removed VM still needs manual decommissioning.
 
 Renewal takes one certificate at a time under `certificate`, on the `main` lane. Each worker's copy reads a
-lock-atomic PEM and key snapshot from memory and holds `worker:<host>:tls`, so renewal and each worker's copy go on
-in parallel.
+lock-atomic PEM and key snapshot from memory during worker control reconciliation under `worker:<host>:control`, so
+renewal and each worker's reconciliation go on in parallel.
 An individual failure is reported while other certificate owners continue. A valid leaf stays in use if ordinary
 renewal fails. Retired public leaves survive restart until revocation succeeds or they expire; their private keys
 are removed.
@@ -258,9 +258,13 @@ Current traffic and naming patterns are driven by Cloudflare, Traefik, and Tails
   available names to choose, which Traefik answers while the container is active (GET still reaches the application).
 
 Each Domain record owns its DNS and Traefik synchronization result. A record is synced once both effects have
-completed for its desired configuration. A parent pass on demand and every five minutes cleans orphan/old-placement
-artifacts, queues record repairs and generates discovery. A container's availability changing requests its Domains'
-applies and discovery's publication; a worker's readiness changing requests discovery's publication. Domain sync status remains separate from the derived discovery availability flag.
+completed for its desired configuration. Per-worker control reconciliation (`reconcile_worker`, on demand and every
+two minutes under `worker:<host>:control`) converges Traefik networks, certificates, domain routing files (including
+orphan removal) and discovery files in one ordered pass. Global DNS reconciliation (`reconcile_dns`, on demand and
+every five minutes under `cloudflare`) cleans orphaned domain DNS records, syncs drifted public domain CNAMEs and
+discovery DNS records, and checks workable workers for Cloudflare drift. A container's availability changing wakes
+reconciliation; a worker's readiness changing wakes reconciliation. Domain sync status remains separate from the
+derived discovery availability flag.
 
 ### Cloudflare Resources
 
@@ -273,11 +277,11 @@ characters on Cloudflare's Free plan, which has no record tags.
 | --- | --- |
 | The platform's tunnel, run by `cloudflared-discovery` on every worker: created at start, and never deleted with a worker | `sage-<domain>` |
 | Each worker's own tunnel, run by its `cloudflared`: created when the worker is set up, deleted when it is removed | `sage-<domain>-<hostname>` |
-| `discovery.<domain>`, a proxied CNAME to the platform's tunnel, its one record (any other with its comment is deleted), written by `publish_discovery_dns` | `sage-tunnel` |
+| `discovery.<domain>`, a proxied CNAME to the platform's tunnel, its one record (any other with its comment is deleted), written by `reconcile_dns` | `sage-tunnel` |
 | `<TS_NAME>.core.<domain>`, an A record to the manager's tailnet IP | `sage-manager` |
 | `*.<subdomain>.int.<domain>`, an A record to the worker's tailnet IP: kept while the worker is offline, so its names work again as soon as it is back, and deleted when it is removed | `sage-worker-<hostname>` |
-| `discovery.int.<domain>`, an A record to the tailnet IP of each worker reachable and set up, written by `publish_discovery_dns`: kept while that is not known yet: for two minutes after the manager starts, and while it is cut off from the tailnet; kept too while the worker answers only through its tunnel | `sage-discovery-<hostname>` |
-| Each public name linked to a container, a proxied CNAME to its worker's tunnel, written by its Domain's `apply_domain` | `sage-domain-<id>` |
+| `discovery.int.<domain>`, an A record to the tailnet IP of each worker reachable and set up, written by `reconcile_dns`: kept while that is not known yet: for two minutes after the manager starts, and while it is cut off from the tailnet; kept too while the worker answers only through its tunnel | `sage-discovery-<hostname>` |
+| Each public name linked to a container, a proxied CNAME to its worker's tunnel, written by `reconcile_dns` | `sage-domain-<id>` |
 | `_acme-challenge.<name>`, a TXT record while a certificate is issued | `sage-acme-challenge` |
 
 After a change of domain, account or `TS_NAME`, the previous domain's or name's resources stay in Cloudflare until
@@ -295,17 +299,16 @@ Cloudflare's Free quota is 200 records per zone; some Free zones have a 1,000-re
 not by itself increase the API allowance. See [Cloudflare's DNS quotas](https://developers.cloudflare.com/dns/manage-dns-records/#dns-records-quota).
 
 The API allows 1,200 requests per five minutes per user, shared across tokens and dashboard activity. Exceeding it
-can block calls for five minutes with HTTP 429. The Domain pass lists the zone and the account's tunnels once each
-and reuses them for its cleanup and its comparison: two calls with one page per list, every five minutes. Discovery's
-DNS publication lists the zone once; a Domain's apply lists the zone and looks up its worker's tunnel. Writes happen
-only on drift; record repairs, worker setup, certificates and other operations add calls. Sage applies no proactive rate limiter.
+can block calls for five minutes with HTTP 429. Global DNS reconciliation (`reconcile_dns`, on demand and every five
+minutes under `cloudflare`) lists the zone and the account's tunnels once each and reuses them for orphan cleanup,
+domain CNAMEs, discovery DNS and worker Cloudflare drift: two calls with one page per list per pass. Writes happen
+only on drift; worker setup, certificates and other operations add calls. Sage applies no proactive rate limiter.
 See [Cloudflare's API limits](https://developers.cloudflare.com/fundamentals/api/reference/limits/).
 
 Retryable requests use bounded retries and honor a valid `Retry-After` minimum wait when supplied. Long provider
-delays extend the operation. A final Domain apply failure appears in its sync error, task history and an error
-notification; a failed discovery pass reports its error in task history and a notification without overwriting
-successful Domain proofs. Record quota failures also surface as errors. Scheduled or manual synchronization can
-retry once capacity is available; Sage does not increase the provider's quotas.
+delays extend the operation. A DNS or route write failure appears in the Domain's sync error, task history and an error
+notification without overwriting conforming proofs on unaffected domains. Record quota failures also surface as errors.
+Scheduled or manual reconciliation retries once capacity is available; Sage does not increase the provider's quotas.
 
 ### Domain Types
 
@@ -370,7 +373,7 @@ which its network can't reach, so the call times out.
 
 Inside an allowed application's network the name is an alias of Traefik's attachment there, so Docker's DNS answers
 it with Traefik on that same network. Traefik tells the caller by its network's subnet, from the Domain's own file on
-the caller's worker (`traefik/dynamic/domain-<id>.yml`, which the Domain's apply writes on its own worker and on each
+the caller's worker (`traefik/dynamic/domain-<id>.yml`, which `reconcile_worker` writes on its own worker and on each
 worker with a container of an application it allows):
 
 - A name routed on that worker goes to the Domain's own service, with its headers and allowed origins. The application
@@ -379,8 +382,8 @@ worker with a container of an application it allows):
   Domain's route admits it as the tailnet and ends TLS. The application sees the calling worker's tailnet address.
 
 Those files are the Domain's, so a change to what it allows, to its name, to where its callers run or to a caller's
-subnet shows it syncing and then synced like any edit, a failure to write one is its apply's error, and the Domain pass
-retries it within five minutes. Rewriting a file can interrupt the name's routes for a moment. A change to the names
+subnet shows it syncing and then synced like any edit, a failure to write one is its route error, and `reconcile_worker`
+retries it within two minutes. Rewriting a file can interrupt the name's routes for a moment. A change to the names
 an application may call attaches Traefik to its network again, so that application's own names pause for about a
 second on that worker.
 
@@ -669,8 +672,8 @@ APScheduler is a pure cron/interval trigger: each scheduled coroutine only calls
 - the workers' observation, which requests their setups and stack repairs, and their paths
 - the look at every container's state, and the listing of each worker's container records
 - scheduled volume backup dispatch
-- the Domain pass, which removes what Domains left behind, applies those that drifted, publishes discovery and sets up
-  again a worker whose own tunnel or record in Cloudflare drifted
+- per-worker control reconciliation (`reconcile_worker`, every two minutes under `worker:<host>:control`), which converges Traefik networks, certificates, domain routing files and discovery files
+- global DNS reconciliation (`reconcile_dns`, every five minutes under `cloudflare`), which removes orphaned domain DNS records, syncs drifted public domain CNAMEs and discovery DNS, and sets up again a worker whose own tunnel or record in Cloudflare drifted
 - Cloudflare's connection, which finds what startup did not and repairs the platform tunnel and the manager's record
 - the metrics flush
 - the settings checks and the release check

@@ -71,13 +71,9 @@ class Manager(ContainersMixin, BuildsMixin, LifecycleMixin, QueueMixin):
     self.pool = ThreadPoolExecutor(max_workers=2)
     self.queue_facts = self.containers_queue_facts()
     self.container_state = self.containers_state_fact()
-    self.applied, self.discovered = [], 0
+    self.discovered = 0
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES | {"record_read"}, executors={"main": self.pool},
                                 record=lambda task, status: None, notify=self._queue_changed)
-
-  def request_domain_applies(self, domain_ids):
-    if ids := sorted(domain_ids):
-      self.applied.append(ids)
 
   def request_discovery(self):
     self.discovered += 1
@@ -265,28 +261,6 @@ def place(container, record):
   path.write_text(encode_record(record))
 
 
-class TestDomainApplies:
-  @pytest.fixture
-  def domains(self, containers):
-    Domain.create(name="other", type="public", port=80, container=containers[1])
-    return sorted(Domain.create(name=name, type="public", port=80, container=containers[0]).id for name in ("shop", "api"))
-
-  async def test_its_domains_are_not_applied_when_it_stops_starts_again_or_goes_unknown(self, manager, containers, domains, clock):
-    """Its routes stand whatever it does, Traefik answering for a container that doesn't."""
-    await deployed(containers[0])
-    report(containers[0])
-    manager.container_state.check()
-    report(containers[0], state="exited", at=WORKER_CLOCK + timedelta(seconds=20))
-    manager.container_state.check()
-    assert manager.container_state.last[containers[0].id].available is False
-    report(containers[0], at=WORKER_CLOCK + timedelta(seconds=30))
-    manager.container_state.check()
-    clock.advance(timedelta(seconds=config.REPORT_STALE_SECONDS + 1))
-    manager.container_state.check()
-    assert manager.container_state.last[containers[0].id].available is None
-    assert manager.applied == []
-
-
 class TestHealthChanges:
   def reported(self, manager, container, at, **reading):
     """A report gathered `at` seconds after the deploy was verified, as the report route hands it on."""
@@ -414,20 +388,20 @@ class TestDiscoveryRequests:
     assert manager.container_state.last[containers[0].id].available is True
     assert manager.discovered - first == 1
 
-  async def test_a_container_turning_unhealthy_and_back_republishes_discovery_and_applies_nothing(
+  async def test_a_container_turning_unhealthy_and_back_republishes_discovery(
           self, manager, containers):
     Domain.create(name="shop", type="public", port=80, container=containers[0], service="shop")
     await deployed(containers[0])
     report(containers[0])
     manager.container_state.check()
-    first, applied = manager.discovered, list(manager.applied)
+    first = manager.discovered
     report(containers[0], health="unhealthy", at=WORKER_CLOCK + timedelta(seconds=20))
     manager.container_state.check()
     state = manager.container_state.last[containers[0].id]
     assert (state.view.reason, state.available) == ("unhealthy", False)
     report(containers[0], health="healthy", at=WORKER_CLOCK + timedelta(seconds=30))
     manager.container_state.check()
-    assert (manager.discovered - first, manager.applied) == (2, applied)
+    assert manager.discovered - first == 2
 
   async def test_a_container_without_a_services_domain_republishes_nothing(self, manager, containers):
     Domain.create(name="shop", type="public", port=80, container=containers[0])

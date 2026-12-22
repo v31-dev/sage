@@ -2,7 +2,6 @@
 Manager's convergence leaves, the certificates the worker applied, and the stamps Sage keeps on the worker."""
 import shlex
 from dataclasses import asdict, dataclass
-from datetime import datetime
 
 import config
 from services.base import Base
@@ -41,8 +40,8 @@ class Workers(Base):
     self.observing_since = utcnow()
     self._setups: dict[str, SetupRecord] = {}
     self._certificates: dict[str, dict[str, str]] = {}
-    # By hostname: when the newest listing of its applications' networks started, and their subnets by container id.
-    self._networks: dict[str, tuple[datetime, dict[str, tuple[str, ...]]]] = {}
+    # By hostname: the newest listing of its applications' networks' subnets, by container id.
+    self._networks: dict[str, dict[str, tuple[str, ...]]] = {}
     self._edge_subnets: dict[str, tuple[str, ...]] = {}
 
   async def read_revisions(self, hostname: str) -> dict[str, str]:
@@ -139,17 +138,15 @@ class Workers(Base):
     """The subnets of each of the worker's applications' networks, by its container's id; None until a listing."""
     with self.lock:
       held = self._networks.get(hostname)
-    return dict(held[1]) if held is not None else None
+    return dict(held) if held is not None else None
 
-  def record_networks(self, hostname: str, subnets: dict[str, tuple[str, ...]], listed_at: datetime):
-    """Holds a listing of the worker's applications' networks that started at `listed_at`, unless a newer one is held,
-    since its recorders share no scope; tells the pages of the Domains they concern when they changed."""
+  def record_networks(self, hostname: str, subnets: dict[str, tuple[str, ...]]):
+    """Holds the latest listing of the worker's applications' networks; tells the pages of the Domains they concern
+    when they changed."""
     with self.lock:
       held = self._networks.get(hostname)
-      if held is not None and held[0] > listed_at:
-        return
-      changed = held is None or held[1] != subnets
-      self._networks[hostname] = (listed_at, dict(subnets))
+      changed = held is None or held != subnets
+      self._networks[hostname] = dict(subnets)
     if changed:
       callers_observed(hostname)
 

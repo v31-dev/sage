@@ -21,7 +21,6 @@ from services.db import migrations
 from services.db.database import Database
 from services.db.migration_log import record
 from services.db.models import Backup, Build, ContainerEvent, Instance, Notification, Task, Worker, db
-from services.domains.decisions import ApplyOutcome
 from services.domains.state import Domains
 from services.history import record_task
 from services.logs import Logs
@@ -98,7 +97,7 @@ class Manager(PlatformMixin, QueueMixin):
     self.pool, self.started_at = ThreadPoolExecutor(max_workers=1), datetime(2000, 1, 1)
     self.queue_facts = []
     self.requested = []
-    self.setup_failures, self.stack_repairs, self.removal_failures = {"w1": 1.0}, {"w1": 1.0}, {"w1": 1.0}
+    self.setup_failures, self.stack_repairs, self.removal_failures, self.cert_failures = {"w1": 1.0}, {"w1": 1.0}, {"w1": 1.0}, {"w1": "err"}
     self.task_queue = TaskQueue(SCOPES, {lane: self.pool for lane in ("main", "common")},
                                 record=lambda task, status: None, notify=self._queue_changed,
                                 names=TASK_NAMES | {"held", "later", "old"})
@@ -461,7 +460,7 @@ class TestRestore:
     for hostname, address in (("w1", "100.64.0.8"), ("w2", "100.64.0.9")):
       Tailscale()._ssh[hostname], Tailscale()._addresses[hostname] = "reachable", address
     container = SimpleNamespace(worker_id="w1", application=SimpleNamespace(name="web", project_id="demo"))
-    Domains().record_outcome(SimpleNamespace(id="d1", container=container), ApplyOutcome("f", True))
+    Domains().record_dns_error(SimpleNamespace(id="d1", container=container), "f", "boom")
     return row
 
   async def test_it_restores_the_configuration_as_a_restart_would_find_it(self, manager, stores, backup, signals, caplog):
@@ -477,10 +476,10 @@ class TestRestore:
     assert [worker.hostname for worker in Worker.select()] == ["w1"]
     assert Notification.select().count() == 0 and Instance.get().state_generation != generation
     assert Settings().get("s3") == STORE_B and stores.installed[-1] == STORE_B
-    assert (Containers().target("c"), Workers().setup("w1"), Domains().outcome("d1")) == (TargetRead("unobserved"), None, None)
+    assert (Containers().target("c"), Workers().setup("w1"), Domains().dns_error("d1", "f")) == (TargetRead("unobserved"), None, None)
     assert (Tailscale().ssh("w2"), Tailscale().address("w2")) == ("unobserved", None)
     assert (Tailscale().ssh("w1"), Tailscale().address("w1")) == ("reachable", "100.64.0.8")
-    assert (manager.setup_failures, manager.stack_repairs, manager.removal_failures) == ({}, {}, {})
+    assert (manager.setup_failures, manager.stack_repairs, manager.removal_failures, manager.cert_failures) == ({}, {}, {}, {})
     assert manager.task_state() == "running" and manager.task_queue.snapshot()["queued"] == []
     assert sorted(manager.requested) == STARTUP and manager.fetched == [True]
     assert ran == [2], "the task queued before the restore ran first, on the configuration it was queued against"
@@ -633,7 +632,7 @@ class TestFacts:
 
 
 STARTUP = sorted(["request_worker_observation", "request_worker_paths", "request_tunnel_listing", "request_container_observation",
-                  "request_certificate_renewal", "request_domain_reconciliation", "request_backup_discovery",
+                  "request_certificate_renewal", "request_dns_reconcile", "request_backup_discovery",
                   "request_settings_checks"])
 
 
@@ -687,7 +686,7 @@ class TestMetricsFlush:
     assert flushed == [True]
 
   async def test_it_runs_while_other_work_holds_its_scopes(self, manager, flushed):
-    manager.add_task(task=self.holding, key=("held",), scopes={"worker", "domain", "backup", "settings"}, executor="main")
+    manager.add_task(task=self.holding, key=("held",), scopes={"worker", "cloudflare", "backup", "settings"}, executor="main")
     manager.task_queue.dispatch_tick()
     manager.request_metrics_flush()
     manager.task_queue.dispatch_tick()
@@ -726,7 +725,7 @@ class TestCleanup:
     async def holding():
       await asyncio.sleep(0.05)
 
-    manager.add_task(task=holding, key=("held",), scopes={"worker", "domain", "backup", "settings"}, executor="main")
+    manager.add_task(task=holding, key=("held",), scopes={"worker", "cloudflare", "backup", "settings"}, executor="main")
     manager.task_queue.dispatch_tick()
     manager.request_cleanup()
     manager.task_queue.dispatch_tick()

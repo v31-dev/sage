@@ -46,8 +46,12 @@ async def schedule_application_backups():
   Manager().request_automatic_backups(utcnow())
 
 
-async def reconcile_domains():
-  Manager().request_domain_reconciliation()
+async def reconcile_workers():
+  Manager().request_worker_reconcile(scheduled=True)
+
+
+async def reconcile_dns():
+  Manager().request_dns_reconcile(scheduled=True)
 
 
 async def flush_metrics():
@@ -103,7 +107,8 @@ _JOBS = [
     (cleanup, CronTrigger.from_crontab("0 4 * * *")),
     (renew_certificates, CronTrigger.from_crontab("0 3 * * *")),
     (check_settings, CronTrigger.from_crontab("*/5 * * * *")),
-    (reconcile_domains, CronTrigger.from_crontab("*/5 * * * *")),
+    (reconcile_workers, CronTrigger.from_crontab("*/2 * * * *")),
+    (reconcile_dns, CronTrigger.from_crontab("*/5 * * * *")),
 ]
 
 # Run once right after startup, as queued tasks, so the servers are already up: what runs when Sage starts

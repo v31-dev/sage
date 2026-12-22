@@ -1,13 +1,13 @@
 import hashlib
 import json
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 import config
 from services.applications.rules import response_headers
 from services.containers.placement import runtime_name
 from services.db.models import Container, Domain, DomainCaller
-from services.workers.rendering import REGISTRY_NAME, worker_scope
+from services.workers.rendering import REGISTRY_NAME
 from utils.common import OPAQUE_ID, enter_dir_or_absent, fill
 
 ROUTING_TEMPLATES = {
@@ -27,16 +27,6 @@ RESERVED_DOMAIN_NAMES = {"core", "int", "discovery"}
 RESERVED_INTERNAL_NAMES = {REGISTRY_NAME}
 # The fields of a Domain's application that its route carries (`DomainConfig.capture`).
 ROUTE_FIELDS = {"response_headers"}
-
-
-def domain_scope(domain_id: str | None = None) -> str:
-  """The queue's scope of the Domain and its DNS records; without an id, of every Domain."""
-  return f"domain:{domain_id}" if domain_id else "domain"
-
-
-def route_scope(hostname: str, domain_id: str) -> str:
-  """The queue's scope of the Domain's routing file on the worker."""
-  return f"{worker_scope(hostname)}:routing:{domain_id}"
 
 
 def domain_artifact_name(kind: str, domain_id: str) -> str:
@@ -135,7 +125,17 @@ class DomainConfig:
 
   @property
   def content_hash(self) -> str:
-    return hashlib.sha256(json.dumps(asdict(self), sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(json.dumps({
+        "domain_id": self.domain_id, "type": self.type, "host": self.host, "port": self.port,
+        "worker": self.worker, "container_id": self.container_id, "cors_origins": self.cors_origins,
+        "headers": self.headers, "templates": self.templates,
+    }, sort_keys=True).encode()).hexdigest()
+
+  @property
+  def dns_hash(self) -> str:
+    """Hash of everything `dns_records()` depends on, independent of route-only fields and callers."""
+    key = ("public", self.host, self.worker) if self.type == "public" else ("none",)
+    return hashlib.sha256(json.dumps(key).encode()).hexdigest()
 
   @property
   def workers(self) -> tuple[str, ...]:

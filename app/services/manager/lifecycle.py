@@ -13,7 +13,6 @@ from services.containers.placement import (LABEL_CONTAINER, LABEL_DEPLOYMENT, LA
 from services.containers.record import Authority, Baseline, Operation, Settled, TargetRecord
 from services.containers.targets import Containers
 from services.db.models import Application, Container, Instance, Project
-from services.domains.callers import allowing
 from services.history import record_container_event
 from services.logs import Logs
 from services.notification import Notifications
@@ -325,7 +324,7 @@ class LifecycleMixin:
                            dedupe_key=f"{operation.id}:failed")
     await mark(container, f"{NAMES[operation.contract]} failed: {reason}")
     if write_record:
-      self.request_domain_applies(allowing(container.application_id))
+      self.request_worker_reconcile(container.worker_id)
     raise TaskFailed(reason)
 
   async def stop_runtime(self, hostname: str, container_id: str, options: str = "") -> datetime:

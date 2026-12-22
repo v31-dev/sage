@@ -693,12 +693,12 @@ def _task_name(keywords: dict[str, ast.AST]) -> set[str]:
 
 # The builders of the worker's scopes a task can hold, the scope that owns each prefix of the units a task stops, and
 # every scope that encloses (is equal to or an ancestor of) each owning scope.
-SCOPE_BUILDERS = ("placement_scope", "worker_scope", "workload_scope", "stack_scope", "build_scope")
+SCOPE_BUILDERS = ("placement_scope", "worker_scope", "workload_scope", "control_scope", "build_scope")
 UNIT_OWNERS = {"placement": "placement_scope", "UNIT_PREFIX": "workload_scope", "PRUNE_UNIT": "workload_scope",
-               "BUILD_UNIT": "build_scope", "WORKER_UNIT": "stack_scope"}
+               "BUILD_UNIT": "build_scope", "WORKER_UNIT": "control_scope"}
 SCOPE_ANCESTORS = {
     "worker_scope": {"worker_scope"},
-    "stack_scope": {"stack_scope", "worker_scope"},
+    "control_scope": {"control_scope", "worker_scope"},
     "workload_scope": {"workload_scope", "worker_scope"},
     "build_scope": {"build_scope", "workload_scope", "worker_scope"},
     "placement_scope": {"placement_scope", "workload_scope", "worker_scope"},
@@ -1119,7 +1119,7 @@ def _unit_stops(body: _Function) -> tuple[list[str], set[str]]:
 def test_tasks_stop_only_the_units_their_scopes_own():
   """Stopping a unit stops the work in it, so a task stops only the units of a prefix whose owning scope it holds, or
   an ancestor of it (`worker_scope` > `workload_scope` > `build_scope`/`placement_scope`, `worker_scope` >
-  `stack_scope`). Otherwise it could stop the work of a task running beside it."""
+  `control_scope`). Otherwise it could stop the work of a task running beside it."""
   checked, violations = set(), []
   for where, names, task, scopes, bodies in _task_sites():
     for body in bodies:
