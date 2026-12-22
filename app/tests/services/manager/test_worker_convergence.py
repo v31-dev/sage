@@ -26,6 +26,7 @@ from services.workers.rendering import (BUILD_UNIT, WORKER_UNIT, InfraInputs, fi
                                         render_firewall, stack_scope, worker_scope)
 from services.workers.state import Workers, is_workable
 from tests.services.manager.test_containers import Worker as ShellWorker
+from utils.cancel import CancelToken, TaskCancelled, cancel_token, check_cancelled
 from utils.common import stop_unit_command
 from utils.executor import active_executor
 from utils.logging import TaskFailed
@@ -92,6 +93,7 @@ class Hosts:
         timeout=30)
 
   async def exec_command(self, hostname, command, timeout=300, unit=None, listing=False):
+    check_cancelled()
     self.commands.append(command)
     self.units[command] = unit
     if self.fails and self.fails in command:
@@ -143,6 +145,7 @@ class Hosts:
     return 0, []
 
   async def sync_file(self, hostname, src, dst, keys=None, formatter=None, timeout=120, mode=0o644):
+    check_cancelled()
     self.files[f"{hostname}:{dst}"] = (keys["CONTENT"], mode)
 
   def stack(self, hostname):
@@ -736,7 +739,8 @@ class TestStackRepair:
     hosts.fails = None
     await manager.repair_worker_stack("w1")
     assert [name for name, *_ in requested(manager)] == ["sync_traefik_networks", "converge_worker"]
-    manager.task_queue.cancel(scope="worker")
+    for task in list(manager.task_queue.snapshot()["queued"]):
+      manager.task_queue.cancel_task(task["task_id"])
     await manager.observe_workers()
     assert requested(manager) == [("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
     await manager.converge_worker("w1")
@@ -1209,7 +1213,8 @@ class TestRequests:
   async def test_a_worker_whose_platform_tunnel_changed_is_converged_once_addressable(
           self, manager, hosts, provider, worker, monotonic):
     await manager.converge_worker("w1")
-    manager.task_queue.cancel(scope="worker")
+    for task in list(manager.task_queue.snapshot()["queued"]):
+      manager.task_queue.cancel_task(task["task_id"])
     report()
     provider._tunnel_id = "tunnel-recreated"
     hosts.found["w1"] = "unknown"
@@ -1218,7 +1223,8 @@ class TestRequests:
     hosts.found["w1"] = "reachable"
     await manager.observe_workers()
     assert requested(manager) == [("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
-    manager.task_queue.cancel(scope="worker")
+    for task in list(manager.task_queue.snapshot()["queued"]):
+      manager.task_queue.cancel_task(task["task_id"])
     await manager.converge_worker("w1")
     assert "DISCOVERY_TUNNEL_TOKEN=token-tunnel-recreated" in hosts.stack("w1")[".env"][0]
     assert Workers().setup_platform_tunnel("w1") == "tunnel-recreated"
@@ -1246,7 +1252,8 @@ class TestRequests:
     report(running=running)
     await manager.observe_workers()
     assert requested(manager) == [("repair_worker_stack", ["repair_worker_stack", "w1"], ["worker:w1:stack"], False)]
-    manager.task_queue.cancel(scope="worker")
+    for task in list(manager.task_queue.snapshot()["queued"]):
+      manager.task_queue.cancel_task(task["task_id"])
     monotonic.now += config.WORKER_STACK_REPAIR_COOLDOWN_SECONDS - 1
     await manager.observe_workers()
     assert requested(manager) == []
@@ -1268,7 +1275,8 @@ class TestRequests:
   async def test_a_worker_edit_skipped_during_a_tailnet_outage_converges_after_reconnect(
           self, manager, hosts, worker, changes):
     await manager.converge_worker("w1")
-    manager.task_queue.cancel(scope="worker")
+    for task in list(manager.task_queue.snapshot()["queued"]):
+      manager.task_queue.cancel_task(task["task_id"])
     commands.update_worker("w1", changes)
     hosts.found["w1"] = "unknown"
     await manager.observe_workers()
@@ -1278,7 +1286,8 @@ class TestRequests:
     await manager.observe_workers()
     assert requested(manager) == [("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
     await manager.converge_worker("w1")
-    manager.task_queue.cancel(scope="worker")
+    for task in list(manager.task_queue.snapshot()["queued"]):
+      manager.task_queue.cancel_task(task["task_id"])
     await manager.observe_workers()
     assert requested(manager) == []
 
@@ -1622,6 +1631,23 @@ class TestReboot:
     assert REBOOT_COMMAND not in hosts.commands
     assert [e for e in events() if e[0] == "reboot"] == []
     assert marks == []
+
+  async def test_reboot_poll_exits_promptly_on_cancel(self, manager, hosts, worker, monkeypatch):
+    await manager.converge_worker("w1")
+    hosts.answering.add("w1")
+    hosts.boots = ["b1"]
+    monkeypatch.setattr(config, "WORKER_REBOOT_POLL_SECONDS", 60)
+    token = CancelToken(asyncio.get_running_loop())
+    var = cancel_token.set(token)
+    try:
+      task = asyncio.create_task(manager.reboot_worker("w1"))
+      await asyncio.sleep(0.02)
+      token.cancel(shutdown=True)
+      with pytest.raises(TaskCancelled) as info:
+        await asyncio.wait_for(task, 2)
+      assert info.value.shutdown is True
+    finally:
+      cancel_token.reset(var)
 
 
 class TestSubdomain:

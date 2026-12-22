@@ -26,6 +26,7 @@ from services.workers.state import Workers
 from tests.services.manager.test_containers import BUILT, MANAGER, SHA, Lifecycle
 from tests.services.manager.test_containers import Worker as ShellWorker
 from tests.services.manager.test_containers import deployed, events, intent, place, placement_file, report_memory, worker_record
+from utils.cancel import cancel_token, cancellable_sleep
 from utils.common import utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
@@ -323,6 +324,16 @@ class TestFailures:
     assert (worker_record(container), worker_host.runtime(container)) == (deployed(container), running)
     assert events(container)[-1][2] == {"refusal": "build_failed", "detail": "it was cancelled"}
 
+  async def test_a_build_interrupted_by_shutdown_records_interrupted_and_cleans_up_under_shield(
+          self, manager, worker_host, container, git, builder, running):
+    worker_host.cancels_at = "ls-remote"
+    worker_host.cancels_shutdown = True
+    manager.request_deploy(container.id)
+    await drain(manager)
+    [build] = Build.select()
+    assert (build.status, build.reason) == ("interrupted", "Sage restarted while it ran")
+    assert not any(Path(config.WORKER_TMP_DIR).glob("build-*"))
+
   async def test_a_pull_from_the_registry_that_fails_is_refused_with_a_notice(
           self, manager, worker_host, container, git, builder, running, notices):
     manager.request_deploy(container.id)
@@ -415,7 +426,8 @@ class TestRequests:
     manager.request_deploy(container.id)
     assert queued(manager)[0][3]["hostname"] == "w1"
     other = Container.create(application=application, worker=Worker.create(hostname="w4", subdomain="grey"))
-    manager.task_queue.cancel(scope="worker")
+    for task in list(manager.task_queue.snapshot()["queued"]):
+      manager.task_queue.cancel_task(task["task_id"])
     manager.add_task(task=manager.discover_builds, key=("discover_builds", "w2"), scopes={build_scope("w2")}, executor="main",
                      params={"hostname": "w2"})
     manager.request_deploy(other.id)
@@ -434,14 +446,7 @@ class TestRequests:
           self, manager, worker_host, container, git, builder, application, monkeypatch):
     other = Container.create(application=application, worker=Worker.create(hostname="w2", subdomain="blue"))
     third = Container.create(application=application, worker=Worker.create(hostname="w3", subdomain="green"))
-    real, release = worker_host.exec_command, asyncio.Event()
-
-    async def held(hostname, command, **options):
-      if command.endswith("/build.sh"):
-        await release.wait()
-      return await real(hostname, command, **options)
-
-    monkeypatch.setattr(worker_host, "exec_command", held)
+    release = hold_builds(worker_host, monkeypatch)
     manager.request_deploy(container.id)
     first = manager.task_queue.snapshot()["queued"][0]["task_id"]
     manager.task_queue.dispatch_tick()
@@ -477,14 +482,7 @@ class TestRequests:
     assert [entry[0] for entry in queued(manager)] == ["stop", "stop"]
 
   async def test_stop_all_cancels_the_running_build(self, manager, worker_host, container, git, builder, monkeypatch):
-    real, release = worker_host.exec_command, asyncio.Event()
-
-    async def held(hostname, command, **options):
-      if command.endswith("/build.sh"):
-        await release.wait()
-      return await real(hostname, command, **options)
-
-    monkeypatch.setattr(worker_host, "exec_command", held)
+    hold_builds(worker_host, monkeypatch)
     manager.request_deploy(container.id)
     manager.task_queue.dispatch_tick()
     while not Build.select().where(Build.sha.is_null(False)).exists():
@@ -582,12 +580,22 @@ class TestBuildWorkers:
 
 
 def hold_builds(worker_host, monkeypatch) -> asyncio.Event:
-  """Builds on the worker wait at their build script until the event is set."""
+  """Builds on the worker wait at their build script until the event is set or their cancel token fires."""
   real, release = worker_host.exec_command, asyncio.Event()
 
   async def held(hostname, command, **options):
     if command.endswith("/build.sh"):
-      await release.wait()
+      token = cancel_token.get()
+      if token is None:
+        await release.wait()
+      else:
+        token.check()
+        wait_release = asyncio.create_task(release.wait())
+        wait_cancel = asyncio.create_task(token.wait())
+        done_tasks, pending = await asyncio.wait((wait_release, wait_cancel), return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+          task.cancel()
+        token.check()
     return await real(hostname, command, **options)
 
   monkeypatch.setattr(worker_host, "exec_command", held)
@@ -626,7 +634,7 @@ class TestCancel:
     async def held(hostname, command, **options):
       if command.startswith("rm -rf ") and "/build-" in command and not removing.is_set():
         removing.set()
-        await asyncio.Event().wait()
+        await cancellable_sleep(60)
       return await real(hostname, command, **options)
 
     monkeypatch.setattr(worker_host, "exec_command", held)
@@ -640,6 +648,24 @@ class TestCancel:
     assert (build_of(build_id).status, build_of(build_id).reason) == ("cancelled", "it was cancelled")
     assert events(container)[-1] == ("deploy", "rejected", {"refusal": "build_failed", "detail": "it was cancelled"})
     assert worker_record(container) == applied
+    assert not any(Path(config.WORKER_TMP_DIR).glob("build-*"))
+
+  async def test_a_build_cancelled_right_after_script_upload_cleans_up_its_run_dir(
+          self, manager, worker_host, container, git, builder, running, monkeypatch):
+    real_sync = worker_host.sync_file
+
+    async def sync_then_cancel(hostname, src, dst, *args, **kwargs):
+      await real_sync(hostname, src, dst, *args, **kwargs)
+      if dst.endswith("/build.sh"):
+        assert Path(dst).parent.exists()
+        cancel_token.get().cancel()
+
+    monkeypatch.setattr(worker_host, "sync_file", sync_then_cancel)
+    manager.request_deploy(container.id)
+    build_id = manager.task_queue.snapshot()["queued"][0]["task_id"]
+    await drain(manager)
+    assert (build_of(build_id).status, build_of(build_id).reason) == ("cancelled", "it was cancelled")
+    assert not (worker_host.state / "build-arguments").exists()
     assert not any(Path(config.WORKER_TMP_DIR).glob("build-*"))
 
   async def test_a_queued_build_is_removed_and_its_deploy_refused(self, manager, worker_host, container, git, builder, running):

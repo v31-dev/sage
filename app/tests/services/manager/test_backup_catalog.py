@@ -603,7 +603,8 @@ class TestClear:
   def test_it_is_queued_holding_the_store_and_refused_without_one(self, manager, stores, db):
     manager.request_store_clear("https://store.example.test", "sa", "/base/")
     assert queued(manager) == [(("clear_store", "sa"), ["backup"], {"storage_id": "sa"}, {}, False)]
-    manager.task_queue.cancel(("clear_store", "sa"))
+    for task in list(manager.task_queue.snapshot()["queued"]):
+      manager.task_queue.cancel_task(task["task_id"])
     stores.configured = None
     with pytest.raises(Conflict, match="S3 is not configured"):
       manager.request_store_clear("https://store.example.test", "sa", "/base/")
@@ -689,7 +690,8 @@ class TestRetention:
     manager.request_backup_retention()
     assert queued(manager) == [(("prune_backups",), ["backup:store:sa"], {"storage_id": "sa"}, {}, False)]
     stores.configured = None
-    manager.task_queue.cancel(("prune_backups",))
+    for task in list(manager.task_queue.snapshot()["queued"]):
+      manager.task_queue.cancel_task(task["task_id"])
     manager.request_backup_retention()
     assert queued(manager) == []
 

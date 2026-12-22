@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +15,7 @@ from services.domains.state import Domains
 from services.tailscale import Tailscale
 from services.workers.state import Workers
 from tests.services.manager.test_domain_apply import DYNAMIC, HOME, Hosts, Manager, Provider, fingerprint, queued, state
+from utils.cancel import CancelToken, TaskCancelled, cancel_token, check_cancelled
 from utils.executor import active_executor
 from utils.logging import TaskFailed
 
@@ -31,6 +33,7 @@ class ListedHosts(Hosts):
     self.listing_fails, self.while_listing = None, None
 
   async def exec_command(self, hostname, command, timeout=300, listing=False):
+    check_cancelled()
     if command.startswith(routes_command(DYNAMIC)):
       self.commands.append((hostname, "list"))
       if self.while_listing:
@@ -511,3 +514,27 @@ class TestCleanup:
     provider.fails = "rate limited"
     with pytest.raises(TaskFailed):
       await manager.reconcile_domains()
+
+  @pytest.mark.parametrize("stage", ["listing", "removal"])
+  async def test_cancellation_during_either_gather_raises_task_cancelled(self, manager, public, hosts, provider, stage):
+    hosts.put("w1", GONE, "0" * 64)
+    token = CancelToken(asyncio.get_running_loop())
+    original = hosts.exec_command
+
+    async def exec_and_cancel(hostname, command, timeout=300, listing=False):
+      if stage == "listing" and command.startswith(routes_command(DYNAMIC)):
+        token.cancel(shutdown=True)
+        check_cancelled()
+      if stage == "removal" and command.startswith("rm -f "):
+        token.cancel(shutdown=True)
+        check_cancelled()
+      return await original(hostname, command, timeout, listing=listing)
+
+    hosts.exec_command = exec_and_cancel
+    var = cancel_token.set(token)
+    try:
+      with pytest.raises(TaskCancelled) as info:
+        await manager.reconcile_domains()
+      assert info.value.shutdown is True
+    finally:
+      cancel_token.reset(var)

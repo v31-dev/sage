@@ -89,9 +89,10 @@ It needs:
 - A persistent volume at `/app/data` on a local disk, not a network filesystem (NFS, SMB or object storage mounted
   through FUSE): its SQLite database can't run safely over one.
 - Exactly one running instance.
-- A stop grace period of a few minutes. On a stop signal Sage starts no new work and lets
-  running tasks (a deploy, a backup) finish before it exits. Docker's default is 10 seconds
-  before it kills the container.
+- A stop grace period of at least 30 seconds (or a few minutes if you want a running
+  platform restore to finish). On a stop signal Sage starts no new work and stops running
+  tasks cleanly (except a running platform restore), resuming or recovering interrupted
+  work at the next start. Docker's default is 10 seconds before it kills the container.
 
 Optional:
 

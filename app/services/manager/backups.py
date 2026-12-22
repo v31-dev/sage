@@ -4,6 +4,7 @@ and the restore of a backup into a stopped container's volume, or in place into 
 the requests that queue them. Tasks name volumes
 by their names in their labels: their ids mean nothing to people, and a backup can be restored into another volume, on
 another container and worker."""
+import contextlib
 import logging
 from contextlib import contextmanager
 from dataclasses import replace
@@ -27,6 +28,7 @@ from services.history import record_container_event
 from services.notification import Notifications
 from services.s3 import S3, S3Session
 from services.tailscale import Tailscale
+from utils.cancel import TaskCancelled, check_cancelled, shield_cancel
 from utils.common import get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed
@@ -47,10 +49,16 @@ def configured_session(storage_id: str | None = None) -> S3Session | None:
 
 @contextmanager
 def failing(backup_ids: list[str]):
-  """Fails those of the backups the block leaves unfinished when it raises, its error as their reason. A block
-  cancelled by the loop's shutdown leaves them to the next start's discovery."""
+  """Fails those of the backups the block leaves unfinished when it raises, its error as their reason. A cooperative
+  cancel settles them as cancelled (or failed on shutdown)."""
   try:
     yield
+  except TaskCancelled as cancelled:
+    if cancelled.shutdown:
+      settle_backups(backup_ids, "failed", "interrupted by shutdown")
+    else:
+      settle_backups(backup_ids, "cancelled", "cancelled")
+    raise
   except Exception as error:
     settle_backups(backup_ids, "failed", str(error) or "it could not be completed")
     raise
@@ -325,34 +333,41 @@ class BackupsMixin:
         return
       container, record = begun
       operation, host = record.operation, container.worker_id
+      interrupted = False
       try:
         await Containers().write(container, record)
         if operation.baseline.runtime == "running":
           await self.quiesce_runtime(host, container.id)
         failure = next(iter((await self._archive(container, session, plan)).values()), None)
+      except TaskCancelled as cancelled:
+        if not cancelled.shutdown:
+          raise
+        interrupted, failure = True, "interrupted by shutdown"
+        settle_backups(backup_ids, "failed", failure)
       except Exception as error:
         failure = str(error) or type(error).__name__
-      try:
-        verified_at, boot_id = await self.resume_runtime(host, container.id, operation.baseline, record.authority)
-      except Exception as error:
-        await self.fail_lifecycle(container, record, Exception(
-            f"it could not be started again as it was before the backup: {error}"))
-      settled = (replace(record.settled, boot_id=boot_id)
-                 if operation.baseline.runtime == "running" and record.settled is not None else record.settled)
-      try:
-        await Containers().write(container, replace(record, settled=settled, operation=replace(
-            operation, phase="settled", outcome="failed" if failure else "succeeded", reason=failure, finished_at=utcnow(),
-            verified_on_worker_at=verified_at)))
-      except Exception as error:
-        failure = failure or f"its end could not be recorded on the worker: {error}"
-      if failure is not None:
-        record_container_event(container, "backup_preserve", "failed", operation, reason={"error": failure},
-                               dedupe_key=f"{operation.id}:failed")
-        await mark(container, f"Automatic backup failed: {failure}")
-        name, page = self.container_notice(container)
-        Notifications().notify(f"Automatic backup of {volume.name} from {name} failed: {failure}", "error", page,
-                               ("backup_preserve", container.id, volume.id))
-        raise TaskFailed(failure)
+      with shield_cancel() if interrupted else contextlib.nullcontext():
+        try:
+          verified_at, boot_id = await self.resume_runtime(host, container.id, operation.baseline, record.authority)
+        except Exception as error:
+          await self.fail_lifecycle(container, record, Exception(
+              f"it could not be started again as it was before the backup: {error}"))
+        settled = (replace(record.settled, boot_id=boot_id)
+                   if operation.baseline.runtime == "running" and record.settled is not None else record.settled)
+        try:
+          await Containers().write(container, replace(record, settled=settled, operation=replace(
+              operation, phase="settled", outcome="failed" if failure else "succeeded", reason=failure, finished_at=utcnow(),
+              verified_on_worker_at=verified_at)))
+        except Exception as error:
+          failure = failure or f"its end could not be recorded on the worker: {error}"
+        if failure is not None:
+          record_container_event(container, "backup_preserve", "failed", operation, reason={"error": failure},
+                                 dedupe_key=f"{operation.id}:failed")
+          await mark(container, f"Automatic backup failed: {failure}")
+          name, page = self.container_notice(container)
+          Notifications().notify(f"Automatic backup of {volume.name} from {name} failed: {failure}", "error", page,
+                                 ("backup_preserve", container.id, volume.id))
+          raise TaskFailed(failure)
     record_container_event(container, "backup_preserve", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Backed up")
     logger.info("Automatic backup done.")
@@ -482,6 +497,9 @@ class BackupsMixin:
       refusal = maintenance_refusal(rule, record.settled, record.applied, reading, record.authority)
       if refusal is not None:
         raise Exception(REFUSALS[refusal])
+    except TaskCancelled:
+      await self._cleanup_run(container.worker_id, run, container.id)
+      raise
     except Exception as error:
       reason = str(error) or type(error).__name__
       await self._cleanup_run(container.worker_id, run, container.id)
@@ -523,11 +541,12 @@ class BackupsMixin:
 
   @staticmethod
   async def _cleanup_run(hostname: str, run: str, container_id: str):
-    """Best-effort removal of a restore staging folder on the worker."""
-    try:
-      await Tailscale().exec_command(hostname, f"rm -rf {run}", timeout=30, unit=placement_unit(container_id))
-    except Exception:
-      pass
+    """Best-effort removal of a staging or backup folder on the worker."""
+    with shield_cancel():
+      try:
+        await Tailscale().exec_command(hostname, f"rm -rf {run}", timeout=30, unit=placement_unit(container_id))
+      except Exception:
+        pass
 
   @staticmethod
   def _slot_taken(container_id: str, volume_id: str, storage_id: str, slot_at: datetime) -> bool:
@@ -588,6 +607,7 @@ class BackupsMixin:
     failures = {}
     pending = sorted(plan, key=lambda item: item[1].name)
     for backup_id, volume, key in pending:
+      check_cancelled()
       current = Volume.get_or_none((Volume.id == volume.id) & (Volume.application == container.application_id))
       if current is None:
         settle_backups([backup_id], "cancelled", "its volume was deleted")
@@ -611,6 +631,9 @@ class BackupsMixin:
         await Tailscale().exec_command(container.worker_id, script, timeout=config.BACKUP_TIMEOUT_SECONDS,
                                        unit=placement_unit(container.id))
         await write_backup_metadata(session, key, note)
+      except TaskCancelled:
+        await self._cleanup_run(container.worker_id, run, container.id)
+        raise
       except Exception as error:
         reason = str(error) or type(error).__name__
         settle_backups([backup_id], "failed", reason)

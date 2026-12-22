@@ -520,8 +520,8 @@ class TestHoldExpiry:
     manager.check_discovery_holds()
     assert any(key == ("publish_discovery_dns",) for key, *_ in queued(manager)) is expires
     if expires:
-      manager.task_queue.cancel(key=("publish_discovery_dns",))
-      manager.task_queue.cancel(key=("publish_discovery", "w1"))
+      for task in list(manager.task_queue.snapshot()["queued"]):
+        manager.task_queue.cancel_task(task["task_id"])
       manager.check_discovery_holds()
       assert queued(manager) == []
 

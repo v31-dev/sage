@@ -22,6 +22,7 @@ from services.tailscale import Tailscale
 from services.updates import Fact
 from services.workers.decisions import cloudflare_drift, parse_networks
 from services.workers.state import Workers, is_workable
+from utils.cancel import check_cancelled
 from utils.common import get_env, utcnow
 from utils.executor import run_in_executor_with_context
 from utils.logging import TaskFailed
@@ -218,6 +219,7 @@ class DomainsMixin:
         run_in_executor_with_context(cloudflare.get_dns_records), run_in_executor_with_context(cloudflare.tunnels),
         *(Tailscale().exec_command(hostname, f"{routes_command(f'{config.WORKER_HOME_DIR}/traefik/dynamic')} && {networks_command()}",
                                    timeout=30, listing=True) for hostname in hostnames), return_exceptions=True)
+    check_cancelled()
     for name, listed in (("the DNS zone", zone), ("the tunnels", tunnels)):
       if isinstance(listed, Exception):
         failures.append(f"{name} could not be listed: {listed}")
@@ -234,6 +236,7 @@ class DomainsMixin:
     configs = {domain_id: capture(domain) for domain_id, domain in domains.items()}
     removals = await asyncio.gather(*(self.remove_obsolete_routes(hostname, listed, configs)
                                       for hostname, listed in routes.items()), return_exceptions=True)
+    check_cancelled()
     failures += [f"the routing files on {hostname} could not be removed: {error}"
                  for hostname, error in zip(routes, removals) if isinstance(error, Exception)]
     if not isinstance(zone, Exception):

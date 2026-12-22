@@ -78,9 +78,6 @@ class QueueMixin:
     """The choices of the history's filters: every task name and executor lane, with those stored, and the statuses."""
     return task_history_filters(TASK_NAMES, LANES)
 
-  def cancel_tasks(self, key: tuple[str, ...] | None = None, name: str | None = None, scope: str | None = None) -> list[str]:
-    return self.task_queue.cancel(key, name, scope)
-
   def cancel_task(self, task_id: str) -> Cancelled:
     return self.task_queue.cancel_task(task_id)
 

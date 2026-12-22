@@ -34,6 +34,7 @@ from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.tailscale import EX_TEMPFAIL, CommandError, Tailscale
 from services.worker_reports import HostReading, Snapshot, WorkerReports
 from services.workers.rendering import BUILD_UNIT, WORKER_UNIT, stack_scope
+from utils.cancel import TaskCancelled, cancellable_sleep, check_cancelled
 from utils.common import stop_unit_command
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
@@ -225,6 +226,7 @@ class Worker:
     self.records_fail = False
     self.loses = None
     self.cancels_at = None
+    self.cancels_shutdown = False
     self.boot_id = WORKER_BOOT_ID
 
   def flag(self, *names):
@@ -270,9 +272,10 @@ class Worker:
 
   async def exec_command(self, hostname, command, timeout=300, unit=None, listing=False):
     """Runs the command; a tracked one holding `loses` instead loses its connection, its unit not stopped."""
+    check_cancelled()
     self.answer(command)
     if self.cancels_at is not None and self.cancels_at in command:
-      raise asyncio.CancelledError()
+      raise TaskCancelled(shutdown=self.cancels_shutdown)
     if unit is not None and self.loses is not None and self.loses in command:
       raise CommandError(f"Error executing command on {hostname}: gone It may still be running.")
     if "/proc/sys/kernel/random/boot_id" in command:
@@ -286,6 +289,7 @@ class Worker:
     return result.returncode, result.stdout.splitlines()
 
   async def sync_file(self, hostname, src, dst, keys=None, formatter=None, timeout=120, mode=0o644):
+    check_cancelled()
     self.answer(dst)
     if self.records_fail and dst.endswith("record.json"):
       raise Exception(f"Syncing file to {hostname} timed out after {timeout}s: {dst}")
@@ -493,7 +497,7 @@ class TestDeploy:
         if unit:
           worker_host.leave_unit(container.id, prefix=unit)
         delayed.set_result((command, unit))
-        await asyncio.Event().wait()
+        await cancellable_sleep(60)
       return await execute(hostname, command, **options)
 
     monkeypatch.setattr(worker_host, "exec_command", hold_cleanup)
@@ -1087,12 +1091,12 @@ class TestDeleteRequests:
 
   @pytest.mark.parametrize("running", ["deploy", "stop"])
   async def test_a_delete_cancels_the_running_operation_and_runs_once_it_has_ended(self, manager, container, running):
-    release, ran = asyncio.Event(), []
+    ran = []
 
     async def holds(container_id, **arguments):
       try:
-        await release.wait()
-      except asyncio.CancelledError:
+        await cancellable_sleep(60)
+      except TaskCancelled:
         ran.append(f"{running} cancelled")
         raise
 
@@ -1130,12 +1134,12 @@ class TestDeleteRequests:
       manager.request_deploy_all(application.id)
 
   async def test_a_forced_delete_cancels_a_running_delete_and_runs_once_it_has_ended(self, manager, container):
-    release, given = asyncio.Event(), []
+    given = []
 
     async def deletes(container_id, force):
       given.append(force)
       if not force:
-        await release.wait()
+        await cancellable_sleep(60)
         given.append("finished")
 
     manager.delete_container = deletes
@@ -1265,12 +1269,49 @@ class TestIntent:
 
   async def test_a_request_cut_off_by_the_shutdown_keeps_it(self, manager, container):
     async def cut_off(container_id):
-      raise asyncio.CancelledError()
+      raise TaskCancelled(shutdown=True)
 
     manager.stop_container = cut_off
     manager.request_stop(container.id)
     await manager.run()
     assert intent(container) == "stop"
+
+  async def test_deploy_intent_cleared_on_user_cancel_and_preserved_on_shutdown(self, manager, container):
+    async def cancelled_user(container_id, deploy):
+      raise TaskCancelled(shutdown=False)
+
+    manager.deploy_container = cancelled_user
+    manager.request_deploy(container.id)
+    await manager.run()
+    assert intent(container) is None
+
+    async def cancelled_shutdown(container_id, deploy):
+      raise TaskCancelled(shutdown=True)
+
+    manager.deploy_container = cancelled_shutdown
+    manager.request_deploy(container.id)
+    await manager.run()
+    assert intent(container) == "deploy"
+
+  async def test_stop_cancelling_deploy_followed_by_shutdown_still_clears_deploy_intent(self, manager, container):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def holds(container_id, deploy):
+      started.set()
+      await release.wait()
+      check_cancelled()
+
+    manager.deploy_container = holds
+    manager.request_deploy(container.id)
+    manager.task_queue.dispatch_tick()
+    await started.wait()
+    assert intent(container) == "deploy"
+
+    manager.request_stop(container.id)
+    manager.stop_tasks()
+    release.set()
+    await manager.run()
+    assert intent(container) is None
 
   async def test_a_delete_asked_while_a_deploy_runs_keeps_its_own_once_the_deploy_ends(self, manager, container):
     release, deleting = asyncio.Event(), asyncio.Event()
@@ -1675,13 +1716,13 @@ class TestRebootStart:
     place(container, deployed(container))
     worker_host.run(container, "exited d0")
     worker_host.boot_id = NEW_BOOT_ID
-    started, hold = asyncio.Event(), asyncio.Event()
+    started = asyncio.Event()
     original = worker_host.exec_command
 
     async def slow_start(hostname, command, timeout=300, unit=None, listing=False):
       if command.startswith("docker compose -p") and command.endswith("start"):
         started.set()
-        await hold.wait()
+        await cancellable_sleep(60)
       return await original(hostname, command, timeout=timeout, unit=unit, listing=listing)
 
     worker_host.exec_command = slow_start
@@ -2001,12 +2042,12 @@ class TestRequestsForAll:
 class TestStopPrecedence:
   async def test_a_stop_clears_the_containers_queued_requests_and_cancels_its_running_one_then_runs(
           self, manager, container):
-    release, ran = asyncio.Event(), []
+    ran = []
 
     async def holds(container_id, deploy):
       try:
-        await release.wait()
-      except asyncio.CancelledError:
+        await cancellable_sleep(60)
+      except TaskCancelled:
         ran.append("deploy cancelled")
         raise
 
@@ -2026,12 +2067,12 @@ class TestStopPrecedence:
 
   @pytest.mark.parametrize("slot", ["recover", "reset", "read_record"])
   async def test_a_stop_cancels_sages_own_correction_running_on_it(self, manager, container, slot):
-    release, ran = asyncio.Event(), []
+    ran = []
 
     async def corrects(container_id):
       try:
-        await release.wait()
-      except asyncio.CancelledError:
+        await cancellable_sleep(60)
+      except TaskCancelled:
         ran.append(f"{slot} cancelled")
         raise
 

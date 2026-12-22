@@ -14,6 +14,7 @@ from services.history import record_worker_event
 from services.notification import Notifications
 from services.tailscale import Tailscale
 from services.workers.state import Workers, is_workable
+from utils.cancel import check_cancelled
 from utils.common import fill
 from utils.executor import run_in_executor_with_context
 from utils.logging import TaskFailed
@@ -73,6 +74,7 @@ class CertificatesMixin:
                        for worker in Worker.select(Worker.hostname, Worker.subdomain).where(~Worker.removing)})
     failures, issued, kept = [], 0, 0
     for identity, certificate in (await run_in_executor_with_context(certs.stored)).items():
+      check_cancelled()
       try:
         if not certificate.names:
           revoked = await run_in_executor_with_context(certs.retire, certificate)
@@ -92,6 +94,7 @@ class CertificatesMixin:
       else:
         kept += 1
         logger.info(f"{', '.join(certificate.names)}: valid until {certificate.expiry():%Y-%m-%d}.")
+    check_cancelled()
     logger.info(f"Certificates: {issued} issued, {kept} still valid, {len(failures)} failed.")
     for worker in Worker.select(Worker.hostname):
       if is_workable(worker.hostname):

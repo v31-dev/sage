@@ -6,7 +6,7 @@ Durable backend invariants and non-obvious traps. Read root [../AGENTS.md](../AG
 
 - Inbound tailnet traffic lands on `127.0.0.1:<port>` inside the manager container. Bind internal-only listeners to `127.0.0.2` or a unix socket — never `0.0.0.0` or `127.0.0.1`.
 - The container has no tailnet route: worker SSH uses `tailscale nc` (`asyncssh` `proxy_command`), workers push HTTP to port 9001, and internet calls (Cloudflare, S3, ACME, GitHub) go direct.
-- Pooled worker SSH connections serve all tasks on that worker: evict only on `LOST` or command-start timeout (`SSH_COMMAND_START_SECONDS`); execution timeouts and other errors end only their own command, and keepalive closes dead connections.
+- Pooled worker SSH connections serve all tasks on that worker: evict only on `LOST` or command-start timeout (`SSH_COMMAND_START_SECONDS`); execution timeouts and other errors end only their own command, and keepalive closes dead connections. Every remote command runs inside a transient systemd unit (`sage-worker`, `sage-build`, `sage-container-<id>`, or ephemeral `sage-cmd-*`), and cooperative `CancelToken` cancellation stops the active unit under a shield before raising `TaskCancelled`.
 - Stage worker temp files in `config.WORKER_TMP_DIR` (`sync_file` writes atomically) with explicit file modes (`0o600` secrets, `0o700` scripts, `0o644` default) — Tailscale SSH ignores directory modes. Put manager temp files in `config.TMP_DIR`, never the system temp dir.
 - Put every manager HTTP/ASGI server behind `RefuseOtherSites` (`utils/api.py`), the single owner of origin checks.
 
@@ -63,7 +63,7 @@ Core queue mechanics live in [Operation Queue](../docs/backend.md#operation-queu
   - Pass IDs/flags in `params` and frozen snapshots/sessions in `inputs` (never ORM objects). Re-fetch rows and re-check observations at task start (missing rows/stale observations return quietly; refused pre-checks record as rejected).
   - Use `DEDUP` for identical repeats or work backed by a periodic pass; use `REPLACE` when a change must run after an in-flight task.
   - Trigger follow-ups from task completion, state `Fact` callbacks, or scheduled passes — never queue facts.
-- **Pause, restore & stop:** while not `running`, `app/api.py` rejects non-GET mutations with 503 (except pause/resume), and `POST /api/backups/{backup}/restore` refuses with 409 while any other change is in flight (`CHANGES`). Any mutating route outside `app/api.py`'s gate (e.g. `api_ingest.py`) that awaits before writing must re-check for a concurrent restore right before the DB write.
+- **Pause, restore & stop:** while not `running`, `app/api.py` rejects non-GET mutations with 503 (except pause/resume), and `POST /api/backups/{backup}/restore` refuses with 409 while any other change is in flight (`CHANGES`). Any mutating route outside `app/api.py`'s gate (e.g. `api_ingest.py`) that awaits before writing must re-check for a concurrent restore right before the DB write. On `SIGTERM`, `stop_tasks()` cancels pending tasks and cooperatively cancels running tasks (except a running platform restore) via `CancelToken(shutdown=True)` so worker units stop cleanly and SQLite checkpoints before exit.
 - **Scheduler traps:** budget recurring external calls (list once, write on drift). APScheduler `from_crontab` uses `0 = Monday`, while `croniter` volume crons use `0 = Sunday`. Keep `dispatch_tick` `async`.
 
 ## Async & `task_id`

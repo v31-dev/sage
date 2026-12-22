@@ -18,6 +18,7 @@ import config
 from services.base import Base
 from services.containers.placement import UNIT_PREFIX
 from services.workers.rendering import BUILD_UNIT, WORKER_UNIT
+from utils.cancel import TaskCancelled, cancel_token, check_cancelled, shield_cancel
 from utils.common import dict_to_obj, fill, new_id, stop_unit_command
 from utils.executor import run_in_executor_with_context
 
@@ -329,6 +330,39 @@ class Tailscale(Base):
     except Exception as stop_error:
       logger.warning(f"The cancelled command on {hostname} may still be running in {name}: {stop_error}")
 
+  @staticmethod
+  async def _race_cancel(coro, token, *, prefer_result: bool = False):
+    """Run `coro`, racing against `token.wait()` when `token` is active and unshielded. Returns `(True, value)` when
+    `coro` finishes (and wins a tie when `prefer_result` is True), or `(False, value_or_none)` when `token` wins."""
+    if token is None or token.shielded:
+      return True, await coro
+    task = asyncio.create_task(coro)
+    cancel_wait = asyncio.create_task(token.wait())
+    try:
+      done, _ = await asyncio.wait((task, cancel_wait), return_when=asyncio.FIRST_COMPLETED)
+    except BaseException:
+      for t in (task, cancel_wait):
+        if not t.done():
+          t.cancel()
+          with contextlib.suppress(BaseException):
+            await t
+        elif not t.cancelled():
+          t.exception()
+      raise
+    if cancel_wait in done and (not prefer_result or task not in done):
+      result = None
+      if not task.done():
+        task.cancel()
+        with contextlib.suppress(BaseException):
+          await task
+      elif not task.cancelled() and task.exception() is None:
+        result = task.result()
+      return False, result
+    cancel_wait.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+      await cancel_wait
+    return True, task.result()
+
   async def _start_command(self, hostname, command, unit=None):
     """Retry once only on connection loss. After channel open, the worker may have started the unit even if
     its acknowledgement never arrived. Stop it before retrying or reporting failure."""
@@ -338,17 +372,36 @@ class Tailscale(Base):
       process = asyncssh.SSHClientProcess()
       return process
 
+    token = cancel_token.get()
     for attempt in range(2):
+      if token is not None:
+        token.check()
       try:
         conn = await self._get_conn(hostname)
       except (OSError, asyncssh.Error) as e:
         raise CommandError(f"Error connecting to {hostname}: {e}", transient=True)
+      if token is not None:
+        token.check()
       process = None
-      try:
+
+      async def _open():
         async with asyncio.timeout(config.SSH_COMMAND_START_SECONDS):
-          _, process = await conn.create_session(session, command, errors="replace")
-          await process.redirect(stderr=asyncssh.STDOUT)
-          return conn, process
+          _, created = await conn.create_session(session, command, errors="replace")
+          await created.redirect(stderr=asyncssh.STDOUT)
+          return created
+
+      try:
+        completed, opened = await self._race_cancel(_open(), token)
+        if not completed:
+          if opened is not None:
+            process = opened
+          if process is not None:
+            process.close()
+            if unit is not None:
+              with token.shield():
+                await self._cancel_unit(hostname, unit)
+          raise TaskCancelled(shutdown=token.shutdown)
+        return conn, opened
       except asyncio.CancelledError:
         if process is not None:
           process.close()
@@ -370,7 +423,8 @@ class Tailscale(Base):
       message = f"Error executing command on {hostname}: {detail}"
       if unit is not None and not isinstance(error, asyncssh.ChannelOpenError) and (process is not None or lost):
         try:
-          await self.stop_unit(hostname, unit)
+          with shield_cancel():
+            await self.stop_unit(hostname, unit)
         except Exception as stop_error:
           raise CommandError(f"{message} It may still be running: it could not be stopped ({stop_error}).") from error
         logger.info(f"Stopped {unit}, which may have started.")
@@ -379,6 +433,9 @@ class Tailscale(Base):
       logger.info("Starting the command again on a new connection.")
 
   async def _run(self, hostname, command, wrapped, timeout, unit=None, listing=False, quiet=False):
+    token = cancel_token.get()
+    if token is not None:
+      token.check()
     if not quiet:
       logger.info(f"Executing command on {hostname}: {command}")
     conn, process = await self._start_command(hostname, wrapped, unit)
@@ -386,7 +443,8 @@ class Tailscale(Base):
     output_lines = []
     started = time.monotonic()
     lost = cause = None
-    try:
+
+    async def _stream():
       async with asyncio.timeout(timeout + config.COMMAND_WAIT_GRACE_SECONDS):
         async for chunk in process.stdout:
           for line in chunk.splitlines():
@@ -395,7 +453,16 @@ class Tailscale(Base):
             output_lines.append(line)
             if not listing:
               logger.info(f"[{hostname}] {line}")
-        result = await process.wait()
+        return await process.wait()
+
+    try:
+      completed, result = await self._race_cancel(_stream(), token, prefer_result=True)
+      if not completed:
+        process.close()
+        if unit is not None:
+          with token.shield():
+            await self._cancel_unit(hostname, unit)
+        raise TaskCancelled(shutdown=token.shutdown)
     except (TimeoutError, OSError, asyncssh.Error) as e:
       # Other tasks' commands share the connection: only a lost one goes, and the keepalive closes one that died.
       if is_lost(e):
@@ -415,7 +482,8 @@ class Tailscale(Base):
     if lost is not None:
       if unit is not None:
         try:
-          await self.stop_unit(hostname, unit)
+          with shield_cancel():
+            await self.stop_unit(hostname, unit)
         except Exception as stop_error:
           raise CommandError(f"{lost} It may still be running: it could not be stopped ({stop_error}).") from cause
       raise lost from cause
@@ -505,6 +573,7 @@ class Tailscale(Base):
             await sftp.remove(temporary)
           raise
 
+    check_cancelled()
     for attempt in range(2):
       try:
         conn = await self._get_conn(hostname)

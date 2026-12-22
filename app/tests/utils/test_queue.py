@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from utils.cancel import TaskCancelled, cancel_token, cancellable_sleep
 from utils.executor import active_executor
 from utils.logging import TaskFailed, task_id, task_times
 from utils.queue import Added, OnConflict, Outcome, QueuedTask, QueueState, TaskQueue, admit, next_to_start
@@ -346,11 +347,22 @@ async def crashes():
 
 
 def holding():
-  """A task that runs until the event it returns is set."""
+  """A task that runs until the event it returns is set, or its cancel token fires."""
   release = asyncio.Event()
 
   async def holds():
-    await release.wait()
+    token = cancel_token.get()
+    if token is None:
+      await release.wait()
+      return
+    token.check()
+    wait_release = asyncio.create_task(release.wait())
+    wait_cancel = asyncio.create_task(token.wait())
+    done_tasks, pending = await asyncio.wait((wait_release, wait_cancel), return_when=asyncio.FIRST_COMPLETED)
+    for task in pending:
+      task.cancel()
+    if wait_cancel in done_tasks and wait_release not in done_tasks:
+      token.check()
 
   return holds, release
 
@@ -390,20 +402,19 @@ class TestRunTask:
     await lane.run()
     assert lane.recorded == [("bad", "failed"), ("next", "completed")]
 
-  async def test_a_task_cancelled_by_the_loop_shutting_down_is_failed(self, lane):
+  async def test_a_task_cancelled_by_shutdown_is_failed(self, lane):
     started = asyncio.Event()
 
     async def hangs():
       started.set()
-      await asyncio.sleep(3600)
+      await cancellable_sleep(3600)
 
     lane.add(hangs)
     lane.queue.dispatch_tick()
     await started.wait()
-    handles = list(lane.queue._handles.values())
-    for handle in handles:
-      handle.cancel()
-    await asyncio.gather(*handles, return_exceptions=True)
+    lane.queue.stop()
+    while lane.queue.snapshot()["running"]:
+      await asyncio.sleep(0)
     assert lane.recorded == [("hangs", "failed")]
     assert lane.queue.snapshot()["running"] == []
 
@@ -623,12 +634,12 @@ class TestAddTask:
 class TestCancelRunning:
   async def test_a_running_task_a_request_cancels_ends_its_own_way_is_recorded_cancelled_and_frees_its_scope_after(
           self, lane):
-    trace, release = [], asyncio.Event()
+    trace = []
 
     async def deploy():
       try:
-        await release.wait()
-      except asyncio.CancelledError:
+        await cancellable_sleep(60)
+      except TaskCancelled:
         trace.append("cleaning up")
         await asyncio.sleep(0)
         trace.append("cleaned up")
@@ -763,60 +774,6 @@ class TestAddTasks:
     assert lane.recorded == [("stop", "cancelled"), ("stop", "cancelled")]
 
 
-class TestCancel:
-  def test_it_cancels_the_pending_tasks_with_the_key_and_records_them(self, lane):
-    for queued_id in ("t1", "t2"):
-      lane.add(done, key=("lifecycle", "c1"), name="deploy", task_id=queued_id, on_conflict=OnConflict.QUEUE)
-    lane.add(done, key=("lifecycle", "c2"), name="deploy", task_id="t3", scope="worker:w2")
-    assert lane.queue.cancel(("lifecycle", "c1")) == ["t1", "t2"]
-    assert [task["task_id"] for task in lane.queue.snapshot()["queued"]] == ["t3"]
-    assert lane.recorded == [("deploy", "cancelled"), ("deploy", "cancelled")]
-    assert lane.changes == 4
-
-  async def test_it_leaves_a_running_task_with_the_key_to_finish(self, lane):
-    work, release = holding()
-    lane.add(work, key=("lifecycle", "c1"), name="deploy")
-    lane.queue.dispatch_tick()
-    changes = lane.changes
-    assert lane.queue.cancel(("lifecycle", "c1")) == []
-    assert (len(lane.queue.snapshot()["running"]), lane.recorded, lane.changes) == (1, [], changes)
-    release.set()
-    await lane.run()
-    assert lane.recorded == [("deploy", "completed")]
-
-  def test_a_quiet_task_it_cancels_leaves_no_record(self, lane):
-    lane.add(done, key=("reconcile", "c1"), quiet=True)
-    assert lane.queue.cancel(("reconcile", "c1")) != []
-    assert (lane.queue.snapshot()["queued"], lane.recorded) == ([], [])
-
-  def test_the_restore_is_never_cancelled(self, lane):
-    lane.queue.request_restore(done, "restore", "platform")
-    assert lane.queue.cancel(("restore",)) == [] and lane.queue.cancel(("restore",), name="restore") == []
-    assert lane.queue.state == QueueState.RESTORING and len(lane.queue.snapshot()["queued"]) == 1
-
-  def test_it_cancels_the_pending_tasks_at_or_below_a_scope_whatever_their_key(self, lane):
-    lane.add(done, key=("lifecycle", "c1"), scope="worker:w1:container:c1", task_id="deploy")
-    lane.add(done, key=("backup", "c1"), scopes={"worker:w1:container:c1:volume:v1", "settings:s3"}, task_id="backup")
-    lane.add(done, key=("lifecycle", "c2"), scope="worker:w1:container:c2", task_id="other")
-    lane.add(done, key=("setup", "w1"), scope="worker:w1", task_id="host")
-    assert lane.queue.cancel(scope="worker:w1:container:c1") == ["deploy", "backup"]
-    assert [task["task_id"] for task in lane.queue.snapshot()["queued"]] == ["other", "host"]
-
-  def test_a_name_narrows_what_a_key_cancels(self, lane):
-    lane.add(done, key=("lifecycle", "c1"), name="stop", task_id="stop")
-    assert lane.queue.cancel(("lifecycle", "c1"), name="deploy") == []
-    assert lane.queue.cancel(("lifecycle", "c1"), name="stop") == ["stop"]
-
-  def test_a_cancel_names_a_key_or_a_scope(self, lane):
-    with pytest.raises(ValueError):
-      lane.queue.cancel(name="deploy")
-
-  def test_cancelling_what_is_not_there_changes_nothing(self, lane):
-    lane.add(done, key=("lifecycle", "c1"))
-    assert lane.queue.cancel(("lifecycle", "c2")) == []
-    assert (lane.recorded, lane.changes) == ([], 1)
-
-
 class TestStates:
   async def test_a_paused_queue_starts_nothing_and_resuming_starts_what_waited(self, lane):
     lane.queue.pause()
@@ -845,16 +802,15 @@ class TestStates:
     assert lane.recorded == [("waiting", "cancelled"), ("late", "cancelled")]
     assert lane.queue.snapshot()["queued"] == []
 
-  async def test_stopping_leaves_a_running_task_to_finish(self, lane):
-    work, release = holding()
+  async def test_stopping_cooperatively_cancels_running_tasks_as_failed(self, lane):
+    work, _ = holding()
     lane.add(work, key=("running",))
     lane.queue.dispatch_tick()
+    await asyncio.sleep(0)
     lane.queue.stop()
-    assert [task["name"] for task in lane.queue.snapshot()["running"]] == ["running"]
-    release.set()
     while lane.queue.snapshot()["running"]:
       await asyncio.sleep(0)
-    assert lane.recorded == [("running", "completed")]
+    assert lane.recorded == [("running", "failed")]
 
 
 class TestRestore:

@@ -297,7 +297,8 @@ class TestTaskLines:
       third = recorded.add(first, scope="app:a", key=("third",))
       fourth = recorded.add(second, scope="app:b", key=("fourth",))
       assert (third.task_id, fourth.task_id) == ("abcdef0100000003", "abcdef0100000004")
-      assert recorded.queue.cancel(key=("third",)) == ["abcdef0100000003"]
+      from utils.queue import Cancelled
+      assert recorded.queue.cancel_task("abcdef0100000003") == Cancelled.REMOVED
       await recorded.run()
 
       assert {row.task_id: row.status for row in Task.select()} == {

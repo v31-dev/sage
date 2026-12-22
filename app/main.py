@@ -48,15 +48,18 @@ class Server(uvicorn.Server):
     if self.draining:
       return super().handle_exit(sig, frame)
 
-    # The first one drains: no new triggers or user changes, pending tasks (and any
-    # queued later) are recorded as cancelled, and running tasks finish before the
-    # servers stop. How long that may take is the runtime's stop grace period.
+    # The first signal drains: no new triggers or user changes; Manager().stop_tasks()
+    # cancels pending tasks and cooperatively cancels running tasks (except a running
+    # platform restore) so worker units stop cleanly and SQLite checkpoints within the
+    # host stop grace period.
     self.draining = True
     shutdown_scheduler()
     loop = asyncio.get_running_loop()
     loop.call_soon_threadsafe(loop.create_task, self.drain(sig))
 
   async def drain(self, sig: int):
+    # Cancels pending tasks and signals running tasks (except a running platform restore)
+    # to stop cooperatively, then waits for them to finish before closing SSH and checkpointing SQLite.
     Manager().stop_tasks()
     running = Manager().task_snapshot()["running"]
     if running:

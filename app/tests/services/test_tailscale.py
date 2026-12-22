@@ -11,6 +11,7 @@ import pytest
 import config
 from services import tailscale as tailscale_module
 from services.tailscale import CommandError, Tailscale, next_online, ping_path
+from utils.cancel import CancelToken, TaskCancelled, cancel_token
 from utils.executor import active_executor
 
 HOST = "worker-1"
@@ -449,6 +450,169 @@ async def test_a_cancelled_ephemeral_command_stops_its_unit_and_stays_cancelled(
   (started, _), (stop, _) = conn.calls
   assert unit_of(started).startswith("sage-cmd-")
   assert f"systemctl stop {unit_of(started)}.service 2>/dev/null;" in stop and tailscale.evicted == []
+
+
+@pytest.mark.parametrize("shutdown", [False, True])
+async def test_cooperative_cancel_stops_active_unit_under_shield_and_raises_task_cancelled(tailscale, shutdown):
+  gate = asyncio.Event()
+  process = FakeProcess(["started\n"], gate=gate)
+  conn = FakeConn(process, FakeProcess())
+  use(tailscale, conn, conn)
+  token = CancelToken(asyncio.get_running_loop())
+  var = cancel_token.set(token)
+  try:
+    running = asyncio.create_task(tailscale.exec_command(HOST, "docker compose up", unit="sage-container-c1"))
+    while not conn.calls:
+      await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    token.cancel(shutdown=shutdown)
+    with pytest.raises(TaskCancelled) as info:
+      await running
+    assert info.value.shutdown is shutdown
+  finally:
+    cancel_token.reset(var)
+  (started, _), (stop, _) = conn.calls
+  assert process.closed and tailscale.evicted == []
+  assert f"systemctl stop {unit_of(started)}.service 2>/dev/null;" in stop
+
+
+async def test_cooperative_cancel_respects_shield(tailscale):
+  conn = FakeConn(FakeProcess(["ok\n"]))
+  use(tailscale, conn)
+  token = CancelToken(asyncio.get_running_loop())
+  token.cancel()
+  var = cancel_token.set(token)
+  try:
+    with token.shield():
+      status, lines = await tailscale.exec_command(HOST, "rm -rf /tmp/run")
+    assert (status, lines) == (0, ["ok"])
+  finally:
+    cancel_token.reset(var)
+
+
+async def test_connection_loss_still_stops_unit_when_cancel_token_fires_concurrently(tailscale):
+  lost = FakeConn(FakeProcess(["started\n"], error=asyncssh.ConnectionLost("gone")))
+  fresh = FakeConn(FakeProcess())
+  token = CancelToken(asyncio.get_running_loop())
+  original_evict = tailscale._evict
+
+  async def evict_and_cancel(hostname, conn=None):
+    token.cancel()
+    await original_evict(hostname, conn)
+
+  tailscale._evict = evict_and_cancel
+  use(tailscale, lost, fresh)
+  var = cancel_token.set(token)
+  try:
+    with pytest.raises(CommandError, match=f"Error executing command on {HOST}: gone"):
+      await tailscale.exec_command(HOST, "docker compose up", unit="sage-container-c1")
+  finally:
+    cancel_token.reset(var)
+  assert len(fresh.calls) == 1
+  assert "systemctl stop sage-container-c1.service 2>/dev/null;" in fresh.calls[0][0]
+
+
+async def test_cooperative_cancel_during_start_command_stops_unit(tailscale, monkeypatch):
+  opened = asyncio.Event()
+  process = FakeProcess()
+  monkeypatch.setattr(asyncssh, "SSHClientProcess", lambda: process)
+
+  async def unanswered(factory):
+    factory()
+    opened.set()
+    await asyncio.Event().wait()
+
+  conn = FakeConn(unanswered, FakeProcess())
+  use(tailscale, conn, conn)
+  token = CancelToken(asyncio.get_running_loop())
+  var = cancel_token.set(token)
+  try:
+    task = asyncio.create_task(tailscale.exec_command(HOST, "docker compose up", unit="sage-container-c1"))
+    await opened.wait()
+    token.cancel(shutdown=True)
+    with pytest.raises(TaskCancelled) as info:
+      await task
+    assert info.value.shutdown is True
+  finally:
+    cancel_token.reset(var)
+  (start, _), (stop, _) = conn.calls
+  assert process.closed and f"systemctl stop {unit_of(start)}.service 2>/dev/null;" in stop
+
+
+async def test_sync_file_checks_cancel_before_upload_and_finishes_in_flight_write(tailscale, tmp_path):
+  src = tmp_path / "f.txt"
+  src.write_text("hello")
+  token = CancelToken(asyncio.get_running_loop())
+  token.cancel()
+  var = cancel_token.set(token)
+  try:
+    with pytest.raises(TaskCancelled):
+      await tailscale.sync_file(HOST, str(src), "/opt/sage/f.txt")
+  finally:
+    cancel_token.reset(var)
+
+  conn = FakeSftpConnection()
+  sftp = conn.sftp
+  sftp.write_gate = asyncio.Event()
+  use(tailscale, conn)
+  token = CancelToken(asyncio.get_running_loop())
+  var = cancel_token.set(token)
+  try:
+    upload = asyncio.create_task(tailscale.sync_file(HOST, str(src), "/opt/sage/f.txt"))
+    await asyncio.sleep(0.01)
+    token.cancel()
+    sftp.write_gate.set()
+    await upload
+  finally:
+    cancel_token.reset(var)
+  assert sftp.files["/opt/sage/f.txt"]["data"] == b"hello"
+
+
+async def test_race_cancel_cancels_both_tasks_on_base_exception():
+  token = CancelToken(asyncio.get_running_loop())
+  inner_cancelled = asyncio.Event()
+
+  async def blocked():
+    try:
+      await asyncio.Event().wait()
+    except asyncio.CancelledError:
+      inner_cancelled.set()
+      raise
+
+  outer = asyncio.create_task(Tailscale._race_cancel(blocked(), token))
+  await asyncio.sleep(0)
+  outer.cancel()
+  with pytest.raises(asyncio.CancelledError):
+    await outer
+  assert inner_cancelled.is_set()
+
+
+@pytest.mark.parametrize("prefer_result", [False, True])
+async def test_race_cancel_concurrent_completion_with_token(prefer_result):
+  token = CancelToken(asyncio.get_running_loop())
+  token.cancel()
+
+  async def immediate():
+    return "value"
+
+  completed, result = await Tailscale._race_cancel(immediate(), token, prefer_result=prefer_result)
+  assert (completed, result) == (prefer_result, "value")
+
+
+@pytest.mark.parametrize("prefer_result", [False, True])
+async def test_race_cancel_concurrent_failure_with_token(prefer_result):
+  token = CancelToken(asyncio.get_running_loop())
+  token.cancel()
+
+  async def failing():
+    raise RuntimeError("boom")
+
+  if prefer_result:
+    with pytest.raises(RuntimeError, match="boom"):
+      await Tailscale._race_cancel(failing(), token, prefer_result=True)
+  else:
+    completed, result = await Tailscale._race_cancel(failing(), token, prefer_result=False)
+    assert (completed, result) == (False, None)
 
 
 def closed_while_opening():

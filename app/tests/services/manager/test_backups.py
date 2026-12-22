@@ -32,6 +32,7 @@ from services.worker_reports import ContainerReading, HostReading, Snapshot, Wor
 from tests.services.containers.test_placement import runtime_labels
 from tests.services.manager.test_containers import NEW_BOOT_ID, PAGE, VERIFIED, Lifecycle, Worker, authority, deployed, events, place, worker_record
 from utils.archive import decrypt_file
+from utils.cancel import CancelToken, TaskCancelled, cancel_token, cancellable_sleep, check_cancelled
 from utils.common import fill, get_env, new_id, stop_unit_command, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
@@ -82,6 +83,7 @@ class BackupWorker(Worker):
     return "reachable" if self.reachable else "unreachable"
 
   async def sync_file(self, hostname, src, dst, keys=None, formatter=None, timeout=120, mode=0o644):
+    check_cancelled()
     if dst.startswith(config.WORKER_TMP_DIR):
       self.scripts.append((dst, mode))
     await super().sync_file(hostname, src, dst, keys, formatter, timeout, mode)
@@ -1029,11 +1031,130 @@ class TestSettling:
       raise Exception("Syncing file to w1 timed out")
     assert outcomes() == [("data", "succeeded", None), ("logs", "failed", "Syncing file to w1 timed out")]
 
-  def test_one_cut_off_by_a_shutdown_leaves_them_running(self, worker_host, container, volumes):
+  def test_one_cancelled_cooperatively_settles_cancelled_or_failed_on_shutdown(self, worker_host, container, volumes):
     backup_ids = add_backups("s1", utcnow(), False, ["base/k1", "base/k2"], volumes, container)
-    with pytest.raises(asyncio.CancelledError), failing(backup_ids):
-      raise asyncio.CancelledError()
-    assert {status for _, status, _ in outcomes()} == {"running"}
+    settle_backups(backup_ids[:1], "succeeded")
+    with pytest.raises(TaskCancelled), failing(backup_ids):
+      raise TaskCancelled(shutdown=False)
+    assert outcomes() == [("data", "succeeded", None), ("logs", "cancelled", "cancelled")]
+
+    Backup.delete().execute()
+    backup_ids = add_backups("s1", utcnow(), False, ["base/k1", "base/k2"], volumes, container)
+    with pytest.raises(TaskCancelled), failing(backup_ids):
+      raise TaskCancelled(shutdown=True)
+    assert outcomes() == [("data", "failed", "interrupted by shutdown"), ("logs", "failed", "interrupted by shutdown")]
+
+  async def test_archive_finishes_metadata_then_cancels_before_next_volume(self, manager, worker_host, container, volumes, store, monkeypatch):
+    from services.manager import backups as backups_module
+    backup_ids = add_backups("s1", utcnow(), False, ["base/k1", "base/k2"], volumes, container)
+    plan = list(zip(backup_ids, volumes, ["base/k1", "base/k2"]))
+    token = CancelToken(asyncio.get_running_loop())
+    real_write = backups_module.write_backup_metadata
+    written = []
+
+    async def write_and_cancel(session, key, note):
+      await real_write(session, key, note)
+      written.append(key)
+      token.cancel()
+
+    monkeypatch.setattr(backups_module, "write_backup_metadata", write_and_cancel)
+    var = cancel_token.set(token)
+    try:
+      with pytest.raises(TaskCancelled), failing(backup_ids):
+        await manager._archive(container, store, plan)
+    finally:
+      cancel_token.reset(var)
+    assert written == ["base/k1"]
+    assert outcomes() == [("data", "succeeded", None), ("logs", "cancelled", "cancelled")]
+
+  async def test_prepare_restore_cleans_up_under_shield_without_notice_on_cancel(
+          self, manager, worker_host, container, volumes, store, notices, monkeypatch):
+    backup = Backup.create(id="b-cancel", type="application", status="succeeded", storage_id="s1",
+                           s3_path="base/k1", source_volume_id=volumes[0].id, source_volume_name=volumes[0].name,
+                           container_id=container.id, taken_at=utcnow(), slot_at=utcnow())
+    cleaned = []
+    real_exec = worker_host.exec_command
+
+    async def stage(*args):
+      raise TaskCancelled()
+
+    async def tracked_exec(hostname, command, **kwargs):
+      if command.startswith("rm -rf "):
+        assert cancel_token.get().shielded
+        cleaned.append(command)
+      return await real_exec(hostname, command, **kwargs)
+
+    monkeypatch.setattr(manager, "_stage_restore", stage)
+    monkeypatch.setattr(worker_host, "exec_command", tracked_exec)
+    token = CancelToken(asyncio.get_running_loop())
+    token.cancel()
+    var = cancel_token.set(token)
+    try:
+      with pytest.raises(TaskCancelled):
+        await manager._prepare_restore(container, None, store, backup, volumes[0], "restore_stopped")
+    finally:
+      cancel_token.reset(var)
+    assert len(cleaned) == 1 and notices() == []
+
+  async def test_archive_cleans_up_run_dir_when_cancelled_after_script_upload(
+          self, manager, worker_host, container, volumes, store, monkeypatch):
+    backup_ids = add_backups("s1", utcnow(), False, ["base/k1"], volumes[:1], container)
+    plan = list(zip(backup_ids, volumes[:1], ["base/k1"]))
+    token = CancelToken(asyncio.get_running_loop())
+    real_sync = worker_host.sync_file
+
+    async def sync_then_cancel(hostname, src, dst, *args, **kwargs):
+      await real_sync(hostname, src, dst, *args, **kwargs)
+      if dst.endswith("/backup.sh"):
+        assert Path(dst).parent.exists()
+        token.cancel()
+
+    monkeypatch.setattr(worker_host, "sync_file", sync_then_cancel)
+    var = cancel_token.set(token)
+    try:
+      with pytest.raises(TaskCancelled), failing(backup_ids):
+        await manager._archive(container, store, plan)
+    finally:
+      cancel_token.reset(var)
+    assert not any(Path(config.WORKER_TMP_DIR).glob("backup-*"))
+    assert outcomes() == [("data", "cancelled", "cancelled")]
+
+  @pytest.mark.parametrize("shutdown", [True, False])
+  async def test_backup_container_preserving_resumes_on_shutdown_and_stops_on_user_cancel(
+          self, manager, worker_host, container, volumes, store, notices, monkeypatch, shutdown):
+    running(container, worker_host)
+    token = CancelToken(asyncio.get_running_loop())
+    real_sync = worker_host.sync_file
+
+    async def sync_then_cancel(hostname, src, dst, *args, **kwargs):
+      await real_sync(hostname, src, dst, *args, **kwargs)
+      if dst.endswith("/backup.sh"):
+        token.cancel(shutdown=shutdown)
+
+    monkeypatch.setattr(worker_host, "sync_file", sync_then_cancel)
+    var = cancel_token.set(token)
+    try:
+      if shutdown:
+        with pytest.raises(TaskFailed, match="interrupted by shutdown"):
+          await manager.backup_container_preserving(container, volumes[0], utcnow().isoformat(), "s1")
+      else:
+        with pytest.raises(TaskCancelled) as info:
+          await manager.backup_container_preserving(container, volumes[0], utcnow().isoformat(), "s1")
+        assert info.value.shutdown is False
+    finally:
+      cancel_token.reset(var)
+    assert not any(Path(config.WORKER_TMP_DIR).glob("backup-*"))
+    if shutdown:
+      assert worker_host.runtime(container) == "running d0"
+      record = worker_record(container)
+      assert (record.operation.phase, record.operation.outcome, record.operation.reason) == (
+          "settled", "failed", "interrupted by shutdown")
+      assert outcomes() == [("data", "failed", "interrupted by shutdown")]
+      assert len(notices()) == 1
+    else:
+      assert worker_host.runtime(container) == "exited d0"
+      assert outcomes() == [("data", "cancelled", "cancelled")]
+      assert notices() == []
 
 
 class TestEdges:
@@ -1191,28 +1312,28 @@ class TestAutomaticRequests:
           self, manager, worker_host, container, volumes, at):
     running(container, worker_host)
     Volume.update(backup_schedule=AT_THREE).where(Volume.id == volumes[0].id).execute()
-    release = asyncio.Event()
+    entered = asyncio.Event()
     original = manager._archive
 
     async def archive(*args):
-      await release.wait()
+      entered.set()
+      await cancellable_sleep(60)
       return await original(*args)
 
     manager._archive = archive
     manager.request_automatic_backups(at)
     manager.task_queue.dispatch_tick()
-    while not manager.task_queue.snapshot()["running"]:
-      await asyncio.sleep(0)
+    await asyncio.wait_for(entered.wait(), 5)
     task_id = manager.request_stop(container.id)
     manager.task_queue.dispatch_tick()
     assert [task["task_id"] for task in manager.task_queue.snapshot()["queued"]] == [task_id]
-    release.set()
     for _ in range(500):
       if not (manager.task_queue.snapshot()["running"] or manager.task_queue.snapshot()["queued"]):
         break
       manager.task_queue.dispatch_tick()
       await asyncio.sleep(0.01)
-    assert worker_record(container).settled.runtime_goal == "stopped" and len(rows()) == 1
+    assert worker_record(container).settled.runtime_goal == "stopped"
+    assert outcomes() == [("data", "cancelled", "cancelled")]
 
   @pytest.mark.parametrize("edit", ["given a command", "its command cleared"])
   async def test_a_volume_whose_kind_changes_while_its_request_waits_is_backed_up_as_it_is_as_the_task_starts(
@@ -1728,13 +1849,13 @@ class TestLiveRestore:
           self, manager, worker_host, container, dump, dumped, notices, stage, expected_result, expected_reason):
     from services.containers.targets import Containers
     await Containers().read(container)
-    entered, release = asyncio.Event(), asyncio.Event()
+    entered = asyncio.Event()
     original = worker_host.exec_command
 
     async def exec_command(hostname, command, timeout=300, unit=None, listing=False):
       if command.endswith(stage):
         entered.set()
-        await release.wait()
+        await cancellable_sleep(60)
       return await original(hostname, command, timeout, unit, listing)
 
     worker_host.exec_command = exec_command

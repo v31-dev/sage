@@ -9,6 +9,7 @@ from inspect import iscoroutinefunction
 from threading import Lock
 from typing import Callable
 
+from utils.cancel import CancelToken, TaskCancelled, cancel_token
 from utils.common import new_id, utcnow
 from utils.executor import active_executor, run_in_executor_with_context
 from utils.logging import TaskFailed, TaskLines, task_id, task_lines, task_times
@@ -221,7 +222,8 @@ class TaskQueue:
     self._queue: list[QueuedTask] = []
     self._running: list[QueuedTask] = []
     self._restore: QueuedTask | None = None  # the restore until it starts
-    self._handles: dict[str, asyncio.Task] = {}  # each running task's coroutine, by task id
+    self._handles: set[asyncio.Task] = set()  # strong refs so GC never drops a running task
+    self._tokens: dict[str, CancelToken] = {}  # each running task's cancel token, by task id
     self._cancelling: set[str] = set()  # the running tasks a request cancelled
     self._restore_id: str | None = None  # the latest restore's id, which is never cancelled
 
@@ -271,7 +273,7 @@ class TaskQueue:
     for index, (new_task, *_) in enumerate(entries):
       if new_task.after is not None and new_task.after not in {earlier.task_id for earlier, *_ in entries[:index]}:
         raise ValueError(f"A task waits only for an earlier task added with it, not {new_task.after}.")
-    handles, cancelled = {}, []
+    tokens, cancelled = [], []
     with self._lock:
       queue, admissions = list(self._queue), []
       for new_task, on_conflict, refused_by, cancels in entries:
@@ -286,10 +288,11 @@ class TaskQueue:
       if not withheld:
         self._queue[:] = queue
         for (new_task, *_), admission in zip(entries, admissions):
-          handles.update(self._mark_cancelling(admission.cancelling))
+          tokens.extend(self._mark_cancelling(admission.cancelling))
           cancelled += [new_task] if admission.cancelled else admission.superseded
 
-    self._cancel_handles(handles)
+    for token in tokens:
+      token.cancel()
     # Persist cancellations outside the lock: _record does a DB write, which must
     # stay off the critical section so the event loop never blocks on it.
     self._record_cancelled(cancelled)
@@ -340,31 +343,12 @@ class TaskQueue:
     self._emit()
     return Added(Outcome.ACCEPTED, restore.task_id)
 
-  def cancel(self, key: tuple[str, ...] | None = None, name: str | None = None, scope: str | None = None) -> list[str]:
-    """Cancel the pending tasks with `key`, named `name` and holding `scope` or a scope below it (each when given),
-    recorded as cancelled; a running one is left to finish, and the restore is never cancelled. The ids of the tasks
-    cancelled."""
-    if key is None and scope is None:
-      raise ValueError("A cancel names a key or a scope.")
-    key = tuple(key) if key is not None else None
-    kept, cancelled = [], []
-    with self._lock:
-      for task in self._queue:
-        matched = ((key is None or task.key == key) and (name is None or task.name == name)
-                   and (scope is None or any(_is_ancestor_or_equal(scope, held) for held in task.scopes)))
-        (cancelled if matched else kept).append(task)
-      self._queue[:] = kept
-    self._record_cancelled(cancelled)
-    if cancelled:
-      self._emit()
-    return [task.task_id for task in cancelled]
-
   def cancel_task(self, task_id: str) -> Cancelled:
     """Cancel one task by its id: a pending one is removed and recorded as cancelled; a running coroutine is cancelled
-    as `cancels` cancels it, recorded as cancelled once it has ended, its own cleanup included, and its scopes held
-    until then; a running sync task and the restore are never cancelled. It only triggers, and returns at once, saying
-    which of these it did."""
-    handles = {}
+    as `cancels` cancels it, recorded as cancelled once it has ended (or completed if it finishes before noticing the
+    cancel), its own cleanup included, and its scopes held until then; a running sync task and the restore are never
+    cancelled. It only triggers, and returns at once, saying which of these it did."""
+    tokens = []
     with self._lock:
       removed = next((task for task in self._queue if task.task_id == task_id), None)
       running = next((task for task in self._running if task.task_id == task_id), None)
@@ -376,26 +360,22 @@ class TaskQueue:
       elif task_id == self._restore_id or not iscoroutinefunction(running.task):
         answer = Cancelled.KEPT
       else:
-        handles = self._mark_cancelling([running])
+        tokens = self._mark_cancelling([running])
         answer = Cancelled.CANCELLING
-    self._cancel_handles(handles)
+    for token in tokens:
+      token.cancel()
     if removed is not None:
       self._record_cancelled([removed])
       self._emit()
     return answer
 
-  def _mark_cancelling(self, tasks) -> dict[str, asyncio.Task]:
-    """The handles of the running coroutine `tasks` that no request cancelled yet, now recorded as being cancelled;
-    call under the lock. A task already being cancelled is left to its cleanup, which a second cancel would cut off."""
-    handles = {task.task_id: self._handles[task.task_id] for task in tasks if task.task_id not in self._cancelling}
-    self._cancelling.update(handles)
-    return handles
-
-  @staticmethod
-  def _cancel_handles(handles: dict[str, asyncio.Task]):
-    # Behind the task's first step, queued when it was created under the lock, so it is cancelled inside run_task.
-    for handle in handles.values():
-      handle.get_loop().call_soon_threadsafe(handle.cancel)
+  def _mark_cancelling(self, tasks) -> list[CancelToken]:
+    """The tokens of the running coroutine `tasks` that no request cancelled yet, now recorded as being cancelled;
+    call under the lock. A task already being cancelled is left to its cleanup."""
+    tokens = [self._tokens[task.task_id] for task in tasks
+              if task.task_id not in self._cancelling and task.task_id in self._tokens]
+    self._cancelling.update(task.task_id for task in tasks if task.task_id in self._tokens)
+    return tokens
 
   def is_busy(self, scopes: frozenset[str]) -> bool:
     """True if any running or pending task conflicts with the given scopes."""
@@ -450,12 +430,17 @@ class TaskQueue:
 
   def stop(self):
     """Stop for good when Sage exits: pending tasks (a waiting restore included), and any added later, are recorded
-    as cancelled instead of silently lost. Running tasks are left to finish."""
+    as cancelled instead of silently lost. Running tasks (except a running platform restore) are cooperatively
+    cancelled."""
     with self._lock:
       self._state = QueueState.STOPPING
       cancelled = self._pending()
       self._queue.clear()
       self._restore = None
+      running_tokens = [self._tokens[task.task_id] for task in self._running
+                        if task.task_id != self._restore_id and task.task_id in self._tokens]
+    for token in running_tokens:
+      token.cancel(shutdown=True)
     self._record_cancelled(cancelled)
     self._emit()
 
@@ -515,15 +500,19 @@ class TaskQueue:
     restore once nothing runs or waits."""
     with self._lock:
       starting = next_to_start(self._state, self._queue, self._running, self._restore)
+      loop = asyncio.get_running_loop() if starting else None
       for task in starting:
         if task is self._restore:
           self._restore = None
         else:
           self._queue.remove(task)
         task = replace(task, started_at=utcnow(), lines=TaskLines(task.task_id, task.quiet))
+        token = CancelToken(loop)
         self._running.append(task)
-        handle = self._handles[task.task_id] = asyncio.create_task(self.run_task(task))
-        handle.add_done_callback(lambda _, task_id=task.task_id: self._handles.pop(task_id, None))
+        self._tokens[task.task_id] = token
+        handle = asyncio.create_task(self.run_task(task, token))
+        self._handles.add(handle)
+        handle.add_done_callback(self._handles.discard)
     if starting:
       self._emit()
 
@@ -548,15 +537,17 @@ class TaskQueue:
           task_lines.reset(token)
         self._record(task, "cancelled")
 
-  async def run_task(self, task: QueuedTask):
-    token = task_id.set(task.task_id)
+  async def run_task(self, task: QueuedTask, token: CancelToken):
+    task_id_token = task_id.set(task.task_id)
     times_token = task_times.set({"queued_at": task.queued_at, "started_at": task.started_at})
     lines_token = task_lines.set(task.lines)
     # Bind the task's pool so blocking offloads inside it (and the sync task
     # itself) flow to that executor without each call site naming it.
     executor_token = active_executor.set(self._executors[task.executor])
+    cancel_var_token = cancel_token.set(token)
     status = "failed"
     try:
+      token.check()
       logger.info(f"{task.name}: started")
       if iscoroutinefunction(task.task):
         await task.task(**task.params, **task.inputs)
@@ -566,25 +557,28 @@ class TaskQueue:
       status = "completed"
     except TaskFailed:
       logger.error(f"{task.name}: failed")
-    except asyncio.CancelledError:
-      with self._lock:
-        asked = task.task_id in self._cancelling
-      if not asked:
+    except TaskCancelled as cancelled:
+      if cancelled.shutdown:
         logger.warning(f"{task.name}: failed (interrupted by shutdown)")
-        raise
-      logger.info(f"{task.name}: cancelled")
-      status = "cancelled"
+      else:
+        logger.info(f"{task.name}: cancelled")
+        status = "cancelled"
+    except asyncio.CancelledError:
+      logger.warning(f"{task.name}: failed (interrupted by shutdown)")
+      raise
     except Exception:
       logger.exception(f"{task.name}: failed")
     finally:
       if status != "completed":
         task.lines.release()
+      cancel_token.reset(cancel_var_token)
       active_executor.reset(executor_token)
       task_lines.reset(lines_token)
       task_times.reset(times_token)
-      task_id.reset(token)
+      task_id.reset(task_id_token)
       with self._lock:
         self._running.remove(task)
+        self._tokens.pop(task.task_id, None)
         self._cancelling.discard(task.task_id)
       # Quiet housekeeping (metrics, observations) skips routine completion so
       # they don't flood the store; failures and cancellations always record.

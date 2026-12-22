@@ -1,6 +1,5 @@
 """Builds of Git applications' images on build workers, for their Deploys: which worker builds, the build task on its
 worker's build lock, and the discovery of the builds whose images a registry no longer holds."""
-import asyncio
 import logging
 from collections.abc import Iterable
 from datetime import timedelta
@@ -29,6 +28,7 @@ from services.worker_reports import WorkerReports
 from services.workers.rendering import (BUILD_UNIT, LOCAL_REGISTRY, REGISTRY_CONTAINER, REGISTRY_DIR, WORKER_UNIT, build_scope, registry_host,
                                         stack_scope)
 from services.workers.state import is_workable
+from utils.cancel import TaskCancelled, shield_cancel
 from utils.common import get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
@@ -249,9 +249,9 @@ class BuildsMixin:
                                     # After the keys are filled, so a placeholder in an argument is never filled.
                                     formatter=lambda text: text.replace("${BUILD_COMMAND}", render_build(
                                         deploy, build_context(url, sha, folder), f"{LOCAL_REGISTRY}/{tag}", run)))
-        left = False
         _, lines = await Tailscale().exec_command(hostname, f"{run}/build.sh", timeout=config.BUILD_TIMEOUT_SECONDS,
                                                   unit=BUILD_UNIT)
+        left = False
         digest = pushed_digest(lines)
         logger.info(f"Built and pushed {tag} as {digest}.")
       if left:
@@ -259,8 +259,11 @@ class BuildsMixin:
         left = False
       # After every await, so a cancel always reaches the handler below while the row is running.
       commands.settle_build(build_id, "succeeded", digest=digest)
-    except asyncio.CancelledError:
-      commands.settle_build(build_id, "cancelled", commands.CANCELLED)
+    except TaskCancelled as cancelled:
+      if cancelled.shutdown:
+        commands.settle_build(build_id, "interrupted", commands.INTERRUPTED)
+      else:
+        commands.settle_build(build_id, "cancelled", commands.CANCELLED)
       raise
     except Exception as error:
       received = WorkerReports().current(hostname)
@@ -271,7 +274,8 @@ class BuildsMixin:
       self._build_failed(application_id, hostname, reason, build_id)
     finally:
       if left:
-        await self._remove_run(hostname, run)
+        with shield_cancel():
+          await self._remove_run(hostname, run)
 
   @staticmethod
   async def _remove_run(hostname: str, run: str):

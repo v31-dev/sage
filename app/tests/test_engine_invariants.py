@@ -20,7 +20,7 @@ CLIENT_FACTORIES = {
 SUBPROCESS_CALLS = {"create_subprocess_exec", "create_subprocess_shell"}
 ENQUEUE_CALLS = {"add_task", "add_tasks", "add_restore"}
 QUEUE_MUTATIONS = ENQUEUE_CALLS | {
-    "cancel_tasks", "cancel_task", "pause_tasks", "resume_tasks",
+    "cancel_task", "pause_tasks", "resume_tasks",
     "end_restore", "stop_tasks", "dispatch_tick",
 }
 LOCK_FORBIDDEN_CALLS = QUEUE_MUTATIONS | {"changed", "publish"}
@@ -629,7 +629,7 @@ class Probe:
 
   def sample_queue_facts(self):
     def bad_cancel(current):
-      self.cancel_tasks(key=("probe",))
+      self.cancel_task("probe")
 
     def bad_dispatch(current):
       self.dispatch_tick()
@@ -647,7 +647,7 @@ class Probe:
   assert any("(Probe.locked_pause)" in hit and "'pause_tasks'" in hit for hit in lock_hits)
 
   fact_hits = _fact_callback_violations(analyzed)
-  assert any("bad_cancel" in hit and "self.cancel_tasks" in hit for hit in fact_hits)
+  assert any("bad_cancel" in hit and "self.cancel_task" in hit for hit in fact_hits)
   assert any("bad_dispatch" in hit and "self.dispatch_tick" in hit for hit in fact_hits)
   assert not any("ok_publish" in hit for hit in fact_hits)
 

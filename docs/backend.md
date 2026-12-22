@@ -54,8 +54,12 @@ trigger layer that only calls `Manager.request_*` functions.
     pending task whose scopes conflict with no running task and no earlier pending task (FIFO on conflict). A task
     waiting on an `after` dependency does not reserve its scopes or hold back later tasks until its dependency leaves
     the queue.
-  - **Precedence (`refused_by` / `cancels`):** directional admission rules matched by `(name, key_prefix)` so higher-
-    priority requests can refuse or cancel lower-priority ones without coupling unrelated tasks on the same scope.
+  - **Precedence (`refused_by` / `cancels`) & cooperative cancellation:** directional admission rules matched by
+    `(name, key_prefix)` so higher-priority requests can refuse or cancel lower-priority ones without coupling
+    unrelated tasks on the same scope. Running tasks receive a `CancelToken` (`utils/cancel.py`) in a `ContextVar`;
+    cancellation stops the active systemd unit on the worker (`sage-worker`, `sage-build`, `sage-container-<id>`, or ephemeral
+    `sage-cmd-*`) under `token.shield()` and raises `TaskCancelled` (`BaseException`), leaving cleanup and commit
+    blocks shielded.
 - **Persistence:** running and queued tasks live in memory (`snapshot()`). Terminal states (`completed`, `failed`,
   `cancelled`) persist to the `Task` table and publish on `task-history`. `quiet=True` tasks (high-frequency polling)
   record and keep log lines only on failure.
@@ -71,7 +75,8 @@ Queue lifecycle states (`QueueState`: `running`, `paused`, `restoring`, `stoppin
   request is refused, already-queued tasks drain, and `restore_platform` runs alone — replacing `data.db` with a fresh
   `state_generation`, reloading settings/memory, and triggering startup reconciliation in `finally`.
 - **Stopping:** the first `SIGTERM`/`SIGINT` (`app/main.py`) stops the scheduler, records pending tasks as cancelled,
-  drains running tasks, closes SSH connections, and checkpoints SQLite WAL before exit. A second signal exits
+  cooperatively cancels running tasks (except a running platform restore) with `shutdown=True` so worker units stop
+  cleanly, drains them, closes SSH connections, and checkpoints SQLite WAL before exit. A second signal exits
   immediately.
 
 ## Execution Modes, Pools And Logging
@@ -94,10 +99,10 @@ Executor pools live in `app/utils/executor.py`:
   - *Per-entity fan-out (`add_task` per subject)* — independent work where each subject needs its own scope, failure
     isolation, and deduplication.
   - *Sequential `await`s in one task* — ordered, dependent steps that must not overlap while holding the scope.
-- **Task context (`app/utils/logging.py`):** `run_task` binds `task_id`, `task_times`, `task_lines`, and
-  `active_executor` in `ContextVar`s; executor helpers copy context into worker threads so log lines, events, and
-  nested offloads inherit them automatically. High-frequency routes opt out of uvicorn access logs via
-  `openapi_extra=NO_ACCESS_LOG`.
+- **Task context (`app/utils/logging.py`, `app/utils/cancel.py`):** `run_task` binds `task_id`, `task_times`,
+  `task_lines`, `active_executor`, and `cancel_token` in `ContextVar`s; executor helpers copy context into worker
+  threads so log lines, events, cancellation checks, and nested offloads inherit them automatically. High-frequency
+  routes opt out of uvicorn access logs via `openapi_extra=NO_ACCESS_LOG`.
 
 ## Pushed Updates
 

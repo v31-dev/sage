@@ -554,7 +554,8 @@ class TestCorrections:
     await manager.observe_containers()
     assert ("recover", {"container_id": container.id, "incident": "d9"}, False) in requested(manager)
     assert scopes(manager, "recover") == [[placement_scope("w1", container.id)]]
-    manager.task_queue.cancel(scope="worker")
+    for task in list(manager.task_queue.snapshot()["queued"]):
+      manager.task_queue.cancel_task(task["task_id"])
     await manager.observe_containers()
     assert ("recover", {"container_id": container.id, "incident": "d9"}, False) in requested(manager)
 

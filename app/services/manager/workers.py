@@ -1,6 +1,5 @@
 """Worker observation and each worker's state, with what tells its pages that it changed; the convergence of a
 worker's stack with Sage and its repair; and adding, removing and rebooting a worker."""
-import asyncio
 import logging
 import re
 import shlex
@@ -31,6 +30,7 @@ from services.workers.rendering import (DEFAULT_DNS_CONTAINER, FIREWALL_FILES, F
                                         infra_fingerprint, prune_command, remove_edge_network_command, render_firewall, render_infrastructure,
                                         stack_scope, tmp_cleanup_command, tmp_marker_command, traefik_files_command, worker_scope)
 from services.workers.state import Workers, WorkerState, is_addressable, is_workable, worker_payload, worker_state
+from utils.cancel import cancellable_sleep
 from utils.common import get_env, utcnow
 from utils.errors import Conflict
 from utils.executor import run_in_executor_with_context
@@ -700,7 +700,7 @@ class WorkersMixin:
     Workers().record_setup(hostname, None)
     deadline, outcome, booted_at = monotonic() + config.WORKER_REBOOT_LIMIT_SECONDS, "unknown", None
     while monotonic() < deadline:
-      await asyncio.sleep(config.WORKER_REBOOT_POLL_SECONDS)
+      await cancellable_sleep(config.WORKER_REBOOT_POLL_SECONDS)
       try:
         boot = await self._boot_id(hostname)
       except Exception:

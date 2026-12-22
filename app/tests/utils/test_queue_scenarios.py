@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from utils.cancel import TaskCancelled, cancel_token, cancellable_sleep
 from utils.executor import active_executor, run_in_executor_with_context
 from utils.logging import TaskFailed, task_id
 from utils.queue import Cancelled, OnConflict, Outcome, QueueState, TaskQueue
@@ -97,15 +98,26 @@ class Job:
     self.sim.begin(self)
     try:
       if self.hold:
-        await self.gate.wait()
+        token = cancel_token.get()
+        if token is None:
+          await self.gate.wait()
+        else:
+          token.check()
+          wait_gate = asyncio.create_task(self.gate.wait())
+          wait_cancel = asyncio.create_task(token.wait())
+          done_tasks, pending = await asyncio.wait((wait_gate, wait_cancel), return_when=asyncio.FIRST_COMPLETED)
+          for task in pending:
+            task.cancel()
+          if wait_cancel in done_tasks and wait_gate not in done_tasks:
+            token.check()
       if self.delay:
-        await asyncio.sleep(self.delay)
+        await cancellable_sleep(self.delay)
       if self.block is not None:
         await run_in_executor_with_context(self.sim.block_in_thread, self.lane, self.block)
       if self.during:
         self.during(self)
       self.raise_if_failing()
-    except asyncio.CancelledError:
+    except TaskCancelled:
       if self.cleanup is not None:
         self.cleaning = True
         await self.cleanup.wait()
@@ -232,55 +244,33 @@ class Sim:
       self.jobs[label] = job
     return job
 
-  def cancel(self, key=None, name=None, scope=None):
-    """Cancel pending tasks, checked against the model: the pending ones with the key, the name and a scope at or below
-    `scope` (each when given) go, except the restore, and nothing else changes."""
-    before = self.queue.snapshot() if self.verify_admission else None
-    notified = self.notified
-    cancelled = self.queue.cancel(key, name, scope)
-    for label in cancelled:
-      self.jobs[label].cancelled = True
-    if before:
-      expected = [entry["task_id"] for entry in before["queued"]
-                  if (key is None or tuple(entry["key"]) == tuple(key)) and (name is None or entry["name"] == name)
-                  and (scope is None or any(scope == held or held.startswith(scope + ":") for held in entry["scopes"]))
-                  and not self.jobs[entry["task_id"]].restore]
-      assert cancelled == expected, f"cancelling {key} {name} {scope} cancelled {cancelled}, the model says {expected}"
-      after = self.queue.snapshot()
-      assert [entry["task_id"] for entry in after["queued"]] == [
-          entry["task_id"] for entry in before["queued"] if entry["task_id"] not in expected]
-      assert after["running"] == before["running"]
-      assert (self.notified > notified) == bool(cancelled), f"the cancel announced {self.notified - notified}"
-    return cancelled
-
   def cancel_task(self, label):
     """Cancel one task by its id, checked against the model: a pending one goes and nothing else changes, a running
     one stays listed as running, and the answer says which it was."""
-    before = self.queue.snapshot()
+    before = self.queue.snapshot() if self.verify_admission else None
     job = self.jobs.get(label)
     answer = self.queue.cancel_task(label)
-    after = self.queue.snapshot()
-    queued, running = ([entry["task_id"] for entry in before[part]] for part in ("queued", "running"))
-    if answer == Cancelled.REMOVED:
+    if answer == Cancelled.REMOVED and job is not None:
       job.cancelled = True
-      assert [entry["task_id"] for entry in after["queued"]] == [task_id for task_id in queued if task_id != label]
-    else:
-      if answer == Cancelled.CANCELLING:
-        job.targeted = True
-      assert after["queued"] == before["queued"]
-    assert after["running"] == before["running"]
-    expected = (Cancelled.UNKNOWN if label not in queued + running
-                else Cancelled.KEPT if job.restore or job.task != job.run
-                else Cancelled.REMOVED if label in queued
-                else Cancelled.CANCELLING)
-    assert answer == expected, f"cancelling {label} answered {answer}, the model says {expected}"
+    elif answer == Cancelled.CANCELLING and job is not None:
+      job.targeted = True
+    if before is not None:
+      after = self.queue.snapshot()
+      queued, running = ([entry["task_id"] for entry in before[part]] for part in ("queued", "running"))
+      if answer == Cancelled.REMOVED:
+        assert [entry["task_id"] for entry in after["queued"]] == [task_id for task_id in queued if task_id != label]
+      else:
+        assert after["queued"] == before["queued"]
+      assert after["running"] == before["running"]
+      expected = (Cancelled.UNKNOWN if label not in queued + running
+                  else Cancelled.KEPT if job.restore or job.task != job.run
+                  else Cancelled.REMOVED if label in queued
+                  else Cancelled.CANCELLING)
+      assert answer == expected, f"cancelling {label} answered {answer}, the model says {expected}"
     return answer
 
   def perform(self, label, scopes, options):
-    """A request from `random_operation`: a cancel, or a task to add."""
-    options = dict(options)
-    if "cancel" in options:
-      return self.cancel(**options["cancel"])
+    """A request from `random_operation`: a task to add."""
     return self.add(label, *scopes, **options)
 
   def check_admission(self, jobs, before):
@@ -481,12 +471,12 @@ class Sim:
       if job.runs == 1:
         ending = "failed" if job.fail else "completed"
       else:
-        assert self.superseded_later(job) or job.cancelled, f"{label} was accepted and never ran"
+        assert self.superseded_later(job) or job.cancelled or job.targeted, f"{label} was accepted and never ran"
         ending = "cancelled"
       expected = [["failed"]] if ending == "failed" else [[] if job.quiet else [ending]]
-      # Without the admission model, a running coroutine whose key an accepted request named in `cancels` may have been
-      # cancelled by it.
-      if job.runs == 1 and (job.targeted or not self.verify_admission and job.task == job.run and any(
+      # A running coroutine whose key an accepted request named in `cancels` (or cancelled by id) may have been
+      # cancelled by it, including between dispatch and its body starting.
+      if (job.targeted or not self.verify_admission and job.task == job.run and any(
               other.outcome == Outcome.ACCEPTED and any(is_named(job.name, job.key, named) for named in other.cancels)
               for other in self.jobs.values())):
         expected.append(["cancelled"])
@@ -570,21 +560,6 @@ class TestContainerOperations:
     assert sim.starts() == ["backup", "deploy#2"]
     assert sorted(sim.recorded) == [("backup", "completed"), ("deploy#1", "cancelled"), ("deploy#2", "completed"),
                                     ("stop#1", "cancelled")]
-
-  async def test_a_pending_lifecycle_request_is_cancelled_and_a_running_one_is_not(self, sim):
-    running = lifecycle(sim, "deploy#1", 1, "deploy", hold=True)
-    backup = sim.add("backup", container(2), key=("backup", "c2"), hold=True)
-    await sim.settle()
-    pending = lifecycle(sim, "stop#2", 2, "stop")
-    assert sim.cancel(("lifecycle", "c1")) == []
-    assert sim.cancel(("lifecycle", "c2")) == ["stop#2"]
-    assert sim.cancel(("lifecycle", "c2")) == []
-    assert sim.running() == ["deploy#1", "backup"] and sim.queued() == []
-    running.release()
-    backup.release()
-    await sim.drain()
-    sim.verify()
-    assert pending.runs == 0 and ("stop#2", "cancelled") in sim.recorded
 
   async def test_a_delete_supersedes_the_containers_queued_tasks_it_names_and_waits_for_the_running_one(self, sim):
     running = lifecycle(sim, "deploy#1", 1, "deploy", hold=True)
@@ -910,9 +885,9 @@ class TestAfter:
     first, = sim.add_together(build(sim, "build", "w0", hold=True))
     await sim.settle()
     cancelled = []
-    handle = sim.queue._handles["build"]
-    original = handle.cancel
-    handle.cancel = lambda *args: cancelled.append(1) or original(*args)
+    token = sim.queue._tokens["build"]
+    original = token.cancel
+    token.cancel = lambda *args, **kwargs: cancelled.append(1) or original(*args, **kwargs)
     sim.add_together(*((f"stop#{index}", [container(index)], dict(key=("stop", f"c{index}"),
                                                                   cancels=[("build", ("build", "a1"))]))
                        for index in range(3)))
@@ -1154,31 +1129,29 @@ class TestPauseAndStop:
     await sim.drain()
     sim.verify()
 
-  async def test_stopping_cancels_the_waiting_lets_the_running_finish_and_refuses_what_they_add(self, sim):
-    parent = sim.add("parent", container(1), hold=True,
-                     during=lambda job: sim.add("child", container(1), on_conflict=OnConflict.QUEUE))
+  async def test_stopping_cancels_the_waiting_and_cooperatively_cancels_the_running(self, sim):
+    sim.add("parent", container(1), hold=True)
     await sim.settle()
     sim.add("waiting", container(1), on_conflict=OnConflict.QUEUE)
     sim.queue.stop()
     assert sim.recorded == [("waiting", "cancelled")]
-    parent.release()
+    child = sim.add("child", container(1), on_conflict=OnConflict.QUEUE)
     await sim.until(lambda: not sim.running())
-    assert sorted(sim.recorded) == [("child", "cancelled"), ("parent", "completed"), ("waiting", "cancelled")]
-    assert sim.jobs["child"].outcome == Outcome.REFUSED
+    assert sorted(sim.recorded) == [("child", "cancelled"), ("parent", "failed"), ("waiting", "cancelled")]
+    assert child.outcome == Outcome.REFUSED
     assert sim.queue.state == QueueState.STOPPING
     assert sim.violations == []
 
 
 class TestShutdownOfTheLoop:
-  async def test_running_tasks_cancelled_by_the_loop_are_recorded_failed_and_free_their_scopes(self, sim):
+  async def test_running_tasks_cancelled_by_shutdown_are_recorded_failed_and_free_their_scopes(self, sim):
     jobs = [sim.add(f"deploy#{index}", container(index), hold=True) for index in range(5)]
     sim.add("queued-behind", container(0), on_conflict=OnConflict.QUEUE)
     await sim.settle()
     assert len(sim.running()) == 5
-    handles = list(sim.queue._handles.values())
-    for handle in handles:
-      handle.cancel()
-    await asyncio.gather(*handles, return_exceptions=True)
+    for token in list(sim.queue._tokens.values()):
+      token.cancel(shutdown=True)
+    await sim.until(lambda: not sim.running())
     assert sorted(label for label, status in sim.recorded if status == "failed") == sorted(job.label for job in jobs)
     assert sim.running() == []
     sim.queue.dispatch_tick()
@@ -1242,18 +1215,15 @@ def random_operation(rng, index):
   number = rng.choice(CONTAINERS)
   placement = container(number)
   kind = rng.choices(
-      ["deploy", "stop", "cancel", "delete", "reconcile", "user-reconcile", "observe", "setup", "certificate", "backup",
+      ["deploy", "stop", "delete", "reconcile", "user-reconcile", "observe", "setup", "certificate", "backup",
        "check", "flush", "delete-archive", "domain"],
-      weights=[20, 8, 3, 3, 24, 4, 6, 4, 3, 4, 5, 6, 5, 6])[0]
+      weights=[20, 8, 3, 24, 4, 6, 4, 3, 4, 5, 6, 5, 6])[0]
   options = dict(delay=rng.uniform(0, 0.012), fail=rng.choices([None, "task", "error"], [90, 5, 5])[0],
                  block=rng.choice([None, None, rng.uniform(0, 0.006)]), sync=rng.random() < 0.2)
   label = f"{kind}#{index}"
   if kind in ("deploy", "stop"):
     return label, [placement], dict(key=("lifecycle", f"c{number}"), name=kind, on_conflict=OnConflict.REVISE,
                                     refused_by=[("delete", ("delete", f"c{number}"))], **options)
-  if kind == "cancel":
-    operation = rng.choice(["deploy", "stop", "delete"])
-    return label, [], dict(cancel=dict(key=("delete" if operation == "delete" else "lifecycle", f"c{number}"), name=operation))
   if kind == "delete":
     return label, [placement], dict(key=("delete", f"c{number}"), name="delete", on_conflict=OnConflict.REPLACE,
                                     cancels=[(name, (slot, f"c{number}")) for name, slot in (
@@ -1315,9 +1285,8 @@ class TestAdmission:
     rng = random.Random(seed)
     sim.queue.pause()
     for index in range(600):
-      if rng.random() < 0.05:
-        sim.cancel(**rng.choice([dict(key=rng.choice([*KEYS, ("restore",)])), dict(scope=rng.choice(SCOPE_CHOICES)),
-                                 dict(key=rng.choice(KEYS), name=rng.choice(["deploy", "reconcile", "check"]))]))
+      if rng.random() < 0.05 and sim.jobs:
+        sim.cancel_task(rng.choice(list(sim.jobs)))
         continue
       restore = rng.random() < 0.03
       scopes = [] if restore else random_scopes(rng)
@@ -1340,8 +1309,8 @@ class TestAdmission:
     stop = asyncio.Event()
     ticker = asyncio.create_task(sim.run_ticker(stop))
     for index in range(500):
-      if rng.random() < 0.05:
-        sim.cancel(**rng.choice([dict(key=rng.choice(KEYS)), dict(scope=rng.choice(SCOPE_CHOICES))]))
+      if rng.random() < 0.05 and sim.jobs:
+        sim.cancel_task(rng.choice(list(sim.jobs)))
         continue
       sim.add(f"op#{index}", *random_scopes(rng), key=rng.choice(KEYS), on_conflict=rng.choice(list(OnConflict)),
               quiet=rng.random() < 0.4, delay=rng.uniform(0, 0.006),
@@ -1474,7 +1443,10 @@ class TestBruteForce:
       for index in range(per_thread):
         placement = rng.randrange(3)
         if rng.random() < 0.2:
-          sim.cancel(key=("lifecycle", f"c{placement}"))
+          queued = [entry["task_id"] for entry in sim.queue.snapshot()["queued"]
+                    if tuple(entry["key"]) == ("lifecycle", f"c{placement}")]
+          for task_id in queued:
+            sim.cancel_task(task_id)
         else:
           name = rng.choice(["deploy", "stop"])
           lifecycle(sim, f"t{number}-{name}#{index}", placement, name, delay=rng.uniform(0, 0.004),
@@ -1592,7 +1564,7 @@ class TestBruteForce:
       sim.perform(label, scopes, options)
       if index == restore_at:
         sim.add("restore", restore=True, delay=0.02, during=end, fail=rng.choice([None, "task"]))
-        sim.cancel(key=("restore",))
+        assert sim.cancel_task("restore") == Cancelled.KEPT
       await asyncio.sleep(rng.uniform(0, 0.003))
     await sim.drain()
     stop.set()
