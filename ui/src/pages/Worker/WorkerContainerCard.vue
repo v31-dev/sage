@@ -26,6 +26,13 @@ interface Props {
 const props = withDefaults(defineProps<Props>(), {})
 
 const showForceDelete = computed(() => props.worker.view.status === 'offline')
+// A forced Delete already running or waiting takes the container away; a non-forced Delete on an offline worker still
+// needs Force Delete to take it over.
+const forceDeleting = computed(
+  () =>
+    props.container.live === 'force_delete' ||
+    props.container.queued.some(request => request.operation === 'force_delete')
+)
 const applicationLabel = computed(
   () => `${props.container.application.project.label} / ${props.container.application.label}`
 )
@@ -61,6 +68,8 @@ async function onConfirmForceDelete() {
           :icon="Trash"
           icon-only
           destructive
+          :disabled="forceDeleting"
+          disabledReason="This container is being deleted."
           :onConfirm="onConfirmForceDelete"
         />
       </CardAction>
