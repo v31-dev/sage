@@ -3,6 +3,7 @@ worker's stack with Sage and its repair; and adding, removing and rebooting a wo
 import logging
 import re
 import shlex
+from collections.abc import Sequence
 from time import monotonic
 
 from peewee import JOIN
@@ -10,7 +11,7 @@ from peewee import JOIN
 import config
 from services.certs import TEMPLATE_DIGEST, Certs
 from services.cloudflare import Cloudflare
-from services.containers.placement import networks_command, placement_scope, placement_unit, runtime_owner
+from services.containers.placement import networks_command, runtime_owner
 from services.db.models import Application, Container, Domain, Instance, Project, Worker
 from services.domains.callers import called_names, caller_aliases
 from services.domains.config import parse_route_listing, routes_command
@@ -25,10 +26,11 @@ from services.workers import commands
 from services.workers.decisions import (TASKS, addressable, alias_changes, correction, dns_exceptions, edge_subnets, parse_aliases, parse_networks,
                                         reboot_outcome, split_stack, stack_services, status_change, stray_traefik_files, traefik_network_changes,
                                         worker_claim_refusal, worker_owner)
-from services.workers.rendering import (DEFAULT_DNS_CONTAINER, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH, REGISTRY_DIR, TRAEFIK_CONTAINER,
-                                        WORKER_UNIT, InfraInputs, applications_memory_mb, edge_network_command, firewall_fingerprint,
-                                        infra_fingerprint, prune_command, remove_edge_network_command, render_firewall, render_infrastructure,
-                                        stack_scope, tmp_cleanup_command, tmp_marker_command, traefik_files_command, worker_scope)
+from services.workers.rendering import (BUILD_UNIT, DEFAULT_DNS_CONTAINER, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH, PRUNE_UNIT,
+                                        REGISTRY_DIR, TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, build_scope,
+                                        edge_network_command, firewall_fingerprint, infra_fingerprint, prune_command, remove_edge_network_command,
+                                        render_firewall, render_infrastructure, stack_scope, tmp_cleanup_command, tmp_marker_command,
+                                        traefik_files_command, worker_scope, workload_scope)
 from services.workers.state import Workers, WorkerState, is_addressable, is_workable, worker_payload, worker_state
 from utils.cancel import cancellable_sleep
 from utils.common import get_env, utcnow
@@ -207,7 +209,12 @@ class WorkersMixin:
         self.request_convergence(hostname)
       elif wanted == "repair":
         self.stack_repairs[hostname] = now
-        self.request_stack_repair(hostname)
+        if (any(s not in config.BUILD_STACK_SERVICES for s in state.report.stack_down)
+                or state.view.reason in ("traefik_down", "not_reporting") or not state.report.stack_down):
+          self.request_stack_repair(hostname)
+        if worker.builds and (any(s in config.BUILD_STACK_SERVICES for s in state.report.stack_down)
+                              or state.view.reason == "not_reporting"):
+          self.request_registry_repair(hostname)
     # Read again: a worker added during the look is kept, and what a write crossing a removal put back goes.
     configured = {worker.hostname for worker in Worker.select(Worker.hostname)}
     for held in (self.setup_failures, self.removal_failures, self.stack_repairs):
@@ -314,7 +321,7 @@ class WorkersMixin:
         record_worker_event(hostname, "infrastructure", "succeeded", reason={"failed": failed} if failed else None)
       else:
         logger.info("Its stack is up to date.")
-        await self._start_stack(hostname, worker.builds)
+        await self._start_stack(hostname, stack_services(worker.builds))
       if not worker.builds:
         # Its registry is gone with its builds, which its rows went with; what it held is housekeeping.
         try:
@@ -381,8 +388,9 @@ class WorkersMixin:
       self.worker_state.check()
 
   def request_stack_repair(self, hostname: str):
-    """Queues the start of whatever of the worker's stack is stopped. It holds the stack's own scope, so a deploy on the
-    worker does not delay it; convergence and reboot, holding the whole worker, exclude it."""
+    """Queues the start of whatever of the worker's non-build stack is stopped. It holds the stack's own scope, so a
+    deploy or registry cleanup on the worker does not delay it; convergence and reboot, holding the whole worker,
+    exclude it."""
     self.add_task(task=self.repair_worker_stack, key=("repair_worker_stack", hostname), scopes={stack_scope(hostname)},
                   executor="main", params={"hostname": hostname}, labels={"Worker": hostname})
 
@@ -395,7 +403,7 @@ class WorkersMixin:
     _, networks = await Tailscale().exec_command(hostname, edge_network_command(), timeout=30)
     subnets = edge_subnets(networks)
     Workers().record_edge_subnets(hostname, subnets)
-    started, failed = await self._start_stack(hostname, worker.builds)
+    started, failed = await self._start_stack(hostname, stack_services(builds=False))
     if started or failed:
       record_worker_event(hostname, "repair", "succeeded", reason={"started": started, "failed": failed})
       outcome = "; ".join(f"{verb} {', '.join(names)}" for verb, names in (("restarted", started), ("could not restart", failed)) if names)
@@ -408,12 +416,31 @@ class WorkersMixin:
       logger.info(f"Worker {hostname}'s edge network subnet changed; its setup follows.")
       self.request_convergence(hostname)
 
+  def request_registry_repair(self, hostname: str):
+    """Queues the start of any stopped build-stack service (the registry) on a build worker. It holds the worker's
+    build scope, so it serializes behind `clean_registry` and builds while stack repairs run independently."""
+    self.add_task(task=self.repair_registry, key=("repair_registry", hostname), scopes={build_scope(hostname)},
+                  executor="main", params={"hostname": hostname}, labels={"Worker": hostname})
+
+  async def repair_registry(self, hostname: str):
+    worker = Worker.get_or_none(Worker.hostname == hostname)
+    if worker is None or not worker.builds or not is_workable(hostname):
+      logger.info(f"Worker {hostname} doesn't run builds or isn't online; nothing to repair.")
+      return
+    await Tailscale().stop_unit(hostname, BUILD_UNIT)
+    started, failed = await self._start_stack(hostname, list(config.BUILD_STACK_SERVICES), unit=BUILD_UNIT)
+    if started or failed:
+      record_worker_event(hostname, "repair", "succeeded", reason={"started": started, "failed": failed})
+      outcome = "; ".join(f"{verb} {', '.join(names)}" for verb, names in (("restarted", started), ("could not restart", failed)) if names)
+      Notifications().notify(f"Worker {hostname}: {outcome}.", "warning", f"/workers/{hostname}", ("repair_registry", hostname))
+    else:
+      logger.info(f"Worker {hostname}'s registry has nothing to start.")
+
   def request_traefik_networks(self, hostname: str | None = None):
     """Queues the check of Traefik's attachment to the applications' networks on `hostname` or on every worker reachable
     and set up: a change to what a name allows, to its name or to a worker's address reaches the callers on every
     worker. It holds the stack's scope, as everything that recreates Traefik does, and none of a container's, so it
-    waits for neither a deploy nor a delete; one requested while one runs follows it. What it can't change without a
-    container's scope it requests as `attach_traefik_networks`."""
+    waits for neither a deploy nor a delete; one requested while one runs follows it."""
     hostnames = [hostname] if hostname is not None else [worker.hostname for worker in Worker.select(Worker.hostname)
                                                          if is_workable(worker.hostname)]
     for name in hostnames:
@@ -426,32 +453,12 @@ class WorkersMixin:
       logger.info(f"Worker {hostname} is not there to attach Traefik on; nothing to do.")
       return
     await Tailscale().stop_unit(hostname, WORKER_UNIT)
-    if due := await self._attach_traefik(hostname, held=set()):
-      logger.info(f"{len(due)} networks wait for their containers: their change is requested.")
-      self.add_task(task=self.attach_traefik_networks, key=("attach_traefik_networks", hostname),
-                    scopes={stack_scope(hostname), *(placement_scope(hostname, container_id) for container_id in due)},
-                    executor="main", params={"hostname": hostname, "container_ids": sorted(due)}, labels={"Worker": hostname},
-                    on_conflict=OnConflict.REPLACE)
+    await self._attach_traefik(hostname)
 
-  async def attach_traefik_networks(self, hostname: str, container_ids: list[str]):
-    """Changes Traefik's attachment to the networks of `container_ids`, holding their scopes, so that no Deploy, Stop,
-    Delete or orphan cleanup of theirs, and nothing their earlier work left running, runs Compose on a network while
-    Traefik joins or removes it. Changes due on others since the check have it run again."""
-    if not is_workable(hostname):
-      logger.info(f"Worker {hostname} is not there to attach Traefik on; nothing to do.")
-      return
-    await Tailscale().stop_unit(hostname, WORKER_UNIT)
-    for container_id in container_ids:
-      await Tailscale().stop_unit(hostname, placement_unit(container_id))
-    if await self._attach_traefik(hostname, held=set(container_ids)):
-      self.request_traefik_networks(hostname)
-
-  async def _attach_traefik(self, hostname: str, held: set[str] | None = None) -> set[str]:
-    """Attaches Traefik to the network of each of the worker's containers in `held` (each one when None), under the
-    names that application may call, attaches it again where those names changed, and removes the networks of
-    containers gone in `held` (each one when None), which their Compose project leaves while Traefik is on them. A
-    network that went meanwhile is not a failure. The ids of the containers outside `held` whose networks it left
-    unchanged."""
+  async def _attach_traefik(self, hostname: str):
+    """Attaches Traefik to the network of each of the worker's containers, under the names that application may call,
+    attaches it again where those names changed, and removes the networks of containers gone, which their Compose
+    project leaves while Traefik is on them. A network that went meanwhile is not a failure."""
     listed_at = utcnow()
     _, listing = await Tailscale().exec_command(hostname, networks_command(), timeout=30, listing=True)
     applications = {container.id: container.application_id
@@ -471,11 +478,6 @@ class WorkersMixin:
           f"{{{{join $network.Aliases \",\"}}}}{{{{println}}}}{{{{end}}}}' {TRAEFIK_CONTAINER}", timeout=30, listing=True)
       current = parse_aliases(lines)
     again = alias_changes(networks, aliases, current)
-    containers = {network.name: network.container_id for network in networks}
-    due = {containers[name] for name in (*attach, *again, *remove) if held is not None and containers[name] not in held}
-    attach = [name for name in attach if containers[name] not in due]
-    again = [name for name in again if containers[name] not in due]
-    remove = [name for name in remove if containers[name] not in due]
     gone = "! docker network inspect {} >/dev/null 2>&1"
 
     def connect(name):
@@ -492,9 +494,8 @@ class WorkersMixin:
     if changes:
       logger.info(f"Traefik on {hostname} is attached to {len(attach)} more networks and again to {len(again)} whose "
                   f"names changed; {len(remove)} unused ones removed.")
-    elif not due:
+    else:
       logger.info("Traefik's networks need no change.")
-    return due
 
   def request_worker_tmp_cleanup(self):
     """Queues, for each worker reachable and set up, the removal of what its temp folder (`WORKER_TMP_DIR`) held when
@@ -530,22 +531,23 @@ class WorkersMixin:
 
   def request_worker_prune(self):
     """Queues, for each worker reachable and set up, the removal of the images no container uses and the build cache,
-    those older than `WORKER_PRUNE_AFTER_HOURS`, once what earlier worker, placement and build commands left running is
-    stopped. It holds the whole worker, so no Deploy pulls an image there meanwhile, and runs as a `sage-worker` unit,
-    which a lost connection stops before its task ends."""
+    those older than `WORKER_PRUNE_AFTER_HOURS`, once what earlier prune, placement and build commands left running is
+    stopped. It holds the worker's workload scope, so no Deploy or build runs there meanwhile while routing, certs and
+    stack repair stay free, and runs as a `sage-prune` unit, which a lost connection stops before its task ends."""
     for worker in Worker.select(Worker.hostname):
       if is_workable(worker.hostname):
-        self.add_task(task=self.prune_worker, key=("prune_worker", worker.hostname), scopes={worker_scope(worker.hostname)},
-                      executor="main", params={"hostname": worker.hostname}, labels={"Worker": worker.hostname})
+        self.add_task(task=self.prune_worker, key=("prune_worker", worker.hostname),
+                      scopes={workload_scope(worker.hostname)}, executor="main",
+                      params={"hostname": worker.hostname}, labels={"Worker": worker.hostname})
 
   async def prune_worker(self, hostname: str):
     if not is_workable(hostname):
       logger.info(f"Worker {hostname} is not there to prune; nothing to do.")
       return
     try:
-      await Tailscale().stop_worker_units(hostname)
+      await Tailscale().stop_workload_units(hostname)
       _, lines = await Tailscale().exec_command(hostname, prune_command(config.WORKER_PRUNE_AFTER_HOURS),
-                                                timeout=config.WORKER_PRUNE_TIMEOUT_SECONDS, unit=WORKER_UNIT, listing=True)
+                                                timeout=config.WORKER_PRUNE_TIMEOUT_SECONDS, unit=PRUNE_UNIT, listing=True)
     except Exception as error:
       record_worker_event(hostname, "prune", "failed", reason={"error": str(error)})
       raise
@@ -746,21 +748,21 @@ class WorkersMixin:
     _, lines = await Tailscale().exec_command(hostname, "cat /proc/sys/kernel/random/boot_id", timeout=10, listing=True)
     return lines[0].strip()
 
-  async def _start_stack(self, hostname: str, builds: bool) -> tuple[list[str], list[str]]:
-    """Recreates the services of the worker's stack (`stack_services`, given whether it runs builds) that are not
-    running and leaves those that run alone: the essential ones first, whose failure raises, then the others, whose
-    failure is logged. The services it started and those it could not."""
+  async def _start_stack(self, hostname: str, services: Sequence[str], unit: str = WORKER_UNIT) -> tuple[list[str], list[str]]:
+    """Recreates the services among `services` that are not running and leaves those that run alone: the essential ones
+    first, whose failure raises, then the others, whose failure is logged. The services it started and those it could
+    not."""
     compose = f"docker compose -f {config.WORKER_HOME_DIR}/docker-compose.yml"
     _, lines = await Tailscale().exec_command(hostname, f"{compose} ps --services --status running", timeout=60, listing=True)
-    essential, non_essential = split_stack([service for service in stack_services(builds)
+    essential, non_essential = split_stack([service for service in services
                                             if service not in {line.strip() for line in lines}])
     started, failed = [], []
     if essential:
-      await self._recreate(hostname, essential)
+      await self._recreate(hostname, essential, unit=unit)
       started += essential
     if non_essential:
       try:
-        await self._recreate(hostname, non_essential)
+        await self._recreate(hostname, non_essential, unit=unit)
         started += non_essential
       except Exception as error:
         logger.warning(f"Could not start {', '.join(non_essential)}: {error}")
@@ -769,12 +771,12 @@ class WorkersMixin:
       logger.info(f"Started the stopped parts of its stack: {', '.join(started)}.")
     return started, failed
 
-  async def _recreate(self, hostname: str, services: list[str]):
+  async def _recreate(self, hostname: str, services: list[str], unit: str = WORKER_UNIT):
     """Replaces the containers of the stack's `services`: a container whose task containerd failed to clean up can't be
     started again, only replaced, and a new one reads the files and image as they are now."""
     await Tailscale().exec_command(
         hostname, f"docker compose -f {config.WORKER_HOME_DIR}/docker-compose.yml up -d --force-recreate --quiet-pull {' '.join(services)}",
-        timeout=120, unit=WORKER_UNIT)
+        timeout=120, unit=unit)
 
   def request_worker_paths(self):
     """Queues the look at how each reachable worker is reached."""

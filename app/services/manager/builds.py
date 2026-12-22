@@ -25,8 +25,7 @@ from services.notification import Notifications
 from services.tailscale import Tailscale
 from services.updates import Fact, Updates, UpdateSource
 from services.worker_reports import WorkerReports
-from services.workers.rendering import (BUILD_UNIT, LOCAL_REGISTRY, REGISTRY_CONTAINER, REGISTRY_DIR, WORKER_UNIT, build_scope, registry_host,
-                                        stack_scope)
+from services.workers.rendering import BUILD_UNIT, LOCAL_REGISTRY, REGISTRY_CONTAINER, REGISTRY_DIR, build_scope, registry_host
 from services.workers.state import is_workable
 from utils.cancel import TaskCancelled, shield_cancel
 from utils.common import get_env, new_id, utcnow
@@ -328,7 +327,7 @@ class BuildsMixin:
 
   def _queue_registry_cleanup(self, hostname: str):
     return self.add_task(task=self.clean_registry, key=("clean_registry", hostname),
-                         scopes={build_scope(hostname), stack_scope(hostname)}, executor="main",
+                         scopes={build_scope(hostname)}, executor="main",
                          params={"hostname": hostname}, labels={"Worker": hostname})
 
   def request_worker_registry_cleanup(self, hostname: str) -> str:
@@ -344,7 +343,7 @@ class BuildsMixin:
 
   def request_registry_cleanup(self):
     """Queues, for each worker that runs builds and is reachable and set up, the cleanup of its registry, holding its
-    build lock and its stack, so no build pushes and no stack repair starts the registry meanwhile."""
+    build lock, so no build pushes and no registry repair restarts the registry meanwhile."""
     for worker in Worker.select(Worker.hostname).where(Worker.builds):
       if is_workable(worker.hostname):
         self._queue_registry_cleanup(worker.hostname)
@@ -360,7 +359,6 @@ class BuildsMixin:
       return
     try:
       await Tailscale().stop_unit(hostname, BUILD_UNIT)
-      await Tailscale().stop_unit(hostname, WORKER_UNIT)
       in_use = set()
       for other in list(Worker.select(Worker.hostname).where(~Worker.removing)):
         if not is_workable(other.hostname):
@@ -415,7 +413,7 @@ class BuildsMixin:
                   + (f"; {len(unused - deleted)} could not be deleted" if unused - deleted else "") + ".")
       if deleted:
         await Tailscale().exec_command(hostname, collect_command(REGISTRY_CONTAINER, f"{config.WORKER_HOME_DIR}/{REGISTRY_DIR}"),
-                                       timeout=config.REGISTRY_COLLECT_TIMEOUT_SECONDS, unit=WORKER_UNIT)
+                                       timeout=config.REGISTRY_COLLECT_TIMEOUT_SECONDS, unit=BUILD_UNIT)
         logger.info("The registry's storage is collected.")
       record_worker_event(hostname, "registry_cleanup", "succeeded",
                           reason={"deleted": len(deleted), "kept": len(held) - len(deleted)})

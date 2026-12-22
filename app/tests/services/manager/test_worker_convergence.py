@@ -11,7 +11,7 @@ import pytest
 import config
 from services.certs import Certs
 from services.cloudflare import Cloudflare
-from services.containers.placement import UNIT_PREFIX, networks_command, placement_scope, placement_unit
+from services.containers.placement import UNIT_PREFIX, placement_scope
 from services.db.models import Application, Container, Domain, DomainCaller, Instance, Worker, WorkerEvent
 from services.domains.config import routes_command
 from services.manager.domains import DomainsMixin
@@ -22,8 +22,8 @@ from services.tailscale import CommandError, Tailscale
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from services.workers import commands
 from services.workers.decisions import stack_services
-from services.workers.rendering import (BUILD_UNIT, WORKER_UNIT, InfraInputs, firewall_fingerprint, infra_fingerprint, remove_edge_network_command,
-                                        render_firewall, stack_scope, worker_scope)
+from services.workers.rendering import (BUILD_UNIT, PRUNE_UNIT, WORKER_UNIT, InfraInputs, build_scope, firewall_fingerprint, infra_fingerprint,
+                                        remove_edge_network_command, render_firewall, stack_scope, worker_scope)
 from services.workers.state import Workers, is_workable
 from tests.services.manager.test_containers import Worker as ShellWorker
 from utils.cancel import CancelToken, TaskCancelled, cancel_token, check_cancelled
@@ -89,7 +89,13 @@ class Hosts:
   async def stop_worker_units(self, hostname):
     await self.exec_command(
         hostname,
-        stop_unit_command(f"{WORKER_UNIT}.service", f"{BUILD_UNIT}.service", f"{UNIT_PREFIX}-*.service"),
+        stop_unit_command(f"{WORKER_UNIT}.service", f"{PRUNE_UNIT}.service", f"{BUILD_UNIT}.service", f"{UNIT_PREFIX}-*.service"),
+        timeout=30)
+
+  async def stop_workload_units(self, hostname):
+    await self.exec_command(
+        hostname,
+        stop_unit_command(f"{PRUNE_UNIT}.service", f"{BUILD_UNIT}.service", f"{UNIT_PREFIX}-*.service"),
         timeout=30)
 
   async def exec_command(self, hostname, command, timeout=300, unit=None, listing=False):
@@ -805,19 +811,16 @@ class TestTraefikNetworks:
     hosts.networks.append(f"sage-{container.id} {container.id} 172.23.0.0/16, sage-{container.id},")
     return container
 
-  async def test_the_check_queues_the_change_of_every_network_due_holding_them(
-          self, manager, hosts, placed, other, caplog):
-    caplog.set_level("INFO")
+  async def test_sync_attaches_and_removes_networks_directly_in_the_worker_unit(
+          self, manager, hosts, placed, other):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     await manager.sync_traefik_networks("w1")
-    assert "3 networks wait for their containers: their change is requested." in caplog.messages
-    assert self.changes(hosts) == []
-    ((task,),) = [manager.task_queue.snapshot()["queued"]]
-    assert (task["name"], task["key"], set(task["scopes"]), task["params"], task["quiet"]) == (
-        "attach_traefik_networks", ["attach_traefik_networks", "w1"],
-        {stack_scope("w1"), placement_scope("w1", placed.id), placement_scope("w1", other.id),
-         placement_scope("w1", self.GONE)},
-        {"hostname": "w1", "container_ids": sorted([placed.id, other.id, self.GONE])}, False)
+    changes = self.changes(hosts)
+    assert len(changes) == 3 and all(hosts.units[command] == WORKER_UNIT for command in changes)
+    assert any(f"docker network connect sage-{placed.id} traefik" in command for command in changes)
+    assert any(f"docker network connect sage-{other.id} traefik" in command for command in changes)
+    assert any(f"docker network rm sage-{self.GONE}" in command for command in changes)
+    assert requested(manager) == []
 
   async def test_the_check_with_nothing_to_change_queues_nothing(self, manager, hosts, worker, application, caplog):
     caplog.set_level("INFO")
@@ -827,113 +830,6 @@ class TestTraefikNetworks:
     await manager.sync_traefik_networks("w1")
     assert (self.changes(hosts), requested(manager)) == ([], [])
     assert "Traefik's networks need no change." in caplog.messages
-
-  async def test_the_change_touches_only_the_networks_it_holds_and_asks_for_the_check_for_the_rest(
-          self, manager, hosts, placed, other):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
-    await manager.attach_traefik_networks("w1", [placed.id])
-    (attached,) = self.changes(hosts)
-    assert f"docker network connect sage-{placed.id} traefik" in attached
-    assert f"sage-{other.id}" not in attached and f"sage-{self.GONE}" not in attached
-    assert hosts.units[attached] == WORKER_UNIT
-    assert requested(manager) == [("sync_traefik_networks", ["sync_traefik_networks", "w1"], ["worker:w1:stack"], False)]
-
-  async def test_each_network_change_runs_in_the_worker_unit(self, manager, hosts, placed, other):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
-    await manager.attach_traefik_networks("w1", [placed.id, other.id, self.GONE])
-    changes = self.changes(hosts)
-    assert len(changes) == 3 and all(hosts.units[command] == WORKER_UNIT for command in changes)
-    assert any(f"docker network connect sage-{placed.id} traefik" in command for command in changes)
-    assert any(f"docker network connect sage-{other.id} traefik" in command for command in changes)
-    assert any(f"docker network rm sage-{self.GONE}" in command for command in changes)
-
-  async def test_the_change_stops_the_leftovers_of_each_container_it_holds_before_touching_a_network(
-          self, manager, hosts, placed, other):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
-    await manager.attach_traefik_networks("w1", [placed.id, other.id])
-    first_network = next(index for index, command in enumerate(hosts.commands) if "docker network" in command
-                         or command == networks_command())
-    for container in (placed, other):
-      assert stop_unit_command(f"{placement_unit(container.id)}.service") in hosts.commands[:first_network]
-
-  async def test_the_change_whose_container_leftovers_cannot_be_stopped_changes_no_network(self, manager, hosts, placed):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
-    failing = stop_unit_command(f"{placement_unit(placed.id)}.service")
-    hosts.fails = failing
-    with pytest.raises(Exception):
-      await manager.attach_traefik_networks("w1", [placed.id])
-    assert hosts.commands[-1] == failing
-
-  async def test_the_change_holding_every_network_due_asks_for_nothing_more(self, manager, hosts, placed, other):
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
-    await manager.attach_traefik_networks("w1", [placed.id, other.id, self.GONE])
-    assert requested(manager) == []
-
-  async def test_the_change_on_a_worker_not_set_up_does_nothing(self, manager, hosts, placed):
-    await manager.attach_traefik_networks("w1", [placed.id])
-    assert hosts.commands == []
-
-  async def test_the_change_never_runs_beside_a_delete_of_a_container_it_holds(self, manager, hosts, placed):
-    """On the real queue, with the scopes the check requested: a Delete running holds the change back until it ends,
-    and a change running holds a Delete back."""
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
-    await manager.sync_traefik_networks("w1")
-    ((change,),) = [manager.task_queue.snapshot()["queued"]]
-    for first in ("delete", "attach_traefik_networks"):
-      started, release = [], asyncio.Event()
-      queue = TaskQueue(SCOPES, {"main": manager.pool}, names=TASK_NAMES)
-
-      def body(name):
-        async def run(**_):
-          started.append(name)
-          await release.wait()
-        return run
-
-      requests = {"delete": (("delete", placed.id), {placement_scope("w1", placed.id)}),
-                  "attach_traefik_networks": (tuple(change["key"]), set(change["scopes"]))}
-      for name in (first, *(other for other in requests if other != first)):
-        key, scopes = requests[name]
-        queue.add_task(task=body(name), key=key, name=name, scopes=scopes, executor="main")
-      queue.dispatch_tick()
-      await asyncio.sleep(0)
-      assert started == [first]
-      release.set()
-      for _ in range(5):
-        await asyncio.sleep(0)
-      queue.dispatch_tick()
-      await asyncio.sleep(0)
-      assert len(started) == 2
-
-  async def test_the_change_never_runs_beside_orphan_cleanup_of_a_container_it_removes(self, manager, hosts, placed):
-    """On the real queue, with the scopes the check requested: an orphan cleanup running holds the change back until it
-    ends, and a change running holds the orphan cleanup back."""
-    Workers().record_setup("w1", "succeeded", "100.64.0.2")
-    await manager.sync_traefik_networks("w1")
-    ((change,),) = [manager.task_queue.snapshot()["queued"]]
-    for first in ("cleanup_orphan", "attach_traefik_networks"):
-      started, release = [], asyncio.Event()
-      queue = TaskQueue(SCOPES, {"main": manager.pool}, names=TASK_NAMES)
-
-      def body(name):
-        async def run(**_):
-          started.append(name)
-          await release.wait()
-        return run
-
-      requests = {"cleanup_orphan": (("cleanup_orphan", "w1", self.GONE), {placement_scope("w1", self.GONE)}),
-                  "attach_traefik_networks": (tuple(change["key"]), set(change["scopes"]))}
-      for name in (first, *(other for other in requests if other != first)):
-        key, scopes = requests[name]
-        queue.add_task(task=body(name), key=key, name=name, scopes=scopes, executor="main")
-      queue.dispatch_tick()
-      await asyncio.sleep(0)
-      assert started == [first]
-      release.set()
-      for _ in range(5):
-        await asyncio.sleep(0)
-      queue.dispatch_tick()
-      await asyncio.sleep(0)
-      assert len(started) == 2
 
   async def test_with_nothing_to_change_nothing_is_run(self, manager, hosts, worker, application):
     container = Container.create(application=application, worker=worker)
@@ -1007,7 +903,9 @@ class TestTraefikNetworks:
 
 
 STACK_STOP = stop_unit_command(f"{WORKER_UNIT}.service")
-WORKER_STOP = stop_unit_command(f"{WORKER_UNIT}.service", f"{BUILD_UNIT}.service", f"{UNIT_PREFIX}-*.service")
+BUILD_STOP = stop_unit_command(f"{BUILD_UNIT}.service")
+WORKER_STOP = stop_unit_command(f"{WORKER_UNIT}.service", f"{PRUNE_UNIT}.service", f"{BUILD_UNIT}.service",
+                                f"{UNIT_PREFIX}-*.service")
 REBOOT_COMMAND = "systemd-run --quiet --no-block --collect --unit=sage-worker-reboot /bin/sh -c 'sleep 2 && reboot'"
 
 
@@ -1046,14 +944,23 @@ class TestLeftovers:
     ((level, text, _),) = notices()
     assert level == "warning" and "Sage's services on it could not be stopped" in text and text.endswith("remove Sage's files by hand.")
 
-  @pytest.mark.parametrize("task", ["repair_worker_stack", "sync_traefik_networks", "attach_traefik_networks"])
+  @pytest.mark.parametrize("task", ["repair_worker_stack", "sync_traefik_networks"])
   async def test_a_stack_task_whose_leftovers_cannot_be_stopped_runs_nothing_else(self, manager, hosts, worker, task):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     hosts.running -= {"traefik"}
     hosts.fails = STACK_STOP
     with pytest.raises(Exception):
-      await getattr(manager, task)("w1", *([[]] if task == "attach_traefik_networks" else []))
+      await getattr(manager, task)("w1")
     assert hosts.commands == [STACK_STOP]
+
+  async def test_repair_registry_whose_leftovers_cannot_be_stopped_runs_nothing_else(self, manager, hosts, worker):
+    Worker.update(builds=True).where(Worker.hostname == "w1").execute()
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    hosts.running -= {"registry"}
+    hosts.fails = BUILD_STOP
+    with pytest.raises(Exception):
+      await manager.repair_registry("w1")
+    assert hosts.commands == [BUILD_STOP]
 
   @pytest.mark.parametrize("task", ["converge_worker", "remove_worker"])
   async def test_another_sages_worker_keeps_its_units(self, manager, hosts, provider, worker, task):
@@ -1761,12 +1668,32 @@ class TestBuilds:
     assert WorkerEvent.get(action="infrastructure", transition="succeeded").reason == {"failed": ["vector", "registry"]}
     assert not {"vector", "registry"} & hosts.running
 
-  async def test_a_repair_starts_a_stopped_registry_on_a_worker_with_builds(self, manager, hosts, builder, notices):
+  async def test_stack_repair_leaves_registry_to_repair_registry_on_build_scope(self, manager, hosts, builder, notices):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     hosts.running -= {"registry"}
     await manager.repair_worker_stack("w1")
+    assert "registry" not in hosts.running
+    assert (events(), notices()) == ([], [])
+
+    await manager.repair_registry("w1")
     assert "registry" in hosts.running
+    recreate = next(command for command in hosts.commands if "--force-recreate" in command)
+    assert hosts.units[recreate] == BUILD_UNIT
+    assert events() == [("repair", "succeeded")]
     assert notices() == [("warning", "Worker w1: restarted registry.", WORKER_PAGE)]
+
+  async def test_repair_registry_does_nothing_when_already_running_or_not_build_worker(self, manager, hosts, worker, notices, caplog):
+    caplog.set_level("INFO")
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    await manager.repair_registry("w1")
+    assert hosts.commands == [] and (events(), notices()) == ([], [])
+
+    Worker.update(builds=True).where(Worker.hostname == "w1").execute()
+    hosts.running.add("registry")
+    await manager.repair_registry("w1")
+    assert not any("--force-recreate" in command for command in hosts.commands)
+    assert (events(), notices()) == ([], [])
+    assert "Worker w1's registry has nothing to start." in caplog.messages
 
   async def test_a_repair_never_starts_a_registry_on_a_worker_without_builds(self, manager, hosts, worker, notices):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
@@ -1774,14 +1701,50 @@ class TestBuilds:
     assert "registry" not in hosts.running and not any("--force-recreate" in command for command in hosts.commands)
     assert (events(), notices()) == ([], [])
 
-  async def test_a_stopped_registry_is_repaired_while_the_worker_stays_online(self, manager, hosts, builder, monotonic):
+  async def test_a_stopped_registry_is_repaired_on_build_scope_while_the_worker_stays_online(self, manager, hosts, builder, monotonic):
     hosts.running -= {"registry"}
     Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform", subdomain="red", builds=True)
     report(running=hosts.running)
     manager.worker_state.check()
     assert manager.worker_state.last["w1"].view.status == "online"
     await manager.observe_workers()
-    assert [name for name, *_ in requested(manager)] == ["repair_worker_stack"]
+    assert requested(manager) == [("repair_registry", ["repair_registry", "w1"], [build_scope("w1")], False)]
+
+  async def test_both_stack_and_registry_repairs_are_requested_when_both_are_down(self, manager, hosts, builder, monotonic):
+    hosts.running -= {"traefik", "registry"}
+    Workers().record_setup("w1", "succeeded", "100.64.0.2", "tunnel-platform", subdomain="red", builds=True)
+    report(running=hosts.running)
+    await manager.observe_workers()
+    assert {(name, tuple(scopes)) for name, _, scopes, _ in requested(manager)} == {
+        ("repair_worker_stack", (stack_scope("w1"),)),
+        ("repair_registry", (build_scope("w1"),)),
+    }
+
+  async def test_repair_registry_serializes_with_clean_registry_while_stack_repair_runs_concurrently(self, manager, builder):
+    release = asyncio.Event()
+    started = []
+
+    def body(name):
+      async def hold():
+        started.append(name)
+        await release.wait()
+      return hold
+
+    queue = TaskQueue(SCOPES, {"main": manager.pool}, names=TASK_NAMES)
+    queue.add_task(task=body("clean_registry"), key=("clean_registry", "w1"), name="clean_registry",
+                   scopes={build_scope("w1")}, executor="main")
+    queue.add_task(task=body("repair_registry"), key=("repair_registry", "w1"), name="repair_registry",
+                   scopes={build_scope("w1")}, executor="main")
+    queue.add_task(task=body("repair_worker_stack"), key=("repair_worker_stack", "w1"), name="repair_worker_stack",
+                   scopes={stack_scope("w1")}, executor="main")
+    queue.dispatch_tick()
+    await asyncio.sleep(0)
+    assert set(started) == {"clean_registry", "repair_worker_stack"}
+    release.set()
+    for _ in range(5):
+      await asyncio.sleep(0)
+      queue.dispatch_tick()
+    assert set(started) == {"clean_registry", "repair_worker_stack", "repair_registry"}
 
   async def test_a_failed_subdomain_update_and_revert_still_rewrites_the_stack(self, manager, hosts, builder, notices):
     await manager.converge_worker("w1")

@@ -8,7 +8,7 @@ from services.containers.placement import (LABEL_APPLICATION, LABEL_CONTAINER, L
                                            bridge_name, labels_authority, parse_placements, placement_dir, placement_scope, placements_command,
                                            record_path, runtime_name, runtime_owner, shell_command, volume_dir)
 from services.containers.record import Authority, TargetRead
-from services.workers.rendering import APPLICATION_BRIDGE_PREFIX, stack_scope, worker_scope
+from services.workers.rendering import APPLICATION_BRIDGE_PREFIX, build_scope, stack_scope, worker_scope, workload_scope
 from utils.common import new_id
 from utils.queue import _scope_conflict
 
@@ -91,11 +91,13 @@ def test_an_answer_that_is_not_a_listing_is_refused():
     parse_placements(["0123456789abcdef"])
 
 
-def test_a_placement_is_under_its_worker_and_apart_from_the_workers_other_placements_and_stack():
+def test_a_placement_is_under_its_worker_and_workload_and_apart_from_other_placements_builds_and_stack():
   first, second = new_id(), new_id()
   assert _scope_conflict(worker_scope("w1"), placement_scope("w1", first))
+  assert _scope_conflict(workload_scope("w1"), placement_scope("w1", first))
   assert not any(_scope_conflict(placement_scope("w1", first), other)
-                 for other in (placement_scope("w1", second), stack_scope("w1"), worker_scope("w2"), placement_scope("w2", first)))
+                 for other in (placement_scope("w1", second), build_scope("w1"), stack_scope("w1"),
+                               worker_scope("w2"), workload_scope("w2"), placement_scope("w2", first)))
 
 
 @pytest.mark.parametrize("hostname", ["worker-red", "100.64.0.7"])

@@ -605,8 +605,60 @@ def test_the_same_names_again_keep_the_certificate_as_it_is(catalog):
 
 
 def test_every_certificate_covers_each_workers_and_a_workers_certificate_files_are_under_the_worker():
-  assert _scope_conflict(certificate_scope(), certificate_scope("w1"))
-  assert not _scope_conflict(certificate_scope("w1"), certificate_scope("w2"))
+  assert certificate_scope() == "certificate"
   assert _scope_conflict(worker_scope("w1"), certificate_files_scope("w1"))
   assert not any(_scope_conflict(certificate_files_scope("w1"), scope)
-                 for scope in (stack_scope("w1"), certificate_scope("w1"), certificate_files_scope("w2")))
+                 for scope in (stack_scope("w1"), certificate_scope(), certificate_files_scope("w2")))
+
+
+def test_worker_material_returns_atomic_in_memory_snapshots_of_valid_pairs(catalog):
+  catalog.set_workers({"w1": "red"})
+  for certificate in (catalog.discovery, catalog.workers["w1"]):
+    write_certificate(certificate.fullchain_path.parent, certificate.names)
+    catalog.reload(certificate)
+
+  snapshots = catalog.worker_material("w1", TEMPLATES)
+  assert set(snapshots) == {"discovery", "worker"}
+  for role, cert in (("discovery", catalog.discovery), ("worker", catalog.workers["w1"])):
+    snap = snapshots[role]
+    info = cert.info(TEMPLATES)
+    assert (snap.hash, snap.proof) == (info["hash"], info["proof"])
+    assert snap.fullchain == cert.fullchain_path.read_text()
+    assert snap.key == cert.key_path.read_text()
+
+  # Invalidating the worker certificate omits it from the snapshot while keeping discovery.
+  write_certificate(catalog.workers["w1"].fullchain_path.parent, catalog.workers["w1"].names, timedelta(days=-1))
+  catalog.reload(catalog.workers["w1"])
+  assert set(catalog.worker_material("w1", TEMPLATES)) == {"discovery"}
+
+
+def test_issue_reloads_material_under_lock_so_snapshots_never_mismatch(catalog, monkeypatch):
+  catalog.set_workers({"w1": "red"})
+  for certificate in (catalog.discovery, catalog.workers["w1"]):
+    write_certificate(certificate.fullchain_path.parent, certificate.names)
+    catalog.reload(certificate)
+  ca_key = ec.generate_private_key(ec.SECP256R1())
+
+  def order(csr, **kwargs):
+    request = x509.load_pem_x509_csr(csr)
+    now = datetime.now(timezone.utc)
+    leaf = (x509.CertificateBuilder().subject_name(request.subject).issuer_name(request.subject)
+            .public_key(request.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=45))
+            .add_extension(request.extensions.get_extension_for_class(x509.SubjectAlternativeName).value, critical=False)
+            .sign(ca_key, hashes.SHA256()))
+    return SimpleNamespace(authorizations=[], fullchain_pem=leaf.public_bytes(serialization.Encoding.PEM).decode())
+
+  ca = SimpleNamespace(new_order=order, poll_and_finalize=lambda order, **kwargs: order)
+  monkeypatch.setattr(catalog, "acme_client", lambda profile: (ca, None))
+  monkeypatch.setattr(catalog, "_wait_for_dns", lambda records: None)
+
+  before = catalog.worker_material("w1", TEMPLATES)["worker"]
+  catalog.issue(catalog.workers["w1"])
+  after = catalog.worker_material("w1", TEMPLATES)["worker"]
+  assert after.hash != before.hash
+  cert = x509.load_pem_x509_certificate(after.fullchain.encode())
+  key = serialization.load_pem_private_key(after.key.encode(), password=None)
+  assert cert.public_key().public_bytes(
+      serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) == key.public_key().public_bytes(
+      serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)

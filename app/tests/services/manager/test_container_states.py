@@ -442,7 +442,7 @@ class TestDiscoveryRequests:
 class TestReads:
   async def test_the_minutely_look_asks_once_for_the_record_of_a_container_never_read(self, manager, containers):
     await manager.observe_containers()
-    assert queued(manager) == [(("read_record", container.id), False, [f"worker:{container.worker_id}:container:{container.id}"])
+    assert queued(manager) == [(("read_record", container.id), False, [f"worker:{container.worker_id}:workload:container:{container.id}"])
                                for container in containers]
     await manager.run()
     assert {Containers().target(container.id).kind for container in containers} == {"absent"}
@@ -764,7 +764,7 @@ class TestQueuedRequests:
 
     container = containers[0]
     manager.request_deploy(container.id)
-    manager.add_task(task=automatic, key=("backup_automatic", container.id), scopes={f"worker:w1:container:{container.id}"},
+    manager.add_task(task=automatic, key=("backup_automatic", container.id), scopes={f"worker:w1:workload:container:{container.id}"},
                      executor="main", params={"container_id": container.id})
     manager.add_task(task=automatic, key=("record_read", container.id), scopes=set(), executor="main",
                      params={"container_id": container.id})
@@ -776,7 +776,7 @@ class TestQueuedRequests:
       pass
 
     first, second = containers
-    manager.add_task(task=automatic, key=("backup_automatic", first.id), scopes={f"worker:w1:container:{first.id}"},
+    manager.add_task(task=automatic, key=("backup_automatic", first.id), scopes={f"worker:w1:workload:container:{first.id}"},
                      executor="main", params={"container_id": second.id})
     states = manager.container_states(containers)
     assert ([request.operation for request in states[first.id].queued], states[second.id].queued) == (["backup_automatic"], ())

@@ -31,9 +31,9 @@ def _aware_now():
   return utcnow().replace(tzinfo=timezone.utc)
 
 
-def certificate_scope(hostname: str | None = None) -> str:
-  """The queue's scope of the worker's certificate on the manager; without a hostname, of every certificate."""
-  return f"certificate:worker:{hostname}" if hostname else "certificate"
+def certificate_scope() -> str:
+  """The queue's scope of certificate issuance and retirement on the manager."""
+  return "certificate"
 
 
 def certificate_files_scope(hostname: str) -> str:
@@ -53,6 +53,16 @@ class CertificateMaterial:
   covered: frozenset[str] = frozenset()
   fingerprint: str | None = None
   key_matches: bool = False
+  fullchain: str | None = None
+  key: str | None = None
+
+
+@dataclass(frozen=True)
+class CertificateSnapshot:
+  hash: str
+  proof: str
+  fullchain: str
+  key: str
 
 
 class Certificate:
@@ -70,9 +80,9 @@ class Certificate:
     self.load()
 
   def load(self):
-    """Read the certificate into memory, so checks and the status never touch the disk.
+    """Read the certificate into memory, so checks, status and distribution never touch the disk.
     At start, and after every write of the PEM file."""
-    certificate, covered, fingerprint, key_matches = None, frozenset(), None, False
+    certificate, covered, fingerprint, key_matches, fullchain, key_text = None, frozenset(), None, False, None, None
     if not self.fullchain_path.exists():
       self.material = CertificateMaterial()
       return
@@ -82,13 +92,16 @@ class Certificate:
       certificate = x509.load_pem_x509_certificate(pem)
       covered = frozenset(certificate.extensions.get_extension_for_class(
           x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName))
-      key = serialization.load_pem_private_key(self.key_path.read_bytes(), password=None)
+      key_bytes = self.key_path.read_bytes()
+      key = serialization.load_pem_private_key(key_bytes, password=None)
       key_matches = certificate.public_key().public_bytes(
           serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) == key.public_key().public_bytes(
           serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+      if key_matches:
+        fullchain, key_text = pem.decode(), key_bytes.decode()
     except (ValueError, TypeError, OSError, x509.ExtensionNotFound):
       pass
-    self.material = CertificateMaterial(certificate, covered, fingerprint, key_matches)
+    self.material = CertificateMaterial(certificate, covered, fingerprint, key_matches, fullchain, key_text)
 
   @property
   def covered(self):
@@ -201,6 +214,20 @@ class Certs(Base):
     with self.lock:
       return {"discovery": self.discovery,
               **({"worker": self.workers[hostname]} if hostname in self.workers and self.workers[hostname].names else {})}
+
+  def worker_material(self, hostname: str, template: str = TEMPLATE_DIGEST) -> dict[str, CertificateSnapshot]:
+    """A lock-atomic snapshot of every valid certificate for `hostname` (`discovery` and `worker`), with its PEM
+    chain and private key held in memory so distribution never races issuance on disk."""
+    with self.lock:
+      certificates = {"discovery": self.discovery,
+                      **({"worker": self.workers[hostname]} if hostname in self.workers and self.workers[hostname].names else {})}
+      result = {}
+      for role, certificate in certificates.items():
+        info = certificate.info(template)
+        material = certificate.material
+        if info["valid"] and material.fullchain is not None and material.key is not None:
+          result[role] = CertificateSnapshot(info["hash"], info["proof"], material.fullchain, material.key)
+      return result
 
   def worker_state(self, hostname: str, subdomain: str, applied: dict | None, template: str) -> dict:
     """Each of the worker's certificates against the names its current `subdomain` needs: covered, and synced when
@@ -369,7 +396,12 @@ class Certs(Base):
       certificate.fullchain_path.write_text(order.fullchain_pem)
       certificate.key_path.write_bytes(cert_key_pem)
       certificate.key_path.chmod(0o600)
-    self.reload(certificate)
+      certificate.load()
+      for other in (self.manager, self.discovery, *self.workers.values()):
+        if other is not certificate and other.fullchain_path == certificate.fullchain_path:
+          other.load()
+          other.error = certificate.error
+    self.changed.check()
     logger.info(f"Issued certificate for {', '.join(certificate.names)}; expires {certificate.expiry()}.")
 
   def _wait_for_dns(self, records):

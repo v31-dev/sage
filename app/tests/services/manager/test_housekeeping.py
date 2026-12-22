@@ -13,6 +13,8 @@ import pytest
 import config
 from services.builds.commands import begin_build, settle_build
 from services.builds.rendering import collect_command
+from services.certs import certificate_files_scope
+from services.containers.placement import placement_scope
 from services.db.database import Database
 from services.db.models import Build, Worker
 from services.logs import Logs
@@ -20,10 +22,12 @@ from services.manager.platform import PlatformMixin
 from services.manager.workers import WorkersMixin
 from services.metrics import Metrics
 from services.tailscale import CommandError, Tailscale
-from services.workers.rendering import BUILD_UNIT, LOCAL_REGISTRY, REGISTRY_GC_CONTAINER, WORKER_UNIT, build_scope, stack_scope, worker_scope
+from services.workers.rendering import (BUILD_UNIT, LOCAL_REGISTRY, PRUNE_UNIT, REGISTRY_GC_CONTAINER, WORKER_UNIT, build_scope, stack_scope,
+                                        workload_scope)
 from services.workers.state import Workers
 from tests.services.manager.test_containers import Lifecycle
 from tests.services.manager.test_containers import Worker as ShellWorker
+from utils.queue import _scope_conflict
 
 pytestmark = pytest.mark.usefixtures("thread_connections")
 
@@ -174,18 +178,20 @@ def built(application, task_id, digest, days_ago, clock, hostname="w1"):
 
 
 class TestWorkerPrune:
-  async def test_unused_images_and_build_cache_past_their_age_go_once_leftover_units_are_stopped(
+  async def test_unused_images_and_build_cache_past_their_age_go_once_leftover_workload_units_are_stopped(
           self, manager, hosts, worker, caplog):
     caplog.set_level("INFO")
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=WORKER_UNIT)
+    hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=PRUNE_UNIT)
     hosts.leave_unit("0f0f0f0f0f0f0f0f")
     hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=BUILD_UNIT)
     await manager.prune_worker("w1")
-    assert hosts.units() == []
+    # Stack/worker unit is untouched; prune, placement and build units are stopped.
+    assert hosts.units() == [WORKER_UNIT]
     assert hosts.log("pruned") == [f"image prune image prune -a -f --filter until={config.WORKER_PRUNE_AFTER_HOURS}h",
                                    f"builder prune builder prune -f --filter until={config.WORKER_PRUNE_AFTER_HOURS}h"]
-    assert [unit for unit in hosts.units_run if unit] == [WORKER_UNIT]
+    assert [unit for unit in hosts.units_run if unit] == [PRUNE_UNIT]
     assert "Images and build cache pruned: Total reclaimed space: 1.2GB; Total: 300MB." in caplog.messages
 
   @pytest.mark.parametrize("previous", [0, 2])
@@ -210,7 +216,7 @@ class TestWorkerPrune:
     await execute(builder, delayed[0])
     assert hosts.units() == [restore]
 
-  @pytest.mark.parametrize("prefix", [WORKER_UNIT, None, BUILD_UNIT], ids=["worker", "placement", "build"])
+  @pytest.mark.parametrize("prefix", [PRUNE_UNIT, None, BUILD_UNIT], ids=["prune", "placement", "build"])
   async def test_nothing_is_pruned_while_a_leftover_unit_still_runs(self, manager, hosts, worker, prefix):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=prefix)
@@ -223,12 +229,16 @@ class TestWorkerPrune:
     await manager.prune_worker("w1")
     assert hosts.units_run == []
 
-  def test_each_worker_reachable_and_set_up_is_pruned_holding_the_whole_worker(self, manager, hosts, worker):
+  def test_each_worker_reachable_and_set_up_is_pruned_holding_its_workload_scope(self, manager, hosts, worker):
     Worker.create(hostname="w2", subdomain="blue")
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     manager.request_worker_prune()
     assert [(task["name"], task["scopes"]) for task in manager.task_snapshot()["queued"]] == [
-        ("prune_worker", [worker_scope("w1")])]
+        ("prune_worker", [workload_scope("w1")])]
+    assert _scope_conflict(workload_scope("w1"), build_scope("w1"))
+    assert _scope_conflict(workload_scope("w1"), placement_scope("w1", "c1"))
+    assert not _scope_conflict(workload_scope("w1"), stack_scope("w1"))
+    assert not _scope_conflict(workload_scope("w1"), certificate_files_scope("w1"))
 
 
 class TestRegistryCleanup:
@@ -258,7 +268,7 @@ class TestRegistryCleanup:
         "stop", True, "start")
     assert "registry:3.1.3 garbage-collect /etc/distribution/config.yml --delete-untagged" in log[1]
     assert f"{config.WORKER_HOME_DIR}/registry:/var/lib/registry" in log[1]
-    assert BUILD_UNIT in hosts.units_run and WORKER_UNIT in hosts.units_run
+    assert BUILD_UNIT in hosts.units_run and WORKER_UNIT not in hosts.units_run
 
   async def test_a_failed_delete_requests_build_discovery(self, manager, hosts, registry, monkeypatch):
     real_exec = hosts.exec_command
@@ -275,12 +285,12 @@ class TestRegistryCleanup:
     assert [(task["name"], task["scopes"]) for task in manager.task_snapshot()["queued"]] == [
         ("discover_builds", [build_scope("w1")])]
 
-  async def test_leftover_build_and_stack_units_are_stopped_first(self, manager, hosts, registry):
+  async def test_leftover_build_units_are_stopped_first_leaving_stack_units_alone(self, manager, hosts, registry):
     hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=BUILD_UNIT)
     hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=WORKER_UNIT)
     hosts.leave_gc(REGISTRY_GC_CONTAINER)
     await manager.clean_registry("w1")
-    assert hosts.units() == []
+    assert hosts.units() == [WORKER_UNIT]
     assert hosts.gc_containers() == []
 
   @pytest.mark.parametrize("unknown", ["offline", "unlisted"])
@@ -322,13 +332,14 @@ class TestRegistryCleanup:
     await manager.clean_registry("w1")
     assert hosts.units_run == []
 
-  def test_each_build_worker_reachable_and_set_up_is_cleaned_holding_its_build_lock_and_stack(self, manager, hosts, builder):
+  def test_each_build_worker_reachable_and_set_up_is_cleaned_holding_only_its_build_lock(self, manager, hosts, builder):
     Worker.create(hostname="w2", subdomain="blue", builds=True)
     Worker.create(hostname="w3", subdomain="green")
     Workers().record_setup("w3", "succeeded", "100.64.0.4")
     manager.request_registry_cleanup()
     assert [(task["name"], sorted(task["scopes"])) for task in manager.task_snapshot()["queued"]] == [
-        ("clean_registry", sorted([build_scope("w1"), stack_scope("w1")]))]
+        ("clean_registry", [build_scope("w1")])]
+    assert not _scope_conflict(build_scope("w1"), stack_scope("w1"))
 
   def test_the_daily_cleanup_asks_for_both(self, manager, hosts, builder, register, monkeypatch):
     for service in (Metrics, Logs, Database):

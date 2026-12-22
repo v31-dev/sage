@@ -691,11 +691,18 @@ def _task_name(keywords: dict[str, ast.AST]) -> set[str]:
   return _constant_names(key.elts[0]) if isinstance(key, ast.Tuple) and key.elts else set()
 
 
-# The builders of the worker's scopes a task can hold, and the scope that owns each prefix of the units a task stops: a
-# unit of a placement its placement, all of them the whole worker, the builds' the build lock, the stack's the stack.
-SCOPE_BUILDERS = ("placement_scope", "worker_scope", "stack_scope", "build_scope")
-UNIT_OWNERS = {"placement": "placement_scope", "UNIT_PREFIX": "worker_scope", "BUILD_UNIT": "build_scope",
-               "WORKER_UNIT": "stack_scope"}
+# The builders of the worker's scopes a task can hold, the scope that owns each prefix of the units a task stops, and
+# every scope that encloses (is equal to or an ancestor of) each owning scope.
+SCOPE_BUILDERS = ("placement_scope", "worker_scope", "workload_scope", "stack_scope", "build_scope")
+UNIT_OWNERS = {"placement": "placement_scope", "UNIT_PREFIX": "workload_scope", "PRUNE_UNIT": "workload_scope",
+               "BUILD_UNIT": "build_scope", "WORKER_UNIT": "stack_scope"}
+SCOPE_ANCESTORS = {
+    "worker_scope": {"worker_scope"},
+    "stack_scope": {"stack_scope", "worker_scope"},
+    "workload_scope": {"workload_scope", "worker_scope"},
+    "build_scope": {"build_scope", "workload_scope", "worker_scope"},
+    "placement_scope": {"placement_scope", "workload_scope", "worker_scope"},
+}
 
 
 def _scope_builders(expr: ast.AST | None) -> frozenset[str]:
@@ -1067,13 +1074,13 @@ def sync():
   assert {hit.split(" ")[1] for hit in violations} == {"(chain):", "(bound):", "(backref):"}
 
 
-def _unit_stops(body: _Function) -> tuple[list[str], set[str], bool]:
+def _unit_stops(body: _Function) -> tuple[list[str], set[str]]:
   """What a task body reaches, through the manager's calls and `begin_lifecycle`'s `prepare`: its commands on a worker
-  that are not listings, the prefixes of the units it stops (`UNIT_OWNERS`' keys: `stop_unit` stops the unit its
-  second argument names; `stop_worker_units` stops stack, placement and build units) and whether it reaches
-  `_attach_traefik`."""
+  that are not listings, and the prefixes of the units it stops (`UNIT_OWNERS`' keys: `stop_unit` stops the unit its
+  second argument names; `stop_workload_units` stops prune, build and placement units; `stop_worker_units` stops stack,
+  prune, build and placement units)."""
   _, _, _, resolve_calls, nested = _codebase()
-  commands, stopped, attaches, seen, stack = [], set(), False, set(), [body]
+  commands, stopped, seen, stack = [], set(), set(), [body]
   while stack:
     fn = stack.pop()
     if fn in seen or fn.module.path == "services/tailscale.py":
@@ -1097,29 +1104,29 @@ def _unit_stops(body: _Function) -> tuple[list[str], set[str], bool]:
         elif isinstance(unit, ast.Name) and unit.id in UNIT_OWNERS:
           stopped.add(unit.id)
       elif called == "stop_worker_units":
-        stopped.update(("WORKER_UNIT", "UNIT_PREFIX", "BUILD_UNIT"))
-      elif called == "_attach_traefik":
-        attaches = True
+        stopped.update(("WORKER_UNIT", "PRUNE_UNIT", "UNIT_PREFIX", "BUILD_UNIT"))
+      elif called == "stop_workload_units":
+        stopped.update(("PRUNE_UNIT", "UNIT_PREFIX", "BUILD_UNIT"))
       elif called == "exec_command" and not (
               any(k.arg == "listing" and isinstance(k.value, ast.Constant) and k.value.value is True for k in node.keywords)
               and not any(k.arg == "unit" and not (isinstance(k.value, ast.Constant) and k.value.value is None)
                           for k in node.keywords)):
         commands.append(f"{fn.module.path}:{node.lineno}")
     stack.extend(resolve_calls(fn))
-  return commands, stopped, attaches
+  return commands, stopped
 
 
 def test_tasks_stop_only_the_units_their_scopes_own():
   """Stopping a unit stops the work in it, so a task stops only the units of a prefix whose owning scope it holds, or
-  an ancestor of it (`worker_scope`): a placement's its placement, every placement's the whole worker, the builds' the
-  worker's build lock, the stack's the stack. Otherwise it could stop the work of a task running beside it."""
+  an ancestor of it (`worker_scope` > `workload_scope` > `build_scope`/`placement_scope`, `worker_scope` >
+  `stack_scope`). Otherwise it could stop the work of a task running beside it."""
   checked, violations = set(), []
   for where, names, task, scopes, bodies in _task_sites():
     for body in bodies:
-      _, stopped, _ = _unit_stops(body)
+      _, stopped = _unit_stops(body)
       for prefix in stopped:
         checked.add(prefix)
-        if not {UNIT_OWNERS[prefix], "worker_scope"} & scopes:
+        if not SCOPE_ANCESTORS[UNIT_OWNERS[prefix]] & scopes:
           violations.append(f"{where}: {body.name} ({body.where}) stops {prefix} units holding {sorted(scopes) or 'no scope'}")
   assert checked == set(UNIT_OWNERS), f"No task found stopping {sorted(set(UNIT_OWNERS) - checked)} units."
   assert not violations, "Tasks must hold the scope that owns the units they stop:\n" + "\n".join(violations)
@@ -1128,17 +1135,18 @@ def test_tasks_stop_only_the_units_their_scopes_own():
 def test_placement_writers_stop_their_leftovers():
   """A unit a cancel couldn't stop is contained only by the next writer of its placement stopping what earlier work
   there left running (`stop_unit` with `placement_unit(...)`, including through `begin_lifecycle`) before its runtime,
-  volume or network steps, by every `worker_scope` writer stopping all leftover worker, placement and build units
-  (`stop_worker_units`), and by every writer holding a worker's build lock stopping its leftover build unit
+  volume or network steps, by every `worker_scope` writer stopping all leftover worker, prune, placement and build
+  units (`stop_worker_units`), by every `workload_scope` writer stopping all leftover prune, placement and build units
+  (`stop_workload_units`), and by every writer holding a worker's build lock stopping its leftover build unit
   (`stop_unit(hostname, BUILD_UNIT)`)."""
-  checked, checked_worker, checked_build, violations = set(), set(), set(), []
+  checked, checked_worker, checked_workload, checked_build, violations = set(), set(), set(), set(), []
   for where, names, task, scopes, bodies in _task_sites():
     if not scopes:
       continue
     if not bodies:
       violations.append(f"{where}: task of {sorted(names)} not resolved: {ast.unparse(task) if task else None}")
     for body in bodies:
-      commands, stopped, _ = _unit_stops(body)
+      commands, stopped = _unit_stops(body)
       stops = "placement" in stopped
       if "build_scope" in scopes:
         checked_build.add(body.name)
@@ -1150,14 +1158,21 @@ def test_placement_writers_stop_their_leftovers():
         if commands and not stops:
           violations.append(f"{where}: {body.name} ({body.where}) runs {', '.join(sorted(set(commands)))} without stopping "
                             "its containers' leftovers")
+      if "workload_scope" in scopes and commands:
+        checked_workload.add(body.name)
+        missing_workload = {"PRUNE_UNIT", "UNIT_PREFIX", "BUILD_UNIT"} - stopped
+        if missing_workload:
+          violations.append(f"{where}: {body.name} ({body.where}) runs {', '.join(sorted(set(commands)))} without stopping "
+                            f"workload leftovers ({', '.join(sorted(missing_workload))})")
       if "worker_scope" in scopes and commands:
         checked_worker.add(body.name)
-        missing_worker = {"WORKER_UNIT", "UNIT_PREFIX", "BUILD_UNIT"} - stopped
+        missing_worker = {"WORKER_UNIT", "PRUNE_UNIT", "UNIT_PREFIX", "BUILD_UNIT"} - stopped
         if missing_worker:
           violations.append(f"{where}: {body.name} ({body.where}) runs {', '.join(sorted(set(commands)))} without stopping "
                             f"whole-worker leftovers ({', '.join(sorted(missing_worker))})")
   assert checked, "No task holding a placement_scope was found."
   assert checked_worker, "No task holding a worker_scope was found."
+  assert checked_workload, "No task holding a workload_scope was found."
   assert checked_build, "No task holding a build_scope was found."
   assert not violations, "Placement writers must stop their leftovers:\n" + "\n".join(violations)
 

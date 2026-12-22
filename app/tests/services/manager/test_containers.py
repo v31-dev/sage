@@ -33,7 +33,7 @@ from services.manager.lifecycle import NAMES, LifecycleMixin, mark
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.tailscale import EX_TEMPFAIL, CommandError, Tailscale
 from services.worker_reports import HostReading, Snapshot, WorkerReports
-from services.workers.rendering import BUILD_UNIT, WORKER_UNIT, stack_scope
+from services.workers.rendering import BUILD_UNIT, PRUNE_UNIT, WORKER_UNIT, stack_scope
 from utils.cancel import TaskCancelled, cancellable_sleep, check_cancelled
 from utils.common import stop_unit_command
 from utils.errors import Conflict
@@ -267,7 +267,13 @@ class Worker:
   async def stop_worker_units(self, hostname):
     await self.exec_command(
         hostname,
-        stop_unit_command(f"{WORKER_UNIT}.service", f"{BUILD_UNIT}.service", f"{UNIT_PREFIX}-*.service"),
+        stop_unit_command(f"{WORKER_UNIT}.service", f"{PRUNE_UNIT}.service", f"{BUILD_UNIT}.service", f"{UNIT_PREFIX}-*.service"),
+        timeout=30)
+
+  async def stop_workload_units(self, hostname):
+    await self.exec_command(
+        hostname,
+        stop_unit_command(f"{PRUNE_UNIT}.service", f"{BUILD_UNIT}.service", f"{UNIT_PREFIX}-*.service"),
         timeout=30)
 
   async def exec_command(self, hostname, command, timeout=300, unit=None, listing=False):
@@ -1894,7 +1900,7 @@ class TestRequests:
     task = manager.request_deploy(container.id)
     assert manager.task_queue.snapshot()["queued"][0]["task_id"] == task
     assert self.queued(manager) == [{
-        "name": "deploy", "key": ["lifecycle", container.id], "scopes": [f"worker:w1:container:{container.id}"],
+        "name": "deploy", "key": ["lifecycle", container.id], "scopes": [f"worker:w1:workload:container:{container.id}"],
         "params": {"container_id": container.id}, "labels": {"Application": "Demo / Web", "Worker": "w1"}}]
 
   def test_the_latest_request_replaces_the_one_waiting(self, manager, container):

@@ -17,7 +17,7 @@ import asyncssh
 import config
 from services.base import Base
 from services.containers.placement import UNIT_PREFIX
-from services.workers.rendering import BUILD_UNIT, WORKER_UNIT
+from services.workers.rendering import BUILD_UNIT, PRUNE_UNIT, WORKER_UNIT
 from utils.cancel import TaskCancelled, cancel_token, shield_cancel
 from utils.common import dict_to_obj, fill, new_id, stop_unit_command
 from utils.executor import run_in_executor_with_context
@@ -321,8 +321,14 @@ class Tailscale(Base):
     await self._stop_units(hostname, f"{unit}.service")
 
   async def stop_worker_units(self, hostname: str):
-    """Stops all worker, build, and container slot units on the worker; raises unless none remain."""
-    await self._stop_units(hostname, f"{WORKER_UNIT}.service", f"{BUILD_UNIT}.service", f"{UNIT_PREFIX}-*.service")
+    """Stops all worker, prune, build, and container slot units on the worker; raises unless none remain."""
+    await self._stop_units(hostname, f"{WORKER_UNIT}.service", f"{PRUNE_UNIT}.service", f"{BUILD_UNIT}.service",
+                           f"{UNIT_PREFIX}-*.service")
+
+  async def stop_workload_units(self, hostname: str):
+    """Stops all prune, build, and container slot units on the worker (leaving stack/worker units alone); raises
+    unless none remain."""
+    await self._stop_units(hostname, f"{PRUNE_UNIT}.service", f"{BUILD_UNIT}.service", f"{UNIT_PREFIX}-*.service")
 
   async def _cancel_unit(self, hostname, name):
     try:

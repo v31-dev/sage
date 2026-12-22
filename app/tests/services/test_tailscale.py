@@ -316,21 +316,27 @@ async def test_a_tracked_command_runs_in_its_deterministic_slot_unit_clearing_fa
 
 
 async def test_stop_unit_and_stop_worker_units_run_raw_without_systemd_run(tailscale, caplog):
-  conn = FakeConn(FakeProcess(), FakeProcess(["sage-container-c1.service loaded active running\n"]))
-  use(tailscale, conn, conn)
+  conn = FakeConn(FakeProcess(), FakeProcess(["sage-container-c1.service loaded active running\n"]), FakeProcess())
+  use(tailscale, conn, conn, conn)
   with caplog.at_level(logging.INFO, logger="services.tailscale"):
     await tailscale.stop_unit(HOST, "sage-container-c1")
     assert caplog.messages == []
     await tailscale.stop_worker_units(HOST)
+    await tailscale.stop_workload_units(HOST)
 
   assert caplog.messages == [f"Stopped running unit(s) on {HOST}: sage-container-c1.service."]
-  (one, _), (all_units, _) = conn.calls
-  assert "systemd-run" not in one and "systemd-run" not in all_units
+  (one, _), (all_units, _), (workload_units, _) = conn.calls
+  assert "systemd-run" not in one and "systemd-run" not in all_units and "systemd-run" not in workload_units
   assert ("systemctl stop sage-container-c1.service 2>/dev/null; "
           "systemctl reset-failed sage-container-c1.service 2>/dev/null || true;") in shlex.split(one)[-1]
-  assert ("systemctl stop sage-worker.service 2>/dev/null; systemctl stop sage-build.service 2>/dev/null; "
+  assert ("systemctl stop sage-worker.service 2>/dev/null; systemctl stop sage-prune.service 2>/dev/null; "
+          "systemctl stop sage-build.service 2>/dev/null; "
           "systemctl stop 'sage-container-*.service' 2>/dev/null;") in shlex.split(all_units)[-1]
-  assert "$$" not in one and "$$" not in all_units
+  workload_cmd = shlex.split(workload_units)[-1]
+  assert ("systemctl stop sage-prune.service 2>/dev/null; systemctl stop sage-build.service 2>/dev/null; "
+          "systemctl stop 'sage-container-*.service' 2>/dev/null;") in workload_cmd
+  assert "sage-worker.service" not in workload_cmd
+  assert "$$" not in one and "$$" not in all_units and "$$" not in workload_units
 
 
 async def test_exec_command_escapes_dollar_signs_for_systemd_run(tailscale):

@@ -600,7 +600,7 @@ class TestManualRequests:
     assert sorted((tuple(task["key"]), task["name"], task["scopes"], task["params"]["storage_id"])
                   for task in manager.task_queue.snapshot()["queued"]) == sorted(
         (("maintenance", each.id, "backup", *sorted(ids(volumes))), "backup",
-         sorted({f"worker:{each.worker_id}:container:{each.id}", f"backup:write:{each.id}"}), "s1")
+         sorted({f"worker:{each.worker_id}:workload:container:{each.id}", f"backup:write:{each.id}"}), "s1")
         for each in (container, others))
 
   async def test_the_request_records_no_backup_and_its_task_records_them_for_the_requests_time(
@@ -1275,7 +1275,7 @@ class TestAutomaticRequests:
     slot = "2026-01-01T03:00:00"
     assert self.queued(manager) == [(("backup_automatic", container.id, volumes[0].id, slot), "backup_automatic", volumes[0].id, False)]
     [task] = manager.task_queue.snapshot()["queued"]
-    assert task["scopes"] == sorted({f"worker:{container.worker_id}:container:{container.id}", f"backup:write:{container.id}"})
+    assert task["scopes"] == sorted({f"worker:{container.worker_id}:workload:container:{container.id}", f"backup:write:{container.id}"})
     assert task["params"] == {"container_id": container.id, "volume_id": volumes[0].id, "slot": slot, "storage_id": "s1"}
 
   def test_a_volume_with_a_backup_command_gets_the_same_request_as_the_others_which_a_stop_clears(
@@ -2000,7 +2000,7 @@ class TestRestoreRequests:
     assert (tuple(task["key"]), task["name"], task["params"]) == (("maintenance", container.id, "restore", volumes[1].id),
                                                                   "restore", {"container_id": container.id, "backup_id": backup.id, "volume_id": volumes[1].id, "storage_id": "s1"})
     part = hashlib.sha256(backup.s3_path.encode()).hexdigest()[:16]
-    assert task["scopes"] == sorted({f"worker:{container.worker_id}:container:{container.id}", f"backup:archive:{part}"})
+    assert task["scopes"] == sorted({f"worker:{container.worker_id}:workload:container:{container.id}", f"backup:archive:{part}"})
     assert (task["labels"]["Volume"], task["labels"]["Backup of"]) == ("logs", "data")
 
   async def test_a_restore_and_the_deletion_of_its_archive_take_turns_and_other_archives_do_not_wait(

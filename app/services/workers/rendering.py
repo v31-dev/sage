@@ -19,9 +19,14 @@ def stack_scope(hostname: str) -> str:
   return f"{worker_scope(hostname)}:stack"
 
 
+def workload_scope(hostname: str) -> str:
+  """The queue's scope of the worker's workloads: its builds, its containers and its image/cache prunes."""
+  return f"{worker_scope(hostname)}:workload"
+
+
 def build_scope(hostname: str) -> str:
-  """The queue's scope of the worker's builds: one at a time, a sibling of its stack and its containers."""
-  return f"{worker_scope(hostname)}:build"
+  """The queue's scope of the worker's builds: one at a time, under its workloads and a sibling of its containers."""
+  return f"{workload_scope(hostname)}:build"
 
 
 # The network of the stack's tunnels and Traefik, named in the Compose template.
@@ -80,6 +85,8 @@ PRIVATE_RANGES = ("100.64.0.0/10", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/1
 FIREWALL_TABLE = "sage"
 # The name of the systemd unit the stack's starts and a removal's cleanup run as.
 WORKER_UNIT = "sage-worker"
+# The name of the systemd unit a prune command runs as.
+PRUNE_UNIT = "sage-prune"
 # The name of the systemd unit a build's commands run as.
 BUILD_UNIT = "sage-build"
 FIREWALL_UNIT = "sage-firewall.service"

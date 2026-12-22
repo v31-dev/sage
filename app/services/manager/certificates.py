@@ -106,11 +106,11 @@ class CertificatesMixin:
       raise TaskFailed()
 
   def request_certificate_distribution(self, hostname: str, force: bool = False):
-    """Queues the copy of the worker's certificates to it. It holds the worker's share of the certificates, so their
-    renewal excludes it, and the worker's certificate files, so its setup, reboot or removal does; workers go on in
-    parallel. Forced, the files are written whatever the worker holds, as a visible task of its own."""
+    """Queues the copy of the worker's certificates to it. It holds only the worker's certificate files scope, so its
+    setup, reboot or removal excludes it while certificate renewal and other workers run in parallel. Forced, the files
+    are written whatever the worker holds, as a visible task of its own."""
     self.add_task(task=self.distribute_certificates, key=("distribute_certificates", hostname, *(("force",) if force else ())),
-                  scopes={certificate_scope(hostname), certificate_files_scope(hostname)}, executor="main",
+                  scopes={certificate_files_scope(hostname)}, executor="main",
                   params={"hostname": hostname, "force": force}, labels={"Worker": hostname},
                   on_conflict=OnConflict.REPLACE)
 
@@ -124,14 +124,14 @@ class CertificatesMixin:
       logger.info(f"Worker {hostname} is not there to copy certificates to; nothing to do.")
       return
     dynamic, managed = f"{config.WORKER_HOME_DIR}/traefik/dynamic/certs.yml", f"{config.WORKER_HOME_DIR}/traefik/certs/managed"
-    material = {role: (certificate, certificate.info(TEMPLATE_DIGEST))
-                for role, certificate in Certs().for_worker(hostname).items() if certificate.is_valid()}
-    files = {f"{role}-{info['hash']}.{suffix}": (source, mode) for role, (certificate, info) in material.items()
-             for suffix, source, mode in (("pem", certificate.fullchain_path, 0o644), ("key", certificate.key_path, 0o600))}
-    certificates = json.dumps([{"certFile": f"/etc/traefik/certs/managed/{role}-{info['hash']}.pem",
-                                "keyFile": f"/etc/traefik/certs/managed/{role}-{info['hash']}.key"} for role, (_, info) in material.items()])
+    material = Certs().worker_material(hostname, TEMPLATE_DIGEST)
+    files = {f"{role}-{snapshot.hash}.{suffix}": (content, mode) for role, snapshot in material.items()
+             for suffix, content, mode in (("pem", snapshot.fullchain, 0o644), ("key", snapshot.key, 0o600))}
+    certificates = json.dumps([{"certFile": f"/etc/traefik/certs/managed/{role}-{snapshot.hash}.pem",
+                                "keyFile": f"/etc/traefik/certs/managed/{role}-{snapshot.hash}.key"}
+                               for role, snapshot in material.items()])
     template = config.TEMPLATES_DIR / "worker/traefik/certs.yml"
-    proofs = {role: info["proof"] for role, (_, info) in material.items()}
+    proofs = {role: snapshot.proof for role, snapshot in material.items()}
     try:
       revisions = await Workers().read_revisions(hostname)
       _, lines = await Tailscale().exec_command(
@@ -144,9 +144,10 @@ class CertificatesMixin:
         Workers().record_certificates(hostname, proofs)
         logger.info("Its certificates are up to date.")
         return
-      for name, (source, mode) in files.items():
+      for name, (content, mode) in files.items():
         if force or name not in present:
-          await Tailscale().sync_file(hostname, source, f"{managed}/{name}", mode=mode)
+          await Tailscale().sync_file(hostname, config.TEMPLATES_DIR / "worker/file", f"{managed}/{name}",
+                                      {"CONTENT": content}, mode=mode)
       await Tailscale().sync_file(hostname, template, dynamic, {"CERTIFICATES": certificates})
       if stale := sorted(present - files.keys()):
         await Tailscale().exec_command(hostname, "rm -rf -- " + " ".join(shlex.quote(f"{managed}/{name}") for name in stale), timeout=30)

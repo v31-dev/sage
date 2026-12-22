@@ -4,7 +4,7 @@ import shlex
 
 import config
 from services.containers.record import Authority, TargetRead, parse_record_listing
-from services.workers.rendering import APPLICATION_BRIDGE_PREFIX, worker_scope
+from services.workers.rendering import APPLICATION_BRIDGE_PREFIX, workload_scope
 from utils.common import OPAQUE_ID, enter_dir_or_absent
 
 LABEL_INSTANCE = "sage.instance"
@@ -17,7 +17,7 @@ LABELS = (LABEL_INSTANCE, LABEL_GENERATION, LABEL_CONTAINER, LABEL_DEPLOYMENT, L
 
 def placement_scope(hostname: str, container_id: str) -> str:
   """The queue's scope of the placement: its record, runtime and volumes."""
-  return f"{worker_scope(hostname)}:container:{container_id}"
+  return f"{workload_scope(hostname)}:container:{container_id}"
 
 
 UNIT_PREFIX = "sage-container"
