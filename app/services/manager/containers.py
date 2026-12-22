@@ -30,7 +30,7 @@ from services.domains.callers import allowing
 from services.history import record_container_event
 from services.metrics import Metrics
 from services.notification import Notifications
-from services.tailscale import Tailscale, still_running
+from services.tailscale import Tailscale
 from services.updates import Fact
 from services.worker_reports import WorkerReports
 from services.workers.rendering import LOCAL_REGISTRY, registry_host
@@ -304,13 +304,11 @@ class ContainersMixin:
                            dedupe_key=f"{operation.id}:interrupted")
     resumed_at = boot_id = resume_failure = None
     try:
-      await self.stop_leftovers(container.worker_id, container.id)
+      await Tailscale().stop_unit(container.worker_id, placement_unit(container.id))
       if baseline is not None:
         try:
           resumed_at, boot_id = await self.resume_runtime(container.worker_id, container.id, baseline, authority)
         except Exception as error:
-          if still_running(error):
-            raise
           resume_failure = f"it could not be started again as it was before the backup: {error}"
       if resumed_at is None:
         verified_at = await self.stop_runtime(container.worker_id, container.id)
@@ -363,7 +361,7 @@ class ContainersMixin:
     record_container_event(container, "reset", "admitted", operation, reason={"cause": found.cause},
                            dedupe_key=f"{operation.id}:admitted")
     try:
-      await self.stop_leftovers(container.worker_id, container.id)
+      await Tailscale().stop_unit(container.worker_id, placement_unit(container.id))
     except Exception as error:
       await self.fail_lifecycle(container, record, error, write_record=False)
     try:
@@ -410,7 +408,7 @@ class ContainersMixin:
                            dedupe_key=f"{operation.id}:admitted")
     logger.info(f"Worker rebooted ({record.settled.boot_id} -> {boot_id}); starting deployment {record.applied.deployment_id}.")
     try:
-      await self.stop_leftovers(container.worker_id, container.id)
+      await Tailscale().stop_unit(container.worker_id, placement_unit(container.id))
     except Exception as error:
       await self.fail_lifecycle(container, executing, error, write_record=False)
     try:
@@ -516,7 +514,7 @@ class ContainersMixin:
     directory = placement_dir(config.WORKER_HOME_DIR, container_id)
     logger.info(f"Removing the runtime and placement of {container_id} on {hostname}, volume data included.")
     try:
-      await self.stop_leftovers(hostname, container_id)
+      await Tailscale().stop_unit(hostname, placement_unit(container_id))
       if left:
         await self.stop_runtime(hostname, container_id, "--volumes --remove-orphans")
       _, removed = await Tailscale().exec_command(
@@ -637,10 +635,6 @@ class ContainersMixin:
         raise Refused("build_missing")
       if built is not None and built.status != "succeeded":
         raise Refused("build_failed", built.reason or INTERRUPTED, notify=False)
-      try:
-        await self.stop_leftovers(container.worker_id, container.id)
-      except Exception as error:
-        raise Refused("leftovers", str(error.__cause__ or error)) from error
       image = await (self.pull_build(container, built) if built is not None else self.pull_image(container, deploy))
       return Prepared(details=deploy_details(image, deploy.image, build, built.ref, built.sha, emergency_mode=deploy.emergency_mode)
                       if built is not None else deploy_details(image, deploy.image, emergency_mode=deploy.emergency_mode))
@@ -752,10 +746,6 @@ class ContainersMixin:
     operation = record.operation
     result = "failed" if operation.reason else "succeeded"
     try:
-      await self.stop_leftovers(container.worker_id, container.id)
-    except Exception as error:
-      await self.fail_lifecycle(container, record, error, write_record=False)
-    try:
       await Containers().write(container, record)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
       now = utcnow()
@@ -792,10 +782,6 @@ class ContainersMixin:
     else:
       operation = record.operation
       try:
-        await self.stop_leftovers(container.worker_id, container.id)
-      except Exception as error:
-        await self.fail_lifecycle(container, record, error, write_record=False)
-      try:
         await Containers().write(container, record)
         await self.stop_runtime(container.worker_id, container.id, "--volumes --remove-orphans")
       except Exception as error:
@@ -805,11 +791,8 @@ class ContainersMixin:
             container.worker_id, f"rm -rf {placement_dir(config.WORKER_HOME_DIR, container.id)}",
             timeout=30, unit=placement_unit(container.id))
       except Exception as error:
-        # The record lives inside the directory this command may still be removing.
-        removing = still_running(error)
-        if removing:
-          self.request_domain_applies(allowing(container.application_id))
-        await self.fail_lifecycle(container, record, error, write_record=not removing)
+        self.request_domain_applies(allowing(container.application_id))
+        await self.fail_lifecycle(container, record, error, write_record=False)
       record_container_event(container, "delete", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
       await mark(container, "Removed from this worker")
     domains = detach_container(container.id)

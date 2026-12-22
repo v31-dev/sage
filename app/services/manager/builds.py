@@ -225,7 +225,7 @@ class BuildsMixin:
     run, left = f"{config.WORKER_TMP_DIR}/build-{new_id()}", False
     try:
       files = render_run_files(deploy)
-      await self.stop_build_leftovers(hostname)
+      await Tailscale().stop_unit(hostname, BUILD_UNIT)
       left = True
       for file in files:
         await Tailscale().sync_file(hostname, config.TEMPLATES_DIR / "worker/file", f"{run}/{file.path}",
@@ -308,7 +308,7 @@ class BuildsMixin:
       logger.info(f"Worker {hostname} doesn't run builds or isn't online; nothing to discover.")
       return
     builds = {build.task_id: build for build in Build.select().where((Build.worker == hostname) & (Build.status == "succeeded"))}
-    await self.stop_build_leftovers(hostname)
+    await Tailscale().stop_unit(hostname, BUILD_UNIT)
     if not builds:
       logger.info("No build to look for.")
       return
@@ -355,8 +355,8 @@ class BuildsMixin:
       logger.info(f"Worker {hostname} doesn't run builds or isn't online; nothing to clean up.")
       return
     try:
-      await self.stop_build_leftovers(hostname)
-      await self.stop_leftovers(hostname)
+      await Tailscale().stop_unit(hostname, BUILD_UNIT)
+      await Tailscale().stop_unit(hostname, WORKER_UNIT)
       in_use = set()
       for other in list(Worker.select(Worker.hostname).where(~Worker.removing)):
         if not is_workable(other.hostname):

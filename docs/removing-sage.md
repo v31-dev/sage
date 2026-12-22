@@ -44,7 +44,9 @@ cat /opt/sage/revisions/owner
 Then stop and remove what Sage left (a command that finds nothing to remove may fail; carry on with the next):
 
 ```bash
-systemctl stop 'sage-run-*' 'sage-worker-*'
+systemctl stop 'sage-container-*' 'sage-cmd-*'
+systemctl stop sage-build.service
+systemctl stop sage-worker.service
 docker compose -p sage down --remove-orphans
 for id in $(ls /opt/sage/containers 2>/dev/null); do
   docker compose -p "sage-$id" down --volumes --rmi all --remove-orphans

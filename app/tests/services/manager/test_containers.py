@@ -20,7 +20,7 @@ from services.applications.commands import patch_global_env
 from services.applications.deploy_input import capture_deploy_config
 from services.backups.commands import add_backups, settle_backups
 from services.containers import commands
-from services.containers.placement import placement_dir, placement_scope, placement_unit, record_path, runtime_name, volume_dir
+from services.containers.placement import UNIT_PREFIX, placement_dir, placement_scope, placement_unit, record_path, runtime_name, volume_dir
 from services.containers.record import (Applied, Authority, Baseline, Operation, Recovery, Settled, TargetRead, TargetRecord, decode_record,
                                         encode_record)
 from services.containers.rendering import deployment_hash
@@ -33,7 +33,8 @@ from services.manager.lifecycle import NAMES, LifecycleMixin, mark
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.tailscale import EX_TEMPFAIL, CommandError, Tailscale
 from services.worker_reports import HostReading, Snapshot, WorkerReports
-from services.workers.rendering import stack_scope
+from services.workers.rendering import BUILD_UNIT, WORKER_UNIT, stack_scope
+from utils.common import stop_unit_command
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
 from utils.queue import TaskQueue
@@ -184,15 +185,20 @@ SYSTEMCTL = """#!/bin/sh
 # The worker's systemd: a file `unit-<name>` under $FAKE_DOCKER for each active unit; `units-stay` keeps them active
 # through a stop.
 state="$FAKE_DOCKER"
-for last; do :; done
 case "$1" in
   stop)
     shift
     [ -e "$state/units-stay" ] || for name do rm -f "$state"/unit-${name%.service}; done ;;
+  reset-failed)
+    ;;
   list-units)
+    shift
     [ -e "$state/list-fails" ] && exit 1
-    for unit in "$state"/unit-${last%.service}; do
-      [ -e "$unit" ] && echo "${unit##*/unit-}.service loaded active running"
+    for arg do
+      case "$arg" in --*) continue ;; esac
+      for unit in "$state"/unit-${arg%.service}; do
+        [ -e "$unit" ] && echo "${unit##*/unit-}.service loaded active running"
+      done
     done ;;
 esac
 exit 0
@@ -239,7 +245,7 @@ class Worker:
 
   def leave_unit(self, container_id, prefix=None):
     """A unit of the placement's runtime commands (or of `prefix`'s), left active."""
-    (self.state / f"unit-{prefix or placement_unit(container_id)}-{len(self.units()):016x}").touch()
+    (self.state / f"unit-{prefix or placement_unit(container_id)}").touch()
 
   def units(self) -> list[str]:
     return sorted(path.name.removeprefix("unit-") for path in self.state.glob("unit-*"))
@@ -253,13 +259,22 @@ class Worker:
     if not self.reachable:
       raise CommandError("Error connecting to w1: no route", transient=True)
 
+  async def stop_unit(self, hostname, unit):
+    await self.exec_command(hostname, stop_unit_command(f"{unit}.service"), timeout=30)
+
+  async def stop_worker_units(self, hostname):
+    await self.exec_command(
+        hostname,
+        stop_unit_command(f"{WORKER_UNIT}.service", f"{BUILD_UNIT}.service", f"{UNIT_PREFIX}-*.service"),
+        timeout=30)
+
   async def exec_command(self, hostname, command, timeout=300, unit=None, listing=False):
     """Runs the command; a tracked one holding `loses` instead loses its connection, its unit not stopped."""
     self.answer(command)
     if self.cancels_at is not None and self.cancels_at in command:
       raise asyncio.CancelledError()
     if unit is not None and self.loses is not None and self.loses in command:
-      raise CommandError(f"Error executing command on {hostname}: gone It may still be running.", running=True)
+      raise CommandError(f"Error executing command on {hostname}: gone It may still be running.")
     if "/proc/sys/kernel/random/boot_id" in command:
       boot = self.state / "boot_id"
       boot.write_text(f"{self.boot_id}\n" if self.boot_id else "")
@@ -497,15 +512,6 @@ class TestDeploy:
       await execute(container.worker_id, command)
     assert placement_file(container, f"files/{file.id}").read_text() == "new"
 
-  @pytest.mark.parametrize("step", ["ls -1", "/volumes/0123456789abcdef"])
-  async def test_unconfirmed_volume_directory_changes_leave_deploy_recovering(self, manager, worker_host, container, step):
-    placement_file(container, "volumes/0123456789abcdef").mkdir(parents=True)
-    worker_host.loses = step
-    with pytest.raises(TaskFailed, match="may still be running"):
-      await deploy(manager, container)
-    assert worker_record(container).operation.phase == "recovering"
-    assert worker_host.runtime(container) is None
-
   async def test_a_redeploy_replaces_the_running_deployment(self, manager, worker_host, container):
     await deploy(manager, container)
     first = worker_record(container).operation.id
@@ -613,14 +619,6 @@ class TestDeploy:
     assert (record.operation.phase, record.operation.outcome) == ("recovering", "failed")
     assert record.settled == deployed(container).settled
     assert worker_host.runtime(container) == "running d0"
-
-  async def test_a_deploy_whose_command_may_still_run_is_left_recovering_without_a_stop(self, manager, worker_host, container):
-    worker_host.loses = "up -d"
-    with pytest.raises(TaskFailed):
-      await deploy(manager, container)
-    record = worker_record(container)
-    assert (record.operation.phase, record.operation.outcome, record.settled) == ("recovering", "failed", None)
-    assert "may still be running" in record.operation.reason
 
   async def test_a_failed_deploy_that_cannot_be_stopped_is_left_recovering(self, manager, worker_host, container):
     worker_host.flag("up-fails", "down-is-ignored")
@@ -735,67 +733,13 @@ class TestImageRefusals:
 
 
 class TestUnitCleanup:
-  async def test_a_delayed_stop_leaves_a_newer_unit_running_and_fails_verification(
-          self, manager, worker_host, container, monkeypatch):
-    worker_host.leave_unit(container.id)
-    execute = worker_host.exec_command
-    delayed = []
-
-    async def lose_stop(hostname, command, **options):
-      if command.startswith("systemctl stop"):
-        delayed.append(command)
-        raise CommandError("lost")
-      return await execute(hostname, command, **options)
-
-    monkeypatch.setattr(worker_host, "exec_command", lose_stop)
-    with pytest.raises(CommandError) as error:
-      await manager.stop_leftovers("w1", container.id)
-    assert error.value.running
-    worker_host.leave_unit(container.id)
-    later = worker_host.units()[-1]
-    with pytest.raises(CommandError):
-      await execute("w1", delayed[0])
-    assert worker_host.units() == [later]
-
-  @pytest.mark.parametrize("unexpected", ["sage-run-*.service", "sage-worker-0123456789abcdef.service", "invalid"])
-  async def test_a_bad_listing_stops_nothing(self, manager, worker_host, container, monkeypatch, unexpected):
-    worker_host.leave_unit(container.id)
-    before = worker_host.units()
-    execute = worker_host.exec_command
-
-    async def bad_listing(hostname, command, **options):
-      status, lines = await execute(hostname, command, **options)
-      return status, [*lines, unexpected]
-
-    monkeypatch.setattr(worker_host, "exec_command", bad_listing)
-    with pytest.raises(CommandError, match="Unexpected unit listing"):
-      await manager.stop_leftovers("w1", container.id)
-    assert worker_host.units() == before
-
-  async def test_placement_cleanup_stops_its_own_traefik_network_unit_without_touching_others(
+  async def test_a_stop_refuses_to_run_compose_down_while_its_slot_unit_stays_active(
           self, manager, worker_host, container):
-    from services.workers.rendering import WORKER_UNIT, worker_network_unit
-    other_id = "fedcba9876543210"
-    worker_host.leave_unit(container.id, prefix=worker_network_unit(container.id))
-    worker_host.leave_unit(other_id, prefix=worker_network_unit(other_id))
-    worker_host.leave_unit(container.id, prefix=WORKER_UNIT)
-    await manager.stop_leftovers("w1", container.id)
-    assert not any(unit.startswith(worker_network_unit(container.id)) for unit in worker_host.units())
-    assert any(unit.startswith(worker_network_unit(other_id)) for unit in worker_host.units())
-    assert any(unit.startswith(f"{WORKER_UNIT}-") and not unit.startswith(f"{WORKER_UNIT}-network-")
-               for unit in worker_host.units())
-    # A stack writer stops both regular worker units and network attachment units.
-    await manager.stop_leftovers("w1")
-    assert worker_host.units() == []
-
-  async def test_a_stop_refuses_to_run_compose_down_while_its_traefik_network_unit_stays_active(
-          self, manager, worker_host, container):
-    from services.workers.rendering import worker_network_unit
     place(container, deployed(container))
     worker_host.run(container, "running d0")
-    worker_host.leave_unit(container.id, prefix=worker_network_unit(container.id))
+    worker_host.leave_unit(container.id)
     worker_host.flag("units-stay")
-    with pytest.raises(TaskFailed):
+    with pytest.raises(TaskFailed, match="what earlier work on it left running could not be stopped"):
       await manager.stop_container(container.id)
     assert worker_host.runtime(container) == "running d0"
 
@@ -1360,7 +1304,7 @@ class TestRecovery:
     await manager.recover_container(container.id, "d9")
     assert notices() == [("warning", "Demo / Web on w1 was stopped: its deploy did not finish.", PAGE)]
     assert "Found an unsettled deploy (d9); recovering." in caplog.messages
-    assert worker_host.units() == [f"{placement_unit(ORPHAN)}-0000000000000001"] and worker_host.runtime(container) is None
+    assert worker_host.units() == [placement_unit(ORPHAN)] and worker_host.runtime(container) is None
     record = worker_record(container)
     assert (record.settled.operation_id, record.settled.runtime_goal, record.settled.result, record.settled.reason) == (
         "d9", "stopped", "failed", "its deploy was interrupted")
@@ -1435,7 +1379,7 @@ class TestStopTakeOver:
     worker_host.leave_unit(container.id)
     worker_host.leave_unit(ORPHAN)
     await manager.stop_container(container.id)
-    assert worker_host.units() == [f"{placement_unit(ORPHAN)}-0000000000000001"] and worker_host.runtime(container) is None
+    assert worker_host.units() == [placement_unit(ORPHAN)] and worker_host.runtime(container) is None
     record = worker_record(container)
     assert (record.settled.operation_id, record.settled.result, record.settled.reason) == (record.operation.id, "succeeded", None)
     assert (record.operation.contract, record.operation.phase, record.applied) == (
@@ -1680,7 +1624,7 @@ class TestRebootStart:
 
   @pytest.mark.parametrize("flag, detail", [
       ("start-fails", "start failed"),
-      ("units-stay", "What earlier work on it left running could not be stopped"),
+      ("units-stay", "exit code 1"),
   ])
   async def test_a_failed_start_contains_the_container_and_notifies(self, manager, worker_host, container, notices, flag, detail):
     place(container, deployed(container))

@@ -199,7 +199,7 @@ class TestWorkerPrune:
     async def lose_prune(hostname, command, **options):
       if "docker image prune" in command:
         delayed.append(command)
-        raise CommandError("lost", running=True)
+        raise CommandError("lost")
       return await execute(hostname, command, **options)
 
     monkeypatch.setattr(hosts, "exec_command", lose_prune)

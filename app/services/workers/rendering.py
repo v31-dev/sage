@@ -78,17 +78,9 @@ BUILD_BRIDGE = "docker0"
 PRIVATE_RANGES = ("100.64.0.0/10", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7",
                   "fe80::/10")
 FIREWALL_TABLE = "sage"
-# The name prefix of the systemd units the stack's starts and a removal's cleanup run as.
+# The name of the systemd unit the stack's starts and a removal's cleanup run as.
 WORKER_UNIT = "sage-worker"
-
-
-def worker_network_unit(container_id: str) -> str:
-  """The name prefix of the systemd units changing Traefik's attachment to one container's network: under `WORKER_UNIT`
-  so stack writers stop it, and carrying the container id so the placement's own writers stop it too."""
-  return f"{WORKER_UNIT}-network-{container_id}"
-
-
-# The name prefix of the systemd units a build's commands run as.
+# The name of the systemd unit a build's commands run as.
 BUILD_UNIT = "sage-build"
 FIREWALL_UNIT = "sage-firewall.service"
 # Where the unit is installed: systemd reads it from there before any other filesystem is mounted.

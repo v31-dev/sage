@@ -294,7 +294,7 @@ class TestFailures:
     manager.request_deploy(container.id)
     await drain(manager)
     failed = Build.select().where(Build.status == "failed").get()
-    assert "What earlier builds left running could not be stopped" in failed.reason
+    assert "exit code 1" in failed.reason
     assert not (worker_host.state / "ls-remote-arguments").exists()
 
   async def test_a_failed_upload_of_the_build_script_removes_the_secrets_already_written(

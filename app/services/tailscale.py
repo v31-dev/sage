@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import os
 import posixpath
 import re
@@ -15,12 +16,15 @@ import asyncssh
 
 import config
 from services.base import Base
+from services.containers.placement import UNIT_PREFIX
+from services.workers.rendering import BUILD_UNIT, WORKER_UNIT
 from utils.common import dict_to_obj, fill, new_id, stop_unit_command
 from utils.executor import run_in_executor_with_context
 
 logger = logging.getLogger(__name__)
 
 SSH_USER = "root"
+CMD_UNIT_PREFIX = "sage-cmd"
 
 
 def next_online(was_online: bool | None, answered: bool, misses: int) -> tuple[bool | None, int]:
@@ -65,18 +69,11 @@ def is_lost(error: BaseException, conn=None) -> bool:
 
 class CommandError(Exception):
   """A worker could not be reached, or a command on it failed; `transient` when trying again can work: the connection
-  failed, or the command exited with `EX_TEMPFAIL`; `running` when the command may still run on the worker: its
-  unit could not be confirmed stopped."""
+  failed, or the command exited with `EX_TEMPFAIL`."""
 
-  def __init__(self, message: str, transient: bool = False, running: bool = False):
+  def __init__(self, message: str, transient: bool = False):
     super().__init__(message)
     self.transient = transient
-    self.running = running
-
-
-def still_running(error: BaseException) -> bool:
-  """Whether the failure leaves a worker command that may still run (`CommandError.running`)."""
-  return getattr(error, "running", False)
 
 
 class Tailscale(Base):
@@ -306,13 +303,29 @@ class Tailscale(Base):
     with self.lock:
       return None if self._connected is False or self._peers is None else dict(self._peers)
 
-  async def _stop_unit(self, hostname, name):
-    """Stops the unit `name` on the worker; raises unless it is confirmed stopped."""
-    await self.exec_command(hostname, stop_unit_command(f"{name}.service"), timeout=30)
+  async def _exec_raw(self, hostname: str, command: str, timeout: float = 30):
+    """Execute a command directly without `systemd-run`; used only to stop systemd units."""
+    wrapped = (
+        f'timeout -k {config.COMMAND_KILL_AFTER_SECONDS} {timeout} "${{SHELL:-/bin/sh}}" -c {shlex.quote(command)}')
+    return await self._run(hostname, command, wrapped, timeout, listing=True, quiet=True)
+
+  async def _stop_units(self, hostname: str, *names: str):
+    _, lines = await self._exec_raw(hostname, stop_unit_command(*names), timeout=30)
+    stopped = [line.split()[0] for line in lines if line.strip()]
+    if stopped:
+      logger.info(f"Stopped running unit(s) on {hostname}: {', '.join(stopped)}.")
+
+  async def stop_unit(self, hostname: str, unit: str):
+    """Stops the named systemd unit on the worker; raises unless it is confirmed stopped."""
+    await self._stop_units(hostname, f"{unit}.service")
+
+  async def stop_worker_units(self, hostname: str):
+    """Stops all worker, build, and container slot units on the worker; raises unless none remain."""
+    await self._stop_units(hostname, f"{WORKER_UNIT}.service", f"{BUILD_UNIT}.service", f"{UNIT_PREFIX}-*.service")
 
   async def _cancel_unit(self, hostname, name):
     try:
-      await self._stop_unit(hostname, name)
+      await self.stop_unit(hostname, name)
     except Exception as stop_error:
       logger.warning(f"The cancelled command on {hostname} may still be running in {name}: {stop_error}")
 
@@ -347,8 +360,9 @@ class Tailscale(Base):
       if process is not None:
         process.close()
       lost = is_lost(error, conn)
-      if lost:
+      if lost or isinstance(error, TimeoutError):
         await self._evict(hostname, conn)
+      if lost:
         logger.warning(f"The connection to {hostname} was lost as the command started: {error}")
       detail = str(error)
       if isinstance(error, TimeoutError) and not detail:
@@ -356,51 +370,18 @@ class Tailscale(Base):
       message = f"Error executing command on {hostname}: {detail}"
       if unit is not None and not isinstance(error, asyncssh.ChannelOpenError) and (process is not None or lost):
         try:
-          await self._stop_unit(hostname, unit)
+          await self.stop_unit(hostname, unit)
         except Exception as stop_error:
-          raise CommandError(f"{message} It may still be running: it could not be stopped ({stop_error}).",
-                             running=True) from error
+          raise CommandError(f"{message} It may still be running: it could not be stopped ({stop_error}).") from error
         logger.info(f"Stopped {unit}, which may have started.")
       if not lost or attempt == 1:
         raise CommandError(message, transient=True) from error
       logger.info("Starting the command again on a new connection.")
 
-  async def exec_command(self, hostname, command, timeout=300, unit=None, listing=False):
-    """
-    Execute a command on a worker over the Tailscale SSH server via asyncssh,
-    reusing a pooled connection. The command is logged, and each output line as it arrives unless the command is a
-    read-only `listing`, whose output only the caller reads. Returns (exit_status, output_lines); raises on timeout,
-    and `CommandError` on a failed connection or a non-zero exit, with the last output lines.
-
-    The worker stops the command at `timeout` (GNU or uutils `timeout`, run through the
-    session's own shell): Tailscale SSH ignores signals and a closed channel, so nothing the
-    manager does afterwards would stop it. The manager also gives up on a worker that answers
-    nothing, a little after the deadline.
-
-    A command whose channel closes before it reports how it ended (another task closed the shared connection, or the
-    worker dropped the channel) is one whose connection was lost, with nothing evicted.
-
-    A connection is evicted only when it is lost (`LOST`): a timeout or another SSH error ends only this command's
-    channel, and a connection that died is closed by its keepalive, after which the next command reconnects.
-
-    With `unit`, a name prefix, the command runs as a transient systemd unit of that prefix, which stops it whole: once
-    its connection is lost or its worker answers nothing, the unit is stopped before this raises (over a fresh
-    connection, or over the same one until its keepalive closes it), or, when its start was cut off, before the start
-    is retried (`_start_command`), and a stop that can't be confirmed makes the error `running`. Cancelled, it stops the unit over the same
-    connection before the cancellation goes on; a stop that fails is logged, and the unit is left to its placement's
-    next cleanup of leftover units.
-    """
-    if timeout <= 0:
-      raise ValueError(f"timeout must be positive, got {timeout}")  # `timeout 0` would mean no deadline
-    logger.info(f"Executing command on {hostname}: {command}")
-    wrapped = (
-        f'timeout -k {config.COMMAND_KILL_AFTER_SECONDS} {timeout} "${{SHELL:-/bin/sh}}" -c {shlex.quote(command)}')
-    name = f"{unit}-{new_id()}" if unit is not None else None
-    if name is not None:
-      # A unit has no HOME of its own, where Docker keeps its credentials.
-      wrapped = (f"systemd-run --quiet --wait --pipe --collect --unit={name} -E HOME "
-                 f"-p TimeoutStopSec={config.COMMAND_KILL_AFTER_SECONDS} {wrapped}")
-    conn, process = await self._start_command(hostname, wrapped, name)
+  async def _run(self, hostname, command, wrapped, timeout, unit=None, listing=False, quiet=False):
+    if not quiet:
+      logger.info(f"Executing command on {hostname}: {command}")
+    conn, process = await self._start_command(hostname, wrapped, unit)
 
     output_lines = []
     started = time.monotonic()
@@ -423,8 +404,8 @@ class Tailscale(Base):
               else CommandError(f"Error executing command on {hostname}: {e}", transient=True))
       cause = e
     except asyncio.CancelledError:
-      if name is not None:
-        await self._cancel_unit(hostname, name)
+      if unit is not None:
+        await self._cancel_unit(hostname, unit)
       raise
     finally:
       process.close()
@@ -432,12 +413,11 @@ class Tailscale(Base):
     if lost is None and result.returncode is None:
       lost = CommandError(f"Error executing command on {hostname}: its connection closed before it ended", transient=True)
     if lost is not None:
-      if name is not None:
+      if unit is not None:
         try:
-          await self._stop_unit(hostname, name)
+          await self.stop_unit(hostname, unit)
         except Exception as stop_error:
-          raise CommandError(f"{lost} It may still be running: it could not be stopped ({stop_error}).",
-                             running=True) from cause
+          raise CommandError(f"{lost} It may still be running: it could not be stopped ({stop_error}).") from cause
       raise lost from cause
 
     status = result.exit_status
@@ -451,6 +431,30 @@ class Tailscale(Base):
           transient=status == EX_TEMPFAIL)
 
     return (status, output_lines)
+
+  async def exec_command(self, hostname, command, timeout=300, unit=None, listing=False):
+    """
+    Execute a command on a worker over the Tailscale SSH server via asyncssh,
+    reusing a pooled connection. Every command runs inside a transient systemd unit:
+    the deterministic slot `unit` when given (clearing any lingering failed state first),
+    or an ephemeral `sage-cmd-*` unit otherwise. Returns (exit_status, output_lines);
+    raises on timeout, and `CommandError` on a failed connection or non-zero exit.
+    """
+    if timeout <= 0:
+      raise ValueError(f"timeout must be positive, got {timeout}")  # `timeout 0` would mean no deadline
+    name = unit if unit is not None else f"{CMD_UNIT_PREFIX}-{new_id()}"
+    runtime_max = math.ceil(timeout) + config.COMMAND_KILL_AFTER_SECONDS + 5
+    # Escape `$` as `$$` so systemd-run's default environment-variable expansion does not rewrite shell `${...}`
+    # parameter expansions (works on systemd < 254 where `--expand-environment=no` is unavailable).
+    inner = (
+        f'timeout -k {config.COMMAND_KILL_AFTER_SECONDS} {timeout} "${{SHELL:-/bin/sh}}" -c '
+        f'{shlex.quote(command.replace("$", "$$"))}')
+    # A unit has no HOME of its own, where Docker keeps its credentials.
+    wrapped = (f"systemd-run --quiet --wait --pipe --collect --unit={name} -E HOME "
+               f"-p TimeoutStopSec={config.COMMAND_KILL_AFTER_SECONDS} -p RuntimeMaxSec={runtime_max} {inner}")
+    if unit is not None:
+      wrapped = f"systemctl reset-failed {name}.service 2>/dev/null || true; {wrapped}"
+    return await self._run(hostname, command, wrapped, timeout, unit=name, listing=listing)
 
   async def sync_file(self, hostname, src, dst, keys=None, formatter=None, timeout=120, mode=0o644):
     """

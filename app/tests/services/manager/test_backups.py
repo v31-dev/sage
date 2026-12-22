@@ -32,7 +32,7 @@ from services.worker_reports import ContainerReading, HostReading, Snapshot, Wor
 from tests.services.containers.test_placement import runtime_labels
 from tests.services.manager.test_containers import NEW_BOOT_ID, PAGE, VERIFIED, Lifecycle, Worker, authority, deployed, events, place, worker_record
 from utils.archive import decrypt_file
-from utils.common import fill, get_env, list_units_command, new_id, utcnow
+from utils.common import fill, get_env, new_id, stop_unit_command, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
 from utils.queue import QueuedTask, QueueState, TaskQueue, next_to_start
@@ -281,17 +281,30 @@ def steps(worker_host, lost=None):
     step = command.split()[4] if command.startswith("docker compose -p") else "archive" if command.endswith("/backup.sh") else None
     log.append(step)
     if step == lost and unit is not None and log.count(lost) == 1:
-      raise CommandError(f"Error executing command on {hostname}: gone It may still be running.", running=True)
+      raise CommandError(f"Error executing command on {hostname}: gone It may still be running.")
     return await original(hostname, command, timeout)
 
   worker_host.exec_command = exec_command
   return log
 
 
+def edit_after(worker_host, edit, matches):
+  """Makes `edit` right after the first command `matches` of those asked of the worker completes."""
+  original, pending = worker_host.exec_command, [edit]
+
+  async def exec_command(hostname, command, timeout=300, unit=None, listing=False):
+    result = await original(hostname, command, timeout, unit, listing)
+    if pending and matches(command):
+      pending.pop()()
+    return result
+
+  worker_host.exec_command = exec_command
+
+
 def edit_before(worker_host, container, edit, matches=None):
   """Makes `edit` just before the first command `matches` of those asked of the worker, by default the container's
   leftover stop, which a task asks once it has begun."""
-  matches = matches or (lambda command: command == list_units_command(f"{placement_unit(container.id)}-*.service"))
+  matches = matches or (lambda command: command == stop_unit_command(f"{placement_unit(container.id)}.service"))
   original, pending = worker_host.exec_command, [edit]
 
   async def exec_command(hostname, command, timeout=300, unit=None, listing=False):
@@ -309,17 +322,6 @@ pytestmark = pytest.mark.usefixtures("thread_connections", "in_task", "clock")
 
 
 class TestManualBackup:
-  async def test_an_archive_that_may_still_run_is_not_taken_again_and_leaves_it_recovering_without_a_stop(
-          self, manager, worker_host, store, container, volumes):
-    place(container, stopped(container))
-    log = steps(worker_host, lost="archive")
-    with pytest.raises(TaskFailed):
-      await take(manager.backup_volumes, container, volumes)
-    assert [step for step in log if step] == ["archive"]
-    assert sorted(row.status for row in Backup.select()) == ["failed", "failed"]
-    record = worker_record(container)
-    assert (record.operation.phase, record.operation.outcome) == ("recovering", "failed")
-
   async def test_a_stopped_containers_volumes_are_archived_by_id_and_it_is_committed_stopped(
           self, manager, worker_host, store, container, volumes, notices):
     place(container, stopped(container))
@@ -817,18 +819,6 @@ class TestAutomaticBackup:
     assert worker_host.runtime(container) == "running d0" and len(rows()) == 1
     assert [transition for _, transition, _ in events(container)] == ["admitted", "succeeded"]
 
-  @pytest.mark.parametrize("lost, asked", [("archive", ["ps", "stop", "archive"]), ("start", ["ps", "stop", "archive", "start"])])
-  async def test_a_command_that_may_still_run_leaves_it_recovering_with_nothing_run_beside_it(
-          self, manager, worker_host, store, container, volumes, lost, asked):
-    running(container, worker_host)
-    log = steps(worker_host, lost=lost)
-    with pytest.raises(TaskFailed):
-      await take(manager.backup_automatic, container, volumes[:1])
-    assert [step for step in log if step] == asked
-    record = worker_record(container)
-    assert (record.operation.phase, record.operation.outcome) == ("recovering", "failed")
-    assert worker_host.runtime(container) == "exited d0"
-
   async def test_a_volume_given_a_command_while_it_runs_fails_it_and_the_runtime_comes_back(
           self, manager, worker_host, container, volumes, notices):
     running(container, worker_host)
@@ -1307,15 +1297,6 @@ class TestInterruptedAutomaticBackup:
     assert (settled.runtime_goal, settled.result) == ("stopped", "failed") and "started again" in settled.reason
     assert worker_host.runtime(container) is None
 
-  async def test_a_resume_that_may_still_run_leaves_it_recovering_with_nothing_run_beside_it(
-          self, manager, worker_host, container):
-    self.interrupted(container, worker_host)
-    worker_host.loses = "start"
-    with pytest.raises(TaskFailed):
-      await manager.recover_container(container.id, "b1")
-    assert worker_record(container).operation.phase == "executing" and worker_host.runtime(container) == "exited d0"
-    assert [transition for _, transition, _ in events(container)] == ["interrupted", "recovery_failed"]
-
   async def test_one_from_before_a_platform_restore_is_not_brought_back(self, manager, worker_host, container):
     self.interrupted(container, worker_host, generation="0123456789abcdef")
     await manager.recover_container(container.id, "b1")
@@ -1563,8 +1544,9 @@ class TestRestore:
   async def test_a_volume_edited_while_it_stages_fails_it_with_nothing_restored_and_the_container_untouched(
           self, manager, worker_host, container, other, volumes, archived, edit, reason):
     before = worker_record(other)
-    edit_before(worker_host, other, lambda: delete_volume(volumes[0].id) if edit == "deleted" else patch_volume(
-        volumes[0].id, {"backup_command": "echo dump > /data/db.sql"}))
+    edit_after(worker_host, lambda: delete_volume(volumes[0].id) if edit == "deleted" else patch_volume(
+        volumes[0].id, {"backup_command": "echo dump > /data/db.sql"}),
+        lambda command: command.endswith("/restore_stage.sh"))
     with pytest.raises(TaskFailed):
       await manager.restore_volume(other.id, archived["data"].id, volumes[0].id, "s1")
     assert worker_record(other) == before and self.files(other, volumes[0]) is None
@@ -1711,7 +1693,7 @@ class TestLiveRestore:
       seen["unpacked_mode"] = stat.S_IMODE((run_dir / "unpacked").stat().st_mode)
       seen["entries"] = sorted(p.name for p in run_dir.iterdir())
 
-    edit_before(worker_host, container, inspect_staged)
+    edit_after(worker_host, inspect_staged, lambda command: command.endswith("/restore_stage.sh"))
     await manager.restore_volume(container.id, dumped.id, dump.id, "s1")
     assert seen == {"mode": 0o700, "unpacked_mode": 0o700, "entries": ["unpacked"]}
     assert list(worker_host.tmp.iterdir()) == []
@@ -1719,7 +1701,8 @@ class TestLiveRestore:
   async def test_a_container_that_exits_during_staging_fails_without_touching_its_volume_or_record(
           self, manager, worker_host, container, dump, dumped):
     before = worker_record(container)
-    edit_before(worker_host, container, lambda: worker_host.run(container, "exited d0"))
+    edit_after(worker_host, lambda: worker_host.run(container, "exited d0"),
+               lambda command: command.endswith("/restore_stage.sh"))
     with pytest.raises(TaskFailed):
       await manager.restore_volume(container.id, dumped.id, dump.id, "s1")
     assert self.files(container, dump)["db.sql"] == "newer dump"
@@ -1778,11 +1761,13 @@ class TestLiveRestore:
     from services.containers.targets import Containers
     await Containers().read(container)
     worker_host.loses = "/restore_apply.sh"
+    worker_host.flag("down-fails")
     with pytest.raises(TaskFailed):
       await manager.restore_volume(container.id, dumped.id, dump.id, "s1")
     record = worker_record(container)
     assert (record.operation.contract, record.operation.phase) == ("restore_live", "recovering")
     worker_host.loses = None
+    (worker_host.state / "down-fails").unlink()
     worker_host.leave_unit(container.id)
     await manager.recover_container(container.id, record.operation.id)
     recovered = worker_record(container)
@@ -1974,7 +1959,8 @@ class TestEarlierWorkStoppedFirst:
     log = self.commands(worker_host)
     await run()
     assert worker_host.units() == []
-    first_stop = next(index for index, command in enumerate(log) if command.startswith("systemctl stop"))
+    first_stop = next(index for index, command in enumerate(log)
+                      if command == stop_unit_command(f"{placement_unit(container.id)}.service"))
     assert first_stop < next(index for index, command in enumerate(log) if self.acts(command))
 
   @pytest.mark.parametrize("contract", WRITERS)
@@ -1987,7 +1973,8 @@ class TestEarlierWorkStoppedFirst:
     with pytest.raises(TaskFailed):
       await run()
     assert worker_host.units() == []
-    first_stop = next(index for index, command in enumerate(log) if command.startswith("systemctl stop"))
+    first_stop = next(index for index, command in enumerate(log)
+                      if command == stop_unit_command(f"{placement_unit(container.id)}.service"))
     assert first_stop < next((index for index, command in enumerate(log) if self.acts(command)), len(log))
 
   @pytest.mark.parametrize("contract", WRITERS)
@@ -2021,7 +2008,8 @@ class TestEarlierWorkStoppedFirst:
     manager.request_deploy(container.id)
     await drain(manager)
     assert worker_host.units() == [] and worker_record(container).settled.result == "succeeded"
-    first_stop = next(index for index, command in enumerate(log) if command.startswith("systemctl stop"))
+    first_stop = next(index for index, command in enumerate(log)
+                      if command == stop_unit_command(f"{placement_unit(container.id)}.service"))
     assert first_stop < next(index for index, command in enumerate(log) if self.acts(command))
 
 

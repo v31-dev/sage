@@ -20,11 +20,11 @@ def placement_scope(hostname: str, container_id: str) -> str:
   return f"{worker_scope(hostname)}:container:{container_id}"
 
 
-UNIT_PREFIX = "sage-run"
+UNIT_PREFIX = "sage-container"
 
 
 def placement_unit(container_id: str) -> str:
-  """The name prefix of the systemd units the placement's runtime and filesystem commands run as on its worker."""
+  """The name of the systemd unit the placement's runtime and filesystem commands run as on its worker."""
   return f"{UNIT_PREFIX}-{container_id}"
 
 

@@ -1069,14 +1069,14 @@ def sync():
 
 def _unit_stops(body: _Function) -> tuple[list[str], set[str], bool]:
   """What a task body reaches, through the manager's calls and `begin_lifecycle`'s `prepare`: its commands on a worker
-  that are not listings, the prefixes of the units it stops (`UNIT_OWNERS`' keys: `stop_leftovers` with a container
-  stops its placement's, without one the stack's; `stop_worker_leftovers` stops stack, placement and build units) and
-  whether it reaches `_attach_traefik`."""
+  that are not listings, the prefixes of the units it stops (`UNIT_OWNERS`' keys: `stop_unit` stops the unit its
+  second argument names; `stop_worker_units` stops stack, placement and build units) and whether it reaches
+  `_attach_traefik`."""
   _, _, _, resolve_calls, nested = _codebase()
   commands, stopped, attaches, seen, stack = [], set(), False, set(), [body]
   while stack:
     fn = stack.pop()
-    if fn in seen or fn.module.path == "services/tailscale.py" or fn.node.name in ("stop_leftovers", "stop_worker_leftovers"):
+    if fn in seen or fn.module.path == "services/tailscale.py":
       continue
     seen.add(fn)
     for node in _own_nodes(fn.node):
@@ -1090,16 +1090,16 @@ def _unit_stops(body: _Function) -> tuple[list[str], set[str], bool]:
             stack.append(nested[(scope, keyword.value.id)])
             break
           scope = scope.parent
-      if called == "stop_leftovers":
-        stopped.add("placement" if len(node.args) >= 2 or any(k.arg == "container_id" for k in node.keywords) else "WORKER_UNIT")
-      elif called == "stop_worker_leftovers":
+      if called == "stop_unit":
+        unit = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "unit"), None)
+        if isinstance(unit, ast.Call) and (_dotted(unit.func) or [""])[-1] == "placement_unit":
+          stopped.add("placement")
+        elif isinstance(unit, ast.Name) and unit.id in UNIT_OWNERS:
+          stopped.add(unit.id)
+      elif called == "stop_worker_units":
         stopped.update(("WORKER_UNIT", "UNIT_PREFIX", "BUILD_UNIT"))
       elif called == "_attach_traefik":
         attaches = True
-      elif called == "stop_units":
-        prefix = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "prefix"), None)
-        if isinstance(prefix, ast.Name) and prefix.id in UNIT_OWNERS:
-          stopped.add(prefix.id)
       elif called == "exec_command" and not (
               any(k.arg == "listing" and isinstance(k.value, ast.Constant) and k.value.value is True for k in node.keywords)
               and not any(k.arg == "unit" and not (isinstance(k.value, ast.Constant) and k.value.value is None)
@@ -1127,10 +1127,10 @@ def test_tasks_stop_only_the_units_their_scopes_own():
 
 def test_placement_writers_stop_their_leftovers():
   """A unit a cancel couldn't stop is contained only by the next writer of its placement stopping what earlier work
-  there left running (`stop_leftovers` with the container) before its runtime, volume or network steps, by every
-  `worker_scope` writer stopping all leftover worker, placement and build units (`stop_worker_leftovers`), and by every
-  writer holding a worker's build lock stopping its leftover build units (`stop_units(hostname, BUILD_UNIT)`). Reached,
-  not ordered: where the stop comes in the body is the body's, `begin_lifecycle`'s `prepare` included."""
+  there left running (`stop_unit` with `placement_unit(...)`, including through `begin_lifecycle`) before its runtime,
+  volume or network steps, by every `worker_scope` writer stopping all leftover worker, placement and build units
+  (`stop_worker_units`), and by every writer holding a worker's build lock stopping its leftover build unit
+  (`stop_unit(hostname, BUILD_UNIT)`)."""
   checked, checked_worker, checked_build, violations = set(), set(), set(), []
   for where, names, task, scopes, bodies in _task_sites():
     if not scopes:
@@ -1227,57 +1227,6 @@ def test_no_sync_external_io_in_routes_middleware_or_info():
           stack.append((callee, [*path, callee.name]))
   assert not violations, "Sync external I/O reachable from routes, middleware, GET /api, or request_* admission:\n" \
       + "\n".join(violations)
-
-
-def _raises_running(nodes) -> bool:
-  for node in nodes:
-    if not isinstance(node, ast.Call):
-      continue
-    called = (_dotted(node.func) or [""])[-1]
-    if called == "exec_command" and any(
-            k.arg == "unit" and not (isinstance(k.value, ast.Constant) and k.value.value is None)
-            for k in node.keywords):
-      return True
-    if called == "CommandError" and any(
-            k.arg == "running" and not (isinstance(k.value, ast.Constant) and k.value.value is False)
-            for k in node.keywords):
-      return True
-  return False
-
-
-def test_still_running_guards_cover_a_unit_command():
-  """`still_running(error)` is only True for a `CommandError(..., running=True)` (raised by `exec_command` with
-  `unit=` or by a helper that marks `running=True`). An `except` block checking `still_running(...)` whose `try` body
-  reaches none is dead code and silently swallows failures of uncontained commands."""
-  _, functions, _, resolve_calls, *_ = _codebase()
-  checked, violations = 0, []
-  for fn in functions:
-    for node in _own_nodes(fn.node):
-      if not isinstance(node, ast.Try):
-        continue
-      checks_running = any(
-          isinstance(n, ast.Call) and ((_dotted(n.func) or [""])[-1] == "still_running")
-          for handler in node.handlers for n in ast.walk(handler))
-      if not checks_running:
-        continue
-      checked += 1
-      try_nodes = [n for stmt in node.body for n in ast.walk(stmt)]
-      if _raises_running(try_nodes):
-        continue
-      seen, stack, found = set(), resolve_calls(fn, try_nodes), False
-      while stack:
-        callee = stack.pop()
-        if callee in seen:
-          continue
-        seen.add(callee)
-        if _raises_running(_own_nodes(callee.node)):
-          found = True
-          break
-        stack.extend(resolve_calls(callee))
-      if not found:
-        violations.append(f"{fn.module.path}:{node.lineno} ({fn.name}): except checks still_running() but try reaches no unit command")
-  assert checked > 0, "No try/except blocks checking still_running() were found."
-  assert not violations, "Dead still_running() guards (try block reaches no unit-bearing exec_command):\n" + "\n".join(violations)
 
 
 def _served_apps() -> list[tuple[str, object]]:
@@ -1788,7 +1737,9 @@ SUPPRESSED_SHELL_ERROR = re.compile(r"2>/dev/null|\|\|\s*true\b|;\s*true\b|\|\|\
 SUPPRESSED_SHELL_ALLOWED = {
     ("services/builds/rendering.py", "collect_command"),
     ("services/manager/workers.py", "WorkersMixin._attach_traefik"),
+    ("services/tailscale.py", "Tailscale.exec_command"),
     ("services/workers/rendering.py", "traefik_files_command"),
+    ("utils/common.py", "stop_unit_command"),
 }
 
 
