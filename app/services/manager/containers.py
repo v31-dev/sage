@@ -39,7 +39,7 @@ from utils.common import OPAQUE_ID, get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
 
-from .lifecycle import NAMES, REQUESTS, Prepared, Refused, mark, precedence
+from .lifecycle import NAMES, REQUESTS, Refused, mark, precedence
 
 logger = logging.getLogger(__name__)
 
@@ -246,7 +246,9 @@ class ContainersMixin:
             logger.info(f"Asked again for the {NAMES[container.intent]} of container {container.id}, not done yet.")
           except ValueError as refusal:
             settle_intent(container.id, container.intent, container.intent_params)
-            self.notify_not_resumed(container, str(refusal))
+            name, page = self.container_notice(container)
+            Notifications().notify(f"{name}: the {NAMES[container.intent].lower()} interrupted when Sage restarted was not resumed: "
+                                   f"{refusal}", "error", page, (container.intent, container.id))
           except Conflict as refusal:
             logger.info(f"The {NAMES[container.intent]} of container {container.id} was not asked again: {refusal}")
       elif found.kind == "read":
@@ -268,11 +270,6 @@ class ContainersMixin:
         orphan, owner = runtime_owner(name), labels_authority(reading.labels)
         if orphan and orphan not in placed.get(worker.hostname, ()) and owner is not None and owner.instance_id == instance.id:
           self.request_orphan_cleanup(worker.hostname, orphan, reading.labels.get(LABEL_APPLICATION))
-
-  def notify_not_resumed(self, container: Container, reason: str):
-    name, page = self.container_notice(container)
-    Notifications().notify(f"{name}: the {NAMES[container.intent].lower()} interrupted when Sage restarted was not resumed: {reason}",
-                           "error", page, (container.intent, container.id))
 
   def request_recovery(self, container: Container, incident: str):
     """Queues the recovery of the operation `incident` on the container, or of its unreadable record."""
@@ -297,12 +294,11 @@ class ContainersMixin:
 
   async def recover_container(self, container_id: str, incident: str):
     """Recovers from an operation on the container that never settled, or from its unreadable record, once no task
-    owns it: stops what its runtime commands left running, then the container, and settles the record stopped, failed
-    by the interruption. An operation that kept a baseline under this Sage's current authority (an automatic backup)
-    is brought back to that baseline instead, its last intentional outcome kept; when that fails it is stopped and
-    settled failed. A stop that fails, or a command that may still run, leaves the record recovering. Nothing is done
-    when the record no longer shows that incident. An unreadable record may have held the outcome of the Deploy still in
-    its intent, so that Deploy is not asked again, with a notice."""
+    owns it. An automatic backup under this Sage's current authority has the container brought back once more
+    (`resume_runtime`), its last intentional outcome kept. When that fails, and for anything else, what runtime commands
+    left running is stopped, then the container, and the record is settled stopped and failed. A stop that fails leaves
+    the record as it was, to be recovered again. Nothing is done when the record no longer shows that incident. An
+    unreadable record may have held the outcome of the Deploy still in its intent, so that Deploy is not asked again."""
     container = Container.get_or_none(Container.id == container_id)
     if container is None:
       logger.info(f"Container {container_id} was deleted before its recovery; nothing to do.")
@@ -317,43 +313,36 @@ class ContainersMixin:
       return
     logger.info("Found its record unreadable; recovering." if operation is None else
                 f"Found an unsettled {NAMES[operation.contract].lower()} ({operation.id}); recovering.")
-    baseline = operation.baseline if record is not None and record.authority == authority else None
+    kept = record if record is not None and record.authority == authority else None
     if operation is None:
       operation = Operation(new_id(), "reset", "recovering", utcnow(), outcome="interrupted",
-                            reason="its record could not be read", recovery=Recovery("unresolved"),
-                            task_ref=task_id.get() or None)
+                            reason="its worker record could not be read. A new Deploy is required",
+                            recovery=Recovery("unresolved"), task_ref=task_id.get() or None)
     record_container_event(container, operation.contract, "interrupted", operation,
                            dedupe_key=f"{operation.id}:interrupted")
-    resumed_at = boot_id = resume_failure = None
+    reason = operation.reason or f"its {NAMES[operation.contract].lower()} was interrupted"
+    if operation.contract == "backup_preserve" and kept is not None and kept.settled is not None and kept.settled.result == "succeeded":
+      try:
+        resumed = await self.resume_runtime(container, record, "interrupted", recovery=Recovery("verified"))
+      except Exception as error:
+        reason = f"it could not be brought back after its automatic backup: {error}"
+        logger.warning(f"Stopping it, since {reason}")
+      else:
+        await Containers().write(container, resumed)
+        record_container_event(container, operation.contract, "recovered", operation, dedupe_key=f"{operation.id}:recovered")
+        await mark(container, "Back as it was before an interrupted backup")
+        logger.info("Back as it was before the interrupted backup.")
+        return
     try:
       await Tailscale().stop_unit(container.worker_id, placement_unit(container.id))
-      if baseline is not None:
-        try:
-          resumed_at, boot_id = await self.resume_runtime(container.worker_id, container.id, baseline, authority)
-        except Exception as error:
-          resume_failure = f"it could not be started again as it was before the backup: {error}"
-      if resumed_at is None:
-        verified_at = await self.stop_runtime(container.worker_id, container.id)
+      verified_at = await self.stop_runtime(container.worker_id, container.id)
     except Exception as error:
       record_container_event(container, operation.contract, "recovery_failed", operation, reason={"error": str(error)})
       logger.error(f"The recovery could not stop the container: {error}")
       raise TaskFailed()
-    if resumed_at is not None:
-      settled = (replace(record.settled, boot_id=boot_id)
-                 if baseline.runtime == "running" and record.settled is not None else record.settled)
-      await Containers().write(container, replace(record, settled=settled, operation=replace(
-          operation, phase="settled", outcome=operation.outcome or "interrupted", finished_at=utcnow(),
-          verified_on_worker_at=resumed_at, recovery=Recovery("verified"))))
-      record_container_event(container, operation.contract, "recovered", operation, dedupe_key=f"{operation.id}:recovered")
-      await mark(container, "Back as it was before an interrupted backup")
-      logger.info("Back as it was before the interrupted backup.")
-      return
     now = utcnow()
-    reason = resume_failure or operation.reason or f"its {NAMES[operation.contract].lower()} was interrupted"
-    kept = record if record is not None and record.authority == authority else None
     if record is None and container.intent == "deploy":
       settle_intent(container.id, container.intent, container.intent_params)
-      self.notify_not_resumed(container, "its worker record could not be read. A new Deploy is required.")
     await Containers().write(container, TargetRecord(
         authority, kept.applied if kept else None, Settled(operation.id, "stopped", "failed", now, reason),
         replace(operation, phase="settled", outcome=operation.outcome or "interrupted", finished_at=now,
@@ -362,8 +351,7 @@ class ContainersMixin:
     record_container_event(container, operation.contract, "recovered", operation, dedupe_key=f"{operation.id}:recovered")
     await mark(container, "Stopped and settled after an interrupted operation")
     name, page = self.container_notice(container)
-    Notifications().notify(f"{name} was stopped: its {NAMES[operation.contract].lower()} did not finish.", "warning", page,
-                           ("recover", container.id))
+    Notifications().notify(f"{name} was stopped: {reason}.", "warning", page, ("recover", container.id))
 
   async def reset_container(self, container_id: str, cause: str):
     """Stops what earlier work on a container whose runtime contradicts its record left running and the container,
@@ -600,12 +588,9 @@ class ContainersMixin:
 
   def resumable_deploy(self, container: Container, deploy: DeployConfig) -> dict:
     """The params of the container's intent, whose Deploy may be resumed with `deploy`, its application's inputs now: a
-    ValueError when they aren't the ones it was asked with, or can't be told to be, and for a Git application when its
-    build is gone or didn't succeed; a Conflict while that build's worker isn't online, since its registry is where the
-    Deploy pulls from."""
-    params = container.intent_params or {}
-    if not (params.get("request") and params.get("inputs")):
-      raise ValueError("Sage could not verify the original configuration. A new Deploy is required.")
+    ValueError when they aren't the ones it was asked with, and for a Git application when its build is gone or didn't
+    succeed; a Conflict while that build's worker isn't online, since its registry is where the Deploy pulls from."""
+    params = container.intent_params
     if params["inputs"] != deploy.content_hash:
       raise ValueError("the application configuration changed. A new Deploy is required.")
     deploy.check_deployable()
@@ -661,7 +646,7 @@ class ContainersMixin:
     volume_ids = [volume_id for volume_id, _ in deploy.volumes]
     image = None
 
-    async def prepare(container: Container, kept) -> Prepared:
+    async def prepare(container: Container, kept) -> dict[str, str | bool]:
       nonlocal image
       if Volume.select().where((Volume.application == container.application_id)
                                & Volume.id.in_(volume_ids)).count() != len(volume_ids):
@@ -675,14 +660,14 @@ class ContainersMixin:
       if built is not None and built.status != "succeeded":
         raise Refused("build_failed", built.reason or INTERRUPTED, notify=False)
       image = await (self.pull_build(container, built) if built is not None else self.pull_image(container, deploy))
-      return Prepared(details=deploy_details(image, deploy.image, build, built.ref, built.sha, emergency_mode=deploy.emergency_mode)
-                      if built is not None else deploy_details(image, deploy.image, emergency_mode=deploy.emergency_mode))
+      return (deploy_details(image, deploy.image, build, built.ref, built.sha, emergency_mode=deploy.emergency_mode)
+              if built is not None else deploy_details(image, deploy.image, emergency_mode=deploy.emergency_mode))
 
     begun = await self.begin_lifecycle(container_id, "deploy", deployment_hash(deploy), prepare=prepare)
     if begun is None:
       return
     container, record = begun
-    completed = replace(record, completed_deploy=(container.intent_params or {}).get("request"))
+    completed = replace(record, completed_deploy=container.intent_params["request"])
     operation, host, home = record.operation, container.worker_id, config.WORKER_HOME_DIR
     directory = placement_dir(home, container.id)
     unit = placement_unit(container.id)
@@ -721,7 +706,7 @@ class ContainersMixin:
       logger.info(f"Running deployment {operation.id}, verified.")
       now = utcnow()
       await Containers().write(container, replace(
-          completed, applied=Applied(operation.id, deployment_hash(deploy), now, deploy.emergency_mode, image, build),
+          completed, applied=Applied(operation.id, deployment_hash(deploy), now, image, deploy.emergency_mode, build),
           settled=Settled(operation.id, "running", "succeeded", now, boot_id=boot_id),
           operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
                             verified_on_worker_at=verified_at)))

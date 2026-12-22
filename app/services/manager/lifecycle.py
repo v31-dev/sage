@@ -1,7 +1,7 @@
 """What the operations on a container share, its own lifecycle and the backups and restores of its volumes: their
 admission, refusals and names, and the steps that begin and fail an operation and act on the runtime."""
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import config
@@ -10,7 +10,7 @@ from services.containers.decisions import (BLOCKING, INTENTS, PRECEDENCE, RUNNIN
                                            lifecycle_refusal, restore_incident, runs_deployment)
 from services.containers.placement import (LABEL_CONTAINER, LABEL_DEPLOYMENT, LABEL_GENERATION, LABEL_INSTANCE, labels_authority, placement_scope,
                                            placement_unit, runtime_name)
-from services.containers.record import RESTORES, Authority, Baseline, Operation, Settled, TargetRecord
+from services.containers.record import RESTORES, Authority, Operation, Recovery, Settled, TargetRecord
 from services.containers.targets import Containers
 from services.db.models import Application, Container, Instance, Project
 from services.history import record_container_event
@@ -96,14 +96,6 @@ class Refused(Exception):
     self.refusal = refusal
     self.detail = detail
     self.notify = notify
-
-
-@dataclass(frozen=True)
-class Prepared:
-  """What an operation's `prepare` gives `begin_lifecycle`: the baseline the operation records, and its details, which
-  each of its events names."""
-  baseline: Baseline | None = None
-  details: dict[str, str | bool] | None = None
 
 
 class Rejected(TaskFailed):
@@ -254,7 +246,7 @@ class LifecycleMixin:
     """The container and the record that begins the operation on it, once its record was read and nothing refuses it;
     None when the container is gone, or its intent's Deploy is already done (`deploy_completed`). `prepare`, awaited with
     the container and its record under this Sage's current authority (None without one), checks what the operation itself
-    needs, raising `Refused`, and gives what it records (`Prepared`). A refusal is recorded and fails the task (`Rejected`), with the record untouched; one with a detail, what
+    needs, raising `Refused`, and gives the operation's details, if any. A refusal is recorded and fails the task (`Rejected`), with the record untouched; one with a detail, what
     failed in `prepare`, sends a notice with it unless that was noticed already. A forced operation on a worker that can't be asked begins with no
     record. One that takes old work over (`TAKE_OVER`) records the operation it interrupts as interrupted; a refusal of
     it sends a notice too, since it is asked again until it succeeds. The record keeps the volume restore that may be
@@ -275,8 +267,7 @@ class LifecycleMixin:
       record_container_event(container, contract, "admitted", reason={"worker": "unreachable"})
       return container, None
     kept = target.record if target.record is not None and target.record.authority == authority else None
-    prepared, detail = Prepared(), None
-    notify = True
+    details, detail, notify = None, None, True
     if refusal is None:
       try:
         await Tailscale().stop_unit(container.worker_id, placement_unit(container.id))
@@ -284,7 +275,7 @@ class LifecycleMixin:
         refusal, detail = "leftovers", str(error)
     if refusal is None and prepare is not None:
       try:
-        prepared = await prepare(container, kept) or Prepared()
+        details = await prepare(container, kept)
       except Refused as refused:
         refusal, detail, notify = refused.refusal, refused.detail, refused.notify
     if refusal is not None:
@@ -305,7 +296,7 @@ class LifecycleMixin:
                              dedupe_key=f"{interrupted.id}:interrupted")
       logger.info(f"Takes over the interrupted {NAMES[interrupted.contract].lower()} ({interrupted.id}).")
     operation = Operation(new_id(), contract, "executing", utcnow(), input_hash=input_hash,
-                          baseline=prepared.baseline, task_ref=task_id.get() or None, details=prepared.details)
+                          task_ref=task_id.get() or None, details=details)
     record_container_event(container, contract, "admitted", operation, dedupe_key=f"{operation.id}:admitted")
     logger.info(f"Begins operation {operation.id}.")
     return container, TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation,
@@ -378,31 +369,29 @@ class LifecycleMixin:
       raise Exception(f"The container is still {reading.state} after it was stopped.")
     logger.info("Paused for the backup.")
 
-  async def resume_runtime(self, hostname: str, container_id: str, baseline: Baseline, expected: Authority) -> tuple[datetime, str]:
-    """Brings the container back to the runtime `baseline` holds: started again as it was, the same Docker containers
-    running the same deployment, or still stopped. When the worker verified it, on the worker's clock, and the worker's
-    boot id; raises when it is not that runtime."""
-    if baseline.runtime == "running":
-      await Tailscale().exec_command(hostname, f"docker compose -p {runtime_name(container_id)} start",
-                                     timeout=config.CONTAINER_DOWN_TIMEOUT_SECONDS, unit=placement_unit(container_id))
-    reading, verified_at, boot_id = await self.inspect_runtime(hostname, container_id)
-    if baseline.runtime == "stopped":
-      if reading.state in RUNNING:
-        raise Exception(f"The container is {reading.state}, though it was stopped before the backup.")
-      logger.info("Left stopped, as it was.")
-      return verified_at, boot_id
-    if reading.state != "running" or not runs_deployment(reading, expected, baseline.deployment_id):
-      raise Exception(f"The container is {reading.state} with deployment {reading.deployment_id} after it was started again, "
-                      f"not running {baseline.deployment_id}.")
-    if await self.runtime_ids(hostname, container_id) != baseline.docker_ids:
-      raise Exception("Other Docker containers run than those stopped for the backup.")
-    logger.info("Started again as before the backup.")
-    return verified_at, boot_id
-
-  async def runtime_ids(self, hostname: str, container_id: str) -> tuple[str, ...]:
-    """Docker's ids of the containers of the runtime that run, sorted."""
-    _, lines = await Tailscale().exec_command(hostname, f"docker compose -p {runtime_name(container_id)} ps -q", timeout=30, listing=True)
-    return tuple(sorted(line.strip() for line in lines if line.strip()))
+  async def resume_runtime(self, container: Container, record: TargetRecord, outcome: str, reason: str | None = None,
+                           recovery: Recovery | None = None) -> TargetRecord:
+    """Brings the container back as its last settled outcome left it, after the automatic backup `record` began, once
+    what that left running is stopped: started again, running its applied deployment, or still stopped. The record to
+    write then: the backup settled with `outcome`, `reason` and `recovery`, the last outcome kept, on the worker's boot
+    when it runs. Raises when the container is not verified back."""
+    settled, unit = record.settled, placement_unit(container.id)
+    await Tailscale().stop_unit(container.worker_id, unit)
+    if settled.runtime_goal == "running":
+      await Tailscale().exec_command(container.worker_id, f"docker compose -p {runtime_name(container.id)} start",
+                                     timeout=config.CONTAINER_DOWN_TIMEOUT_SECONDS, unit=unit)
+    reading, verified_at, boot_id = await self.inspect_runtime(container.worker_id, container.id)
+    if settled.runtime_goal == "running":
+      if reading.state != "running" or not runs_deployment(reading, record.authority, record.applied.deployment_id):
+        raise Exception(f"it is {reading.state} with deployment {reading.deployment_id} after it was started again, "
+                        f"not running {record.applied.deployment_id}")
+      settled = replace(settled, boot_id=boot_id)
+    elif reading.state in RUNNING:
+      raise Exception(f"it is {reading.state}, though it was stopped before the backup")
+    logger.info(f"Verified {settled.runtime_goal}, as before the backup.")
+    return replace(record, settled=settled, operation=replace(
+        record.operation, phase="settled", outcome=outcome, reason=reason, recovery=recovery, finished_at=utcnow(),
+        verified_on_worker_at=verified_at))
 
   async def inspect_runtime(self, hostname: str, container_id: str) -> tuple[RuntimeReading, datetime, str]:
     """The runtime as Docker has it now (absent without one: its state, deployment and the authority its labels name),

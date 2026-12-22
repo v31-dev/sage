@@ -15,8 +15,8 @@ AT = datetime(2026, 1, 1, 12)
 OURS = Authority("instance1", "generation1", "container1")
 RESTORED = Authority("instance1", "generation2", "container1")
 FOREIGN = Authority("instance2", "generation1", "container1")
-APPLIED = Applied("d1", "h1", AT)
-EMERGENCY = Applied("d1", "h1", AT, emergency_mode=True)
+APPLIED = Applied("d1", "h1", AT, "nginx")
+EMERGENCY = Applied("d1", "h1", AT, "nginx", emergency_mode=True)
 RUNNING_OK = Settled("d1", "running", "succeeded", AT)
 RUNNING_BOOT = Settled("d1", "running", "succeeded", AT, boot_id="boot-1")
 STOPPED_OK = Settled("s1", "stopped", "succeeded", AT)
@@ -55,7 +55,7 @@ SCENARIOS = {
     "a successful deploy running": (DEPLOYED, known(), None, "h1", "active", "current", None),
     "running with saved config drift": (DEPLOYED, known(), None, "h2", "active", "dirty", None),
     "another container still runs its own older deployment": (
-        present(applied=Applied("d0", "h0", AT), settled=Settled("d0", "running", "succeeded", AT)), known(deployment="d0"), None, "h1",
+        present(applied=Applied("d0", "h0", AT, "nginx"), settled=Settled("d0", "running", "succeeded", AT)), known(deployment="d0"), None, "h1",
         "active", "dirty", None),
     "a started deploy failed": (present(applied=APPLIED, settled=FAILED), known("exited"), None, "h1", "error", "current", "failed"),
     "a stop after the failed deploy succeeded": (present(applied=APPLIED, settled=STOPPED_OK), known("exited"), None, "h1", "inactive",
@@ -412,7 +412,6 @@ REBOOT_CORRECTIONS = {
                                                      Correction("reboot_start", "worker_reboot")),
     "exited on same boot (crash)": (DEPLOYED_BOOT, known("exited"), "boot-1", None),
     "running on another boot": (DEPLOYED_BOOT, known("running"), "boot-2", None),
-    "exited without a settled boot id": (DEPLOYED, known("exited"), "boot-2", None),
     "exited without a reported boot id": (DEPLOYED_BOOT, known("exited"), None, None),
     "stopped after worker reboot": (present(applied=APPLIED, settled=STOPPED_OK), known("exited"), "boot-2", None),
     "failed after worker reboot": (present(applied=APPLIED, settled=FAILED), known("exited"), "boot-2", None),
@@ -481,7 +480,7 @@ def test_every_combination_of_facts_gets_the_correction_its_rules_give():
       rebooted = (record is not None and reading is not None and reading.state not in RUNNING
                   and reading.authority in (None, OURS) and record.settled is not None
                   and record.settled.runtime_goal == "running" and record.settled.result == "succeeded"
-                  and record.applied is not None and record.settled.boot_id is not None and boot_id is not None
+                  and record.applied is not None and boot_id is not None
                   and record.settled.boot_id != boot_id)
       assert result == (Correction("reboot_start", "worker_reboot") if rebooted else None), facts
     else:
@@ -624,7 +623,7 @@ def test_every_combination_gets_the_backup_refusal_its_rules_give():
 
 
 def test_applied_build_and_runs_deployment_require_matching_authority():
-  built = Applied("d1", "h1", AT, build="b1")
+  built = Applied("d1", "h1", AT, "nginx", build="b1")
   assert applied_build(TargetRead("present", TargetRecord(OURS, built, RUNNING_OK)), OURS) == "b1"
   assert applied_build(TargetRead("present", TargetRecord(RESTORED, built, RUNNING_OK)), OURS) is None
   assert applied_build(TargetRead("present", TargetRecord(FOREIGN, built, RUNNING_OK)), OURS) is None

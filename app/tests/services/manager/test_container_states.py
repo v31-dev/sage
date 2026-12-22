@@ -118,12 +118,12 @@ def authority(container):
   return Authority(instance.id, instance.state_generation, container.id)
 
 
-async def deployed(container, boot_id=None):
+async def deployed(container, boot_id="boot-1"):
   """The container's record of a deploy of its application's current inputs, as its Deploy writes it."""
   at = datetime(2026, 1, 1, 11, 59)
   config_hash = deployment_hash(capture_deploy_config(container.application_id))
   await Containers().write(container, TargetRecord(
-      authority(container), Applied("d1", config_hash, at), Settled("d1", "running", "succeeded", at, boot_id=boot_id),
+      authority(container), Applied("d1", config_hash, at, "nginx"), Settled("d1", "running", "succeeded", at, boot_id=boot_id),
       Operation("d1", "deploy", "settled", at, at, config_hash, outcome="succeeded", verified_on_worker_at=WORKER_CLOCK)))
 
 
@@ -698,7 +698,7 @@ class TestResume:
                                                                             input_hash="a" * 64)))
     await Containers().read(container)
     report(container)
-    intend(container, "deploy")
+    intend(container, "deploy", asked_deploy(container))
     await manager.observe_containers()
     assert ("recover", container.id) in [key for key, _, _ in queued(manager)] and lifecycle_requests(manager) == []
 
@@ -723,8 +723,8 @@ class TestResume:
     container = containers[0]
     await deployed(container)
     report(container)
-    intend(container, "deploy")
     Application.update(image="").execute()
+    intend(container, "deploy", asked_deploy(container))
     await manager.observe_containers()
     assert lifecycle_requests(manager) == [] and Container.get_by_id(container.id).intent is None
     [(kind, content, _)] = notices()

@@ -35,7 +35,7 @@ ROWS = [
     application(3, "web"), application(4, "db"),
     f"INSERT INTO worker VALUES ('w1', '{T}', '{T}', 'red', 0)",
     f"INSERT INTO worker VALUES ('w2', '{T}', '{T}', 'blue', 1)",
-    f"INSERT INTO container VALUES ('c1', '{T}', '{T}', 3, 'w1', 'deploy')",
+    f"INSERT INTO container VALUES ('c1', '{T}', '{T}', 3, 'w1', 'stop')",
     f"INSERT INTO container VALUES ('c2', '{T}', '{T}', 4, 'w2', NULL)",
     domain("d1", "registry", "internal", 5000, "c1", "w1"),
     domain("d2", "registry", "tcp", 5432, "c2", "w2"),
@@ -78,7 +78,7 @@ def test_every_worker_comes_through_without_builds(migrated):
 def test_builds_start_with_no_rows_and_each_intent_is_kept_without_params(migrated):
   assert Build.select().count() == 0
   assert [(row.id, row.intent, row.intent_params) for row in Container.select().order_by(Container.id)] == [
-      ("c1", "deploy", None), ("c2", None, None)]
+      ("c1", "stop", None), ("c2", None, None)]
 
 
 def test_the_internal_and_tcp_domains_named_registry_go_with_their_callers_and_the_others_stay(migrated):

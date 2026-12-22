@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import time
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -26,7 +27,7 @@ from services.workers.state import Workers
 from tests.services.manager.test_containers import BUILT, MANAGER, SHA, Lifecycle
 from tests.services.manager.test_containers import Worker as ShellWorker
 from tests.services.manager.test_containers import (crash_after_outcome, deployed, events, intent, place, placement_file, report_memory, restart,
-                                                    worker_record)
+                                                    run_deploy, worker_record)
 from utils.cancel import cancel_token, cancellable_sleep
 from utils.common import utcnow
 from utils.errors import Conflict
@@ -209,8 +210,6 @@ class TestDeploy:
 class TestFailures:
   async def test_a_rendering_failure_after_begin_build_settles_the_row_and_refuses_the_deploy(
           self, manager, worker_host, container, git, builder, running, notices, monkeypatch):
-    from dataclasses import replace
-
     from services.applications.deploy_input import capture_deploy_config
 
     bad = replace(capture_deploy_config(git.id), docker_auth_config='{"cliPluginsExtraDirs":123}')
@@ -226,7 +225,7 @@ class TestFailures:
     manager.add_tasks(
         manager.build_request(git, "w1", bad, build_id),
         manager.lifecycle_request(container, "deploy", manager.deploy_container, {"deploy": bad}, {"build": build_id},
-                                  after=build_id, intent_params={"build": build_id}))
+                                  after=build_id, intent_params={"request": "q1", "inputs": bad.content_hash, "build": build_id}))
     await drain(manager)
     build = build_of(build_id)
     assert build.status == "failed" and "cliPluginsExtraDirs" in build.reason
@@ -369,7 +368,7 @@ class TestPrepare:
   """The Deploy runs its build only when it succeeded with the Deploy's own inputs."""
 
   async def deploy(self, manager, container, build_id):
-    await manager.deploy_container(container.id, capture_deploy_config(container.application_id), build_id)
+    await run_deploy(manager, container, capture_deploy_config(container.application_id), build_id)
 
   async def built(self, manager, container, git):
     manager.add_task(**manager.build_request(git, "w1", capture_deploy_config(git.id), "b1"))
@@ -933,21 +932,20 @@ class TestApplicationBuilds:
   async def test_runtime_verification_rejects_missing_or_stale_authority_with_matching_deployment(
           self, manager, worker_host, container, git, builder, monkeypatch):
     from services.containers.decisions import RuntimeReading
-    from services.containers.record import Authority, Baseline
+    from services.containers.record import Authority, Operation
 
     instance = Instance.get()
-    expected = Authority(instance.id, instance.state_generation, container.id)
     stale = Authority(instance.id, "0" * 16, container.id)
-    baseline = Baseline("op1", "running", "d1", ("cid-1",))
+    record = replace(deployed(container), operation=Operation("b1", "backup_preserve", "executing", datetime(2026, 1, 1)))
     real_inspect = manager.inspect_runtime
 
     for bad_authority in (None, stale):
       async def bad_inspect(_host, _cid, auth=bad_authority):
-        return RuntimeReading("running", "d1", authority=auth), datetime(2026, 1, 1), "boot-1"
+        return RuntimeReading("running", "d0", authority=auth), datetime(2026, 1, 1), "boot-1"
 
       monkeypatch.setattr(manager, "inspect_runtime", bad_inspect)
-      with pytest.raises(Exception, match="not running d1"):
-        await manager.resume_runtime("w1", container.id, baseline, expected)
+      with pytest.raises(Exception, match="not running d0"):
+        await manager.resume_runtime(container, record, "succeeded")
 
     async def stripped_inspect(host, cid):
       reading, verified_at, boot_id = await real_inspect(host, cid)

@@ -78,11 +78,12 @@ without another deployment. If the Manager exited before adding that outcome to 
 it then, with the success notice, unless a later operation has replaced the Deploy in the worker record.
 A previous Deploy of the same configuration cannot settle a new request. If work remains, Sage recovers any
 interrupted effects before resuming. It uses the original Git build and never starts a replacement build.
-If Sage cannot verify that the application inputs still match, it clears the request and notifies the operator
-to deploy again. It does the same when the worker record cannot be read, since the Deploy may already have reached
-its outcome, and recovery stops the container. Once Sage has matched the inputs and queued the retry, the usual snapshot rule applies.
-Later edits apply to the next Deploy. A change to Sage's Compose template alone affects the applied configuration fingerprint
-(`deployment_hash`) but leaves the application's input fingerprint unchanged.
+If Sage cannot verify that the application inputs still match, it clears the request and notifies the operator to deploy
+again. When the worker record cannot be read, the Deploy may already have reached its outcome, so recovery clears the
+request, stops the container and notifies the operator that a new Deploy is required. Once Sage has matched the inputs
+and queued the retry, the usual snapshot rule applies. Later edits apply to the next Deploy. A change to Sage's Compose
+template alone affects the applied configuration fingerprint (`deployment_hash`) but leaves the application's input
+fingerprint unchanged.
 
 ## Pause, Restore And Stop
 
@@ -150,5 +151,9 @@ Executor pools live in `app/utils/executor.py`:
   from their own outcomes, even across a change of state generation. Only the restore's success or an
   [operator acknowledgement](volume-backups.md#if-a-restore-does-not-finish) clears it. The acknowledgement task
   checks the incident, authority and stopped runtime again under the container's scope.
+- **Automatic backup recovery:** a backup that pauses a container tries once to bring it back. If that is not confirmed,
+  its operation stays unsettled in the worker record, and the minutely reconciliation tries once more
+  (`resume_runtime` in both). The record's last settled outcome and applied deployment say what to bring back. If that
+  fails too, Sage stops the container, settles it failed and notifies the operator.
 - **Templates (`app/templates/`):** rendered runtime inputs for worker stacks (Compose, Traefik, Vector, Telegraf,
   nftables firewall) and container build/deploy/backup/restore scripts.

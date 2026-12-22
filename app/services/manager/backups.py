@@ -20,7 +20,7 @@ from services.backups.metadata import validate_note, write_backup_metadata
 from services.containers.decisions import (RUNNING, emergency_by_intent, maintenance_admission, maintenance_refusal, outranked, restore_rule,
                                            runs_deployment, stopped_by_intent)
 from services.containers.placement import placement_dir, placement_scope, placement_unit, runtime_name
-from services.containers.record import Authority, Baseline, Settled
+from services.containers.record import Authority, Settled
 from services.containers.targets import Containers
 from services.db.models import Application, Backup, Container, Instance, Project, Volume
 from services.history import record_container_event
@@ -32,7 +32,7 @@ from utils.common import get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed
 
-from .lifecycle import NAMES, REFUSALS, Prepared, Refused, Rejected, mark, precedence
+from .lifecycle import NAMES, REFUSALS, Refused, Rejected, mark, precedence
 
 logger = logging.getLogger(__name__)
 
@@ -300,10 +300,10 @@ class BackupsMixin:
 
   async def backup_container_preserving(self, container: Container, volume: Volume, slot: str, storage_id: str):
     """Archives the container's volume when its `slot` is not taken yet in the store it was requested for (`slot_due`),
-    recording its backup first, and keeps its runtime: whether it ran, and then the deployment and Docker containers it
-    ran, are recorded before it is stopped as it is, and it is brought back to that after the archive, whatever it did.
-    Nothing when the slot is taken. A failed archive with the runtime back fails
-    the task and keeps the container's last outcome; a runtime that can't be brought back is stopped and settled failed.
+    recording its backup first, and keeps its runtime: it is stopped as it is, and brought back once after the archive,
+    whatever that did (`resume_runtime`). Nothing when the slot is taken. A failed archive with the runtime back fails
+    the task and keeps the container's last outcome. When the pause, which Docker may still be finishing, or the return
+    is not confirmed, the task fails with the operation unsettled, for `recover_container`.
     Refused, failing the task with a notice, when its last action failed, its runtime disagrees with it, its worker
     can't be reached or the configured store is another. Its backup is cancelled when the container is deleted
     before it begins. Nothing, recording nothing, while the container is meant to run in Emergency mode
@@ -335,33 +335,32 @@ class BackupsMixin:
         settle_backups(backup_ids, "cancelled", "its container was deleted")
         return
       container, record = begun
-      operation, host = record.operation, container.worker_id
+      operation, failure, unconfirmed = record.operation, None, None
       try:
         await Containers().write(container, record)
-        if operation.baseline.runtime == "running":
-          await self.quiesce_runtime(host, container.id)
-        failure = next(iter((await self._archive(container, session, plan)).values()), None)
-      except TaskCancelled as cancelled:
-        if not cancelled.shutdown:
+        if record.settled.runtime_goal == "running":
+          await self.quiesce_runtime(container.worker_id, container.id)
+        try:
+          failure = next(iter((await self._archive(container, session, plan)).values()), None)
+        except (Exception, TaskCancelled) as error:
+          if isinstance(error, TaskCancelled) and not error.shutdown:
+            raise
+          failure = str(error) or type(error).__name__
+          settle_backups(backup_ids, "failed", failure)
+        with shield_cancel():
+          await Containers().write(container, await self.resume_runtime(
+              container, record, "failed" if failure else "succeeded", failure))
+      except (Exception, TaskCancelled) as error:
+        if isinstance(error, TaskCancelled) and not error.shutdown:
           raise
-        failure = "interrupted by shutdown"
-        settle_backups(backup_ids, "failed", failure)
-      except Exception as error:
-        failure = str(error) or type(error).__name__
+        unconfirmed = str(error) or type(error).__name__
       with shield_cancel():
-        try:
-          verified_at, boot_id = await self.resume_runtime(host, container.id, operation.baseline, record.authority)
-        except Exception as error:
-          await self.fail_lifecycle(container, record, Exception(
-              f"it could not be started again as it was before the backup: {error}"))
-        settled = (replace(record.settled, boot_id=boot_id)
-                   if operation.baseline.runtime == "running" and record.settled is not None else record.settled)
-        try:
-          await Containers().write(container, replace(record, settled=settled, operation=replace(
-              operation, phase="settled", outcome="failed" if failure else "succeeded", reason=failure, finished_at=utcnow(),
-              verified_on_worker_at=verified_at)))
-        except Exception as error:
-          failure = failure or f"its end could not be recorded on the worker: {error}"
+        if unconfirmed is not None:
+          settle_backups(backup_ids, "failed", f"its container could not be paused: {unconfirmed}")
+          backup = Backup.get_by_id(backup_ids[0])
+          archived = "was backed up" if backup.status == "succeeded" else f"was not backed up: {backup.reason}"
+          failure = (f"Volume {volume.name} {archived}. Sage could not confirm that the container is back as it was "
+                     f"and will try again: {unconfirmed}")
         if failure is not None:
           record_container_event(container, "backup_preserve", "failed", operation, reason={"error": failure},
                                  dedupe_key=f"{operation.id}:failed")
@@ -575,9 +574,8 @@ class BackupsMixin:
   def _backup_check(self, contract: str, session: S3Session | None, volumes: list[Volume]):
     """The pre-check of a backup, for `begin_lifecycle`: the store it was requested for is the configured one, its
     volumes, as the task read them as it started, are all of one kind and one of them is still configured, and the
-    container is as `maintenance_refusal` needs it, its runtime read now; an automatic backup's baseline is what it
-    found."""
-    async def prepare(container: Container, kept) -> Prepared | None:
+    container is as `maintenance_refusal` needs it, its runtime read now."""
+    async def prepare(container: Container, kept):
       if session is None:
         raise Refused("store_changed")
       if len({backs_up_live(volume.backup_command) for volume in volumes}) > 1:
@@ -592,12 +590,6 @@ class BackupsMixin:
       refusal = maintenance_refusal(contract, settled, applied, reading, expected)
       if refusal is not None:
         raise Refused(refusal)
-      if contract != "backup_preserve":
-        return None
-      if settled.runtime_goal == "stopped":
-        return Prepared(Baseline(settled.operation_id, "stopped", None, ()))
-      return Prepared(Baseline(settled.operation_id, "running", applied.deployment_id,
-                               await self.runtime_ids(container.worker_id, container.id)))
     return prepare
 
   async def _archive(self, container: Container, session: S3Session, plan: list[tuple[str, Volume, str]],

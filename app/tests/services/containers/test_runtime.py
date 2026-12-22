@@ -35,7 +35,7 @@ def deployed(verified: int, finished: int, goal="running", phase="settled") -> T
   the Manager's."""
   settled_phase = phase == "settled"
   return TargetRecord(
-      OURS, Applied("B", HASH, MANAGER), Settled("B", goal, "succeeded", MANAGER),
+      OURS, Applied("B", HASH, MANAGER, "nginx"), Settled("B", goal, "succeeded", MANAGER),
       Operation("B", "deploy" if goal == "running" else "stop", phase, MANAGER,
                 MANAGER + timedelta(seconds=finished) if settled_phase else None, HASH if goal == "running" else None,
                 outcome="succeeded" if settled_phase else None,

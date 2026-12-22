@@ -185,13 +185,11 @@ def acknowledgement_refusal(target: TargetRead, runtime: Runtime, expected: Auth
   return None
 
 
-def deploy_completed(target: TargetRead, expected: Authority, params: dict | None) -> bool:
+def deploy_completed(target: TargetRead, expected: Authority, params: dict) -> bool:
   """Whether the Deploy whose intent has these `params` already succeeded or failed, by this Sage's current record of
-  the container, whatever was done to it since. One without a request id (recorded by an earlier version) can't be
-  told."""
-  record, request = target.record, (params or {}).get("request")
-  return (request is not None and record is not None and record.authority == expected
-          and record.completed_deploy == request)
+  the container, whatever was done to it since."""
+  record = target.record
+  return record is not None and record.authority == expected and record.completed_deploy == params["request"]
 
 
 def stopped_by_intent(target: TargetRead, expected: Authority) -> bool:
@@ -347,7 +345,7 @@ def correction(target: TargetRead, runtime: Runtime, live: str | None, expected:
   if not (running and ours):
     if (reading is not None and not running and reading.authority in (None, expected) and settled is not None
             and settled.runtime_goal == "running" and settled.result == "succeeded" and record.applied is not None
-            and settled.boot_id is not None and boot_id is not None and settled.boot_id != boot_id):
+            and boot_id is not None and settled.boot_id != boot_id):
       return Correction("reboot_start", "worker_reboot")
     return None
   if reading.authority != expected:

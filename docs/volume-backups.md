@@ -45,6 +45,11 @@ archive is made: the Backup button needs it stopped, and a scheduled backup of a
 and uploads the volume, then starts the same container again, running the deployment it ran before. The downtime
 lasts as long as the archive and the upload; a stopped container is archived as it is and stays stopped.
 
+If Sage cannot confirm that the container is back, it notifies you, says whether the volume was backed up, and tries
+once more within a few minutes, or once it reaches the worker again. The container shows as **resuming** until then. If
+that fails too, Sage stops the container and notifies you: check the reason and deploy it again. A finished backup is
+kept either way.
+
 This is the right backup for an application that keeps its data in files or an embedded database: SQLite apps such as
 Pocket ID, Vaultwarden, Uptime Kuma or Gitea on SQLite, and Redis. Give the data volume a schedule and no commands.
 Such an application can only take its data back while stopped, which is what a restore of this kind does.
