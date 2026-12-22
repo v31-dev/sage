@@ -27,6 +27,9 @@ export function dedupeEventRuns<T extends ResourceEvent>(events: readonly T[]): 
 export const eventRunKey = (event: ResourceEvent): string => event.task_id ?? `event-${event.id}`
 
 export function formatContainerEventSummary(event: ContainerEvent): string {
+  if (event.action === 'stop' && event.reason?.acknowledged_restore) {
+    return 'Incomplete restore acknowledged'
+  }
   if (event.action === 'health') {
     const { health, failing_streak: streak } = (event.reason ?? {}) as {
       health?: string

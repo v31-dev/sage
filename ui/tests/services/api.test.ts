@@ -87,6 +87,12 @@ describe('the requests a container refuses', () => {
     ],
     ['Sage recovers it', container(null, [], 'recovering'), null, 'being recovered'],
     [
+      'a restore may have replaced only part of a volume',
+      { ...container(null, [], 'error'), restore_incident: 'r1' },
+      null,
+      'awaiting acknowledgement of an incomplete restore',
+    ],
+    [
       'a Stop waits behind a Deploy',
       container('deploy', ['stop'], 'deploying'),
       null,
@@ -286,6 +292,14 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
     `${APP}/containers/c1/stop`,
     {},
     undefined,
+  ],
+  [
+    'acknowledgeRestore',
+    () => api.acknowledgeRestore('demo', 'web', 'c1', 'r1'),
+    'POST',
+    `${APP}/containers/c1/acknowledge-restore`,
+    {},
+    { incident: 'r1' },
   ],
   [
     'deleteContainer',

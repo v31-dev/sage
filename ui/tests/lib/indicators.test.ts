@@ -93,6 +93,10 @@ describe('indicators', () => {
     [{ reason: 'unhealthy', detail: null }, 'Its health check is failing.'],
     [{ reason: 'failed', detail: 'pull timed out' }, 'The last operation failed: pull timed out'],
     [{ reason: 'failed', detail: null }, 'The last operation failed.'],
+    [
+      { reason: 'restore_incomplete', detail: 'disk full' },
+      'A volume restore may be incomplete: disk full',
+    ],
     [{ reason: 'unreachable', detail: 'ignored' }, "Its worker can't be reached."],
     [{ reason: 'something_new', detail: null }, 'something_new'],
   ])('containerReason: %o reads %s', (fields, text) => {
@@ -117,6 +121,7 @@ describe('indicators', () => {
 
   it.each([
     ['error', 'failed', 'error', 'failed'],
+    ['error', 'restore_incomplete', 'error', 'restore incomplete'],
     ['error', 'unexpected_running', 'error', 'running when stopped'],
     ['recovering', 'interrupted', 'busy', 'recovering'],
     ['checking', 'backup_interrupted', 'busy', 'resuming'],

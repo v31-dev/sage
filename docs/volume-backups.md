@@ -22,6 +22,21 @@ applies to it. One made once it has started fails that volume's backup, unless t
 and the other volumes of the same backup carry on; it fails a restore unless the files are already being put back.
 Deleting the volume while it is restored fails the restore too. Run it again after the edit.
 
+## If a restore does not finish
+
+Sage downloads, verifies and unpacks the backup before replacing files. If that preparation fails, the volume
+and container stay as they were. Once replacement can begin, a failure or interruption may leave the volume
+partly replaced. A restore command can also leave the application's database partly updated.
+
+Sage stops the container and shows **restore incomplete**. The warning survives Stop, Stop all and restarts.
+Deployments, further volume restores and backups of this container are blocked, including scheduled backups.
+You can still stop or delete the container.
+
+Check the data and the restore's logs. When Sage has verified the container is stopped, choose **Acknowledge
+restore** on its card on the Application page. This leaves the container stopped and allows those actions again.
+Acknowledgement does not repair the data. If you need to repeat the restore, consider disabling the volume's
+schedule first so a scheduled backup cannot capture incomplete data in the meantime.
+
 ## Without a backup command
 
 Sage archives the volume's folder on the worker, so the image needs nothing. The container must not write while the
@@ -68,9 +83,9 @@ runs or is stopped. Its optional **restore command** then runs in the running co
 reading the dump back into the database. With a restore command, the container must be running; without one, the
 files are only put back.
 
-The restore command has the backup command's environment; the download, putting the files back and the command
-together have 15 minutes. When it fails, the files are already back
-and the container is left as it was; the failure is reported with a notification. Applications that use the database
+The restore command has the backup command's environment. The download, putting the files back and the command
+together have 15 minutes. If the command fails, the files are already back and Sage
+[stops the container](#if-a-restore-does-not-finish). Applications that use the database
 keep their connections during a restore and see its tables replaced, so stop them first if a half-restored database
 would harm them.
 

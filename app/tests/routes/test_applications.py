@@ -180,6 +180,16 @@ class TestContainers:
     assert client.post(f"{URL}/web/containers/{container.id}/{path}").json() == {"task_id": "t1"}
     assert manager.called(request_name) == [((container.id, *arguments), {})]
 
+  def test_acknowledgement_requires_the_container_and_restore_shown(self, client, application, worker, manager):
+    container = Container.create(application=application, worker=worker)
+    path = f"{URL}/web/containers/{container.id}/acknowledge-restore"
+    for body in ({}, {"incident": ""}, {"incident": None}):
+      assert client.post(path, json=body).status_code == 422
+    Application.create(project=application.project, name="api", label="Api")
+    assert client.post(path.replace("/web/", "/api/"), json={"incident": "r1"}).status_code == 404
+    assert client.post(path, json={"incident": "r1"}).json() == {"task_id": "task-1"}
+    assert manager.called("request_acknowledge_restore") == [((container.id, "r1"), {})]
+
   @pytest.mark.parametrize("query, force", [({}, False), ({"force": "true"}, True)])
   def test_a_delete_answers_its_task_and_force_reaches_it(self, client, application, worker, manager, query, force):
     container = Container.create(application=application, worker=worker)

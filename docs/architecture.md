@@ -576,7 +576,9 @@ A restore puts a backup's configuration in place of the current one:
   startup checks to reconcile any follow-ups refused while waiting.
 - Each container with a record on its worker from before the restore, running or not, is stopped once its worker
   reports, and shows an error until it is deployed again. This includes recovering onto a new volume while the workers
-  kept serving: the applications are down until they are deployed.
+  kept serving. The applications are down until they are deployed. A platform restore leaves the worker's volume
+  data in place, so an [incomplete volume restore](volume-backups.md#if-a-restore-does-not-finish) still needs
+  acknowledgement before deployment.
 - A container that isn't in the restored configuration is removed from its worker with its volumes' data, once an
   operation it was in the middle of has had its time to end. A Domain that isn't in it has its route and DNS records
   removed.

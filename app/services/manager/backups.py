@@ -387,7 +387,7 @@ class BackupsMixin:
     store is another, or when the selected backup or the volume is gone. Download, verification, decryption, unpack,
     re-checks and stopping leftovers run before the record is written, leaving the container untouched on failure or
     cancellation; once the executing record is written and the restore starts, a failure leaves it stopped and in
-    error, the volume possibly part replaced, and a Deploy or Stop allowed."""
+    error, the volume possibly part replaced (`restore_incident`), until the operator acknowledges it."""
     session = configured_session(storage_id)
     backup = Backup.get_or_none((Backup.id == backup_id) & Backup.deleted_at.is_null() & (Backup.status == "succeeded"))
     begun = await self.begin_lifecycle(container_id, "restore_stopped",
@@ -403,7 +403,7 @@ class BackupsMixin:
       verified_at = await self.stop_runtime(container.worker_id, container.id)
       now = utcnow()
       await Containers().write(container, replace(
-          record, settled=Settled(operation.id, "stopped", "succeeded", now),
+          record, restore_incident=None, settled=Settled(operation.id, "stopped", "succeeded", now),
           operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now, verified_on_worker_at=verified_at)))
     except Exception as error:
       await self._cleanup_run(container.worker_id, run, container.id)
@@ -423,7 +423,7 @@ class BackupsMixin:
     and stopping leftovers run before the record is written, leaving the container untouched on failure or cancellation.
     Once the executing record is written and the restore starts, a success settles the operation keeping the
     container's last outcome, while any failure or interruption stops the container and settles it stopped and
-    failed."""
+    failed, the volume possibly part replaced (`restore_incident`), until the operator acknowledges it."""
     session = configured_session(storage_id)
     backup = Backup.get_or_none((Backup.id == backup_id) & Backup.deleted_at.is_null() & (Backup.status == "succeeded"))
     begun = await self.begin_lifecycle(container_id, "restore_live",
@@ -444,8 +444,8 @@ class BackupsMixin:
         raise Exception(f"the container is {reading.state} after the restore")
       now = utcnow()
       await Containers().write(container, replace(
-          record, operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
-                                    verified_on_worker_at=verified_at)))
+          record, restore_incident=None, operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
+                                                           verified_on_worker_at=verified_at)))
     except Exception as error:
       await self._cleanup_run(container.worker_id, run, container.id)
       await self.fail_lifecycle(container, record, error)

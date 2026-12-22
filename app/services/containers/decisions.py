@@ -4,14 +4,15 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 from services.applications.rules import backs_up_live
-from services.containers.record import Applied, Authority, Operation, Settled, TargetRead
+from services.containers.record import Applied, Authority, Settled, TargetRead
 
 HEADLINES = ("active", "emergency", "inactive", "deploying", "starting", "stopping", "deleting", "backup", "restoring", "recovering", "error",
              "checking")
 CONFIG = ("current", "dirty", "not_deployed", "unknown")
 KNOWLEDGE = ("unobserved", "known", "stale", "unreachable")
 PROGRESS = {"deploy": "deploying", "reboot_start": "starting", "stop": "stopping", "delete": "deleting", "force_delete": "deleting",
-            "backup": "backup", "backup_automatic": "backup", "restore": "restoring"}
+            "backup": "backup", "backup_automatic": "backup", "restore": "restoring",
+            "acknowledge_restore": "checking"}
 RUNNING = ("running", "paused", "restarting")
 # The views of a container running its deployment, healthy or not, and of one stopped as its record says: what a
 # maintenance operation that needs it running or stopped takes.
@@ -76,7 +77,7 @@ INTENTS = {"deploy": "deploy", "stop": "stop", "delete": "delete", "force_delete
 BLOCKING = {"deploy": "being_deployed", "stop": "being_stopped", "delete": "being_deleted"}
 # The container's own operations, each in its slot: while one runs, every request but a Stop is refused (behind an
 # automatic backup a request waits its turn).
-BUSY = ("deploy", "backup", "restore")
+BUSY = ("deploy", "backup", "restore", "acknowledge_restore")
 
 
 @dataclass(frozen=True)
@@ -88,7 +89,8 @@ class Precedence:
 
 
 # Every task that works on the container, which a Stop takes over.
-_STOPPED = ("deploy", "backup", "restore", "backup_automatic", "recover", "reset", "reboot_start", "read_record")
+_STOPPED = ("deploy", "backup", "restore", "backup_automatic", "recover", "reset", "reboot_start", "read_record",
+            "acknowledge_restore")
 _OUTRANKED = Precedence(refused_by=("stop", "delete", "force_delete"))
 # By task name: a Stop or a Delete outranks every other request on the container, a Delete outranks a Stop, a forced
 # Delete a Delete, and a Deploy a start after reboot, which would start the deployment it replaces. A task named nowhere
@@ -99,6 +101,7 @@ PRECEDENCE = {
     "restore": _OUTRANKED,
     "backup_automatic": _OUTRANKED,
     "reboot_start": Precedence(refused_by=("deploy", *_OUTRANKED.refused_by)),
+    "acknowledge_restore": Precedence(refused_by=("deploy", *_OUTRANKED.refused_by)),
     "stop": Precedence(refused_by=("delete", "force_delete"), cancels=_STOPPED),
     "delete": Precedence(refused_by=("force_delete",), cancels=(*_STOPPED, "stop")),
     "force_delete": Precedence(cancels=(*_STOPPED, "stop", "delete")),
@@ -116,14 +119,16 @@ def outranked(name: str, intent: str | None, asked: tuple[str | None, ...] = ())
 
 
 def container_refusal(name: str, intent: str | None, live: str | None, queued: tuple[str, ...],
-                      view: ContainerView) -> str | None:
+                      view: ContainerView, incident: str | None = None) -> str | None:
   """Why the container refuses the request `name`, other than a Delete, given its intent, the task running on it, the
-  requests queued on it and its decided view: a request that outranks it (`outranked`); and for all but a Stop, which
-  takes old work over, one of its own operations runs (`busy`) or it is recovering (the view's reason). None when it
-  takes one."""
+  requests queued on it, its decided view and its `restore_incident`: a request that outranks it (`outranked`); and
+  for all but a Stop, which takes old work over, that incident, one of its own operations runs (`busy`) or it is
+  recovering (the view's reason). None when it takes one."""
   refusal = outranked(name, intent, (live, *queued))
   if refusal is not None or name == "stop":
     return refusal
+  if incident is not None:
+    return "restore_incomplete"
   if live in BUSY:
     return "busy"
   return view.reason if view.headline == "recovering" else None
@@ -132,8 +137,8 @@ def container_refusal(name: str, intent: str | None, live: str | None, queued: t
 def lifecycle_refusal(target: TargetRead, expected: Authority, contract: str) -> str | None:
   """Why a lifecycle operation may not begin, from the read of the container's record just taken: its worker cannot
   be asked, or the record is another Sage's; and for all but those that take old work over (`TAKE_OVER`), the record
-  cannot be read or its operation never settled. A record of this Sage from an earlier state generation whose
-  operation settled does not stop it."""
+  cannot be read, its operation never settled or its last volume restore may be incomplete. A record of this Sage from
+  an earlier state generation whose operation settled does not stop it otherwise."""
   if target.kind in ("unobserved", "unreachable"):
     return "unreachable"
   record = target.record
@@ -145,14 +150,38 @@ def lifecycle_refusal(target: TargetRead, expected: Authority, contract: str) ->
     return "invalid_record"
   if record is not None and record.operation is not None and record.operation.phase != "settled":
     return "interrupted"
-  return None
+  return "restore_incomplete" if restore_incident(target, expected) is not None else None
 
 
-def inherited_failure(contract: str, interrupted: Operation | None) -> str | None:
-  """The failure an operation that takes old work over inherits from the one it interrupted: a Stop that takes over a
-  volume restore, which may have left the volume part replaced."""
-  if contract == "stop" and interrupted is not None and interrupted.contract in ("restore_stopped", "restore_live"):
-    return "its restore was interrupted"
+def restore_incident(target: TargetRead, expected: Authority) -> str | None:
+  """The volume restore that may have left the container's data part replaced, until it is acknowledged: from this
+  Sage's record of the container, whatever its state generation, since a platform restore repairs no volume."""
+  record = target.record
+  if record is None or (record.authority.instance_id, record.authority.container_id) != (expected.instance_id, expected.container_id):
+    return None
+  return record.restore_incident
+
+
+def acknowledgement_refusal(target: TargetRead, runtime: Runtime, expected: Authority, intent: str | None = None,
+                            live: str | None = None, queued: tuple[str, ...] = ()) -> str | None:
+  """Why the container's incomplete restore may not be acknowledged now: only once nothing runs, waits or is still to
+  be resumed on it, its record is this Sage's current one with its operation settled, and its runtime is known to be
+  stopped."""
+  if restore_incident(target, expected) is None:
+    return "This container has no incomplete restore to acknowledge."
+  if live is not None or queued or intent is not None:
+    return "Another action on this container is running or waiting."
+  if target.kind == "unreachable" or runtime.knowledge == "unreachable":
+    return "This container's worker can't be reached."
+  record = target.record
+  if target.kind != "present" or record.authority != expected or record.operation is None or record.operation.phase != "settled":
+    return "Sage is still recovering this container."
+  if runtime.knowledge != "known":
+    return "Sage is still checking whether this container is stopped."
+  if runtime.reading.authority not in (None, expected):
+    return "This container's runtime on its worker is not from this Sage's current state."
+  if runtime.reading.state in RUNNING:
+    return "This container is still running."
   return None
 
 
@@ -244,7 +273,9 @@ def maintenance_admission(contract: str, view: ContainerView, settled: Settled |
                           reading: RuntimeReading | None, expected: Authority) -> str | None:
   """Why a manual backup or a restore under the rules `contract` names may not be requested of a container: `ADMITTED`'s
   refusal unless its view is one they take (inactive: its record this Sage's, its runtime current and stopped), then
-  what `maintenance_refusal` gives from its record and runtime."""
+  what `maintenance_refusal` gives from its record and runtime. An incomplete restore refuses each as itself."""
+  if view.reason == "restore_incomplete":
+    return view.reason
   views, refused = ADMITTED[contract]
   if (view.headline, view.reason) not in views:
     return refused
@@ -328,9 +359,10 @@ def decide_container(facts: ContainerFacts) -> ContainerView:
   """The headline and the configuration comparison. The headline is decided in precedence order: a record or a
   current runtime of another authority (this Sage's before a restore, or another Sage's), a live operation's progress,
   a Stop or Delete asked and not done yet (queued, or from the intent: cut off or failed, to be asked again), a
-  record Sage recovers before any other operation on it (unreadable, or an operation that never settled), a known
-  failure, too little evidence, then the committed goal against the current runtime, and its health: a container that
-  runs its deployment and is reported unhealthy is in error until it is reported otherwise. One running a deployment
+  record Sage recovers before any other operation on it (unreadable, or an operation that never settled), a volume
+  restore that may be incomplete until it is acknowledged, a known failure, too little evidence, then the committed
+  goal against the current runtime and its health. A container running its deployment and reported unhealthy is in
+  error until it is reported otherwise. One running a deployment
   applied in Emergency mode, `sleep` in place of the application, is `emergency`: it has no health check."""
   record, runtime = facts.target.record, facts.runtime
   foreign = record is not None and record.authority != facts.expected
@@ -365,6 +397,8 @@ def decide_container(facts: ContainerFacts) -> ContainerView:
   if operation is not None and operation.phase != "settled" and facts.live is None:
     return view("checking", "backup_interrupted") if operation.contract == "backup_preserve" else view("recovering", "interrupted")
   settled = record.settled if record else None
+  if restore_incident(facts.target, facts.expected) is not None:
+    return view("error", "restore_incomplete", settled.reason if settled is not None else None)
   if settled is not None and settled.result == "failed":
     return view("error", "failed", settled.reason)
   if runtime.knowledge == "unreachable":

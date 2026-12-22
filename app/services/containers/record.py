@@ -10,6 +10,7 @@ from utils.common import OPAQUE_ID
 FORMAT_VERSION = 1
 CONTRACTS = ("deploy", "stop", "delete", "backup_stopped", "backup_preserve", "restore_stopped", "restore_live", "reset",
              "reboot_start")
+RESTORES = ("restore_stopped", "restore_live")
 PHASES = ("executing", "recovering", "settled")
 READS = ("unobserved", "present", "absent", "invalid", "unreachable")
 GOALS = ("running", "stopped")
@@ -93,6 +94,9 @@ class TargetRecord:
   applied: Applied | None = None
   settled: Settled | None = None
   operation: Operation | None = None
+  # The id of the volume restore whose effects began and never succeeded, which may have left the volume part
+  # replaced: set as it begins, cleared by its success or the operator's acknowledgement, and kept by all else.
+  restore_incident: str | None = None
 
 
 @dataclass(frozen=True)
@@ -209,17 +213,29 @@ def decode_record(text: str) -> TargetRecord:
       raise ValueError("An automatic backup, and only one, keeps a baseline.")
     return decoded
 
+  def unresolved_restore(last: Settled | None, latest: Operation | None) -> str | None:
+    # A record written before restore incidents were kept shows one by its restore itself, or by the failure a Stop
+    # that interrupted the restore took from it.
+    if latest is not None and latest.contract in RESTORES and latest.outcome != "succeeded":
+      return latest.id
+    inherited = "its restore was interrupted"
+    if last is not None and last.result == "failed" and last.reason == inherited:
+      return last.operation_id
+    return latest.id if latest is not None and latest.contract == "stop" and latest.reason == inherited else None
+
   try:
     value = json.loads(text)
   except json.JSONDecodeError as error:
     raise ValueError(f"Not JSON: {error}.") from error
-  value = fields(value, ("format_version", "authority", "applied", "settled", "operation"))
+  value = fields(value, ("format_version", "authority", "applied", "settled", "operation"), ("restore_incident",))
   if value["format_version"] != FORMAT_VERSION or isinstance(value["format_version"], bool):
     raise ValueError(f"Unknown format version {value['format_version']!r}.")
   authority = fields(value["authority"], ("instance_id", "state_generation", "container_id"))
+  last, latest = optional(value["settled"], settled), optional(value["operation"], operation)
   return TargetRecord(
       Authority(*(text_of(authority[key], pattern=OPAQUE_ID) for key in ("instance_id", "state_generation", "container_id"))),
-      optional(value["applied"], applied), optional(value["settled"], settled), optional(value["operation"], operation))
+      optional(value["applied"], applied), last, latest,
+      text_of(value.get("restore_incident"), nullable=True) or unresolved_restore(last, latest))
 
 
 def parse_record_listing(lines: list[str]) -> dict[str, TargetRead]:

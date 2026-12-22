@@ -6,11 +6,11 @@ from datetime import datetime, timedelta
 
 import config
 from services.containers import commands
-from services.containers.decisions import (BLOCKING, INTENTS, PRECEDENCE, RUNNING, TAKE_OVER, RuntimeReading, container_refusal, inherited_failure,
-                                           lifecycle_refusal, runs_deployment)
+from services.containers.decisions import (BLOCKING, INTENTS, PRECEDENCE, RUNNING, TAKE_OVER, RuntimeReading, container_refusal, lifecycle_refusal,
+                                           restore_incident, runs_deployment)
 from services.containers.placement import (LABEL_CONTAINER, LABEL_DEPLOYMENT, LABEL_GENERATION, LABEL_INSTANCE, labels_authority, placement_scope,
                                            placement_unit, runtime_name)
-from services.containers.record import Authority, Baseline, Operation, Settled, TargetRecord
+from services.containers.record import RESTORES, Authority, Baseline, Operation, Settled, TargetRecord
 from services.containers.targets import Containers
 from services.db.models import Application, Container, Instance, Project
 from services.history import record_container_event
@@ -29,11 +29,12 @@ logger = logging.getLogger(__name__)
 
 # Each request's slot, the start of its key, and its admission: a Deploy, and a manual backup or volume restore, of
 # whichever kind its volumes are as its task starts, each in a slot of its own, where the latest waiting request wins
-# and none is taken while one runs; a Stop and a Delete, which one asked meanwhile joins. A forced Delete's key adds
-# "force".
+# and none is taken while one runs; a Stop, a Delete and the acknowledgement of an incomplete restore, which one asked
+# meanwhile joins. A forced Delete's key adds "force".
 REQUESTS = {"deploy": ("lifecycle", OnConflict.REVISE), "backup": ("maintenance", OnConflict.REVISE),
             "restore": ("maintenance", OnConflict.REVISE), "stop": ("stop", OnConflict.DEDUP),
-            "delete": ("delete", OnConflict.DEDUP), "force_delete": ("delete", OnConflict.DEDUP)}
+            "delete": ("delete", OnConflict.DEDUP), "force_delete": ("delete", OnConflict.DEDUP),
+            "acknowledge_restore": ("acknowledge_restore", OnConflict.DEDUP)}
 
 
 def precedence(name: str, container: Container) -> dict:
@@ -52,6 +53,7 @@ REFUSALS = {
     "invalid_record": "its state on its worker can't be read",
     "authority": "another Sage manages it",
     "interrupted": "its last action was cut off and it is being stopped",
+    "restore_incomplete": "its last volume restore may be incomplete and was not acknowledged",
     "store_changed": "the backup storage has changed",
     "not_deployed": "it was never deployed",
     "running": "it is running",
@@ -81,7 +83,8 @@ REFUSALS = {
 NAMES = {"deploy": "Deploy", "stop": "Stop", "delete": "Delete", "force_delete": "Delete", "backup": "Backup",
          "backup_stopped": "Backup", "backup_live": "Backup", "backup_automatic": "Automatic backup",
          "backup_preserve": "Automatic backup", "backup_live_automatic": "Automatic backup", "restore": "Restore",
-         "restore_stopped": "Restore", "restore_live": "Restore", "reset": "Reset", "reboot_start": "Start after reboot"}
+         "restore_stopped": "Restore", "restore_live": "Restore", "reset": "Reset", "reboot_start": "Start after reboot",
+         "acknowledge_restore": "Restore acknowledgement"}
 
 
 class Refused(Exception):
@@ -150,7 +153,7 @@ class LifecycleMixin:
     its state read once). None when it takes one, replacing a request of its own still waiting."""
     state = self.container_states([container])[container.id]
     refusal = container_refusal(name, container.intent, state.live, tuple(request.operation for request in state.queued),
-                                state.view)
+                                state.view, state.restore_incident)
     return REFUSALS[refusal] if refusal is not None else None
 
   def lifecycle_request(self, container: Container, name: str, task, inputs: dict, params: dict | None = None,
@@ -248,9 +251,9 @@ class LifecycleMixin:
     authority (None without one), checks what the operation itself needs, raising `Refused`, and gives what it records
     (`Prepared`). A refusal is recorded and fails the task (`Rejected`), with the record untouched; one with a detail, what
     failed in `prepare`, sends a notice with it unless that was noticed already. A forced operation on a worker that can't be asked begins with no
-    record. One that takes old work over (`TAKE_OVER`) records the operation it interrupts as interrupted, and begins
-    with the failure it inherits from it (`inherited_failure`) as its reason; a refusal of it sends a notice too, since
-    it is asked again until it succeeds."""
+    record. One that takes old work over (`TAKE_OVER`) records the operation it interrupts as interrupted; a refusal of
+    it sends a notice too, since it is asked again until it succeeds. The record keeps the volume restore that may be
+    incomplete (`restore_incident`), a restore being its own until it succeeds."""
     container = Container.get_or_none(Container.id == container_id)
     if container is None:
       logger.info(f"Container {container_id} was deleted before its {contract}; nothing to do.")
@@ -293,11 +296,11 @@ class LifecycleMixin:
                              dedupe_key=f"{interrupted.id}:interrupted")
       logger.info(f"Takes over the interrupted {NAMES[interrupted.contract].lower()} ({interrupted.id}).")
     operation = Operation(new_id(), contract, "executing", utcnow(), input_hash=input_hash,
-                          baseline=prepared.baseline, reason=inherited_failure(contract, interrupted),
-                          task_ref=task_id.get() or None, details=prepared.details)
+                          baseline=prepared.baseline, task_ref=task_id.get() or None, details=prepared.details)
     record_container_event(container, contract, "admitted", operation, dedupe_key=f"{operation.id}:admitted")
     logger.info(f"Begins operation {operation.id}.")
-    return container, TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation)
+    return container, TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation,
+                                   operation.id if contract in RESTORES else restore_incident(target, authority))
 
   async def fail_lifecycle(self, container: Container, record: TargetRecord, error: Exception, *, write_record: bool = True):
     """After a failure of a begun operation: stops the container, settles the record stopped with the failure, or

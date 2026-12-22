@@ -109,6 +109,7 @@ export type ContainerOperation =
   | 'backup'
   | 'backup_automatic'
   | 'restore'
+  | 'acknowledge_restore'
 
 // The kinds of backup and restore a container's history names, the reset of one Sage stopped, and its health turning
 // unhealthy and back.
@@ -132,6 +133,7 @@ export const OPERATION_LABELS: Record<ContainerOperation | HistoryAction, string
   backup: 'Backup',
   backup_automatic: 'Automatic backup',
   restore: 'Restore',
+  acknowledge_restore: 'Restore acknowledgement',
   backup_stopped: 'Backup',
   backup_live: 'Backup',
   backup_preserve: 'Automatic backup',
@@ -189,6 +191,8 @@ export interface ContainerTarget {
 export interface Container extends ContainerReference {
   target: ContainerTarget
   runtime: Runtime
+  restore_incident: string | null
+  restore_acknowledgement_refusal: string | null
   live: ContainerOperation | null
   queued: QueuedRequest[]
   domains: Domain[]
@@ -230,6 +234,7 @@ export function refusal(
   if (pending(container, 'delete')) return 'being deleted'
   if (request === 'stop') return null
   if (pending(container, 'stop')) return 'being stopped'
+  if (container.restore_incident) return 'awaiting acknowledgement of an incomplete restore'
   if (container.view.headline === 'recovering') return 'being recovered'
   if (
     container.live !== null &&
@@ -371,6 +376,20 @@ export const deployContainer = (project: string, application: string, id: string
 
 export const stopContainer = (project: string, application: string, id: string) =>
   request<{ task_id: string }>('POST', `${containerPath(project, application, id)}/stop`)
+
+export const acknowledgeRestore = (
+  project: string,
+  application: string,
+  id: string,
+  incident: string
+) =>
+  request<{ task_id: string }>(
+    'POST',
+    `${containerPath(project, application, id)}/acknowledge-restore`,
+    {
+      body: { incident },
+    }
+  )
 
 // `force` removes the container from Sage without cleaning up after it on a worker that can't be reached.
 export const deleteContainer = (project: string, application: string, id: string, force = false) =>

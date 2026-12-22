@@ -10,6 +10,8 @@ export function container(overrides: Partial<Container> = {}): Container {
     application: { name: 'web', label: 'Web', project: { name: 'demo', label: 'Demo' } },
     view: { headline: 'active', config: 'current', reason: null, detail: null },
     target: { kind: 'present', record: null },
+    restore_incident: null,
+    restore_acknowledgement_refusal: null,
     runtime: {
       knowledge: 'known',
       reading: {

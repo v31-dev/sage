@@ -121,6 +121,7 @@ describe('Deploy', () => {
       true,
     ],
     ['every container taking it', [stopped('c1'), stopped('c2')], false],
+    ['one incomplete restore', [stopped('c1', { restore_incident: 'r1' }), stopped('c2')], true],
     ['an automatic backup running', [stopped('c1', { live: 'backup_automatic' })], false],
     [
       'one container recovering and one taking it',

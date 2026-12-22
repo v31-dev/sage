@@ -11,6 +11,8 @@ import {
 import { RouterLink } from 'vue-router'
 import { ExternalLink } from '@lucide/vue'
 
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import { containerEventDetails, formatContainerEventOption } from '@/lib/events'
 import { workerIndicator as toWorkerIndicator } from '@/lib/indicators'
 import { ENTITY_LINK_CLASS } from '@/lib/tone'
@@ -20,6 +22,7 @@ import ContainerMenu from './ContainerMenu.vue'
 import DeployApplicationButton from './DeployApplicationButton.vue'
 import StopApplicationButton from './StopApplicationButton.vue'
 import {
+  acknowledgeRestore,
   type Application,
   buildCommitLabel,
   type Container,
@@ -67,6 +70,13 @@ const workerIndicator = computed(() => {
 const buildCommit = computed(() =>
   props.container.build ? buildCommitLabel(props.container.build) : ''
 )
+
+async function onAcknowledgeRestore() {
+  const { application, id, restore_incident } = props.container
+  if (!restore_incident) return
+  await acknowledgeRestore(application.project.name, application.name, id, restore_incident)
+  await props.loadApplication()
+}
 </script>
 
 <template>
@@ -138,6 +148,29 @@ const buildCommit = computed(() =>
       </CardAction>
     </CardHeader>
     <CardFooter class="flex-col space-y-4">
+      <Alert v-if="props.container.restore_incident" variant="destructive">
+        <AlertDescription class="gap-3">
+          <p>
+            A volume restore did not finish. Check the data before allowing deployments and backups
+            again.
+          </p>
+          <ConfirmationButton
+            :key="props.container.restore_incident"
+            triggerText="Acknowledge restore"
+            triggerVariant="outline"
+            triggerClass="w-full text-foreground"
+            title="Acknowledge incomplete restore?"
+            :description="`${props.container.application.label} on ${props.container.worker.hostname}`"
+            body="The volume may contain only part of its data. Acknowledging leaves the container stopped and allows deployments, restores and scheduled or manual backups again. It does not repair the data."
+            confirmText="Acknowledge"
+            destructive
+            :disabled="!!props.container.restore_acknowledgement_refusal"
+            :disabledReason="props.container.restore_acknowledgement_refusal ?? undefined"
+            :loading="props.container.live === 'acknowledge_restore'"
+            :onConfirm="onAcknowledgeRestore"
+          />
+        </AlertDescription>
+      </Alert>
       <div class="grid w-full grid-cols-2 gap-1">
         <DeployApplicationButton
           :application="props.application"

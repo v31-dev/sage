@@ -126,6 +126,10 @@ Executor pools live in `app/utils/executor.py`:
   directories, DNS comments, S3 keys) are keyed by durable opaque IDs or hostnames, never mutable display names.
 - **Target evidence & stamps:** workers carry ownership and revision stamps under `/opt/sage/revisions/` (folding
   inputs and template digests so upgrades converge automatically) and per-container `record.json` files attesting
-  authority (`Instance.id`, `Instance.state_generation`) and applied state.
+  authority (`Instance.id`, `Instance.state_generation`) and applied state. Before a volume restore can replace
+  files, the worker record stores the operation ID in `restore_incident`. Stop and recovery preserve it separately
+  from their own outcomes, even across a change of state generation. Only the restore's success or an
+  [operator acknowledgement](volume-backups.md#if-a-restore-does-not-finish) clears it. The acknowledgement task
+  checks the incident, authority and stopped runtime again under the container's scope.
 - **Templates (`app/templates/`):** rendered runtime inputs for worker stacks (Compose, Traefik, Vector, Telegraf,
   nftables firewall) and container build/deploy/backup/restore scripts.

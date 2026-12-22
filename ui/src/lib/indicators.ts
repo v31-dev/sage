@@ -59,6 +59,7 @@ const CONTAINER_REASON_LABELS: Record<string, string> = {
   unexpected_running: 'running when stopped',
   unexpected_deployment: 'wrong deployment',
   restored: 'from before restore',
+  restore_incomplete: 'restore incomplete',
   authority: 'another Sage',
   backup_interrupted: 'resuming',
   unhealthy: 'unhealthy',
@@ -67,6 +68,7 @@ const CONTAINER_REASON_LABELS: Record<string, string> = {
 // What each container reason means; `detail` when the manager's detail reads as part of it.
 const CONTAINER_REASONS: Record<string, { text: string; detail?: boolean }> = {
   restored: { text: 'Its deployment is from before the platform was restored' },
+  restore_incomplete: { text: 'A volume restore may be incomplete', detail: true },
   authority: { text: 'Another Sage manages it' },
   invalid_record: { text: "Its state on its worker can't be read, so it is being stopped" },
   backup_interrupted: {

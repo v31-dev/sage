@@ -1392,17 +1392,18 @@ class TestStopTakeOver:
     steps = ["Takes over the interrupted deploy (d9).", f"Begins operation {record.operation.id}.", "Stopped; verified on the worker."]
     assert [message for message in caplog.messages if message in steps] == steps
 
-  async def test_a_stop_over_an_interrupted_restore_settles_it_stopped_and_failed(
+  async def test_a_stop_over_an_interrupted_restore_stops_it_and_keeps_the_incident(
           self, manager, worker_host, container, notices):
     place(container, TargetRecord(authority(container), settled=Settled("s0", "stopped", "succeeded", VERIFIED),
                                   operation=Operation("r9", "restore_stopped", "executing", VERIFIED)))
     await manager.stop_container(container.id)
     record = worker_record(container)
-    assert (record.settled.result, record.settled.reason, record.operation.outcome) == (
-        "failed", "its restore was interrupted", "failed")
+    assert (record.settled.result, record.settled.reason, record.operation.outcome, record.restore_incident) == (
+        "succeeded", None, "succeeded", "r9")
     assert [(action, transition) for action, transition, _ in events(container)] == [
-        ("restore_stopped", "interrupted"), ("stop", "admitted"), ("stop", "failed")]
-    assert notices() == [("error", "Demo / Web on w1 stopped: its restore was interrupted.", PAGE)]
+        ("restore_stopped", "interrupted"), ("stop", "admitted"), ("stop", "succeeded")]
+    assert notices() == [("warning", "Demo / Web on w1 stopped. Its last volume restore may be incomplete and is still to be "
+                          "acknowledged.", PAGE)]
 
   async def test_a_stop_over_an_interrupted_automatic_backup_leaves_it_stopped(
           self, manager, worker_host, container):

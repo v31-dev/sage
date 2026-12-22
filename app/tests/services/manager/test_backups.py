@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import json
 import os
 import signal
 import stat
@@ -8,6 +9,7 @@ import tarfile
 import time
 from dataclasses import replace
 from datetime import datetime, timedelta
+from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,8 +21,9 @@ from services.applications.deploy_input import capture_deploy_config
 from services.backups.commands import add_backups, settle_backups
 from services.backups.keys import APPLICATIONS_PREFIX, archive_name, metadata_key, parse_volume_archive, taken_at, volume_archive_key
 from services.containers.placement import placement_unit, record_path, runtime_name, volume_dir
-from services.containers.record import Applied, Baseline, Operation, Settled, TargetRecord
-from services.db.models import Backup, Container, Task, Volume
+from services.containers.record import Applied, Baseline, Operation, Settled, TargetRecord, decode_record, encode_record
+from services.containers.targets import Containers
+from services.db.models import Backup, Container, Instance, Task, Volume
 from services.history import record_task
 from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.backups import BackupsMixin, failing
@@ -245,9 +248,8 @@ def ids(volumes):
   return [volume.id for volume in volumes]
 
 
-async def never_deployed(container):
-  """The container's record read as absent and a current report from its worker listing no runtime of it."""
-  from services.containers.targets import Containers
+async def read_with_empty_report(container):
+  """Read the container's record and receive a current report listing no runtime of it."""
   await Containers().read(container)
   WorkerReports().accept(container.worker_id, [
       Snapshot(at=VERIFIED, host=HostReading(*([None] * 13)), containers={}, traefik_reachable=True)])
@@ -1003,7 +1005,7 @@ class TestVolumeDeletion:
   async def test_stopped_and_never_deployed_containers_let_it_go_with_its_archives(
           self, manager, worker_host, container, others, volumes):
     await self.held(container, stopped(container))
-    await never_deployed(others)
+    await read_with_empty_report(others)
     assert {state.view.headline for state in manager.container_states([container, others]).values()} == {"inactive"}
     manager.request_volume_deletion(volumes[0].id)
     assert Volume.get_or_none(Volume.id == volumes[0].id) is None
@@ -1565,7 +1567,7 @@ class TestRestore:
       return []
 
     monkeypatch.setattr(worker_host, "sync_file", gated_sync)
-    await never_deployed(other)
+    await read_with_empty_report(other)
     manager.request_restore(other.id, archived["data"].id, volumes[0].id)
     manager.task_queue.dispatch_tick()
     try:
@@ -1681,7 +1683,9 @@ class TestRestore:
           self, manager, worker_host, store, container, other, volumes, archived, damage, notices):
     path = store.root / archived["data"].s3_path
     if damage == "altered":
-      path.write_bytes(path.read_bytes()[:-1] + b"\0")
+      contents = bytearray(path.read_bytes())
+      contents[-1] ^= 1
+      path.write_bytes(contents)
     else:
       path.unlink()
     before = worker_record(other)
@@ -1692,7 +1696,7 @@ class TestRestore:
     assert events(other)[-1][:2] == ("restore_stopped", "failed")
     assert notices()[-1][0] == "error"
 
-  async def test_a_phase_two_failure_leaves_the_container_in_error_with_existing_data_kept_if_staged_dir_is_missing_and_deploy_allowed(
+  async def test_a_phase_two_failure_leaves_the_container_in_error_with_existing_data_kept_if_staged_dir_is_missing_and_deploy_refused(
           self, manager, worker_host, container, other, volumes, archived):
     directory = Path(volume_dir(config.WORKER_HOME_DIR, other.id, volumes[0].id))
     directory.mkdir(parents=True)
@@ -1710,8 +1714,10 @@ class TestRestore:
     settled = worker_record(other).settled
     assert (settled.runtime_goal, settled.result) == ("stopped", "failed")
     assert self.files(other, volumes[0]) == {"kept.txt": "existing"}
-    await manager.deploy_container(other.id, capture_deploy_config(other.application_id))
-    assert worker_record(other).settled.result == "succeeded"
+    failed = worker_record(other)
+    with pytest.raises(Rejected):
+      await manager.deploy_container(other.id, capture_deploy_config(other.application_id))
+    assert worker_record(other) == failed and failed.restore_incident == failed.operation.id
 
   @pytest.mark.parametrize("edit, reason", [("given a backup command", "the volume's commands were changed during the restore"),
                                             ("deleted", "its volume was deleted during the restore")])
@@ -1894,12 +1900,10 @@ class TestLiveRestore:
     assert (record.settled.runtime_goal, record.settled.result) == ("stopped", "failed")
     assert "exited" in record.settled.reason
 
-  @pytest.mark.parametrize("stage, expected_result, expected_reason", [
-      ("/restore_stage.sh", "succeeded", None),
-      ("/restore_apply.sh", "failed", "its restore was interrupted"),
-  ], ids=["cancelled during staging", "cancelled during apply"])
-  async def test_a_stop_cancelling_a_live_restore_settles_succeeded_during_staging_and_failed_during_apply(
-          self, manager, worker_host, container, dump, dumped, notices, stage, expected_result, expected_reason):
+  @pytest.mark.parametrize("stage, incomplete", [("/restore_stage.sh", False), ("/restore_apply.sh", True)],
+                           ids=["cancelled during staging", "cancelled during apply"])
+  async def test_a_stop_cancelling_a_live_restore_keeps_an_incident_only_once_files_are_applied(
+          self, manager, worker_host, container, dump, dumped, notices, stage, incomplete):
     from services.containers.targets import Containers
     await Containers().read(container)
     entered = asyncio.Event()
@@ -1919,12 +1923,13 @@ class TestLiveRestore:
     await drain(manager)
     record = worker_record(container)
     assert worker_host.runtime(container) is None
-    assert (record.settled.runtime_goal, record.settled.result, record.settled.reason) == (
-        "stopped", expected_result, expected_reason)
-    if expected_result == "failed":
-      assert [("restore_live", "interrupted"), ("stop", "admitted"), ("stop", "failed")] == [
+    assert (record.settled.runtime_goal, record.settled.result, record.restore_incident is not None) == (
+        "stopped", "succeeded", incomplete)
+    if incomplete:
+      assert [("restore_live", "interrupted"), ("stop", "admitted"), ("stop", "succeeded")] == [
           (action, transition) for action, transition, _ in events(container)][-3:]
-      assert notices()[-1] == ("error", "Demo / Web on w1 stopped: its restore was interrupted.", PAGE)
+      assert notices()[-1] == ("warning", "Demo / Web on w1 stopped. Its last volume restore may be incomplete and is still "
+                               "to be acknowledged.", PAGE)
     else:
       assert ("restore_live", "interrupted") not in [(a, t) for a, t, _ in events(container)]
       assert self.files(container, dump)["db.sql"] == "newer dump"
@@ -1982,6 +1987,197 @@ class TestLiveRestore:
     await Containers().read(container)
     with pytest.raises(Conflict, match="^This container can't receive a restore: it is neither running nor stopped.$"):
       manager.request_restore(container.id, dumped.id, dump.id)
+
+
+class TestIncompleteRestore:
+  """A restore whose effects began and never succeeded, until the operator acknowledges it."""
+
+  @pytest.fixture(params=["restore_stopped", "restore_live"])
+  async def incident(self, request, manager, worker_host, container, volumes, dump):
+    """A real restore of each kind that fails as it applies, its record held by the Manager; the restore's id."""
+    self.slots = (datetime(2020, 1, 1) + timedelta(days=day) for day in count())
+    if request.param == "restore_stopped":
+      volume = volumes[0]
+      place(container, stopped(container))
+    else:
+      volume = dump
+      running(container, worker_host)
+    await take(manager.backup_volumes, container, [volume])
+    # Lost with its container not stopped, as when the Manager is cut off: the record stays unsettled.
+    worker_host.loses = "/restore_apply.sh"
+    worker_host.flag("down-fails")
+    with pytest.raises(TaskFailed):
+      await manager.restore_volume(container.id, Backup.get().id, volume.id, "s1")
+    worker_host.loses = None
+    (worker_host.state / "down-fails").unlink()
+    record = worker_record(container)
+    assert (record.operation.contract, record.operation.phase, record.restore_incident) == (
+        request.param, "recovering", record.operation.id)
+    return record.operation.id
+
+  def state(self, manager, container):
+    return manager.container_states([Container.get_by_id(container.id)])[container.id]
+
+  async def refuses_all_work(self, manager, worker_host, container, volumes, incident):
+    """Nothing but an acknowledgement, a Stop or a Delete is taken, by request or by a task queued earlier."""
+    state, before = self.state(manager, container), worker_record(container)
+    scripts = list(worker_host.scripts)
+    backups = Backup.select().where(Backup.status == "succeeded")
+    files = backups.count()
+    assert (state.view.headline, state.view.reason, state.restore_incident) == ("error", "restore_incomplete", incident)
+    backup = backups.get()
+    for request in (lambda: manager.request_deploy(container.id), lambda: manager.request_deploy_all(container.application_id),
+                    lambda: manager.request_backup(container.application_id, ids(volumes)),
+                    lambda: manager.request_restore(container.id, backup.id, volumes[0].id)):
+      with pytest.raises(Conflict, match="its last volume restore may be incomplete and was not acknowledged"):
+        request()
+    for task in (lambda: manager.deploy_container(container.id, capture_deploy_config(container.application_id)),
+                 lambda: take(manager.backup_volumes, container, volumes),
+                 lambda: manager.backup_automatic(container.id, volumes[0].id, next(self.slots).isoformat(), "s1"),
+                 lambda: manager.restore_volume(container.id, backup.id, volumes[0].id, "s1")):
+      with pytest.raises(Rejected) as refused:
+        await task()
+      assert refused.value.refusal == "restore_incomplete"
+    assert worker_host.scripts == scripts
+    assert (worker_record(container), backups.count()) == (before, files)
+
+  @pytest.mark.parametrize("cut", ["never", "after its marker", "after its outcome", "failing"])
+  async def test_no_stop_clears_it_however_it_is_cut_off_or_asked_again(
+          self, manager, worker_host, container, volumes, incident, cut, monkeypatch):
+    with monkeypatch.context() as patch:
+      if cut == "failing":
+        worker_host.flag("down-fails")
+      elif cut != "never":
+        write = Containers.write
+        phase = "executing" if cut == "after its marker" else "settled"
+
+        async def cut_off(self, container, record):
+          await write(self, container, record)
+          if record.operation.phase == phase:
+            raise TaskCancelled(shutdown=True)
+
+        patch.setattr(Containers, "write", cut_off)
+      manager.request_stop(container.id)
+      await drain(manager)
+    assert Container.get_by_id(container.id).intent == (None if cut == "never" else "stop")
+    if cut == "failing":
+      (worker_host.state / "down-fails").unlink()
+    Containers().clear()
+    assert worker_record(container).restore_incident == incident
+    await read_with_empty_report(container)
+    await manager.observe_containers()
+    await drain(manager)
+    assert Container.get_by_id(container.id).intent is None
+    await self.refuses_all_work(manager, worker_host, container, volumes, incident)
+    manager.request_stop_all(container.application_id)
+    await drain(manager)
+    await self.refuses_all_work(manager, worker_host, container, volumes, incident)
+
+  async def test_neither_its_recovery_nor_a_reset_or_a_cut_off_stops_recovery_clears_it(
+          self, manager, worker_host, container, volumes, incident):
+    await manager.recover_container(container.id, incident)
+    await self.refuses_all_work(manager, worker_host, container, volumes, incident)
+    worker_host.run(container, "running d0")
+    await manager.reset_container(container.id, "unexpected_running")
+    assert worker_record(container).operation.contract == "reset"
+    await self.refuses_all_work(manager, worker_host, container, volumes, incident)
+    place(container, replace(worker_record(container), operation=Operation("s9", "stop", "executing", VERIFIED)))
+    await manager.recover_container(container.id, "s9")
+    await self.refuses_all_work(manager, worker_host, container, volumes, incident)
+
+  @pytest.mark.parametrize("first", ["recovery", "stop"])
+  async def test_a_platform_restore_keeps_it_and_the_new_generation_acknowledges_it(
+          self, manager, worker_host, container, volumes, incident, first):
+    if first == "stop":
+      await manager.stop_container(container.id)
+    Instance.update(state_generation="9999999999999999").execute()
+    await Containers().read(container)
+    with pytest.raises(Conflict):
+      manager.request_acknowledge_restore(container.id, incident)
+    before = worker_record(container)
+    with pytest.raises(TaskFailed):
+      await manager.acknowledge_restore(container.id, incident)
+    assert worker_record(container) == before
+    await (manager.recover_container(container.id, incident) if first == "recovery" else manager.reset_container(container.id, "restored"))
+    assert worker_record(container).authority == authority(container)
+    await self.refuses_all_work(manager, worker_host, container, volumes, incident)
+    await manager.acknowledge_restore(container.id, incident)
+    assert worker_record(container).restore_incident is None
+
+  async def test_an_acknowledgement_leaves_it_stopped_and_lets_backups_and_a_deploy_in(
+          self, manager, worker_host, container, volumes, incident):
+    await manager.stop_container(container.id)
+    backed_up = Backup.select().where(Backup.status == "succeeded").count()
+    acknowledged = manager.request_acknowledge_restore(container.id, incident)
+    [task] = manager.task_queue.snapshot()["queued"]
+    assert (task["name"], task["task_id"]) == ("acknowledge_restore", acknowledged)
+    with pytest.raises(Conflict, match="^Another action on this container is running or waiting.$"):
+      manager.request_acknowledge_restore(container.id, incident)
+    await drain(manager)
+    state, record = self.state(manager, container), worker_record(container)
+    assert (state.view.headline, state.restore_incident, record.restore_incident, worker_host.runtime(container)) == (
+        "inactive", None, None, None)
+    assert (record.settled.runtime_goal, record.settled.result) == ("stopped", "succeeded")
+    assert events(container)[-1] == ("stop", "verified", {"acknowledged_restore": incident})
+    assert decode_record(encode_record(record)) == record
+    await take(manager.backup_volumes, container, volumes)
+    assert Backup.select().where(Backup.status == "succeeded").count() == backed_up + len(volumes)
+    await manager.deploy_container(container.id, capture_deploy_config(container.application_id))
+    assert worker_record(container).settled.result == "succeeded"
+
+  @pytest.mark.parametrize("change", ["another incident", "runs", "unsettled", "stop asked", "unreachable", "leftovers", "not written"])
+  async def test_an_acknowledgement_checks_the_worker_again_as_it_starts(
+          self, manager, worker_host, container, incident, change, notices):
+    await manager.stop_container(container.id)
+    asked = "0123456789abcdef" if change == "another incident" else incident
+    if change == "runs":
+      worker_host.run(container, "running d0")
+    elif change == "unsettled":
+      place(container, replace(worker_record(container), operation=Operation("s9", "stop", "executing", VERIFIED)))
+    elif change == "stop asked":
+      Container.update(intent="stop").where(Container.id == container.id).execute()
+    elif change == "unreachable":
+      worker_host.reachable = False
+    elif change == "leftovers":
+      worker_host.leave_unit(container.id)
+      worker_host.flag("units-stay")
+    elif change == "not written":
+      worker_host.records_fail = True
+    before = worker_record(container)
+    with pytest.raises(TaskFailed):
+      await manager.acknowledge_restore(container.id, asked)
+    assert worker_record(container) == before and before.restore_incident == incident
+    level, text, _ = notices()[-1]
+    assert level == "error" and text.startswith("Could not confirm acknowledgement of the incomplete restore of Demo / Web on w1.")
+
+  async def test_a_request_names_the_incident_shown_and_a_stop_or_delete_takes_it_over(
+          self, manager, worker_host, container, incident):
+    with pytest.raises(Conflict, match="^Sage is still recovering this container.$"):
+      manager.request_acknowledge_restore(container.id, incident)
+    await manager.stop_container(container.id)
+    with pytest.raises(Conflict, match="^This is no longer the container's incomplete restore.$"):
+      manager.request_acknowledge_restore(container.id, "0123456789abcdef")
+    manager.request_acknowledge_restore(container.id, incident)
+    manager.request_stop(container.id)
+    assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["stop"]
+    await drain(manager)
+    assert worker_record(container).restore_incident == incident
+    manager.request_acknowledge_restore(container.id, incident)
+    manager.request_delete(container.id)
+    await drain(manager)
+    assert worker_record(container) is None and not Container.select().where(Container.id == container.id).exists()
+
+  async def test_one_that_a_stop_of_an_earlier_sage_took_over_is_still_to_be_acknowledged(
+          self, manager, worker_host, container, volumes, incident):
+    record = worker_record(container)
+    old = json.loads(encode_record(replace(record, restore_incident=None, operation=Operation(
+        "s9", "stop", "executing", VERIFIED, reason="its restore was interrupted"))))
+    del old["restore_incident"]
+    place(container, json.dumps(old))
+    await manager.stop_container(container.id)
+    await self.refuses_all_work(manager, worker_host, container, volumes, "s9")
+    await manager.acknowledge_restore(container.id, "s9")
+    assert worker_record(container).restore_incident is None
 
 
 class TestRestoreRequests:

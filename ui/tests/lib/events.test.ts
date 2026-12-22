@@ -64,6 +64,15 @@ describe('event helpers', () => {
     expect(
       formatContainerEventSummary(containerEvent({ action: 'reboot_start', transition: 'failed' }))
     ).toBe('Start after reboot failed')
+    expect(
+      formatContainerEventSummary(
+        containerEvent({
+          action: 'stop',
+          transition: 'verified',
+          reason: { acknowledged_restore: 'r1' },
+        })
+      )
+    ).toBe('Incomplete restore acknowledged')
   })
 
   it('names the version a deploy event records, and leaves it and the ref out of its details', () => {

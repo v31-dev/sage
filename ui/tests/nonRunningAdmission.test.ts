@@ -89,6 +89,7 @@ const COVERED_MUTATIONS: Record<string, string[]> = {
     'components/DomainCard.vue:deleteDomain',
     'pages/Application/ApplicationHeader.vue:deleteApplication',
     'pages/Application/CancelBuildButton.vue:cancelBuild',
+    'pages/Application/ContainerCard.vue:acknowledgeRestore',
     'pages/Application/DeleteContainerButton.vue:deleteContainer',
     'pages/Application/FileCard.vue:deleteApplicationFile',
     'pages/Application/StopApplicationButton.vue:stopApplication',

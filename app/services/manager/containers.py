@@ -17,8 +17,8 @@ from services.builds.commands import INTERRUPTED
 from services.builds.decisions import build_hash, build_tag
 from services.builds.payload import deployed_build
 from services.containers.commands import settle_intent
-from services.containers.decisions import (PROGRESS, Runtime, correction, cpu_limit_refusal, deploy_details, health_change, outranked, reconciliation,
-                                           recovery_incident, runs_deployment)
+from services.containers.decisions import (PROGRESS, Runtime, acknowledgement_refusal, correction, cpu_limit_refusal, deploy_details, health_change,
+                                           outranked, reconciliation, recovery_incident, restore_incident, runs_deployment)
 from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placement_unit,
                                            placements_command, records_command, runtime_name, runtime_owner, volume_dir)
 from services.containers.record import Applied, Authority, Operation, Recovery, Settled, TargetRead, TargetRecord, parse_record_listing
@@ -49,6 +49,8 @@ RESETS = {
     "unexpected_deployment": "it ran a deployment it was not deployed with",
     "no_record": "it was running without Sage having started it",
 }
+
+OTHER_RESTORE = "This is no longer the container's incomplete restore."
 
 
 class ContainersMixin:
@@ -339,7 +341,7 @@ class ContainersMixin:
     await Containers().write(container, TargetRecord(
         authority, kept.applied if kept else None, Settled(operation.id, "stopped", "failed", now, reason),
         replace(operation, phase="settled", outcome=operation.outcome or "interrupted", finished_at=now,
-                verified_on_worker_at=verified_at, recovery=Recovery("verified"))))
+                verified_on_worker_at=verified_at, recovery=Recovery("verified")), restore_incident(target, authority)))
     record_container_event(container, operation.contract, "recovered", operation, dedupe_key=f"{operation.id}:recovered")
     await mark(container, "Stopped and settled after an interrupted operation")
     name, page = self.container_notice(container)
@@ -364,7 +366,8 @@ class ContainersMixin:
     logger.info(f"Its runtime contradicts its record: {RESETS[found.cause]}; stopping it.")
     kept = target.record if target.record is not None and target.record.authority == authority else None
     operation = Operation(new_id(), "reset", "executing", utcnow(), task_ref=task_id.get() or None)
-    record = TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation)
+    record = TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation,
+                          restore_incident(target, authority))
     record_container_event(container, "reset", "admitted", operation, reason={"cause": found.cause},
                            dedupe_key=f"{operation.id}:admitted")
     try:
@@ -742,34 +745,85 @@ class ContainersMixin:
 
   async def stop_container(self, container_id: str):
     """Stops what earlier work on the container left running and the container, verifies nothing of it runs, and
-    settles it stopped: failed with the reason it inherited from the operation it interrupted, if any, else
-    succeeded. Its backups still running were cut off by it and are cancelled first, even when it is refused."""
+    settles it stopped. A volume restore that may be incomplete stays so, and its notice says it. Its backups still
+    running were cut off by it and are cancelled first, even when it is refused."""
     cancel_unfinished_backups(container_id)
     begun = await self.begin_lifecycle(container_id, "stop")
     if begun is None:
       return
     container, record = begun
     operation = record.operation
-    result = "failed" if operation.reason else "succeeded"
     try:
       await Containers().write(container, record)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
       now = utcnow()
       await Containers().write(container, replace(
-          record, settled=Settled(operation.id, "stopped", result, now, operation.reason),
-          operation=replace(operation, phase="settled", outcome=result, finished_at=now,
+          record, settled=Settled(operation.id, "stopped", "succeeded", now),
+          operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
                             verified_on_worker_at=verified_at)))
     except Exception as error:
       await self.fail_lifecycle(container, record, error)
-    record_container_event(container, "stop", result, operation, reason=operation.reason and {"error": operation.reason},
-                           dedupe_key=f"{operation.id}:{result}")
-    await mark(container, f"Stopped; {operation.reason}" if operation.reason else "Stopped")
+    record_container_event(container, "stop", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
+    await mark(container, "Stopped")
     self.request_worker_reconcile(container.worker_id)
     name, page = self.container_notice(container)
-    if operation.reason:
-      Notifications().notify(f"{name} stopped: {operation.reason}.", "error", page, ("stop", container.id))
+    if record.restore_incident is not None:
+      Notifications().notify(f"{name} stopped. Its last volume restore may be incomplete and is still to be acknowledged.",
+                             "warning", page, ("stop", container.id))
     else:
       Notifications().notify(f"{name} stopped.", "success", page, ("stop", container.id))
+
+  def request_acknowledge_restore(self, container_id: str, incident: str) -> str:
+    """Queues the acknowledgement of the container's volume restore `incident`, which may be incomplete; the task's id.
+    Refused unless it is the one shown and may be acknowledged now (`acknowledgement_refusal`)."""
+    container = self.lifecycle_container(container_id)
+    state = self.container_states([container])[container.id]
+    if state.restore_acknowledgement_refusal is not None:
+      raise Conflict(state.restore_acknowledgement_refusal)
+    if state.restore_incident != incident:
+      raise Conflict(OTHER_RESTORE)
+    return self.admitted_task_id(self.add_task(**self.lifecycle_request(
+        container, "acknowledge_restore", self.acknowledge_restore, {}, {"incident": incident}, intent=(incident,), checked=True)))
+
+  async def acknowledge_restore(self, container_id: str, incident: str):
+    """Settles the container stopped and succeeded, no longer with the incomplete restore `incident`, in one write of
+    its record, once its record and runtime, read again now, still allow it (`acknowledgement_refusal`) and what
+    earlier work left running is stopped. It changes neither the runtime nor the volumes. If the worker does not
+    confirm the write, read its record again to learn the outcome."""
+    container = Container.get_or_none(Container.id == container_id)
+    if container is None:
+      logger.info(f"Container {container_id} was deleted before its restore was acknowledged; nothing to do.")
+      return
+    instance = Instance.get()
+    authority = Authority(instance.id, instance.state_generation, container.id)
+    name, page = self.container_notice(container)
+    try:
+      target, runtime, verified_at = await Containers().read(container), Runtime("unobserved"), None
+      if target.kind == "present" and target.record.authority == authority:
+        if target.record.restore_incident != incident:
+          raise Exception(OTHER_RESTORE)
+        await Tailscale().stop_unit(container.worker_id, placement_unit(container.id))
+        reading, verified_at, _ = await self.inspect_runtime(container.worker_id, container.id)
+        runtime = Runtime("known", reading)
+      refusal = acknowledgement_refusal(target, runtime, authority, container.intent)
+      if refusal is not None:
+        raise Exception(refusal)
+      now = utcnow()
+      operation = Operation(new_id(), "stop", "settled", now, now, outcome="succeeded", task_ref=task_id.get() or None,
+                            verified_on_worker_at=verified_at)
+      await Containers().write(container, replace(
+          target.record, settled=Settled(operation.id, "stopped", "succeeded", now), operation=operation, restore_incident=None))
+    except Exception as error:
+      # A write that failed may still have reached the worker.
+      self.request_record_read(container)
+      reason = str(error) or type(error).__name__
+      Notifications().notify(f"Could not confirm acknowledgement of the incomplete restore of {name}. {reason}", "error", page,
+                             ("acknowledge_restore", container.id))
+      raise TaskFailed(reason)
+    record_container_event(container, "stop", "verified", operation, reason={"acknowledged_restore": incident},
+                           dedupe_key=f"{operation.id}:verified")
+    await mark(container, "Incomplete restore acknowledged")
+    logger.info(f"The incomplete restore {incident} is acknowledged; the container stays stopped.")
 
   async def delete_container(self, container_id: str, force: bool = False):
     """Stops what earlier work on the container left running and the container, and removes its placement from the

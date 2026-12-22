@@ -56,8 +56,11 @@ def test_a_record_survives_its_encoding_on_one_line_with_its_format_version():
                  Operation("r1", "reboot_start", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)),
     TargetRecord(AUTHORITY, Applied("d4", HASH, AT), Settled("d4", "running", "succeeded", AT, boot_id="boot-1"),
                  Operation("l1", "restore_live", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)),
+    TargetRecord(AUTHORITY, settled=Settled("s1", "stopped", "succeeded", AT), restore_incident="r1",
+                 operation=Operation("s1", "stop", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)),
 ], ids=["new", "a deploy running", "a deploy with its details", "a deploy in emergency mode with its details", "a deploy committed",
-        "a failed deploy recovered", "a stop", "in emergency mode", "with its image", "a reboot start", "a live restore"])
+        "a failed deploy recovered", "a stop", "in emergency mode", "with its image", "a reboot start", "a live restore",
+        "a stop after an incomplete restore"])
 def test_each_shape_of_record_survives_its_encoding(record):
   assert decode_record(encode_record(record)) == record
 
@@ -83,6 +86,35 @@ def test_a_record_from_before_operations_kept_details_reads_with_none():
   value = json.loads(encode_record(FULL))
   del value["operation"]["details"]
   assert decode_record(json.dumps(value)) == FULL
+
+
+def from_before_incidents(record) -> TargetRecord:
+  """The record as read when the Sage that wrote it kept no restore incident."""
+  return decode_record(mutated(drop("restore_incident"), record))
+
+
+RESTORE_RUNS = Operation("r1", "restore_live", "executing", AT)
+RESTORE_FAILED = Operation("r1", "restore_stopped", "settled", AT, AT, outcome="failed", reason="disk full", verified_on_worker_at=AT)
+STOP_RUNS = Operation("s1", "stop", "executing", AT)
+INHERITED = "its restore was interrupted"
+
+
+@pytest.mark.parametrize("settled, operation, incident", [
+    (None, RESTORE_RUNS, "r1"),
+    (Settled("r1", "stopped", "failed", AT, "disk full"), RESTORE_FAILED, "r1"),
+    (None, replace(RESTORE_FAILED, outcome="interrupted"), "r1"),
+    (Settled("s0", "stopped", "succeeded", AT), replace(RESTORE_FAILED, outcome="succeeded", reason=None), None),
+    (Settled("d0", "running", "succeeded", AT), replace(STOP_RUNS, reason=INHERITED), "s1"),
+    (Settled("s1", "stopped", "failed", AT, INHERITED), replace(RESTORE_FAILED, id="s1", contract="stop", reason=INHERITED), "s1"),
+    (Settled("s1", "stopped", "failed", AT, INHERITED), replace(STOP_RUNS, id="s2"), "s1"),
+    (Settled("s1", "stopped", "failed", AT, "down failed"), STOP_RUNS, None),
+    (Settled("s1", "stopped", "succeeded", AT), STOP_RUNS, None),
+], ids=["a restore running", "a restore failed", "a restore recovered", "a restore done", "a stop taking a restore over",
+        "that stop settled", "another stop after it", "a stop after another failure", "a stop"])
+def test_an_older_record_reads_with_the_restore_incident_it_shows(settled, operation, incident):
+  record = from_before_incidents(TargetRecord(AUTHORITY, settled=settled, operation=operation))
+  assert record.restore_incident == incident
+  assert decode_record(encode_record(record)) == record
 
 
 def test_a_record_without_a_boot_id_reads_with_none():
@@ -134,6 +166,7 @@ def put(value_at, *path):
     mutated(put("", "settled", "boot_id")),
     mutated(put(123, "settled", "boot_id")),
     mutated(put("stopped", "settled", "runtime_goal")),
+    mutated(put("", "restore_incident")),
     mutated(put(["image"], "operation", "details")),
     mutated(put({"image": 1}, "operation", "details")),
     mutated(put({"image": ""}, "operation", "details")),
@@ -143,7 +176,7 @@ def put(value_at, *path):
         "recovering after success", "a deploy without a fingerprint", "an automatic backup without a baseline",
         "a fingerprint outside a deploy", "docker ids that are not a list", "an unknown baseline field", "an unknown recovery",
         "an empty id", "an emergency mode that is not a boolean", "an empty image", "an empty boot id", "a non-string boot id",
-        "a boot id on a stopped outcome", "details that are not an object", "a detail neither text nor a boolean", "an empty detail"])
+        "a boot id on a stopped outcome", "an empty restore incident", "details that are not an object", "a detail neither text nor a boolean", "an empty detail"])
 def test_anything_else_is_refused(text):
   with pytest.raises(ValueError):
     decode_record(text)

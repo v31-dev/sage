@@ -15,6 +15,7 @@
   "POST /api/projects/{project}/applications/{application}/builds/{task_id}/cancel": ["outcome"],
   "POST /api/projects/{project}/applications/{application}/containers/{container}/deploy": ["task_id"],
   "POST /api/projects/{project}/applications/{application}/containers/{container}/stop": ["task_id"],
+  "POST /api/projects/{project}/applications/{application}/containers/{container}/acknowledge-restore": ["task_id"],
   "POST /api/projects/{project}/applications/{application}/deploy": ["task_ids"],
   "POST /api/projects/{project}/applications/{application}/stop": ["task_ids"],
   "POST /api/projects/{project}/applications/{application}/volumes/{volume}/backups/": ["task_ids"],
