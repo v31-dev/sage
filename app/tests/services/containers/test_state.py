@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from services.containers.decisions import ContainerView, Runtime, RuntimeReading
-from services.containers.placement import shell_command
+from services.containers.placement import placement_scope, shell_command
 from services.containers.record import Applied, Authority, Settled, TargetRead, TargetRecord
 from services.containers.state import ContainerState, container_payload
 from services.db.models import Container
@@ -24,6 +24,7 @@ def test_a_container_is_its_placement_and_its_decided_state_with_what_it_was_dec
       {"name": "web", "label": "Web", "project": {"name": "demo", "label": "Demo"}})
   assert payload["view"] == {"headline": "deploying", "config": "current", "reason": None, "detail": None}
   assert (payload["live"], payload["available"], payload["domains"]) == ("deploy", False, [{"id": "domain"}])
+  assert payload["scope"] == placement_scope("w1", container.id)
   assert payload["shell_command"] == shell_command("w1", container.id)
   assert payload["target"]["kind"] == "present"
   assert payload["target"]["record"]["applied"] == {"deployment_id": "d1", "config_hash": "h1", "committed_at": AT,

@@ -219,10 +219,8 @@ class Certs(Base):
     """A lock-atomic snapshot of every valid certificate for `hostname` (`discovery` and `worker`), with its PEM
     chain and private key held in memory so distribution never races issuance on disk."""
     with self.lock:
-      certificates = {"discovery": self.discovery,
-                      **({"worker": self.workers[hostname]} if hostname in self.workers and self.workers[hostname].names else {})}
       result = {}
-      for role, certificate in certificates.items():
+      for role, certificate in self.for_worker(hostname).items():
         info = certificate.info(template)
         material = certificate.material
         if info["valid"] and material.fullchain is not None and material.key is not None:

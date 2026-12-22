@@ -219,6 +219,17 @@ def correction(removing: bool, ssh: str, setup: str | None, address: str | None,
   return None
 
 
+def repair_targets(stack_down: Sequence[str], reason: str | None, builds: bool) -> tuple[str, ...]:
+  """Which stack repairs are due when `correction` asks for a repair: `stack` for non-build services (or an unreachable
+  Traefik / silent worker), and `registry` for build-stack services on a build worker."""
+  targets = []
+  if any(service not in config.BUILD_STACK_SERVICES for service in stack_down) or reason in ("traefik_down", "not_reporting"):
+    targets.append("stack")
+  if builds and (any(service in config.BUILD_STACK_SERVICES for service in stack_down) or reason == "not_reporting"):
+    targets.append("registry")
+  return tuple(targets)
+
+
 def reboot_outcome(baseline_boot_id: str, boot_id: str | None, ready: bool | None) -> str:
   """What a requested reboot has achieved: verified once the worker runs a new boot and is ready; old_boot while it
   still runs the one from before the request; not_ready on a new boot that is not ready; unknown while the boot

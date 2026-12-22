@@ -2,7 +2,7 @@
 from dataclasses import asdict, dataclass
 
 from services.containers.decisions import ContainerFacts, ContainerView, Runtime, applied_build, available, decide_container
-from services.containers.placement import shell_command
+from services.containers.placement import placement_scope, shell_command
 from services.containers.record import Authority, TargetRead
 from services.containers.runtime import runtime_of
 from services.containers.targets import Containers
@@ -77,6 +77,7 @@ def container_payload(container: Container, state: ContainerState, domains: list
       "available": state.available,
       "queued": [asdict(request) for request in state.queued],
       "domains": domains,
+      "scope": placement_scope(container.worker_id, container.id),
       "shell_command": shell_command(container.worker_id, container.id),
       "build": build,
       "created_at": container.created_at,

@@ -218,8 +218,9 @@ before issuance of the replacement; other workers' leaves and the shared discove
 Deleting a worker also retires its leaf. Revocation can run while a worker is offline; its next setup repairs the
 remote certificate inventory. An offline removed VM still needs manual decommissioning.
 
-Renewal takes one certificate at a time under `certificate`, on the `main` lane. Each worker's copy holds that
-worker's `certificate:worker:<host>` and `worker:<host>:tls`, so the workers' copies go on in parallel.
+Renewal takes one certificate at a time under `certificate`, on the `main` lane. Each worker's copy reads a
+lock-atomic PEM and key snapshot from memory and holds `worker:<host>:tls`, so renewal and each worker's copy go on
+in parallel.
 An individual failure is reported while other certificate owners continue. A valid leaf stays in use if ordinary
 renewal fails. Retired public leaves survive restart until revocation succeeds or they expire; their private keys
 are removed.

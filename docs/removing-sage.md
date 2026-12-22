@@ -45,7 +45,7 @@ Then stop and remove what Sage left (a command that finds nothing to remove may 
 
 ```bash
 systemctl stop 'sage-container-*' 'sage-cmd-*'
-systemctl stop sage-build.service
+systemctl stop sage-build.service sage-prune.service
 systemctl stop sage-worker.service
 docker compose -p sage down --remove-orphans
 for id in $(ls /opt/sage/containers 2>/dev/null); do

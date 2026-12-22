@@ -24,8 +24,8 @@ from services.updates import Fact, Updates, UpdateSource
 from services.worker_reports import WorkerReports
 from services.workers import commands
 from services.workers.decisions import (TASKS, addressable, alias_changes, correction, dns_exceptions, edge_subnets, parse_aliases, parse_networks,
-                                        reboot_outcome, split_stack, stack_services, status_change, stray_traefik_files, traefik_network_changes,
-                                        worker_claim_refusal, worker_owner)
+                                        reboot_outcome, repair_targets, split_stack, stack_services, status_change, stray_traefik_files,
+                                        traefik_network_changes, worker_claim_refusal, worker_owner)
 from services.workers.rendering import (BUILD_UNIT, DEFAULT_DNS_CONTAINER, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH, PRUNE_UNIT,
                                         REGISTRY_DIR, TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, build_scope,
                                         edge_network_command, firewall_fingerprint, infra_fingerprint, prune_command, remove_edge_network_command,
@@ -209,11 +209,10 @@ class WorkersMixin:
         self.request_convergence(hostname)
       elif wanted == "repair":
         self.stack_repairs[hostname] = now
-        if (any(s not in config.BUILD_STACK_SERVICES for s in state.report.stack_down)
-                or state.view.reason in ("traefik_down", "not_reporting") or not state.report.stack_down):
+        targets = repair_targets(state.report.stack_down, state.view.reason, worker.builds)
+        if "stack" in targets:
           self.request_stack_repair(hostname)
-        if worker.builds and (any(s in config.BUILD_STACK_SERVICES for s in state.report.stack_down)
-                              or state.view.reason == "not_reporting"):
+        if "registry" in targets:
           self.request_registry_repair(hostname)
     # Read again: a worker added during the look is kept, and what a write crossing a removal put back goes.
     configured = {worker.hostname for worker in Worker.select(Worker.hostname)}

@@ -192,6 +192,8 @@ export interface Container extends ContainerReference {
   live: ContainerOperation | null
   queued: QueuedRequest[]
   domains: Domain[]
+  // Queue scope of this container's tasks, owned by the backend.
+  scope: string
   // The command a user runs in their own terminal for a shell in the running container.
   shell_command: string
   // The build a Git container's last deployment ran; null for Docker apps or containers never deployed.

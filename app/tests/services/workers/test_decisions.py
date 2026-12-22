@@ -8,8 +8,8 @@ import config
 from services.worker_reports import ContainerReading, Received, Snapshot
 from services.workers.decisions import (REPAIRED, SETUPS, SSH, STATUSES, TUNNELS, WorkerFacts, WorkerReport, addressable, alias_changes,
                                         cloudflare_drift, connectivity, correction, decide_worker, discovery_member, dns_exceptions, edge_subnets,
-                                        parse_aliases, parse_networks, reboot_outcome, report_of, stack_services, status_change, stray_traefik_files,
-                                        traefik_network_changes, workable, worker_claim_refusal, worker_owner)
+                                        parse_aliases, parse_networks, reboot_outcome, repair_targets, report_of, stack_services, status_change,
+                                        stray_traefik_files, traefik_network_changes, workable, worker_claim_refusal, worker_owner)
 from services.workers.rendering import traefik_files_command
 
 GOOD = WorkerReport("known", True)
@@ -305,6 +305,20 @@ def test_a_ready_worker_with_a_service_of_its_stack_down_gets_it_repaired_once_p
 
 def test_a_ready_worker_with_its_whole_stack_running_gets_no_repair():
   assert corrected(stack_down=(), since_stack_repair=config.WORKER_STACK_REPAIR_COOLDOWN_SECONDS) is None
+
+
+@pytest.mark.parametrize("stack_down, reason, builds, expected", [
+    (("vector",), None, False, ("stack",)),
+    (("vector",), None, True, ("stack",)),
+    (("registry",), None, True, ("registry",)),
+    (("registry",), None, False, ()),
+    (("traefik", "registry"), "stack_down", True, ("stack", "registry")),
+    ((), "traefik_down", True, ("stack",)),
+    ((), "not_reporting", False, ("stack",)),
+    ((), "not_reporting", True, ("stack", "registry")),
+])
+def test_repair_targets_split_non_build_stack_and_registry(stack_down, reason, builds, expected):
+  assert repair_targets(stack_down, reason, builds) == expected
 
 
 def test_a_worker_whose_readiness_is_not_known_gets_no_repair_for_a_service_down():

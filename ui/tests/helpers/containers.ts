@@ -2,9 +2,11 @@ import type { Container, ContainerTarget } from '@/services/api'
 
 // A container as the manager sends it: active and current, its runtime running, nothing queued; `overrides` over it.
 export function container(overrides: Partial<Container> = {}): Container {
+  const id = overrides.id ?? 'c1'
+  const hostname = overrides.worker?.hostname ?? 'w1'
   return {
-    id: 'c1',
-    worker: { hostname: 'w1', subdomain: 'red' },
+    id,
+    worker: { hostname, subdomain: 'red' },
     application: { name: 'web', label: 'Web', project: { name: 'demo', label: 'Demo' } },
     view: { headline: 'active', config: 'current', reason: null, detail: null },
     target: { kind: 'present', record: null },
@@ -22,6 +24,7 @@ export function container(overrides: Partial<Container> = {}): Container {
     live: null,
     queued: [],
     domains: [],
+    scope: `worker:${hostname}:workload:container:${id}`,
     shell_command:
       'tailscale ssh root@w1 -t \'docker exec -it -e TMOUT=900 sage-c1 sh -c "command -v bash >/dev/null && exec bash || exec sh"\'',
     created_at: '2026-01-01T00:00:00',

@@ -364,7 +364,7 @@ describe('the event logs of the container', () => {
     expect([events.title, events.topic, events.scope]).toEqual([
       'Event Logs · Web · w2',
       'container-events:c1',
-      'worker:w2:container:c1',
+      'worker:w2:workload:container:c1',
     ])
     await events.load(7)
     expect(fetchContainerEvents).toHaveBeenCalledWith('demo', 'web', 'c1', 7)

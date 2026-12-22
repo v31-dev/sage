@@ -64,10 +64,9 @@ class TestAdmit:
     assert (result.outcome, result.superseded) == (Outcome.ACCEPTED, (mine, backup, deploy))
 
   def test_a_pending_task_it_does_not_name_holding_the_same_scopes_is_left(self):
-    attachment = queued("attach", "worker:w1:stack", "worker:w1:container:c1", "worker:w1:container:c2",
-                        key=("attach_traefik_networks", "w1"))
-    deploy = queued("deploy", "worker:w1:container:c1", key=("lifecycle", "c1"))
-    result = admission(queued("stop", "worker:w1:container:c1", key=("stop", "c1")), queue=[attachment, deploy],
+    maintenance = queued("prune", "worker:w1:workload", key=("prune_worker", "w1"))
+    deploy = queued("deploy", "worker:w1:workload:container:c1", key=("lifecycle", "c1"))
+    result = admission(queued("stop", "worker:w1:workload:container:c1", key=("stop", "c1")), queue=[maintenance, deploy],
                        cancels=(("deploy", ("lifecycle", "c1")),))
     assert (result.outcome, result.superseded) == (Outcome.ACCEPTED, (deploy,))
 

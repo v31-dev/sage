@@ -154,7 +154,7 @@ const buildCommit = computed(() =>
         :key="props.container.id"
         :title="`Event Logs · ${props.container.application.label} · ${props.container.worker.hostname}`"
         :topic="`container-events:${props.container.id}`"
-        :scope="`worker:${props.container.worker.hostname}:container:${props.container.id}`"
+        :scope="props.container.scope"
         :load="loadEvents"
         :format-option="formatContainerEventOption"
         :details="containerEventDetails"

@@ -33,7 +33,7 @@ from services.manager.lifecycle import NAMES, LifecycleMixin, mark
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.tailscale import EX_TEMPFAIL, CommandError, Tailscale
 from services.worker_reports import HostReading, Snapshot, WorkerReports
-from services.workers.rendering import BUILD_UNIT, PRUNE_UNIT, WORKER_UNIT, stack_scope
+from services.workers.rendering import BUILD_UNIT, PRUNE_UNIT, WORKER_UNIT, workload_scope
 from utils.cancel import TaskCancelled, cancellable_sleep, check_cancelled
 from utils.common import stop_unit_command
 from utils.errors import Conflict
@@ -2112,8 +2112,8 @@ class TestStopPrecedence:
     manager.task_queue.dispatch_tick()
     await asyncio.sleep(0)
     shared = manager.add_task(
-        task=holds, key=("attach_traefik_networks", container.worker_id), scopes={
-            stack_scope(container.worker_id), scope, placement_scope(container.worker_id, "other")}, executor="main")
+        task=holds, key=("prune_worker", container.worker_id), scopes={workload_scope(container.worker_id)},
+        executor="main")
     outranked = [("deploy", ("lifecycle", container.id)), ("backup", ("maintenance", container.id, "backup", "v1")),
                  ("restore", ("maintenance", container.id, "restore", "v1")),
                  ("backup_automatic", ("backup_automatic", container.id, "v1", "slot")), ("reset", ("reset", container.id)),

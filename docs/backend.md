@@ -50,14 +50,14 @@ trigger layer that only calls `Manager.request_*` functions.
     `REPLACE` (supersede pending), `REVISE` (refuse `busy` while running, else supersede pending). `add_tasks` admits
     batches all-or-nothing and supports `after` dependencies between tasks admitted together.
   - **Mutual exclusion is strictly scope-based:** scopes are `:`-delimited hierarchies (`worker:<host>` conflicts with
-    `worker:<host>:container:<id>`, while siblings run concurrently). A single 1-second `dispatch_tick` starts every
+    `worker:<host>:workload:container:<id>`, while siblings run concurrently). A single 1-second `dispatch_tick` starts every
     pending task whose scopes conflict with no running task and no earlier pending task (FIFO on conflict). A task
     waiting on an `after` dependency does not reserve its scopes or hold back later tasks until its dependency leaves
     the queue.
   - **Precedence (`refused_by` / `cancels`) & cooperative cancellation:** directional admission rules matched by
     `(name, key_prefix)` so higher-priority requests can refuse or cancel lower-priority ones without coupling
     unrelated tasks on the same scope. Running tasks receive a `CancelToken` (`utils/cancel.py`) in a `ContextVar`;
-    cancellation stops the active systemd unit on the worker (`sage-worker`, `sage-build`, `sage-container-<id>`, or ephemeral
+    cancellation stops the active systemd unit on the worker (`sage-worker`, `sage-prune`, `sage-build`, `sage-container-<id>`, or ephemeral
     `sage-cmd-*`) under `token.shield()` and raises `TaskCancelled` (`BaseException`), leaving cleanup and commit
     blocks shielded.
 - **Persistence:** running and queued tasks live in memory (`snapshot()`). Terminal states (`completed`, `failed`,
