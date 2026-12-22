@@ -96,7 +96,7 @@ class Container(BaseModel):
   worker = ForeignKeyField(Worker, backref="containers")
   # What the user asked of it that has not reached its outcome: a restart resumes it. Not its status.
   intent = ChoiceField(("deploy", "stop", "delete"), null=True)
-  # What its intent's request needs to be resumed (a Deploy's build), written and cleared with the intent.
+  # Written and cleared with the intent. A Deploy keeps its request ID, the input fingerprint and any Git build ID.
   intent_params = JSONField(null=True)
 
   class Meta:

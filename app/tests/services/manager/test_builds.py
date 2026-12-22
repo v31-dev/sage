@@ -25,7 +25,8 @@ from services.workers.rendering import BUILD_UNIT, LOCAL_REGISTRY, build_scope
 from services.workers.state import Workers
 from tests.services.manager.test_containers import BUILT, MANAGER, SHA, Lifecycle
 from tests.services.manager.test_containers import Worker as ShellWorker
-from tests.services.manager.test_containers import deployed, events, intent, place, placement_file, report_memory, worker_record
+from tests.services.manager.test_containers import (crash_after_outcome, deployed, events, intent, place, placement_file, report_memory, restart,
+                                                    worker_record)
 from utils.cancel import cancel_token, cancellable_sleep
 from utils.common import utcnow
 from utils.errors import Conflict
@@ -507,7 +508,9 @@ class TestResume:
     manager.request_deploy(container.id)
     [(_, _, build_id, _)] = [entry for entry in queued(manager) if entry[0] == "deploy"]
     await drain(manager)
-    assert seen == [("deploy", {"build": build_id})]
+    [(name, params)] = seen
+    assert (name, params) == ("deploy", {"request": params["request"], "build": build_id,
+                                         "inputs": capture_deploy_config(git.id).content_hash})
     row = Container.get_by_id(container.id)
     assert (row.intent, row.intent_params) == (None, None)
 
@@ -515,25 +518,24 @@ class TestResume:
     manager.request_deploy(container.id)
     await drain(manager)
     build_id = worker_record(container).applied.build
-    Container.update(intent="deploy", intent_params={"build": build_id}).where(Container.id == container.id).execute()
+    intend(container, build_id)
     manager.request_deploy(container.id, resume=True)
     assert [(name, after, params.get("build")) for name, _, after, params in queued(manager)] == [("deploy", None, build_id)]
     await drain(manager)
     assert Build.select().count() == 1 and worker_record(container).applied.build == build_id
 
-  @pytest.mark.parametrize("change", ["none", "gone", "failed", "inputs"])
+  @pytest.mark.parametrize("change", ["none", "gone", "failed", "different build inputs"])
   async def test_a_resume_without_a_build_of_its_inputs_is_not_deployable(self, manager, worker_host, container, git, builder, change):
     manager.request_deploy(container.id)
     await drain(manager)
     build_id = worker_record(container).applied.build
-    params = None if change == "none" else {"build": build_id}
+    intend(container, None if change == "none" else build_id)
     if change == "gone":
       Build.delete().execute()
     elif change == "failed":
       Build.update(status="failed").execute()
-    elif change == "inputs":
-      Application.update(path="other/Dockerfile").where(Application.id == git.id).execute()
-    Container.update(intent="deploy", intent_params=params).where(Container.id == container.id).execute()
+    elif change == "different build inputs":
+      Build.update(build_hash="f" * 64).execute()
     with pytest.raises(ValueError, match="no image of its current inputs was built for it"):
       manager.request_deploy(container.id, resume=True)
     assert manager.task_queue.snapshot()["queued"] == []
@@ -541,11 +543,44 @@ class TestResume:
   async def test_a_resume_while_the_build_worker_is_offline_is_asked_again_later(self, manager, worker_host, container, git, builder):
     manager.request_deploy(container.id)
     await drain(manager)
-    Container.update(intent="deploy", intent_params={"build": worker_record(container).applied.build}).where(
-        Container.id == container.id).execute()
+    intend(container, worker_record(container).applied.build)
     Workers().record_setup("w1", None)
     with pytest.raises(Conflict, match="worker w1, which built its image, is not online"):
       manager.request_deploy(container.id, resume=True)
+
+  async def test_a_deploy_done_before_a_crash_is_not_asked_again_though_its_build_worker_is_offline(
+          self, manager, worker_host, container, git, builder, monkeypatch):
+    manager.request_deploy(container.id)
+    with crash_after_outcome(monkeypatch):
+      await drain(manager)
+    record = worker_record(container)
+    assert intent(container) == "deploy"
+    Workers().record_setup("w1", None)
+    await restart(worker_host, container)
+    assert (intent(container), worker_record(container), Build.select().count()) == (None, record, 1)
+
+  @pytest.mark.parametrize("changed", [False, True])
+  async def test_a_deploy_cut_off_runs_its_build_again_only_with_the_same_inputs_and_never_builds(
+          self, manager, worker_host, container, git, builder, notices, changed):
+    worker_host.cancels_at, worker_host.cancels_shutdown = "up -d", True
+    manager.request_deploy(container.id)
+    await drain(manager)
+    worker_host.cancels_at = None
+    [build] = Build.select()
+    if changed:
+      Application.update(env="NEW=1").where(Application.id == git.id).execute()
+    await restart(worker_host, container)
+    record = worker_record(container)
+    assert intent(container) is None and Build.select().count() == 1
+    assert (record.applied.build if record.applied else None) == (None if changed else build.task_id)
+    assert any("the application configuration changed" in content for _, content, _ in notices()) == changed
+
+
+def intend(container, build):
+  """A Deploy of the application's inputs now with `build`, left in the container's intent."""
+  params = {"request": "q1", "inputs": capture_deploy_config(container.application_id).content_hash}
+  Container.update(intent="deploy", intent_params={**params, "build": build} if build else params).where(
+      Container.id == container.id).execute()
 
 
 class TestBuildWorkers:

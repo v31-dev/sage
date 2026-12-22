@@ -56,10 +56,11 @@ def test_a_record_survives_its_encoding_on_one_line_with_its_format_version():
                  Operation("r1", "reboot_start", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)),
     TargetRecord(AUTHORITY, Applied("d4", HASH, AT), Settled("d4", "running", "succeeded", AT, boot_id="boot-1"),
                  Operation("l1", "restore_live", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)),
+    TargetRecord(AUTHORITY, Applied("d2", HASH, AT), Settled("d2", "running", "succeeded", AT), completed_deploy="q1"),
     TargetRecord(AUTHORITY, settled=Settled("s1", "stopped", "succeeded", AT), restore_incident="r1",
                  operation=Operation("s1", "stop", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)),
 ], ids=["new", "a deploy running", "a deploy with its details", "a deploy in emergency mode with its details", "a deploy committed",
-        "a failed deploy recovered", "a stop", "in emergency mode", "with its image", "a reboot start", "a live restore",
+        "a failed deploy recovered", "a stop", "in emergency mode", "with its image", "a reboot start", "a live restore", "a completed deploy",
         "a stop after an incomplete restore"])
 def test_each_shape_of_record_survives_its_encoding(record):
   assert decode_record(encode_record(record)) == record
@@ -115,6 +116,12 @@ def test_an_older_record_reads_with_the_restore_incident_it_shows(settled, opera
   record = from_before_incidents(TargetRecord(AUTHORITY, settled=settled, operation=operation))
   assert record.restore_incident == incident
   assert decode_record(encode_record(record)) == record
+
+
+def test_a_record_without_a_completed_deploy_reads_with_none():
+  value = json.loads(encode_record(replace(FULL, completed_deploy="q1")))
+  del value["completed_deploy"]
+  assert decode_record(json.dumps(value)) == FULL
 
 
 def test_a_record_without_a_boot_id_reads_with_none():

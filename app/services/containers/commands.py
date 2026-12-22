@@ -12,9 +12,15 @@ def record_intent(container_id: str, intent: str, params: dict | None = None):
     Container.update(intent=intent, intent_params=params, updated_at=utcnow()).where(Container.id == container_id).execute()
 
 
-def settle_intent(container_id: str, intent: str):
-  """Clears the container's intent, with its params, while it is still `intent`; another request's intent, or a
-  container gone, is left as it is."""
+def holds_intent(container_id: str, intent: str, params: dict | None = None) -> bool:
+  """Whether the container's intent is still `intent` with these `params`, which tell a Deploy from any other."""
+  container = Container.get_or_none(Container.id == container_id)
+  return container is not None and (container.intent, container.intent_params) == (intent, params)
+
+
+def settle_intent(container_id: str, intent: str, params: dict | None = None):
+  """Clears the container's intent, with its params, while it is still that one (`holds_intent`); another request's
+  intent, or a container gone, is left as it is."""
   with write():
-    Container.update(intent=None, intent_params=None, updated_at=utcnow()).where(
-        (Container.id == container_id) & (Container.intent == intent)).execute()
+    if holds_intent(container_id, intent, params):
+      Container.update(intent=None, intent_params=None, updated_at=utcnow()).where(Container.id == container_id).execute()

@@ -596,7 +596,7 @@ class TestCorrections:
     container = containers[0]
     await deployed(container, boot_id="boot-1")
     await Containers().read(containers[1])
-    intend(container, intent_value)
+    intend(container, intent_value, asked_deploy(container) if intent_value == "deploy" else None)
     report(container, state="exited", boot_id="boot-2")
     await manager.observe_containers()
     assert [name for name, _, _ in requested(manager)] == [expected_task]
@@ -629,8 +629,13 @@ def cleanups(manager):
           if task["name"] == "cleanup_orphan"]
 
 
-def intend(container, intent):
-  Container.update(intent=intent).where(Container.id == container.id).execute()
+def intend(container, intent, params=None):
+  Container.update(intent=intent, intent_params=params).where(Container.id == container.id).execute()
+
+
+def asked_deploy(container):
+  """The params a Deploy of the application's inputs now leaves with the container's intent."""
+  return {"request": "q1", "inputs": capture_deploy_config(container.application_id).content_hash}
 
 
 def lifecycle_requests(manager):
@@ -701,7 +706,7 @@ class TestResume:
     container = containers[0]
     await deployed(container)
     report(container)
-    intend(container, "deploy")
+    intend(container, "deploy", asked_deploy(container))
     manager.request_stop(container.id)
     await manager.observe_containers()
     with pytest.raises(Conflict, match="^This container can't take this request: it is being stopped.$"):

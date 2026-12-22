@@ -21,16 +21,16 @@ logger = logging.getLogger(__name__)
 
 
 def record_container_event(container: Container, action: str, transition: str, operation: Operation | None = None,
-                           reason: dict | None = None, dedupe_key: str | None = None) -> bool:
-  """Appends what happened to the container, with its task (`_event_task`) and the operation it happened to, whose
-  details it names under its own `reason`, and sends it to the container's events feed; False when an event with
-  `dedupe_key` is already recorded."""
+                           reason: dict | None = None, dedupe_key: str | None = None, task: str | None = None) -> bool:
+  """Appends what happened to the container, with its `task` (`_event_task` when not given) and the operation it happened
+  to, whose details it names under its own `reason`, and sends it to the container's events feed; False when an event
+  with `dedupe_key` is already recorded."""
   application = container.application
   details = operation.details if operation is not None else None
   recorded = list(ContainerEvent.insert(
       container=container.id, subject_id=container.id, action=action, transition=transition,
       operation_id=operation.id if operation is not None else None,
-      reason={**details, **(reason or {})} if details else reason, task_id=_event_task(transition), dedupe_key=dedupe_key,
+      reason={**details, **(reason or {})} if details else reason, task_id=task or _event_task(transition), dedupe_key=dedupe_key,
       application_name=qualified_name(application.project_id, application.name), worker_hostname=container.worker_id,
   ).on_conflict_ignore().returning(ContainerEvent).execute())
   if recorded:

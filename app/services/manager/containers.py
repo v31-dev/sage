@@ -17,8 +17,9 @@ from services.builds.commands import INTERRUPTED
 from services.builds.decisions import build_hash, build_tag
 from services.builds.payload import deployed_build
 from services.containers.commands import settle_intent
-from services.containers.decisions import (PROGRESS, Runtime, acknowledgement_refusal, correction, cpu_limit_refusal, deploy_details, health_change,
-                                           outranked, reconciliation, recovery_incident, restore_incident, runs_deployment)
+from services.containers.decisions import (PROGRESS, Runtime, acknowledgement_refusal, correction, cpu_limit_refusal, deploy_completed,
+                                           deploy_details, health_change, outranked, reconciliation, recovery_incident, restore_incident,
+                                           runs_deployment)
 from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placement_unit,
                                            placements_command, records_command, runtime_name, runtime_owner, volume_dir)
 from services.containers.record import Applied, Authority, Operation, Recovery, Settled, TargetRead, TargetRecord, parse_record_listing
@@ -209,8 +210,10 @@ class ContainersMixin:
     """Tells the pages of the containers whose state changed, then asks for what reconciliation does about each. A
     container on a worker that reports, with an intent and no request of its own queued or running, has that request
     asked again: one a restart cut off, once it needs nothing of reconciliation, or a Stop or Delete that hasn't
-    succeeded yet, before any correction, since it takes the record over. A Deploy whose inputs can no longer be
-    deployed is not, and its intent is cleared with a notice."""
+    succeeded yet, before any correction, since it takes the record over. A Deploy that already reached its outcome
+    (`deploy_completed`) only has its intent cleared, whatever its inputs are now, and its outcome recorded if the exit
+    came first (`record_completed_deploy`); one that can't be resumed
+    (`resumable_deploy`) has it cleared with a notice."""
     self.check_container_state()
     instance = Instance.get()
     containers = {container.id: container for container in
@@ -223,23 +226,27 @@ class ContainersMixin:
       if container.worker_id not in reporting:
         reporting[container.worker_id] = WorkerReports().current(container.worker_id)
       received = reporting[container.worker_id]
-      found = reconciliation(correction(state.target, state.runtime, state.live,
-                                        Authority(instance.id, instance.state_generation, container.id), received is not None,
+      authority = Authority(instance.id, instance.state_generation, container.id)
+      asked = container.intent is not None and any(self.has_task((slot, container.id)) for slot, _ in REQUESTS.values())
+      if container.intent == "deploy" and not asked and deploy_completed(state.target, authority, container.intent_params):
+        self.record_completed_deploy(container, state.target.record.operation)
+        settle_intent(container.id, container.intent, container.intent_params)
+        container.intent = container.intent_params = None
+        logger.info(f"The Deploy of container {container.id} had reached its outcome when Sage restarted; not asked again.")
+      found = reconciliation(correction(state.target, state.runtime, state.live, authority, received is not None,
                                         received.snapshot.boot_id if received is not None else None),
                              container.intent, received is not None)
       if found is None:
         continue
       if found.kind == "resume":
-        if not any(self.has_task((slot, container.id)) for slot, _ in REQUESTS.values()):
+        if not asked:
           resume = {"deploy": self.request_deploy, "stop": self.request_stop, "delete": self.request_delete}[container.intent]
           try:
             resume(container.id, resume=True)
             logger.info(f"Asked again for the {NAMES[container.intent]} of container {container.id}, not done yet.")
           except ValueError as refusal:
-            settle_intent(container.id, container.intent)
-            name, page = self.container_notice(container)
-            Notifications().notify(f"{name}: the {NAMES[container.intent].lower()} interrupted when Sage restarted was not resumed: "
-                                   f"{refusal}", "error", page, (container.intent, container.id))
+            settle_intent(container.id, container.intent, container.intent_params)
+            self.notify_not_resumed(container, str(refusal))
           except Conflict as refusal:
             logger.info(f"The {NAMES[container.intent]} of container {container.id} was not asked again: {refusal}")
       elif found.kind == "read":
@@ -261,6 +268,11 @@ class ContainersMixin:
         orphan, owner = runtime_owner(name), labels_authority(reading.labels)
         if orphan and orphan not in placed.get(worker.hostname, ()) and owner is not None and owner.instance_id == instance.id:
           self.request_orphan_cleanup(worker.hostname, orphan, reading.labels.get(LABEL_APPLICATION))
+
+  def notify_not_resumed(self, container: Container, reason: str):
+    name, page = self.container_notice(container)
+    Notifications().notify(f"{name}: the {NAMES[container.intent].lower()} interrupted when Sage restarted was not resumed: {reason}",
+                           "error", page, (container.intent, container.id))
 
   def request_recovery(self, container: Container, incident: str):
     """Queues the recovery of the operation `incident` on the container, or of its unreadable record."""
@@ -289,7 +301,8 @@ class ContainersMixin:
     by the interruption. An operation that kept a baseline under this Sage's current authority (an automatic backup)
     is brought back to that baseline instead, its last intentional outcome kept; when that fails it is stopped and
     settled failed. A stop that fails, or a command that may still run, leaves the record recovering. Nothing is done
-    when the record no longer shows that incident."""
+    when the record no longer shows that incident. An unreadable record may have held the outcome of the Deploy still in
+    its intent, so that Deploy is not asked again, with a notice."""
     container = Container.get_or_none(Container.id == container_id)
     if container is None:
       logger.info(f"Container {container_id} was deleted before its recovery; nothing to do.")
@@ -338,10 +351,14 @@ class ContainersMixin:
     now = utcnow()
     reason = resume_failure or operation.reason or f"its {NAMES[operation.contract].lower()} was interrupted"
     kept = record if record is not None and record.authority == authority else None
+    if record is None and container.intent == "deploy":
+      settle_intent(container.id, container.intent, container.intent_params)
+      self.notify_not_resumed(container, "its worker record could not be read. A new Deploy is required.")
     await Containers().write(container, TargetRecord(
         authority, kept.applied if kept else None, Settled(operation.id, "stopped", "failed", now, reason),
         replace(operation, phase="settled", outcome=operation.outcome or "interrupted", finished_at=now,
-                verified_on_worker_at=verified_at, recovery=Recovery("verified")), restore_incident(target, authority)))
+                verified_on_worker_at=verified_at, recovery=Recovery("verified")), restore_incident(target, authority),
+        kept.completed_deploy if kept else None))
     record_container_event(container, operation.contract, "recovered", operation, dedupe_key=f"{operation.id}:recovered")
     await mark(container, "Stopped and settled after an interrupted operation")
     name, page = self.container_notice(container)
@@ -367,7 +384,7 @@ class ContainersMixin:
     kept = target.record if target.record is not None and target.record.authority == authority else None
     operation = Operation(new_id(), "reset", "executing", utcnow(), task_ref=task_id.get() or None)
     record = TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation,
-                          restore_incident(target, authority))
+                          restore_incident(target, authority), kept.completed_deploy if kept else None)
     record_container_event(container, "reset", "admitted", operation, reason={"cause": found.cause},
                            dedupe_key=f"{operation.id}:admitted")
     try:
@@ -553,37 +570,52 @@ class ContainersMixin:
     return live, queued
 
   def request_deploy(self, container_id: str, resume: bool = False) -> str:
-    """Queues a Deploy of the container with its application's inputs as they are now (`resume`: from its intent);
-    the task's id. A Git application's is queued after its image's build, admitted with it on a build worker
-    (`choose_build_worker`); resumed, it runs the build its intent recorded (`resumable_build`) and builds nothing."""
+    """Queues a Deploy of the container with its application's inputs as they are now (`resume`: from its intent, when
+    it can be, `resumable_deploy`); the task's id. A Git application's is queued after its image's build, admitted with
+    it on a build worker (`choose_build_worker`); resumed, it runs the build its intent recorded and builds nothing."""
     container = self.lifecycle_container(container_id)
     deploy = capture_deploy_config(container.application_id)
+    if resume:
+      params = self.resumable_deploy(container, deploy)
+      return self.admitted_task_id(self.add_task(**self.deploy_request(
+          container, deploy, params.get("build"), intent_params=params, resume=True)))
     deploy.check_deployable()
     if deploy.type != "git":
-      return self.admitted_task_id(self.add_task(**self.lifecycle_request(
-          container, "deploy", self.deploy_container, {"deploy": deploy}, resume=resume)))
-    if resume:
-      build_id = self.resumable_build(container, deploy)
-      return self.admitted_task_id(self.add_task(**self.lifecycle_request(
-          container, "deploy", self.deploy_container, {"deploy": deploy}, {"build": build_id}, resume=True,
-          intent_params={"build": build_id})))
+      return self.admitted_task_id(self.add_task(**self.deploy_request(container, deploy)))
     build_id = new_id()
-    request = self.lifecycle_request(container, "deploy", self.deploy_container, {"deploy": deploy}, {"build": build_id},
-                                     after=build_id, intent_params={"build": build_id})
+    request = self.deploy_request(container, deploy, build_id, after=build_id)
     hostname = self.choose_build_worker([container.worker_id])
     return self.admitted_task_id(self.add_tasks(self.build_request(container.application, hostname, deploy, build_id), request)[1])
 
-  def resumable_build(self, container: Container, deploy: DeployConfig) -> str:
-    """The build the container's Deploy recorded with its intent, which its resume runs: a ValueError when there is none,
-    or it didn't succeed or was of other inputs than `deploy`, and a Conflict while its worker isn't online, since its
-    registry is where the Deploy pulls from."""
-    build_id = (container.intent_params or {}).get("build")
-    build = Build.get_or_none(Build.task_id == build_id) if build_id else None
-    if build is None or build.status != "succeeded" or build.build_hash != build_hash(deploy):
-      raise ValueError("no image of its current inputs was built for it")
-    if not is_workable(build.worker_id):
-      raise Conflict(f"worker {build.worker_id}, which built its image, is not online")
-    return build_id
+  def deploy_request(self, container: Container, deploy: DeployConfig, build: str | None = None,
+                     intent_params: dict | None = None, **admission) -> dict:
+    """The arguments of `add_task` for a Deploy of the container with `deploy`, a Git application's running `build`
+    (`lifecycle_request`, which takes `admission`). Its intent keeps what tells whether it reached its outcome and
+    whether it can be resumed: an id of its own, the hash of its inputs and its build; `intent_params`, those of the
+    Deploy it resumes."""
+    built = {"build": build} if build is not None else {}
+    return self.lifecycle_request(
+        container, "deploy", self.deploy_container, {"deploy": deploy}, built,
+        intent_params=intent_params or {"request": new_id(), "inputs": deploy.content_hash, **built}, **admission)
+
+  def resumable_deploy(self, container: Container, deploy: DeployConfig) -> dict:
+    """The params of the container's intent, whose Deploy may be resumed with `deploy`, its application's inputs now: a
+    ValueError when they aren't the ones it was asked with, or can't be told to be, and for a Git application when its
+    build is gone or didn't succeed; a Conflict while that build's worker isn't online, since its registry is where the
+    Deploy pulls from."""
+    params = container.intent_params or {}
+    if not (params.get("request") and params.get("inputs")):
+      raise ValueError("Sage could not verify the original configuration. A new Deploy is required.")
+    if params["inputs"] != deploy.content_hash:
+      raise ValueError("the application configuration changed. A new Deploy is required.")
+    deploy.check_deployable()
+    if deploy.type == "git":
+      build = Build.get_or_none(Build.task_id == params.get("build"))
+      if build is None or build.status != "succeeded" or build.build_hash != build_hash(deploy):
+        raise ValueError("no image of its current inputs was built for it")
+      if not is_workable(build.worker_id):
+        raise Conflict(f"worker {build.worker_id}, which built its image, is not online")
+    return params
 
   def request_stop(self, container_id: str, resume: bool = False) -> str:
     """Queues a Stop of the container (`resume`: from its intent); the task's id."""
@@ -598,14 +630,11 @@ class ContainersMixin:
     deploy.check_deployable()
     if deploy.type != "git":
       return self.admitted_task_ids(self.add_tasks(*(
-          self.lifecycle_request(container, "deploy", self.deploy_container, {"deploy": deploy}, checked=True)
-          for container in containers)))
+          self.deploy_request(container, deploy, checked=True) for container in containers)))
     build_id = new_id()
     hostname = self.choose_build_worker([container.worker_id for container in containers])
     return self.admitted_task_ids(self.add_tasks(self.build_request(containers[0].application, hostname, deploy, build_id), *(
-        self.lifecycle_request(container, "deploy", self.deploy_container, {"deploy": deploy}, {"build": build_id},
-                               checked=True, after=build_id, intent_params={"build": build_id})
-        for container in containers))[1:])
+        self.deploy_request(container, deploy, build_id, checked=True, after=build_id) for container in containers))[1:])
 
   def request_stop_all(self, application_id: int) -> list[str]:
     """Queues a Stop of each of the application's containers, together: all or none, cancelling the application's
@@ -653,6 +682,7 @@ class ContainersMixin:
     if begun is None:
       return
     container, record = begun
+    completed = replace(record, completed_deploy=(container.intent_params or {}).get("request"))
     operation, host, home = record.operation, container.worker_id, config.WORKER_HOME_DIR
     directory = placement_dir(home, container.id)
     unit = placement_unit(container.id)
@@ -691,18 +721,16 @@ class ContainersMixin:
       logger.info(f"Running deployment {operation.id}, verified.")
       now = utcnow()
       await Containers().write(container, replace(
-          record, applied=Applied(operation.id, deployment_hash(deploy), now, deploy.emergency_mode, image, build),
+          completed, applied=Applied(operation.id, deployment_hash(deploy), now, deploy.emergency_mode, image, build),
           settled=Settled(operation.id, "running", "succeeded", now, boot_id=boot_id),
           operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
                             verified_on_worker_at=verified_at)))
     except Exception as error:
-      await self.fail_lifecycle(container, record, error)
+      await self.fail_lifecycle(container, completed, error)
     record_container_event(container, "deploy", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Deployed in Emergency mode" if deploy.emergency_mode else "Deployed")
     self.request_worker_reconcile(container.worker_id)
-    name, page = self.container_notice(container)
-    mode = " in Emergency mode" if deploy.emergency_mode else ""
-    Notifications().notify(f"{name} deployed {operation.details['version']}{mode}.", "success", page, ("deploy", container.id))
+    self.notify_deployed(container, operation)
 
   async def pull_build(self, container: Container, build: Build) -> str:
     """Pulls the image the Git application's `build` pushed on the container's worker as one of its placement's units,

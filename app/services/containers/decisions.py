@@ -185,6 +185,15 @@ def acknowledgement_refusal(target: TargetRead, runtime: Runtime, expected: Auth
   return None
 
 
+def deploy_completed(target: TargetRead, expected: Authority, params: dict | None) -> bool:
+  """Whether the Deploy whose intent has these `params` already succeeded or failed, by this Sage's current record of
+  the container, whatever was done to it since. One without a request id (recorded by an earlier version) can't be
+  told."""
+  record, request = target.record, (params or {}).get("request")
+  return (request is not None and record is not None and record.authority == expected
+          and record.completed_deploy == request)
+
+
 def stopped_by_intent(target: TargetRead, expected: Authority) -> bool:
   """Whether the read of the container's record says it is meant to be stopped: no record, or this Sage's current one
   whose last intentional outcome stopped it, or that has none, with no operation unsettled."""

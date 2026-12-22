@@ -6,8 +6,8 @@ from datetime import datetime, timedelta
 
 import config
 from services.containers import commands
-from services.containers.decisions import (BLOCKING, INTENTS, PRECEDENCE, RUNNING, TAKE_OVER, RuntimeReading, container_refusal, lifecycle_refusal,
-                                           restore_incident, runs_deployment)
+from services.containers.decisions import (BLOCKING, INTENTS, PRECEDENCE, RUNNING, TAKE_OVER, RuntimeReading, container_refusal, deploy_completed,
+                                           lifecycle_refusal, restore_incident, runs_deployment)
 from services.containers.placement import (LABEL_CONTAINER, LABEL_DEPLOYMENT, LABEL_GENERATION, LABEL_INSTANCE, labels_authority, placement_scope,
                                            placement_unit, runtime_name)
 from services.containers.record import RESTORES, Authority, Baseline, Operation, Settled, TargetRecord
@@ -167,7 +167,8 @@ class LifecycleMixin:
     but a Delete is refused first when the container refuses it (`request_refusal`), unless the caller `checked` that. One of `INTENTS` is recorded as
     the container's intent as its task starts, with `intent_params` (what its resume needs), and cleared at its outcome;
     a Stop's or a Delete's (`TAKE_OVER`) only once it succeeds, so a failed one is asked again. A request `resume`d from
-    its intent replaces nothing and cancels nothing: one queued or running with its key does it instead. `after`: the
+    its intent replaces nothing and cancels nothing: one queued or running with its key does it instead; a Deploy's does
+    nothing unless that intent, whose `intent_params` it is given, still stands as its task starts. `after`: the
     task it waits for, added with it (`TaskQueue.add_task`)."""
     slot, on_conflict = REQUESTS[name]
     forced, intended = name == "force_delete", INTENTS.get(name)
@@ -186,21 +187,25 @@ class LifecycleMixin:
     # minutely check.
     async def task(**arguments):
       container_id = arguments["container_id"]
-      if intended is not None:
+      if resume and intended == "deploy":
+        if not commands.holds_intent(container_id, intended, intent_params):
+          logger.info(f"The Deploy of container {container_id} to resume is no longer asked; nothing to do.")
+          return
+      elif intended is not None:
         commands.record_intent(container_id, intended, intent_params)
       try:
         await body(**arguments)
       except TaskCancelled as cancelled:
         if not cancelled.shutdown and intended is not None and intended not in TAKE_OVER:
-          commands.settle_intent(container_id, intended)
+          commands.settle_intent(container_id, intended, intent_params)
         raise
       except Exception:
         if intended is not None and intended not in TAKE_OVER:
-          commands.settle_intent(container_id, intended)
+          commands.settle_intent(container_id, intended, intent_params)
         raise
       else:
         if intended is not None:
-          commands.settle_intent(container_id, intended)
+          commands.settle_intent(container_id, intended, intent_params)
       finally:
         self.check_container_state()
 
@@ -247,9 +252,9 @@ class LifecycleMixin:
   async def begin_lifecycle(self, container_id: str, contract: str, input_hash: str | None = None, force: bool = False,
                             prepare=None) -> tuple[Container, TargetRecord | None] | None:
     """The container and the record that begins the operation on it, once its record was read and nothing refuses it;
-    None when the container is gone. `prepare`, awaited with the container and its record under this Sage's current
-    authority (None without one), checks what the operation itself needs, raising `Refused`, and gives what it records
-    (`Prepared`). A refusal is recorded and fails the task (`Rejected`), with the record untouched; one with a detail, what
+    None when the container is gone, or its intent's Deploy is already done (`deploy_completed`). `prepare`, awaited with
+    the container and its record under this Sage's current authority (None without one), checks what the operation itself
+    needs, raising `Refused`, and gives what it records (`Prepared`). A refusal is recorded and fails the task (`Rejected`), with the record untouched; one with a detail, what
     failed in `prepare`, sends a notice with it unless that was noticed already. A forced operation on a worker that can't be asked begins with no
     record. One that takes old work over (`TAKE_OVER`) records the operation it interrupts as interrupted; a refusal of
     it sends a notice too, since it is asked again until it succeeds. The record keeps the volume restore that may be
@@ -261,6 +266,10 @@ class LifecycleMixin:
     instance = Instance.get()
     authority = Authority(instance.id, instance.state_generation, container.id)
     target = await Containers().read(container)
+    if contract == "deploy" and deploy_completed(target, authority, container.intent_params):
+      logger.info(f"The Deploy asked of container {container.id} already reached its outcome; nothing to do.")
+      self.record_completed_deploy(container, target.record.operation)
+      return None
     refusal = lifecycle_refusal(target, authority, contract)
     if refusal == "unreachable" and force:
       record_container_event(container, contract, "admitted", reason={"worker": "unreachable"})
@@ -300,7 +309,25 @@ class LifecycleMixin:
     record_container_event(container, contract, "admitted", operation, dedupe_key=f"{operation.id}:admitted")
     logger.info(f"Begins operation {operation.id}.")
     return container, TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation,
-                                   operation.id if contract in RESTORES else restore_incident(target, authority))
+                                   operation.id if contract in RESTORES else restore_incident(target, authority),
+                                   kept.completed_deploy if kept else None)
+
+  def record_completed_deploy(self, container: Container, operation: Operation | None):
+    """Records in history the outcome of the Deploy the container's record says is done, when the Manager exited before it
+    did, with the notice of a success, which follows its event (a failure's precedes it). Nothing once a later operation
+    has replaced it in the record."""
+    if operation is None or operation.contract != "deploy" or operation.outcome not in ("succeeded", "failed"):
+      return
+    recorded = record_container_event(
+        container, "deploy", operation.outcome, operation, dedupe_key=f"{operation.id}:{operation.outcome}",
+        reason={"error": operation.reason} if operation.outcome == "failed" else None, task=operation.task_ref)
+    if recorded and operation.outcome == "succeeded":
+      self.notify_deployed(container, operation)
+
+  def notify_deployed(self, container: Container, operation: Operation):
+    name, page = self.container_notice(container)
+    mode = " in Emergency mode" if operation.details.get("emergency_mode") else ""
+    Notifications().notify(f"{name} deployed {operation.details['version']}{mode}.", "success", page, ("deploy", container.id))
 
   async def fail_lifecycle(self, container: Container, record: TargetRecord, error: Exception, *, write_record: bool = True):
     """After a failure of a begun operation: stops the container, settles the record stopped with the failure, or

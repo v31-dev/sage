@@ -97,6 +97,9 @@ class TargetRecord:
   # The id of the volume restore whose effects began and never succeeded, which may have left the volume part
   # replaced: set as it begins, cleared by its success or the operator's acknowledgement, and kept by all else.
   restore_incident: str | None = None
+  # The request (its id in the container's intent) of the last Deploy that succeeded or failed here, kept by all else: a
+  # Deploy still in the container's intent is done when it is this one. An interrupted Deploy never reached its outcome.
+  completed_deploy: str | None = None
 
 
 @dataclass(frozen=True)
@@ -227,7 +230,8 @@ def decode_record(text: str) -> TargetRecord:
     value = json.loads(text)
   except json.JSONDecodeError as error:
     raise ValueError(f"Not JSON: {error}.") from error
-  value = fields(value, ("format_version", "authority", "applied", "settled", "operation"), ("restore_incident",))
+  value = fields(value, ("format_version", "authority", "applied", "settled", "operation"),
+                 ("restore_incident", "completed_deploy"))
   if value["format_version"] != FORMAT_VERSION or isinstance(value["format_version"], bool):
     raise ValueError(f"Unknown format version {value['format_version']!r}.")
   authority = fields(value["authority"], ("instance_id", "state_generation", "container_id"))
@@ -235,7 +239,8 @@ def decode_record(text: str) -> TargetRecord:
   return TargetRecord(
       Authority(*(text_of(authority[key], pattern=OPAQUE_ID) for key in ("instance_id", "state_generation", "container_id"))),
       optional(value["applied"], applied), last, latest,
-      text_of(value.get("restore_incident"), nullable=True) or unresolved_restore(last, latest))
+      text_of(value.get("restore_incident"), nullable=True) or unresolved_restore(last, latest),
+      text_of(value.get("completed_deploy"), nullable=True))
 
 
 def parse_record_listing(lines: list[str]) -> dict[str, TargetRead]:

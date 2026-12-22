@@ -65,6 +65,25 @@ trigger layer that only calls `Manager.request_*` functions.
   `cancelled`) persist to the `Task` table and publish on `task-history`. `quiet=True` tasks (high-frequency polling)
   record and keep log lines only on failure.
 
+### Deploy after a Manager restart
+
+Deploy all captures the application once. Each container records its own request when its Deploy task starts.
+Requests still waiting in the queue at shutdown are lost. The Manager saves the request identity, the fingerprint
+of the captured inputs (`DeployConfig.content_hash`) and, for Git, the build ID in `Container.intent_params`.
+The resolved snapshot can contain secrets and stays in memory.
+
+The worker records the request ID in `completed_deploy` alongside a Deploy's success or failure. Later operations
+such as a backup or reset retain it. On restart, a match under the current authority settles that request
+without another deployment. If the Manager exited before adding that outcome to the container's history, Sage adds
+it then, with the success notice, unless a later operation has replaced the Deploy in the worker record.
+A previous Deploy of the same configuration cannot settle a new request. If work remains, Sage recovers any
+interrupted effects before resuming. It uses the original Git build and never starts a replacement build.
+If Sage cannot verify that the application inputs still match, it clears the request and notifies the operator
+to deploy again. It does the same when the worker record cannot be read, since the Deploy may already have reached
+its outcome, and recovery stops the container. Once Sage has matched the inputs and queued the retry, the usual snapshot rule applies.
+Later edits apply to the next Deploy. A change to Sage's Compose template alone affects the applied configuration fingerprint
+(`deployment_hash`) but leaves the application's input fingerprint unchanged.
+
 ## Pause, Restore And Stop
 
 Queue lifecycle states (`QueueState`: `running`, `paused`, `restoring`, `stopping`). While the queue is not
