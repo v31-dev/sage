@@ -176,7 +176,7 @@ class TestBackup:
     manager.request_platform_backup()
     [task] = manager.task_queue.snapshot()["queued"]
     assert (tuple(task["key"]), task["scopes"], task["params"], task["quiet"]) == (
-        ("backup_platform",), ["backup:store:sa:write:platform"], {"storage_id": "sa", "requested_at": clock.current.isoformat()}, False)
+        ("backup_platform",), ["backup:write:platform"], {"storage_id": "sa", "requested_at": clock.current.isoformat()}, False)
     assert Backup.select().count() == 0
     stores.configured = None
     with pytest.raises(Conflict, match="S3 is not configured."):
@@ -409,7 +409,7 @@ class TestRestoreRequest:
     backup = Backup.create(s3_path="base/backups/platform/20260101_030000_4444444444444444_0.2.0_1.db.enc", storage_id="sa",
                            type="platform")
     manager.add_task(task=asyncio.sleep, key=("delete_archive", "sa", backup.s3_path),
-                     scopes={archive_scope("sa", backup.s3_path)}, executor="main", params={"delay": 0})
+                     scopes={archive_scope(backup.s3_path)}, executor="main", params={"delay": 0})
     with pytest.raises(Conflict, match="^A backup that is being deleted can't be restored.$"):
       manager.request_platform_restore(backup.id)
     assert manager.task_state() == "running"
@@ -605,9 +605,9 @@ class TestFacts:
     assert manager.backup_status() == {"platform_backup_in_progress": False, "discovery_in_progress": False,
                                        "clear_in_progress": False}
     manager.add_task(task=asyncio.sleep, key=("backup_platform",), scopes=set(), executor="main", params={"delay": 0})
-    manager.add_task(task=asyncio.sleep, key=("discover_backups",), scopes={"backup:store:sa"}, executor="main",
+    manager.add_task(task=asyncio.sleep, key=("discover_backups",), scopes={"backup"}, executor="main",
                      params={"delay": 0})
-    manager.add_task(task=asyncio.sleep, key=("clear_store", "sa"), scopes={"backup:store:sa"}, executor="main",
+    manager.add_task(task=asyncio.sleep, key=("clear_store", "sa"), scopes={"backup"}, executor="main",
                      params={"delay": 0})
     assert manager.backup_status() == {"platform_backup_in_progress": False, "discovery_in_progress": True,
                                        "clear_in_progress": True}

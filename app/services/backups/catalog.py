@@ -44,9 +44,8 @@ def reconcile_catalog(identity: str, base_path: str, platform_keys: set[str], vo
   resolved = notes or {}
   ours = [row for row in rows if row.storage_id == identity]
   recorded = {row.s3_path for row in ours}
-  deletes = [row.id for row in rows if (
-      row.storage_id != identity and not (row.status in UNFINISHED and row.updated_at >= started_at)
-  ) or (row.storage_id == identity and row.status == "succeeded" and not row.deleted and row.s3_path not in listed)]
+  deletes = [row.id for row in rows if row.storage_id != identity
+             or (row.status == "succeeded" and not row.deleted and row.s3_path not in listed)]
   settles = {row.id: "succeeded" if row.s3_path in listed else "interrupted"
              for row in ours if row.status in UNFINISHED and row.updated_at < started_at}
   note_updates = {

@@ -10,7 +10,8 @@ import pytest
 import config
 from services.backups.catalog import CatalogRow, reconcile_catalog
 from services.backups.commands import apply_catalog
-from services.backups.keys import APPLICATIONS_PREFIX, BACKUP_TIMESTAMP_FORMAT, archive_write_scope, full_key, metadata_key, volume_archive_key
+from services.backups.keys import (APPLICATIONS_PREFIX, BACKUP_TIMESTAMP_FORMAT, archive_scope, archive_write_scope, full_key, metadata_key,
+                                   store_scope, volume_archive_key)
 from services.db.models import Backup, Task, Volume
 from services.history import record_task
 from services.manager.backup_catalog import BackupCatalogMixin
@@ -174,7 +175,7 @@ class TestDeletion:
     manager.request_backup_deletion(backup.id)
     assert Backup.get_by_id(backup.id).s3_path == backup.s3_path and (UpdateSource.VOLUME_BACKUPS, volume.id) not in signals
     part = hashlib.sha256(backup.s3_path.encode()).hexdigest()[:16]
-    assert queued(manager) == [(("delete_archive", "sa", backup.s3_path), [f"backup:store:sa:archive:{part}"],
+    assert queued(manager) == [(("delete_archive", "sa", backup.s3_path), [f"backup:archive:{part}"],
                                 {"s3_path": backup.s3_path, "storage_id": "sa"}, {"Backup of": "data"}, False)]
 
   def test_a_platform_backup_is_named_so(self, manager, stores, db):
@@ -445,7 +446,7 @@ class TestDiscovery:
 
   def test_it_holds_its_store_and_nothing_is_queued_without_one(self, manager, stores, db):
     assert manager.request_backup_discovery() is not None
-    assert queued(manager) == [(("discover_backups",), ["backup:store:sa"], {"storage_id": "sa"}, {}, False)]
+    assert queued(manager) == [(("discover_backups",), ["backup"], {"storage_id": "sa"}, {}, False)]
     stores.configured = None
     assert manager.request_backup_discovery() is None
 
@@ -537,7 +538,7 @@ class TestVolumeDeletion:
   def test_a_deleted_volumes_archives_are_queued_for_deletion_holding_the_store(self, manager, stores, volume):
     manager.request_volume_deletion(volume.id)
     assert not Volume.select().exists()
-    assert queued(manager) == [(("delete_volume_archives", "sa", volume.id), ["backup:store:sa"],
+    assert queued(manager) == [(("delete_volume_archives", "sa", volume.id), ["backup"],
                                 {"volume_id": volume.id, "storage_id": "sa"}, {"Volume": "data"}, False)]
 
   def test_without_a_store_the_volume_is_deleted_and_nothing_is_queued(self, manager, stores, volume):
@@ -647,7 +648,7 @@ class TestClear:
   async def test_it_starts_only_after_a_backup_writing_to_the_store_ends(self, manager, stores, notices):
     archive = stores.a.put(f"backups/platform/{named()}_0.2.0_1.db.enc")
     release = asyncio.Event()
-    manager.add_task(task=release.wait, key=("backup_platform",), scopes={archive_write_scope("sa", "platform")},
+    manager.add_task(task=release.wait, key=("backup_platform",), scopes={archive_write_scope("platform")},
                      executor="main", params={})
     manager.task_queue.dispatch_tick()
     manager.request_store_clear("https://store.example.test", "sa", "/base/")
@@ -688,7 +689,7 @@ class TestClear:
 class TestRetention:
   def test_it_is_visible_holds_its_store_and_is_not_queued_without_one(self, manager, stores, db):
     manager.request_backup_retention()
-    assert queued(manager) == [(("prune_backups",), ["backup:store:sa"], {"storage_id": "sa"}, {}, False)]
+    assert queued(manager) == [(("prune_backups",), ["backup"], {"storage_id": "sa"}, {}, False)]
     stores.configured = None
     for task in list(manager.task_queue.snapshot()["queued"]):
       manager.task_queue.cancel_task(task["task_id"])
@@ -797,14 +798,13 @@ class TestRetention:
 
 
 class TestScopes:
-  async def test_a_discovery_running_holds_back_the_stores_deletions_and_retention_and_not_another_stores(
-          self, manager, stores, volume):
+  async def test_a_discovery_running_holds_back_deletions_and_retention(self, manager, stores, volume):
     release = asyncio.Event()
 
     async def held():
       await release.wait()
 
-    manager.add_task(task=held, key=("discover_backups",), scopes={"backup:store:sa"}, executor="main")
+    manager.add_task(task=held, key=("discover_backups",), scopes={store_scope()}, executor="main")
     manager.task_queue.dispatch_tick()
     here = row(stores.a, archive_key(volume), volume)
     there = row(stores.b, archive_key(volume, 1), volume)
@@ -812,10 +812,87 @@ class TestScopes:
     manager.request_backup_deletion(there.id)
     manager.request_backup_retention()
     manager.task_queue.dispatch_tick()
-    assert sorted(task["key"][0] for task in manager.task_queue.snapshot()["queued"]) == ["delete_archive", "prune_backups"]
-    assert [task["params"]["storage_id"] for task in manager.task_queue.snapshot()["queued"] if task["key"][0] == "delete_archive"] == ["sa"]
+    assert sorted(task["key"][0] for task in manager.task_queue.snapshot()["queued"]) == [
+        "delete_archive", "delete_archive", "prune_backups"]
     release.set()
     await manager.run()
+
+  async def test_switching_stores_serializes_discovery_behind_an_in_flight_write(self, manager, stores, volume):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def write():
+      entered.set()
+      await release.wait()
+
+    manager.add_task(task=write, key=("backup_platform",), scopes={archive_write_scope("platform")}, executor="main")
+    manager.task_queue.dispatch_tick()
+    await asyncio.wait_for(entered.wait(), 5)
+    stores.configured = stores.b
+    archive = stores.b.put(archive_key(volume))
+    manager.request_backup_discovery()
+    for _ in range(3):
+      manager.task_queue.dispatch_tick()
+      await asyncio.sleep(0)
+    assert [tuple(task["key"]) for task in manager.task_queue.snapshot()["running"]] == [("backup_platform",)]
+    assert [tuple(task["key"]) for task in manager.task_queue.snapshot()["queued"]] == [("discover_backups",)]
+    assert catalog() == []
+    release.set()
+    await manager.run()
+    assert catalog() == [("sb", archive, "application", "data")]
+
+  async def test_archive_operations_across_aliased_stores_serialize_on_shared_path(self, manager, stores, volume):
+    key = archive_key(volume)
+    backup_a = row(stores.a, key, volume)
+    backup_b = row(stores.b, key, volume)
+    stores.a.put(backup_a.s3_path, full=True)
+    stores.b.put(backup_b.s3_path, full=True)
+    entered, release = asyncio.Event(), asyncio.Event()
+    original_delete = stores.a.delete_key
+
+    async def gated_delete(*args, **kwargs):
+      entered.set()
+      await release.wait()
+      return await original_delete(*args, **kwargs)
+
+    stores.a.delete_key = gated_delete
+    manager.request_backup_deletion(backup_a.id)
+    manager.task_queue.dispatch_tick()
+    await asyncio.wait_for(entered.wait(), 5)
+    stores.configured = stores.b
+    manager.request_backup_note(backup_b.id, "Aliased note")
+    for _ in range(3):
+      manager.task_queue.dispatch_tick()
+      await asyncio.sleep(0)
+    expected_scope = [archive_scope(backup_a.s3_path)]
+    assert [(task["name"], task["scopes"]) for task in manager.task_queue.snapshot()["running"]] == [
+        ("delete_archive", expected_scope)]
+    assert [(task["name"], task["scopes"]) for task in manager.task_queue.snapshot()["queued"]] == [
+        ("update_backup_note", expected_scope)]
+    release.set()
+    await manager.run()
+    assert Backup.get_by_id(backup_a.id).deleted_at is not None
+    assert Backup.get_by_id(backup_b.id).note == "Aliased note"
+
+  async def test_sibling_archive_writes_run_concurrently(self, manager):
+    release = asyncio.Event()
+    entered = {part: asyncio.Event() for part in ("c1", "c2", "platform")}
+
+    async def write(part: str):
+      entered[part].set()
+      await release.wait()
+
+    for name, part in (("backup", "c1"), ("backup", "c2"), ("backup_platform", "platform")):
+      manager.add_task(task=write, name=name, key=(name, part), scopes={archive_write_scope(part)},
+                       executor="main", params={"part": part})
+    manager.task_queue.dispatch_tick()
+    try:
+      await asyncio.wait_for(asyncio.gather(*(event.wait() for event in entered.values())), 5)
+      assert sorted(tuple(task["key"]) for task in manager.task_queue.snapshot()["running"]) == [
+          ("backup", "c1"), ("backup", "c2"), ("backup_platform", "platform")]
+      assert manager.task_queue.snapshot()["queued"] == []
+    finally:
+      release.set()
+      await manager.run()
 
 
 class TestMetadataAndNotes:
@@ -956,7 +1033,7 @@ class TestMetadataAndNotes:
     stores.a.put_object = slow_put
     manager.request_backup_note(backup.id, "Pinned")
     part = hashlib.sha256(backup.s3_path.encode()).hexdigest()[:16]
-    assert queued(manager)[0][1] == [f"backup:store:sa:archive:{part}"]
+    assert queued(manager)[0][1] == [f"backup:archive:{part}"]
     manager.task_queue.dispatch_tick()
     try:
       await asyncio.wait_for(entered.wait(), 5)

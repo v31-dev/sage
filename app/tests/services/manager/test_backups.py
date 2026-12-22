@@ -600,7 +600,7 @@ class TestManualRequests:
     assert sorted((tuple(task["key"]), task["name"], task["scopes"], task["params"]["storage_id"])
                   for task in manager.task_queue.snapshot()["queued"]) == sorted(
         (("maintenance", each.id, "backup", *sorted(ids(volumes))), "backup",
-         sorted({f"worker:{each.worker_id}:container:{each.id}", f"backup:store:s1:write:{each.id}"}), "s1")
+         sorted({f"worker:{each.worker_id}:container:{each.id}", f"backup:write:{each.id}"}), "s1")
         for each in (container, others))
 
   async def test_the_request_records_no_backup_and_its_task_records_them_for_the_requests_time(
@@ -1275,7 +1275,7 @@ class TestAutomaticRequests:
     slot = "2026-01-01T03:00:00"
     assert self.queued(manager) == [(("backup_automatic", container.id, volumes[0].id, slot), "backup_automatic", volumes[0].id, False)]
     [task] = manager.task_queue.snapshot()["queued"]
-    assert task["scopes"] == sorted({f"worker:{container.worker_id}:container:{container.id}", f"backup:store:s1:write:{container.id}"})
+    assert task["scopes"] == sorted({f"worker:{container.worker_id}:container:{container.id}", f"backup:write:{container.id}"})
     assert task["params"] == {"container_id": container.id, "volume_id": volumes[0].id, "slot": slot, "storage_id": "s1"}
 
   def test_a_volume_with_a_backup_command_gets_the_same_request_as_the_others_which_a_stop_clears(
@@ -1550,7 +1550,7 @@ class TestRestore:
     assert (record.applied, record.settled.runtime_goal, record.settled.result) == (None, "stopped", "succeeded")
     assert events(other)[-1] == ("restore_stopped", "succeeded", {"volume": "data", "backup_of": "data"})
 
-  async def test_a_restore_keeps_its_source_when_another_stores_discovery_removes_its_row(
+  async def test_a_restore_finishes_before_another_stores_discovery_removes_its_row(
           self, manager, worker_host, store, container, other, volumes, archived, monkeypatch, register, thread_connections):
     entered, release = asyncio.Event(), asyncio.Event()
     sync_file = worker_host.sync_file
@@ -1573,13 +1573,13 @@ class TestRestore:
       register(S3, SimpleNamespace(session=lambda: SimpleNamespace(identity="s2", target=SimpleNamespace(path="elsewhere"), get_keys=get_keys)))
       manager.request_backup_discovery()
       manager.task_queue.dispatch_tick()
-      async with asyncio.timeout(2):
-        while manager.has_task(("discover_backups",)):
-          await asyncio.sleep(0)
-      assert Backup.select().count() == 0
+      await asyncio.sleep(0)
+      assert [task["name"] for task in manager.task_queue.snapshot()["running"]] == ["restore"]
+      assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["discover_backups"]
     finally:
       release.set()
       await manager.run()
+    assert Backup.select().count() == 0
     assert self.files(other, volumes[0]) == {"data.txt": f"data of {container.id}"}
     assert worker_record(other).settled.result == "succeeded"
     assert events(other)[-1] == ("restore_stopped", "succeeded", {"volume": "data", "backup_of": "data"})
@@ -1609,17 +1609,16 @@ class TestRestore:
       register(S3, SimpleNamespace(session=lambda: SimpleNamespace(identity="s2", target=SimpleNamespace(path="elsewhere"), get_keys=get_keys)))
       manager.request_backup_discovery()
       manager.task_queue.dispatch_tick()
-      async with asyncio.timeout(2):
-        while manager.has_task(("discover_backups",)):
-          await asyncio.sleep(0)
+      await asyncio.sleep(0)
+      assert [task["name"] for task in manager.task_queue.snapshot()["running"]] == ["backup"]
+      assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["discover_backups"]
       assert Backup.select().where((Backup.storage_id == "s1") & (Backup.status == "running")).count() == 1
     finally:
       release.set()
       await manager.run()
     uploaded = list(store.root.rglob("*.tar.gz.enc"))
     assert len(uploaded) == 1
-    backup = Backup.get(Backup.storage_id == "s1")
-    assert backup.status == "succeeded" and str(uploaded[0].relative_to(store.root)) == backup.s3_path
+    assert Backup.select().count() == 0
     assert worker_record(container).settled.result == "succeeded"
 
   async def test_it_is_restored_into_another_volume_of_the_application_whose_files_it_replaces(
@@ -2001,7 +2000,7 @@ class TestRestoreRequests:
     assert (tuple(task["key"]), task["name"], task["params"]) == (("maintenance", container.id, "restore", volumes[1].id),
                                                                   "restore", {"container_id": container.id, "backup_id": backup.id, "volume_id": volumes[1].id, "storage_id": "s1"})
     part = hashlib.sha256(backup.s3_path.encode()).hexdigest()[:16]
-    assert task["scopes"] == sorted({f"worker:{container.worker_id}:container:{container.id}", f"backup:store:s1:archive:{part}"})
+    assert task["scopes"] == sorted({f"worker:{container.worker_id}:container:{container.id}", f"backup:archive:{part}"})
     assert (task["labels"]["Volume"], task["labels"]["Backup of"]) == ("logs", "data")
 
   async def test_a_restore_and_the_deletion_of_its_archive_take_turns_and_other_archives_do_not_wait(

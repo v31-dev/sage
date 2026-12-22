@@ -23,19 +23,19 @@ def full_key(base_path: str, key: str) -> str:
   return "/".join(part for part in (base_path.strip("/"), key.strip("/")) if part)
 
 
-def store_scope(storage_id: str) -> str:
-  """The queue's scope of the store, over every archive in it."""
-  return f"backup:store:{storage_id}"
+def store_scope() -> str:
+  """The queue's scope of the backup store, over every archive and write."""
+  return "backup"
 
 
-def archive_write_scope(storage_id: str, part: str) -> str:
+def archive_write_scope(part: str) -> str:
   """The queue's scope of the archives written for `part` (a container's id, or `platform`)."""
-  return f"{store_scope(storage_id)}:write:{part}"
+  return f"{store_scope()}:write:{part}"
 
 
-def archive_scope(storage_id: str, s3_path: str) -> str:
-  """The queue's scope of one archive in its store, which a restore from it and its deletion share."""
-  return f"{store_scope(storage_id)}:archive:{hashlib.sha256(s3_path.encode()).hexdigest()[:16]}"
+def archive_scope(s3_path: str) -> str:
+  """The queue's scope of one archive by its path, shared by operations on it."""
+  return f"{store_scope()}:archive:{hashlib.sha256(s3_path.encode()).hexdigest()[:16]}"
 
 
 def archive_name(at: datetime) -> str:

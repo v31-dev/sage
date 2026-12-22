@@ -116,13 +116,8 @@ def test_a_backup_of_another_store_is_dropped_even_where_the_same_key_is_listed_
 def test_a_backup_of_another_store_is_dropped_whatever_its_status():
   rows = [stored(status, PLATFORM, OTHER, status=status, deleted=status == "failed")
           for status in ("running", "succeeded", "failed", "cancelled", "interrupted")]
+  rows.append(stored("running-after", PLATFORM, OTHER, status="running", updated_at=AFTER))
   assert sorted(plan(rows=rows).deletes) == sorted(row.id for row in rows)
-
-
-def test_an_in_flight_backup_of_another_store_this_run_is_taking_is_kept():
-  live = stored("live", PLATFORM, OTHER, status="running", updated_at=AFTER)
-  stale = stored("stale", PLATFORM, OTHER, status="running", updated_at=BEFORE)
-  assert plan(rows=[live, stale]).deletes == ["stale"]
 
 
 def test_applying_any_plan_records_each_listed_backup_once_and_keeps_every_record_of_one_not_completed():

@@ -54,7 +54,7 @@ class TestAdmit:
 
   def test_cancels_supersedes_the_pending_tasks_it_names_after_those_with_its_key(self):
     mine = queued("delete", "worker:w1:container:c1", key=("delete", "c1"))
-    backup = queued("backup", "worker:w1:container:c1", "backup:store:s1:write:c1", key=("backup", "c1", "v1"))
+    backup = queued("backup", "worker:w1:container:c1", "backup:write:c1", key=("backup", "c1", "v1"))
     deploy = queued("deploy", "worker:w1:container:c1", key=("lifecycle", "c1"))
     others = [queued("deploy", "worker:w1:container:c2", key=("lifecycle", "c2")), queued("host", "worker:w1"),
               queued("restore", "worker:w1:container:c1", key=("lifecycle", "c1", "restore"))]
@@ -132,8 +132,8 @@ class TestAdmit:
 
   @pytest.mark.parametrize("where", ["running", "queue"])
   def test_queue_accepts_a_task_with_the_same_key(self, where):
-    result = admission(queued("delete", "backup:store:s1"), on_conflict=OnConflict.QUEUE,
-                       **{where: [queued("delete", "backup:store:s1")]})
+    result = admission(queued("delete", "backup"), on_conflict=OnConflict.QUEUE,
+                       **{where: [queued("delete", "backup")]})
     assert (result.outcome, result.superseded) == (Outcome.ACCEPTED, ())
 
   def test_replace_supersedes_the_pending_task_with_the_key_even_on_other_scopes(self):
@@ -227,9 +227,9 @@ class TestNextToStart:
     assert self.names(QueueState.RUNNING, queue, running=[queued("a", "worker:w1:container:c1")]) == ["c"]
 
   def test_a_child_that_waits_holds_back_the_parent_queued_after_it(self):
-    queue = [queued("backup", "worker:w1:container:c1", "backup:store:s1:write:c1"), queued("host", "worker:w1"),
+    queue = [queued("backup", "worker:w1:container:c1", "backup:write:c1"), queued("host", "worker:w1"),
              queued("c", "certificate")]
-    assert self.names(QueueState.RUNNING, queue, running=[queued("discover", "backup:store:s1")]) == ["c"]
+    assert self.names(QueueState.RUNNING, queue, running=[queued("discover", "backup")]) == ["c"]
 
   def test_a_parent_scope_that_starts_holds_back_the_children_after_it(self):
     queue = [queued("host", "worker:w1"), queued("b", "worker:w1:container:c2")]

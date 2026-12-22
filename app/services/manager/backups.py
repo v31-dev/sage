@@ -88,7 +88,7 @@ class BackupsMixin:
     inputs = {"note": cleaned}
     return self.admitted_task_ids(self.add_tasks(*(
         self.lifecycle_request(container, "backup", self.backup_volumes, inputs, params,
-                               (archive_write_scope(session.identity, container.id),),
+                               (archive_write_scope(container.id),),
                                {"Volumes": ", ".join(volume.name for volume in volumes)}, intent=("backup", *sorted(asked)),
                                checked=True)
         for container in containers)))
@@ -119,7 +119,7 @@ class BackupsMixin:
           continue
         self.add_task(
             task=self.backup_automatic, key=("backup_automatic", container.id, volume.id, slot.isoformat()),
-            scopes={placement_scope(container.worker_id, container.id), archive_write_scope(session.identity, container.id)},
+            scopes={placement_scope(container.worker_id, container.id), archive_write_scope(container.id)},
             executor="main", params={"container_id": container.id, "volume_id": volume.id, "slot": slot.isoformat(),
                                      "storage_id": session.identity},
             labels={**self.container_labels(container), "Volume": volume.name}, **precedence("backup_automatic", container))
@@ -151,7 +151,7 @@ class BackupsMixin:
     return self.admitted_task_id(self.add_task(**self.lifecycle_request(
         container, "restore", self.restore_volume, {},
         {"backup_id": backup.id, "volume_id": volume.id, "storage_id": session.identity},
-        (archive_scope(session.identity, backup.s3_path),), {"Volume": volume.name, "Backup of": backup.source_volume_name},
+        (archive_scope(backup.s3_path),), {"Volume": volume.name, "Backup of": backup.source_volume_name},
         intent=("restore", volume.id))))
 
   async def backup_volumes(self, container_id: str, volume_ids: list[str], storage_id: str, requested_at: str,

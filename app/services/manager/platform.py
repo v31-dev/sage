@@ -123,7 +123,7 @@ class PlatformMixin:
 
   def request_platform_backup(self, slot: datetime | None = None, note: str | None = None) -> str | None:
     """Queues a platform backup into the configured store; None while the queue is not running, and without a store
-    the schedule's is None and a user's a Conflict. A user's request has one key, so one waits at most and one asked while another runs in the same store is queued after it, its snapshot
+    the schedule's is None and a user's a Conflict. A user's request has one key, so one waits at most and one asked while another runs is queued after it, its snapshot
     taken then; the schedule's names its `slot` in its key, so it never replaces a user's request, a repeat of a slot
     waiting is absorbed, and its task skips a slot already taken. It holds only its part of the store, so it runs
     alongside other work. Its task records its backup as it starts. The task's id."""
@@ -139,7 +139,7 @@ class PlatformMixin:
       at = slot.replace(second=0, microsecond=0).isoformat()
       key, on_conflict, timing = ("backup_platform", at), OnConflict.DEDUP, {"slot": at}
     params = {"storage_id": session.identity, **timing}
-    return self.add_task(task=self.backup_platform, key=key, scopes={archive_write_scope(session.identity, "platform")},
+    return self.add_task(task=self.backup_platform, key=key, scopes={archive_write_scope("platform")},
                          executor="main", params=params, inputs={"note": cleaned}, on_conflict=on_conflict).task_id
 
   def request_backup_catch_up(self, platform_cron: str):

@@ -1,8 +1,8 @@
 """The configured store's backup catalog: a backup's archive deleted before its row is marked deleted, the Backup table
 made to mirror the store, the backups and rows past the retention period removed, and every backup cleared from the
-store, with the requests that queue them. Each holds the store's
-scope, or a part of it, by its identity, and does nothing to another store: one configured since is never touched. Also
-the archives being deleted, and the backup lists and download links, which follow them."""
+store, with the requests that queue them. Each holds the global `backup` scope, or a part of it, and verifies its
+target `storage_id` against the configured store at task start, so a store configured since is never touched. Also the
+archives being deleted, and the backup lists and download links, which follow them."""
 import logging
 from datetime import timedelta
 from functools import partial
@@ -91,7 +91,7 @@ class BackupCatalogMixin:
       mark_deleted([backup.id])
       return None
     return self.add_task(task=self.delete_archive, key=("delete_archive", backup.storage_id, backup.s3_path),
-                         scopes={archive_scope(backup.storage_id, backup.s3_path)}, executor="main",
+                         scopes={archive_scope(backup.s3_path)}, executor="main",
                          params={"s3_path": backup.s3_path, "storage_id": backup.storage_id},
                          labels={"Backup of": backup.source_volume_name if backup.type == "application" else "the platform"}).task_id
 
@@ -109,7 +109,7 @@ class BackupCatalogMixin:
       raise Conflict("This backup is not in the S3 storage set in Settings.")
     added = self.add_task(
         task=self.update_backup_note, key=("update_backup_note", backup.storage_id, backup.s3_path),
-        scopes={archive_scope(backup.storage_id, backup.s3_path)}, executor="main", on_conflict=OnConflict.REPLACE,
+        scopes={archive_scope(backup.s3_path)}, executor="main", on_conflict=OnConflict.REPLACE,
         refused_by=(("delete_archive", ("delete_archive", backup.storage_id, backup.s3_path)),),
         params={"s3_path": backup.s3_path, "storage_id": backup.storage_id}, inputs={"note": cleaned},
         labels={"Backup of": backup.source_volume_name if backup.type == "application" else "the platform"})
@@ -210,7 +210,7 @@ class BackupCatalogMixin:
       return
     for volume in volumes:
       self.add_task(task=self.delete_volume_archives, key=("delete_volume_archives", session.identity, volume.id),
-                    scopes={store_scope(session.identity)}, executor="main",
+                    scopes={store_scope()}, executor="main",
                     params={"volume_id": volume.id, "storage_id": session.identity}, labels={"Volume": volume.name})
 
   async def delete_volume_archives(self, volume_id: str, storage_id: str):
@@ -239,7 +239,7 @@ class BackupCatalogMixin:
     target = session.target
     if (endpoint, bucket, path.strip("/")) != (target.endpoint, target.bucket, target.path):
       raise Conflict("The configured S3 store has changed.")
-    return self.add_task(task=self.clear_store, key=("clear_store", session.identity), scopes={"backup"},
+    return self.add_task(task=self.clear_store, key=("clear_store", session.identity), scopes={store_scope()},
                          executor="main", params={"storage_id": session.identity}).task_id
 
   async def clear_store(self, storage_id: str):
@@ -267,7 +267,7 @@ class BackupCatalogMixin:
     session = S3().session() if required else configured_session()
     if session is None:
       return None
-    return self.add_task(task=self.discover_backups, key=("discover_backups",), scopes={store_scope(session.identity)},
+    return self.add_task(task=self.discover_backups, key=("discover_backups",), scopes={store_scope()},
                          executor="main", params={"storage_id": session.identity}, on_conflict=OnConflict.REPLACE).task_id
 
   async def discover_backups(self, storage_id: str):
@@ -334,7 +334,7 @@ class BackupCatalogMixin:
     session = configured_session()
     if session is None:
       return
-    self.add_task(task=self.prune_backups, key=("prune_backups",), scopes={store_scope(session.identity)},
+    self.add_task(task=self.prune_backups, key=("prune_backups",), scopes={store_scope()},
                   executor="main", params={"storage_id": session.identity})
 
   async def prune_backups(self, storage_id: str):

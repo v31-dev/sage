@@ -1045,7 +1045,7 @@ class TestRestore:
     collect = sim.add("collect", "metrics:w1", hold=True)
     await sim.settle()
     sim.add("reconcile-a", container(1), on_conflict=OnConflict.REPLACE, quiet=True)
-    backup = sim.add("backup", "backup:store:s1:object:k1", hold=True)
+    backup = sim.add("backup", "backup:write:c1", hold=True)
     restore = sim.add("restore", restore=True, hold=True)
     assert sim.queue.state == QueueState.RESTORING
     refused = [sim.add("deploy-b", container(2)), sim.add("restore#2", key=("restore",), restore=True),
@@ -1216,8 +1216,8 @@ def random_operation(rng, index):
   placement = container(number)
   kind = rng.choices(
       ["deploy", "stop", "delete", "reconcile", "user-reconcile", "observe", "setup", "certificate", "backup",
-       "check", "flush", "delete-archive", "domain"],
-      weights=[20, 8, 3, 24, 4, 6, 4, 3, 4, 5, 6, 5, 6])[0]
+       "discover", "check", "flush", "delete-archive", "domain"],
+      weights=[20, 8, 3, 24, 4, 6, 4, 3, 4, 3, 5, 6, 5, 6])[0]
   options = dict(delay=rng.uniform(0, 0.012), fail=rng.choices([None, "task", "error"], [90, 5, 5])[0],
                  block=rng.choice([None, None, rng.uniform(0, 0.006)]), sync=rng.random() < 0.2)
   label = f"{kind}#{index}"
@@ -1241,7 +1241,9 @@ def random_operation(rng, index):
   if kind == "certificate":
     return label, ["certificate"], dict(key=("renew",), on_conflict=OnConflict.REPLACE, **options)
   if kind == "backup":
-    return label, [placement, f"backup:store:s1:object:{index}"], dict(key=("backup", f"c{number}"), **options)
+    return label, [placement, f"backup:write:c{number}"], dict(key=("backup", f"c{number}"), **options)
+  if kind == "discover":
+    return label, ["backup"], dict(key=("discover_backups",), on_conflict=OnConflict.REPLACE, **options)
   if kind == "check":
     section = rng.choice("abc")
     return label, [f"settings:{section}"], dict(key=("check", section), on_conflict=OnConflict.REPLACE,
@@ -1249,8 +1251,8 @@ def random_operation(rng, index):
   if kind == "flush":
     return label, ["metrics"], dict(key=("flush_metrics",), quiet=True, **options)
   if kind == "delete-archive":
-    return label, [f"backup:store:s1:object:{rng.randrange(4)}"], dict(key=(label,), on_conflict=OnConflict.QUEUE,
-                                                                       **options)
+    return label, [f"backup:archive:{rng.randrange(4)}"], dict(key=(label,), on_conflict=OnConflict.QUEUE,
+                                                               **options)
   domain = f"d{rng.randrange(3)}"
   return label, [f"domain:id:{domain}", f"worker:w{rng.randrange(3)}:routing:{domain}"], dict(
       key=("sync_domain", domain), on_conflict=OnConflict.REPLACE, quiet=True, **options)
@@ -1262,7 +1264,7 @@ KEYS = [("deploy", "c1"), ("deploy", "c2"), ("reconcile", "c1"), ("sync_domain",
 # Each key's task by its name, a prefix shared by two keys, and an entry whose name no task with that key has.
 NAMED = [*((key[0], key) for key in KEYS), ("deploy", ("deploy",)), ("check", ("deploy", "c1"))]
 SCOPE_CHOICES = ["worker", "worker:w1", "worker:w1:container:c1", "worker:w1:container:c2", "worker:w2:container:c3",
-                 "domain:id:d1", "certificate", "settings:s3", "metrics", "backup:store:s1"]
+                 "domain:id:d1", "certificate", "settings:s3", "metrics", "backup"]
 
 
 def random_precedence(rng):
