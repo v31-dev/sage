@@ -326,7 +326,7 @@ commits attached databases together only outside WAL mode.
 **Workers, the store and Cloudflare.** What Sage keeps outside its databases converges through its owner: a format
 change on a worker changes its stamp, so worker setup rewrites it, and an artifact an older version left is removed by
 its owner's convergence. Nothing outside the databases is converted: an artifact in a form the new version no longer
-reads (an S3 key, a file name, a DNS record) may be dropped, left behind or removed as an orphan, and the release notes
+reads (an S3 key, a file name, a DNS record, a container's record on its worker) may be dropped, left behind or removed as an orphan, and the release notes
 name what is dropped.
 
 **History.** Each run, a boot's or a platform restore's install, has a log of its own,

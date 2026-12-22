@@ -24,8 +24,23 @@ Sage is a single-manager + workers micro-PaaS using Tailscale for node connectiv
 - **Queue vs. CRUD:** long or remote-touching operations run through the in-memory operation queue (`app/utils/queue.py`). Local entity CRUD is an instant route-side DB write, except where remote work is needed (`add_worker`, `remove_worker`, `delete_container`, and S3 cleanups on backup/volume/application delete).
 - **Application vs. Container:** Application owns shared config/membership and exposes active/total counts only (no application status). Container owns lifecycle, status, and target evidence. Bulk actions (Deploy all / Stop all / volume Backup all) admit all-or-nothing in both API and UI.
 - **Automatic upgrades:** from 0.1.3 on, breaking changes ship with automatic migrations (`PRAGMA user_version` + convergence); see [app/AGENTS.md](app/AGENTS.md#migrations). Breaking changes don't constrain design, and intermediate dev states need not run.
-- **Eventual-consistency lag (~1 min) & recovery posture:** state changes are infrequent; Sage converges via observations and periodic passes. The allowance is a reason not to build machinery for per-second precision, never a reason to accept a worse design. Logic must remain sound irrespective of load (scaling is vertical or additional instances), with single faults self-recovering automatically within a ~5-minute cap; for stacked multi-fault or disastrous scenarios, failing visibly and relying on operator recovery (Retry, Resync, Discover, or manual cleanup) is accepted over complex containment machinery.
-- **Integrity first:** work that can lose/corrupt data or committed state, leave a target contradicting its record, or deadlock/wedge the Manager is held strictly to scopes and restart recovery. Best-effort housekeeping, notifications, and telemetry (cleanup, retention, summaries, release checks, metrics) corrupt nothing if lost, delayed, or repeated and simply wait for their next trigger — while still never overlapping writers of what they touch.
+- **Eventual-consistency lag (~1 min):** state changes are infrequent; Sage converges via observations and periodic passes. The allowance is a reason not to build machinery for per-second precision, never a reason to accept a worse design.
+- **Behaviour patterns** (examples in [Recovery](docs/backend.md#recovery)):
+  1. **Act on what is known.** Lost contact means unknown: change nothing, show it, and look again when contact returns, however long that takes.
+  2. **A failure reaches no further than what it touched.** Each resource has its own status, and whatever the work hadn't touched stays as it was.
+  3. **After an interruption, put back what was last asked for.** Only a machine's restart or Sage's own pause counts as one; nothing else makes Sage start a container.
+  4. **Repeat only what stays wanted and is safe to repeat.** Anything else is tried once, and the user decides whether to ask again.
+  5. **Partial data is never treated as good.**
+  6. **What can't be trusted is stopped:** it contradicts its record, or its last operation has no known end.
+  7. **Failed work is told where the user will see it:** on the page if it fails at once, as a notice if it fails later.
+
+  They state principles. A new case goes under the one that covers it, never into the list.
+- **How much a failure deserves:**
+  1. **Never**, however rare: lose or corrupt data, treat partial data as good, touch another Sage's resources, wedge the Manager, or show something false as true. Scopes and restart recovery hold this strictly.
+  2. **Recover alone:** a Manager restart, a worker reboot, or a brief connection drop. This means reaching a known, honest state through the general recovery path, not finishing the interrupted work: a Deploy that fails because the connection dropped ends stopped.
+  3. **Fail visibly:** everything else, including two of these together. When Sage has a reason to act, stopping with a clear error and a notice is always acceptable.
+
+  Repeated work, delay and brief downtime are costs, not harm. Lost housekeeping, notifications and telemetry wait for their next trigger, while still never overlapping writers of what they touch.
 
 ## Architecture Map
 
@@ -45,6 +60,7 @@ Sage is a single-manager + workers micro-PaaS using Tailscale for node connectiv
 
 - **One owner per fact and logic:** services own facts; Manager derives from them and holds only its own bookkeeping. Model variants as data tables, not ad-hoc branches. UI components own their logic via props. Check whether an existing owner fits before adding a file, store, composable, or flag; split files by concept (not layer) when mixed — ownership beats fewer files.
 - **Stock tools over custom code:** render config for stock tools (Traefik, Telegraf, Vector) before writing custom agents. Keep workers minimal and manager code simple over micro-optimizing memory.
+- **Machinery must earn its place:** judge complexity as the global rules say. New saved state, a flag, a record field, a failure type or a special path needs level 1 or 2 of [how much a failure deserves](#core-context-to-preserve) to justify it.
 - **Clean code beats a small gain:** skip minor cosmetic tweaks or fragile optimizations requiring awkward machinery (character-width math, measured-height offsets); explain why and offer a clean partial option if one exists.
 - **Clean user-facing artifacts:** keep internal dev history (sprints, trackers, "was X before") and manual upgrade steps out of docs, UI text, and release notes (only migration steps name the schema version they convert from; release notes follow `.agents/skills/release-notes/SKILL.md`).
 
@@ -66,6 +82,7 @@ Sage is a single-manager + workers micro-PaaS using Tailscale for node connectiv
 
 - Release notes: [.agents/skills/release-notes/SKILL.md](.agents/skills/release-notes/SKILL.md).
 - Engine soundness audits (user-invoked): [.agents/skills/sage-engine-review/SKILL.md](.agents/skills/sage-engine-review/SKILL.md).
+- What happens in every scenario, kept in [docs/scenarios.md](docs/scenarios.md) (user-invoked; other work needn't read or update that file): [.agents/skills/scenario-catalog/SKILL.md](.agents/skills/scenario-catalog/SKILL.md).
 - Code audit against the rules, with a checks catalog (user-invoked): [.agents/skills/audit-codebase/SKILL.md](.agents/skills/audit-codebase/SKILL.md).
 
 ## Agent Memory

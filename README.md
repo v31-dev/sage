@@ -324,6 +324,7 @@ for local development; see [docs/development.md](docs/development.md).
 
 - [docs/architecture.md](docs/architecture.md)
 - [docs/backend.md](docs/backend.md)
+- [docs/scenarios.md](docs/scenarios.md)
 - [docs/frontend.md](docs/frontend.md)
 - [docs/development.md](docs/development.md)
 - [docs/profiling.md](docs/profiling.md)

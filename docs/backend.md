@@ -100,6 +100,44 @@ Queue lifecycle states (`QueueState`: `running`, `paused`, `restoring`, `stoppin
   cleanly, drains them, closes SSH connections, and checkpoints SQLite WAL before exit. A second signal exits
   immediately.
 
+## Recovery
+
+Sage acts on what it knows and waits on what it doesn't. Recovery brings a container to a known, honest state; it does
+not have to finish the work that was cut off. The worker's `record.json` says what was last applied, how the last action
+ended and whether an operation is unfinished. The minutely look at every container (`observe_containers`) compares it
+with what the worker reports.
+
+These patterns are how Sage is meant to behave, each with an example or two. [Scenarios](scenarios.md) lists what happens
+in every case, with ⚠️ and the pattern's number where Sage doesn't follow it.
+
+1. **Act on what is known.** Lost contact means unknown: Sage changes nothing, shows it, and looks again when contact
+   returns, however long that takes. The applications on a worker that can't be reached run on, and a container that
+   still matches its record is then left alone.
+2. **A failure reaches no further than what it touched.** Each resource has its own status, and whatever the work hadn't
+   touched stays as it was. A Deploy pulls or builds its image first, so a wrong tag or a failed build leaves the old
+   version running; once the old version is being stopped, a failure ends with the container stopped and an error. A
+   backup that fails is a failed backup: its container shows a failure only if Sage can't bring it back.
+3. **After an interruption, put back what was last asked for.** Only a machine's restart or Sage's own pause counts as
+   one; nothing else makes Sage start a container. One that crashed, or was stopped by hand on its worker, stays down
+   and shows it until its worker reboots or you deploy it. One you stopped in Sage stays stopped through a reboot.
+4. **Repeat only what stays wanted and is safe to repeat.** A Stop or a Delete is asked again until it is done, and so is
+   Sage's own upkeep, such as a DNS record. Anything else, such as a Deploy, is tried once and is not resumed after a
+   restart of the manager: you decide whether to ask again. A schedule asks again at its next time.
+5. **Partial data is never treated as good.** A volume whose restore didn't finish can't be backed up or deployed until
+   you acknowledge it.
+6. **What can't be trusted is stopped.** That is a container that contradicts its record, such as one running after a
+   Stop, or whose last operation has no known end, such as a Deploy that was cut off. The page shows why. A
+   container that was only paused for a backup is brought back first, and stopped only if that fails. A stop that can't be confirmed is repeated.
+7. **Failed work is told where the user will see it.** A request refused at once needs only its message on the page. Work
+   that fails later sends a notice, since you may have left. This is about work Sage was doing, not what it only
+   notices, such as an application that crashes.
+
+The backup itself tries once to bring its container back and never stops it for good; both use `resume_runtime`.
+
+Before a volume restore can replace files, the worker record stores the operation ID in `restore_incident`. Stop and
+recovery keep it, even across a platform restore, so partial data is never backed up as good. Only the restore's
+success or an [operator acknowledgement](volume-backups.md#if-a-restore-does-not-finish) clears it.
+
 ## Execution Modes, Pools And Logging
 
 Executor pools live in `app/utils/executor.py`:
@@ -146,14 +184,6 @@ Executor pools live in `app/utils/executor.py`:
   directories, DNS comments, S3 keys) are keyed by durable opaque IDs or hostnames, never mutable display names.
 - **Target evidence & stamps:** workers carry ownership and revision stamps under `/opt/sage/revisions/` (folding
   inputs and template digests so upgrades converge automatically) and per-container `record.json` files attesting
-  authority (`Instance.id`, `Instance.state_generation`) and applied state. Before a volume restore can replace
-  files, the worker record stores the operation ID in `restore_incident`. Stop and recovery preserve it separately
-  from their own outcomes, even across a change of state generation. Only the restore's success or an
-  [operator acknowledgement](volume-backups.md#if-a-restore-does-not-finish) clears it. The acknowledgement task
-  checks the incident, authority and stopped runtime again under the container's scope.
-- **Automatic backup recovery:** a backup that pauses a container tries once to bring it back. If that is not confirmed,
-  its operation stays unsettled in the worker record, and the minutely reconciliation tries once more
-  (`resume_runtime` in both). The record's last settled outcome and applied deployment say what to bring back. If that
-  fails too, Sage stops the container, settles it failed and notifies the operator.
+  authority (`Instance.id`, `Instance.state_generation`) and applied state.
 - **Templates (`app/templates/`):** rendered runtime inputs for worker stacks (Compose, Traefik, Vector, Telegraf,
   nftables firewall) and container build/deploy/backup/restore scripts.

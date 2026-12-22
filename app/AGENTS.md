@@ -20,9 +20,9 @@ Durable backend invariants and non-obvious traps. Read root [../AGENTS.md](../AG
 ## State & Resource Lifecycle
 
 - **State placement:** DB owns user config, configured membership, and accepted intent; targets own ownership, in-progress, and applied records; memory owns live observations. Reconcile orphans only after verifying Sage ownership and DB absence — remote leftovers never recreate deleted config.
-- **Operation contracts:** pre-checks run before effects (failed pre-checks make no lifecycle changes). Execution and restart recovery share one contract. A successful user action supersedes a prior failure (history retains it), except a [possibly incomplete volume restore](../docs/volume-backups.md#if-a-restore-does-not-finish), which needs explicit acknowledgement. Maintenance preserves committed intent. Observations alone never authorize starting a container.
+- **Operation contracts:** pre-checks run before effects (failed pre-checks make no lifecycle changes). Execution and restart recovery share one contract. A successful user action supersedes a prior failure (history retains it), except a [possibly incomplete volume restore](../docs/volume-backups.md#if-a-restore-does-not-finish), which needs explicit acknowledgement. Maintenance preserves committed intent. Observations alone never authorize starting a container, and missing ones never authorize changing it ([behaviour patterns](../AGENTS.md#core-context-to-preserve)).
 - **Restarts & steady state:** unstarted queued tasks are cancelled on exit (accepted loss for user requests); started work resumes from persisted intent or recovers from target records. Share one reconciliation path across startup, reconnect, and restore. Normal restarts wait until required sources are known — never treat unknown as bad.
-- **Bounded unknown:** unknown facts hold back convergence for a couple of minutes at most; unresponsive sources become known from history on their own owner. Unreported downstream facts stay unknown without altering dependents (e.g., a reporting failure faults the worker, not its containers).
+- **Bounded unknown:** for discovery and routing, unknown facts hold back convergence for a couple of minutes at most (a container is left alone for as long as its worker is out of contact); unresponsive sources become known from history on their own owner. Unreported downstream facts stay unknown without altering dependents (e.g., a reporting failure faults the worker, not its containers).
 - **Deploy behavior:** Deploy all shares one frozen snapshot. Config drift marks a container dirty without stopping it. A Git Deploy waits for its separate build task and uses the image by digest. Zero downtime is not required. Pull before stopping (a failed pull leaves the container running), then stop and verify before applying. Apply failures report error without auto-rollback. [Restart recovery](../docs/backend.md#deploy-after-a-manager-restart) checks request identity before retrying and resumes only matching inputs, without rebuilding.
 
 ## Services, Locks & Updates
@@ -79,6 +79,7 @@ Mechanics live in [docs/development.md](../docs/development.md#migrations).
 
 - `data.db` tracks `PRAGMA user_version` (baseline 0.1.3 = 0) with pure-SQL steps `from_schema_<n>` in `services/db/migrations/` — never import latest models. One step per PR; save frozen `schema_<n>.sql` snapshots beside migration tests before editing models.
 - Side SQLite files (`logs/`, `metrics/`) recreate empty on mismatch/failure so only `data.db` can halt boot.
+- Container records on workers are never converted: one in another format can't be read, so its container is stopped until it is deployed again.
 - Worker files, S3, and Cloudflare converge via stamps/passes (never in DB steps); list dropped artifacts in release notes and return manual follow-ups via step actions.
 
 ## Testing

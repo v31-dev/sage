@@ -28,6 +28,11 @@ following, by design:
   tags and git refs: deploying an older tag or ref is how to go back.
 - **A highly available manager.** Workers keep serving their applications while the manager is down; only changes
   wait for it.
+- **Keeping applications up at all costs.** Sage recovers by itself from a restart of the manager, a reboot of a worker
+  or a brief loss of connection. When its own work on an application (a deploy, a backup, a restore) is cut off and
+  the result can't be confirmed, it may stop the application, show why and notify you, and you deploy it again. Losing
+  contact with a worker is never a reason to stop anything: its applications keep running, the page
+  shows that it can't be reached, and Sage looks again once the worker is back ([Recovery](backend.md#recovery)).
 - **Kubernetes.** Applications run as Docker containers, with volumes and their S3 backups.
 - **Compose stacks or workloads that need the host.** An application is one image, run as containers of its own: no
   Compose projects or sidecars, no volume shared between containers, and no host network, devices, privileged mode,
