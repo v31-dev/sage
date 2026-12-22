@@ -200,9 +200,13 @@ describe('a volume card', () => {
     expect(label.text()).toBe('Path')
   })
 
-  it('explains why volume deletion is blocked for running containers and pending actions, then re-enables', async () => {
+  it('explains volume deletion refusals as container state changes, then re-enables', async () => {
     const withContainers = (
-      containers: Array<{ view: { headline: string }; queued: Array<{ operation: string }> }>
+      containers: Array<{
+        view: { headline: string }
+        queued: Array<{ operation: string }>
+        restore_incident?: string
+      }>
     ) => ({ ...application, containers }) as unknown as Application
     const wrapper = mount(VolumeCard, {
       props: {
@@ -217,6 +221,17 @@ describe('a volume card', () => {
     expect(confirm().props('disabled')).toBe(true)
     expect(confirm().props('disabledReason')).toBe(
       'Deleting a volume needs every container stopped.'
+    )
+
+    await wrapper.setProps({
+      application: withContainers([
+        { view: { headline: 'active' }, queued: [] },
+        { view: { headline: 'stopping' }, queued: [{ operation: 'stop' }], restore_incident: 'r1' },
+      ]),
+    })
+    expect(confirm().props('disabled')).toBe(true)
+    expect(confirm().props('disabledReason')).toBe(
+      "Volumes can't be deleted while a container has an unacknowledged restore."
     )
 
     await wrapper.setProps({

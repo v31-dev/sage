@@ -185,7 +185,7 @@ class BackupCatalogMixin:
     if volume is None:
       raise LookupError("Volume not found.")
     states = self.container_states(list(Container.select().where(Container.application == volume.application_id)))
-    if refusal := volume_deletion_refusal((state.view, state.queued) for state in states.values()):
+    if refusal := volume_deletion_refusal((state.view, state.queued, state.restore_incident) for state in states.values()):
       raise Conflict(refusal)
     delete_volume(volume_id)
     self.request_volume_archives_deletion([volume])

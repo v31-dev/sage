@@ -68,6 +68,9 @@ const backupKind = computed(() =>
 )
 
 const deleteReason = computed(() => {
+  if (props.application.containers.some(container => container.restore_incident)) {
+    return "Volumes can't be deleted while a container has an unacknowledged restore."
+  }
   if (props.application.containers.some(container => container.view.headline !== 'inactive')) {
     return 'Deleting a volume needs every container stopped.'
   }

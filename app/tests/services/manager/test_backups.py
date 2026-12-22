@@ -1002,6 +1002,17 @@ class TestVolumeDeletion:
     getattr(manager, request_name)(others.id)
     self.refused(manager, volumes[0])
 
+  async def test_an_incomplete_restore_explains_why_no_volume_can_be_deleted(
+          self, manager, worker_host, container, others, volumes):
+    await self.held(container, deployed(container))
+    await self.held(others, replace(stopped(others), restore_incident="r1"))
+    manager.request_stop(others.id)
+    for volume in volumes:
+      with pytest.raises(Conflict, match="unacknowledged restore"):
+        manager.request_volume_deletion(volume.id)
+      assert Volume.get_or_none(Volume.id == volume.id) is not None
+    assert not manager.has_task(("delete_volume_archives",))
+
   async def test_stopped_and_never_deployed_containers_let_it_go_with_its_archives(
           self, manager, worker_host, container, others, volumes):
     await self.held(container, stopped(container))
@@ -2166,6 +2177,17 @@ class TestIncompleteRestore:
     manager.request_delete(container.id)
     await drain(manager)
     assert worker_record(container) is None and not Container.select().where(Container.id == container.id).exists()
+
+  async def test_a_legacy_stop_keeps_its_inherited_restore_detail(self, manager, worker_host, container):
+    record = stopped(container)
+    reason = "its restore was interrupted"
+    old = json.loads(encode_record(replace(record, settled=replace(record.settled, result="failed", reason=reason),
+                                           operation=replace(record.operation, outcome="failed", reason=reason))))
+    del old["restore_incident"]
+    place(container, json.dumps(old))
+    await Containers().read(container)
+    state = self.state(manager, container)
+    assert (state.restore_incident, state.view.reason, state.view.detail) == ("s0", "restore_incomplete", reason)
 
   async def test_one_that_a_stop_of_an_earlier_sage_took_over_is_still_to_be_acknowledged(
           self, manager, worker_host, container, volumes, incident):

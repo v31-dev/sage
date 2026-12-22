@@ -260,11 +260,16 @@ def restore_rule(backup_command: str | None, restore_command: str | None) -> str
   return "backup_live" if restore_command else "restore_live"
 
 
-def volume_deletion_refusal(containers: Iterable[tuple[ContainerView, tuple]]) -> str | None:
-  """Why a volume may not be deleted now, given each container of its application as its view and the requests
-  queued on it: one is not stopped, or has a request queued (a queued Deploy mounts the volumes it was requested
-  with)."""
-  if any(view.headline != "inactive" or queued for view, queued in containers):
+def volume_deletion_refusal(containers: Iterable[tuple[ContainerView, tuple, str | None]]) -> str | None:
+  """An incomplete restore takes precedence across the application. Otherwise every container must be inactive
+  with nothing queued, since a queued Deploy mounts the volumes it was requested with."""
+  blocked = False
+  for view, queued, incident in containers:
+    if incident is not None:
+      return "Volumes can't be deleted while a container has an unacknowledged restore."
+    if view.headline != "inactive" or queued:
+      blocked = True
+  if blocked:
     return "A volume can be deleted only while every container of its application is stopped."
   return None
 
@@ -397,8 +402,9 @@ def decide_container(facts: ContainerFacts) -> ContainerView:
   if operation is not None and operation.phase != "settled" and facts.live is None:
     return view("checking", "backup_interrupted") if operation.contract == "backup_preserve" else view("recovering", "interrupted")
   settled = record.settled if record else None
-  if restore_incident(facts.target, facts.expected) is not None:
-    return view("error", "restore_incomplete", settled.reason if settled is not None else None)
+  if (incident := restore_incident(facts.target, facts.expected)) is not None:
+    detail = settled.reason if settled is not None and settled.operation_id == incident else None
+    return view("error", "restore_incomplete", detail)
   if settled is not None and settled.result == "failed":
     return view("error", "failed", settled.reason)
   if runtime.knowledge == "unreachable":

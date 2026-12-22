@@ -30,7 +30,8 @@ partly replaced. A restore command can also leave the application's database par
 
 Sage stops the container and shows **restore incomplete**. The warning survives Stop, Stop all and restarts.
 Deployments, further volume restores and backups of this container are blocked, including scheduled backups.
-You can still stop or delete the container.
+Until you acknowledge the restore, you also cannot delete any volume of the application, even if every
+container is stopped. You can still stop or delete the affected container.
 
 Check the data and the restore's logs. When Sage has verified the container is stopped, choose **Acknowledge
 restore** on its card on the Application page. This leaves the container stopped and allows those actions again.

@@ -684,6 +684,16 @@ class TestIncompleteRestore:
   TARGET = present(**FIELDS)
   STOPPED = known("absent", None, None)
 
+  @pytest.mark.parametrize("operation_id, reason, expected", [
+      ("r1", "disk full", "disk full"),
+      ("s1", "its stop was interrupted", None),
+      ("s2", "it ran after it was stopped", None),
+  ])
+  def test_only_the_incidents_own_failure_explains_the_warning(self, operation_id, reason, expected):
+    settled = Settled(operation_id, "stopped", "failed", AT, reason)
+    view = decide(present(settled=settled, restore_incident="r1"), self.STOPPED)
+    assert (view.reason, view.detail) == ("restore_incomplete", expected)
+
   def test_it_refuses_all_but_a_stop_and_a_delete_whatever_the_state_generation(self):
     for target in (self.TARGET, TargetRead("present", TargetRecord(RESTORED, **self.FIELDS))):
       assert restore_incident(target, OURS) == "r1"
@@ -791,7 +801,7 @@ def test_a_cpu_limit_over_the_workers_cpus_refuses_a_deploy(cpu_limit, cores, re
     ([(ContainerView("error", "current", "failed"), ())], True),
 ])
 def test_a_volume_is_deleted_only_while_every_container_is_stopped_with_nothing_queued(containers, refused):
-  assert (volume_deletion_refusal(containers) is not None) == refused
+  assert (volume_deletion_refusal((view, queued, None) for view, queued in containers) is not None) == refused
 
 
 DIGEST = "sha256:" + "3f2a9c1b7d4e" + "0" * 52
