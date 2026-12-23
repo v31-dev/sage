@@ -206,8 +206,7 @@ class Settled(SettingsMixin, QueueMixin):
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=1)
     self.queue_facts, self.requested = [], []
-    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None,
-                                notify=self._queue_changed)
+    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, notify=self._queue_changed)
 
   def request_backup_discovery(self):
     self.requested.append("request_backup_discovery")
@@ -233,12 +232,12 @@ def settled(db, thread_connections, register, signals):
 
 
 class TestSave:
-  def test_a_saved_store_is_installed_its_backups_discovered_and_checked_visibly(self, settled):
+  def test_a_saved_store_is_installed_its_backups_discovered_and_checked(self, settled):
     Settings().set("s3", STORE)
     settled.settings_saved("s3")
     assert (settled.installed.s3, settled.installed.notifications, settled.requested) == (
         [STORE], [], ["request_backup_discovery"])
-    assert settled.queued() == [(("check_s3",), ["settings:s3"], "main", {"key": "s3"}, False)]
+    assert settled.queued() == [(("check_s3",), ["settings:s3"], "main", {"key": "s3"}, True)]
     assert settled.applying_tasks()["s3"]["name"] == "check_s3"
 
   def test_a_cleared_store_is_installed_off_and_not_checked(self, settled):
@@ -261,13 +260,13 @@ class TestSave:
 
 
 class TestScheduledChecks:
-  def test_every_configured_section_is_checked_visibly_on_its_own_key_without_applying(self, settled):
+  def test_every_configured_section_is_checked_on_its_own_key_without_applying(self, settled):
     Settings().set("notifications", WEBHOOK)
     settled.request_settings_checks()
     assert settled.queued() == [
-        (("check_tailscale", "scheduled"), ["settings:tailscale"], "main", {"key": "tailscale"}, False),
-        (("check_cloudflare", "scheduled"), ["settings:cloudflare"], "main", {"key": "cloudflare"}, False),
-        (("check_notifications", "scheduled"), ["settings:notifications"], "main", {"key": "notifications"}, False)]
+        (("check_tailscale", "scheduled"), ["settings:tailscale"], "main", {"key": "tailscale"}, True),
+        (("check_cloudflare", "scheduled"), ["settings:cloudflare"], "main", {"key": "cloudflare"}, True),
+        (("check_notifications", "scheduled"), ["settings:notifications"], "main", {"key": "notifications"}, True)]
     assert set(settled.applying_tasks().values()) == {None}
 
   def test_a_scheduled_check_after_a_save_leaves_the_saves_check_applying(self, settled):

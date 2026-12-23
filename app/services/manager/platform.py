@@ -88,15 +88,16 @@ class PlatformMixin:
   def request_startup(self):
     """Requests what runs when Sage starts, at startup and after a platform restore: the workers' observation, whose
     setups follow, and their paths; the containers' observation; the certificates' renewal; the Domain pass, whose
-    discovery follows; the backup discovery; the settings checks; the release check."""
+    discovery follows; the settings checks; the backup discovery; the release check."""
     self.request_worker_observation()
     self.request_worker_paths()
     self.request_tunnel_listing()
     self.request_container_observation()
     self.request_certificate_renewal()
     self.request_dns_reconcile()
-    self.request_backup_discovery()
     self.request_settings_checks()
+    # Last, those that are refused while the database can't be written.
+    self.request_backup_discovery()
     self.request_release_check()
 
   def request_cleanup(self):
@@ -114,7 +115,7 @@ class PlatformMixin:
 
   def request_metrics_flush(self):
     """Queues the write of the metrics' completed minutes, the manager's and each worker's."""
-    self.add_task(task=Metrics().flush, key=("flush_metrics",), scopes={metrics_scope()}, executor="main", quiet=True)
+    self.add_task(task=Metrics().flush, key=("flush_metrics",), scopes={metrics_scope()}, executor="main")
 
   def request_release_check(self) -> str:
     """Queues fetching the newest release, from the schedule, at startup and when asked for; one queued or running

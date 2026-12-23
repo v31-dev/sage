@@ -21,12 +21,11 @@ __all__ = ["DYNAMIC", "HOME", "Hosts", "Manager", "Provider", "certs", "containe
 
 
 class TestDnsReconcileRequests:
-  def test_scheduled_dns_reconcile_is_quiet_and_deduped_and_visible_wakeup_replaces_it(self, manager):
+  def test_a_change_takes_the_place_of_a_waiting_pass_and_a_pass_never_that_of_a_change(self, manager):
     manager.request_dns_reconcile(scheduled=True)
     manager.request_dns_reconcile(scheduled=True)
     assert queued(manager) == [(("reconcile_dns",), [cloudflare_scope()], {}, {}, True)]
     manager.request_dns_reconcile()
-    assert queued(manager) == [(("reconcile_dns",), [cloudflare_scope()], {}, {}, False)]
     manager.request_dns_reconcile(scheduled=True)
     assert queued(manager) == [(("reconcile_dns",), [cloudflare_scope()], {}, {}, False)]
 

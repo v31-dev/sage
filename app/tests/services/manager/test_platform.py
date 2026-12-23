@@ -22,7 +22,7 @@ from services.db.database import Database
 from services.db.migration_log import record
 from services.db.models import Backup, Build, ContainerEvent, Instance, Notification, Task, Worker, db
 from services.domains.state import Domains
-from services.history import record_task
+from services.history import save_tasks
 from services.logs import Logs
 from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.platform import PlatformMixin
@@ -40,7 +40,9 @@ from utils.common import utcnow
 from utils.errors import Conflict
 from utils.executor import active_executor
 from utils.logging import TaskFailed
-from utils.queue import Outcome, TaskQueue
+from utils.queue import Outcome
+from utils.queue import Store as Stored
+from utils.queue import TaskQueue
 
 STORE_A = {"access_key": "a", "secret_key": "a", "bucket": "a", "endpoint": "https://a.example.test", "path": "base"}
 STORE_B = {**STORE_A, "bucket": "b"}
@@ -103,8 +105,8 @@ class Manager(PlatformMixin, QueueMixin):
     self._worker_readiness = {"w1": True}
     self._worker_workable = {("w1", "100.64.0.2")}
     self.task_queue = TaskQueue(SCOPES, {lane: self.pool for lane in ("main", "common")},
-                                record=lambda task, status: None, notify=self._queue_changed,
-                                names=TASK_NAMES | {"held", "later", "old"})
+                                notify=self._queue_changed,
+                                names=TASK_NAMES | dict.fromkeys(("held", "later", "old"), Stored.REQUIRED))
 
   def __getattr__(self, name):
     if name.startswith("request_"):
@@ -298,7 +300,7 @@ class TestBackup:
     assert manager.notices == [("Platform backup created.", "success", "/backups")]
 
   async def test_a_note_writes_a_sidecar_and_sidecar_failure_rolls_back_the_archive(self, manager, stores, monkeypatch):
-    monkeypatch.setattr(manager.task_queue, "_record", record_task)
+    monkeypatch.setattr(manager.task_queue, "_save", save_tasks)
     manager.request_platform_backup(note="Before release")
     queued = manager.task_queue.snapshot()["queued"]
     assert len(queued) == 1 and "note" not in queued[0]["params"]
@@ -724,6 +726,15 @@ class TestCleanup:
     assert queued(manager) == []
     await manager.run()
 
+  async def test_every_part_runs_while_the_database_refuses_writes(self, manager, cleaned, monkeypatch):
+    def refuses(changes):
+      raise RuntimeError("database or disk is full")
+
+    monkeypatch.setattr(manager.task_queue, "_save", refuses)
+    manager.request_cleanup()
+    await manager.run()
+    assert cleaned == ["metrics", "logs"] and "request_backup_retention" in manager.requested
+
   async def test_the_tasks_run_while_other_work_holds_its_scopes(self, manager, cleaned, clock):
     Notification.create(content="Deployed.")
     clock.advance(timedelta(days=15))
@@ -746,7 +757,7 @@ class TestInfo:
 
     def __init__(self):
       self.version, self.started_at = "1.0.0", datetime(2026, 1, 1, 9)
-      self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES | {"held", "later", "old"}, executors={}, record=lambda task, status: None)
+      self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES | dict.fromkeys(("held", "later", "old"), Stored.REQUIRED), executors={})
 
   @pytest.fixture
   def shown(self, db, register):

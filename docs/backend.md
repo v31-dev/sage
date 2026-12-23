@@ -39,7 +39,7 @@ and pushed updates. Feature-specific workflows live in code (`app/services/`), d
 
 ## Operation Queue
 
-`Manager` owns a single in-memory `TaskQueue` (`app/utils/queue.py`). APScheduler (`app/scheduler.py`) is a pure
+`Manager` owns a single `TaskQueue` (`app/utils/queue.py`), which works in memory and stores its tasks. APScheduler (`app/scheduler.py`) is a pure
 trigger layer that only calls `Manager.request_*` functions.
 
 - **Task anatomy:** each queued task declares `name` (validated against `TASK_NAMES` in `services/manager/queue.py`),
@@ -61,9 +61,21 @@ trigger layer that only calls `Manager.request_*` functions.
     cancellation stops the active systemd unit on the worker (`sage-worker`, `sage-prune`, `sage-build`, `sage-container-<id>`, or ephemeral
     `sage-cmd-*`) under `token.shield()` and raises `TaskCancelled` (`BaseException`), leaving cleanup and commit
     blocks shielded.
-- **Persistence:** running and queued tasks live in memory (`snapshot()`). Terminal states (`completed`, `failed`,
-  `cancelled`) persist to the `Task` table and publish on `task-history`. `quiet=True` tasks (high-frequency polling)
-  record and keep log lines only on failure.
+- **Persistence:** what runs and waits is decided in memory (`snapshot()`), and a task is stored in the `Task` table as it is
+  accepted (`queued`), starts (`running`) and ends (`completed`, `failed` or `cancelled`, published on `task-history`).
+  Its name alone says how strictly (`Store`, given in `TASK_NAMES`):
+  - `REQUIRED`: every step has to be stored. A request that can't be is refused, and one already waiting doesn't start
+    until its start can be stored.
+  - `BEST_EFFORT`: corrective work that is safe without a record, such as cleanups and repairs. It runs even when a step
+    can't be stored; the next one that can be adds or updates its row.
+  - `FAILURE`: what runs every few minutes, such as polling, checks and reconciles. Only its end is stored, with its log
+    lines, and only if it failed or was cancelled as it ran.
+- **Interrupted tasks:** a row is history and never goes back into the queue. One that has no end while the queue
+  doesn't hold its task is `interrupted`: at a start, every task the last run left, and later (checked every minute) one
+  whose end couldn't be stored.
+- **Locks:** the admission lock covers a decision about the waiting tasks, the transaction that stores it and the change
+  in memory, so both agree. The queue lock, always taken after it, guards the memory alone. A tick that finds the
+  admission lock taken starts nothing and leaves it to the next one.
 
 ### Deploy after a Manager restart
 
@@ -94,11 +106,13 @@ Queue lifecycle states (`QueueState`: `running`, `paused`, `restoring`, `stoppin
 - **Restoring:** the restore route refuses with 409 while any other main-API mutation is in flight (`CHANGES` in
   `utils/api.py`); once accepted, `request_restore` enters `restoring` immediately. Every subsequent mutation and task
   request is refused, already-queued tasks drain, and `restore_platform` runs alone — replacing `data.db` with a fresh
-  `state_generation`, reloading settings/memory, and triggering startup reconciliation in `finally`.
-- **Stopping:** the first `SIGTERM`/`SIGINT` (`app/main.py`) stops the scheduler, records pending tasks as cancelled,
+  `state_generation`, reloading settings/memory, and triggering startup reconciliation in `finally`. If its start, or that
+  of a required task queued before it, can't be stored, it is given up instead of refusing every request until it can:
+  the queue runs again, and startup reconciliation follows.
+- **Stopping:** the first `SIGTERM`/`SIGINT` (`app/main.py`) stops the scheduler, drops pending tasks,
   cooperatively cancels running tasks (except a running platform restore) with `shutdown=True` so worker units stop
   cleanly, drains them, closes SSH connections, and checkpoints SQLite WAL before exit. A second signal exits
-  immediately.
+  immediately. The tasks it cuts off are interrupted at the next start, as after a kill.
 
 ## Recovery
 

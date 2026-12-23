@@ -27,7 +27,8 @@ export interface QueueTask extends TaskFields {
   after: string | null
 }
 
-// A task that has finished: `created_at` is when it was queued, and it has no `started_at` if it was cancelled first.
+// A task that has finished: `created_at` is when it was queued, and it has no `started_at` if it ended before it
+// started. An interrupted one's `finished_at` is when Sage found it.
 export interface FinishedTask extends TaskFields {
   created_at: string
   updated_at: string

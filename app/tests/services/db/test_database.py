@@ -268,8 +268,8 @@ class TestASchemaThatDiffersIsRefused:
        """application has the checks CHECK (container_count >= 0), this version's are """
        """CHECK ("type" IN ('docker', 'git')); CHECK (container_count >= 0)"""),
       ("task", "'completed', 'failed', 'cancelled'", "'completed', 'failed'",
-       """task has the checks CHECK ("status" IN ('completed', 'failed')), """
-       """this version's are CHECK ("status" IN ('completed', 'failed', 'cancelled'))"""),
+       """task has the checks CHECK ("status" IN ('queued', 'running', 'completed', 'failed', 'interrupted')), """
+       """this version's are CHECK ("status" IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted'))"""),
       ("application", "AUTOINCREMENT", "", "application lacks AUTOINCREMENT, this version's has it"),
   ], ids=["type", "NOT NULL", "primary key", "foreign key", "a missing CHECK", "a new choice value", "AUTOINCREMENT"])
   def test_a_changed_definition_stops_the_startup_saying_what_differs_and_leaves_the_database_as_it_was(

@@ -1,6 +1,6 @@
 import { duration } from '@/lib/tasks'
 import { formatDate } from '@/lib/utils'
-import type { FinishedTask, QueueTask, TaskRunTimes } from '@/services/api'
+import type { FinishedTask, QueueTask } from '@/services/api'
 
 export type TaskSection = 'running' | 'queued' | 'finished'
 
@@ -12,7 +12,7 @@ const TIME_LABELS: Record<TaskSection, string[]> = {
 }
 
 // Each time of the section, formatted; '—' for one the task does not have. A task that started also shows how long
-// it waited, and a finished one how long it ran (`duration`).
+// it waited, and a finished one how long it ran (`duration`), unless it was interrupted: nobody knows when it ended.
 export function taskTimes(task: QueueTask | FinishedTask, section: TaskSection) {
   const queued = 'queued_at' in task ? task.queued_at : task.created_at
   const finished = 'finished_at' in task ? task.finished_at : null
@@ -27,7 +27,7 @@ export function taskTimes(task: QueueTask | FinishedTask, section: TaskSection) 
   })
   if (section === 'queued' || !task.started_at) return shown
   shown.push({ label: 'Waited', value: duration(queued, task.started_at), duration: true })
-  if (finished)
+  if (finished && task.status !== 'interrupted')
     shown.push({ label: 'Ran', value: duration(task.started_at, finished), duration: true })
   return shown
 }
@@ -39,14 +39,5 @@ export function rowTimes(task: QueueTask | FinishedTask, section: TaskSection) {
   return {
     dates: times.filter(time => time.label === 'Finished'),
     durations: times.filter(time => time.duration),
-  }
-}
-
-// When the task was queued, started and finished, as far as it has got.
-export function taskRunTimes(task: QueueTask | FinishedTask): TaskRunTimes {
-  return {
-    queued_at: 'queued_at' in task ? task.queued_at : task.created_at,
-    started_at: task.started_at,
-    finished_at: 'finished_at' in task ? task.finished_at : null,
   }
 }

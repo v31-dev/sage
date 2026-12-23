@@ -174,7 +174,7 @@ class WorkersMixin:
 
   def request_worker_observation(self):
     """Queues the look at every worker's SSH server."""
-    self.add_task(task=self.observe_workers, key=("observe_workers",), scopes=set(), executor="main", quiet=True)
+    self.add_task(task=self.observe_workers, key=("observe_workers",), scopes=set(), executor="main")
 
   async def observe_workers(self):
     """Asks every configured worker's SSH server, tells the pages of the workers whose state changed, then asks for each
@@ -439,15 +439,15 @@ class WorkersMixin:
       logger.info(f"Worker {hostname}'s registry has nothing to start.")
 
   def request_worker_reconcile(self, hostname: str | None = None, scheduled: bool = False):
-    """Queues the per-worker control reconciler on `hostname` (if workable) or on every workable worker."""
+    """Queues the per-worker control reconciler on `hostname` (if workable) or on every workable worker: the `scheduled`
+    pass, or `apply_worker` for a change, which takes a waiting one's place and is never replaced by a pass."""
     hostnames = ([hostname] if is_workable(hostname) else []) if hostname is not None else [
         worker.hostname for worker in Worker.select(Worker.hostname) if is_workable(worker.hostname)]
     for name in hostnames:
-      self.add_task(task=self.reconcile_worker, key=("reconcile_worker", name),
-                    scopes={control_scope(name)}, executor="main", params={"hostname": name},
+      self.add_task(task=self.reconcile_worker, name="reconcile_worker" if scheduled else "apply_worker",
+                    key=("reconcile_worker", name), scopes={control_scope(name)}, executor="main", params={"hostname": name},
                     labels={"Worker": name},
-                    on_conflict=OnConflict.DEDUP if scheduled else OnConflict.REPLACE,
-                    quiet=scheduled)
+                    on_conflict=OnConflict.DEDUP if scheduled else OnConflict.REPLACE)
 
   async def reconcile_worker(self, hostname: str):
     """Runs one ordered control-plane reconciliation pass on `hostname`: Traefik networks, certificates, domain routes
@@ -819,7 +819,7 @@ class WorkersMixin:
 
   def request_worker_paths(self):
     """Queues the look at how each reachable worker is reached."""
-    self.add_task(task=self.refresh_worker_paths, key=("refresh_worker_paths",), scopes=set(), executor="main", quiet=True)
+    self.add_task(task=self.refresh_worker_paths, key=("refresh_worker_paths",), scopes=set(), executor="main")
 
   async def refresh_worker_paths(self):
     """Finds how each reachable worker is reached, direct or through a relay."""
@@ -834,7 +834,7 @@ class WorkersMixin:
 
   def request_tunnel_listing(self):
     """Queues the listing of the account's tunnels."""
-    self.add_task(task=self.list_tunnels, key=("list_tunnels",), scopes=set(), executor="main", quiet=True)
+    self.add_task(task=self.list_tunnels, key=("list_tunnels",), scopes=set(), executor="main")
 
   async def list_tunnels(self):
     """Lists the account's tunnels with their health, then tells the pages of the workers whose state changed and the

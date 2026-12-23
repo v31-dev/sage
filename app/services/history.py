@@ -9,7 +9,8 @@ import config
 from services.builds.commands import purge_builds
 from services.containers.record import Operation
 from services.db.database import HISTORY
-from services.db.models import Container, ContainerEvent, Task, Worker, WorkerEvent
+from services.db.models import TASK_ENDED, TASK_OPEN, Container, ContainerEvent, Task, Worker, WorkerEvent
+from services.db.writes import write
 from services.updates import UpdateFeed, Updates
 from utils.common import utcnow
 from utils.db import like_literal
@@ -78,16 +79,17 @@ def _event_payload(event: ContainerEvent | WorkerEvent) -> dict:
 
 def _with_task_times(events: list[ContainerEvent] | list[WorkerEvent], live_tasks: Iterable[dict]) -> list[dict]:
   """The events' payloads, each with its task's times: from `live_tasks` (the queue's running and queued tasks) while
-  it has not finished, from the Task table once it has, and none for an event without a task or once it is purged."""
+  it has not finished, from the Task table once it has (no end for an interrupted one, whose end nobody knows), and none
+  for an event without a task or once it is purged."""
   task_ids = {event.task_id for event in events if event.task_id}
   times = {task["task_id"]: {"queued_at": task["queued_at"], "started_at": task["started_at"], "finished_at": None}
            for task in live_tasks if task["task_id"] in task_ids}
   finished = task_ids - times.keys()
   if finished:
-    rows = (Task.select(Task.task_id, Task.created_at, Task.started_at, Task.finished_at)
+    rows = (Task.select(Task.task_id, Task.created_at, Task.started_at, Task.finished_at, Task.status)
             .where(Task.task_id.in_(finished)))
     times.update({row.task_id: {"queued_at": row.created_at, "started_at": row.started_at,
-                                "finished_at": row.finished_at} for row in rows})
+                                "finished_at": row.finished_at if row.status != "interrupted" else None} for row in rows})
   return [{**_event_payload(event), "task": times.get(event.task_id)} for event in events]
 
 
@@ -110,31 +112,44 @@ def worker_events(hostname: str, live_tasks: Iterable[dict] = (), limit: int | N
 
 
 def purge_history(days: int | None = None) -> int:
-  """Deletes the history (container and worker events, notifications, tasks, and the builds that ended without an
+  """Deletes the history (container and worker events, notifications, ended tasks, and the builds that ended without an
   image) older than `days` (`RETENTION_DAYS` when not given), and returns how many rows."""
   days = config.RETENTION_DAYS if days is None else days
   before = utcnow() - timedelta(days=days)
-  removed = sum(model.delete().where(model.created_at < before).execute() for model in HISTORY) + purge_builds(before)
+  removed = sum(model.delete().where(model.created_at < before).execute() for model in HISTORY if model is not Task)
+  removed += Task.delete().where((Task.created_at < before) & Task.finished_at.is_null(False)).execute() + purge_builds(before)
   logger.info(f"Removed {removed} history rows older than {days} days.")
   return removed
 
 
-def record_task(task: QueuedTask, status: str) -> dict:
-  """Stores a task that reached `status` (completed, failed or cancelled) and returns its row. Running and queued tasks
-  are in the queue's memory only."""
-  row = Task.create(
-      task_id=task.task_id,
-      name=task.name,
-      scopes=sorted(task.scopes),
-      params=task.params,
-      labels=task.labels,
-      executor=task.executor,
-      status=status,
-      created_at=task.queued_at,
-      started_at=task.started_at,
-      finished_at=utcnow(),
-  )
-  return model_to_dict(row, recurse=False)
+def save_tasks(changes: list[tuple[QueuedTask, str]]) -> list[dict]:
+  """Stores each task at its status in one transaction, and returns the rows of those that ended by it. A row that
+  ended never changes again, and one that is missing is added, whatever the status: a platform restore empties the
+  table under its own task."""
+  ended = []
+  with write():
+    for task, status in changes:
+      now = utcnow()
+      progress = {"status": status, "started_at": task.started_at, "finished_at": None if status in TASK_OPEN else now, "updated_at": now}
+      rows = list(Task.insert(
+          task_id=task.task_id, name=task.name, scopes=sorted(task.scopes), params=task.params, labels=task.labels,
+          executor=task.executor, created_at=task.queued_at, **progress,
+      ).on_conflict(conflict_target=[Task.task_id], update=progress, where=Task.finished_at.is_null()).returning(Task).execute())
+      ended += [model_to_dict(row, recurse=False) for row in rows if row.finished_at is not None]
+  return ended
+
+
+def interrupt_tasks(held: set[str]) -> list[dict]:
+  """Ends every open task as interrupted, but those `held`, and returns their rows. Their end is now, when it was found."""
+  # Read first: nearly every look finds none, and needn't take the write lock. One that ends meanwhile stays as it ended.
+  lost = [task_id for (task_id,) in Task.select(Task.task_id).where(Task.finished_at.is_null()).tuples() if task_id not in held]
+  if not lost:
+    return []
+  now = utcnow()
+  with write():
+    rows = (Task.update(status="interrupted", finished_at=now, updated_at=now)
+            .where(Task.task_id.in_(lost) & Task.finished_at.is_null()).returning(Task).execute())
+    return [model_to_dict(row, recurse=False) for row in rows]
 
 
 def _naive_utc(value: datetime) -> datetime:
@@ -159,11 +174,11 @@ def _labelled(text: str):
 def task_history(name: str = "", scope: str = "", label: str = "", executor: str = "", status: str = "",
                  from_ts: datetime | None = None, to_ts: datetime | None = None,
                  limit: int | None = None) -> dict:
-  """The finished tasks `record_task` stored, newest finished first: the newest `limit` (`LIST_MAX_ROWS` when not
+  """The ended tasks stored, newest finished first: the newest `limit` (`LIST_MAX_ROWS` when not
   given) and how many match. A name,
   an executor and a status match exactly, a scope as `_in_scope` says, a label as `_labelled` says, and a window
   holds a task active at any point in it, from queued to finished."""
-  query = Task.select()
+  query = Task.select().where(Task.finished_at.is_null(False))
   if name:
     query = query.where(Task.name == name)
   if scope:
@@ -183,9 +198,10 @@ def task_history(name: str = "", scope: str = "", label: str = "", executor: str
 
 
 def task_history_filters(names: Iterable[str] = (), executors: Iterable[str] = ()) -> dict:
-  """The choices of the history's filters: the `names` and `executors` given with those stored, and the statuses."""
+  """The choices of the history's filters: the `names` and `executors` given with those stored, and the statuses
+  a task ends with."""
   def stored(field, given):
     return sorted({*given, *(value for (value,) in Task.select(field).distinct().tuples())})
 
   return {"names": stored(Task.name, names), "executors": stored(Task.executor, executors),
-          "statuses": list(Task.status.choices)}
+          "statuses": list(TASK_ENDED)}

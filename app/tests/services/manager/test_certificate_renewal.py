@@ -147,7 +147,7 @@ class Manager(CertificatesMixin, QueueMixin):
     self.worker_state = SimpleNamespace(check=lambda: None)
     self.reconciled_workers = []
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool},
-                                record=lambda task, status: None, notify=self._queue_changed)
+                                notify=self._queue_changed)
 
   def request_worker_reconcile(self, hostname=None, scheduled=False):
     self.reconciled_workers.append(hostname)

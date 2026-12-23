@@ -210,6 +210,7 @@ describe('indicators', () => {
     ['completed', 'ok'],
     ['failed', 'error'],
     ['cancelled', 'warning'],
+    ['interrupted', 'warning'],
     ['running', 'busy'],
     ['queued', 'idle'],
     ['anything else', 'idle'],

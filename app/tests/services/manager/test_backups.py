@@ -23,7 +23,7 @@ from services.containers.placement import placement_unit, record_path, runtime_n
 from services.containers.record import Applied, Operation, Settled, TargetRecord, decode_record, encode_record
 from services.containers.targets import Containers
 from services.db.models import Backup, Container, Instance, Task, Volume
-from services.history import record_task
+from services.history import save_tasks
 from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.backups import BackupsMixin, failing
 from services.manager.lifecycle import REFUSALS, Rejected
@@ -142,8 +142,7 @@ class Manager(BackupsMixin, BackupCatalogMixin, Lifecycle):
   def __init__(self):
     super().__init__()
     self.started_at = datetime(2000, 1, 1)
-    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None,
-                                notify=self._queue_changed)
+    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, notify=self._queue_changed)
 
 
 @pytest.fixture
@@ -2518,7 +2517,7 @@ class TestVolumeBackupNotes:
     await Containers().read(container)
     Path(volume_dir(config.WORKER_HOME_DIR, container.id, volumes[0].id)).mkdir(parents=True, exist_ok=True)
     (Path(volume_dir(config.WORKER_HOME_DIR, container.id, volumes[0].id)) / "a.txt").write_text("hello")
-    monkeypatch.setattr(manager.task_queue, "_record", record_task)
+    monkeypatch.setattr(manager.task_queue, "_save", save_tasks)
     manager.request_backup(container.application_id, [volumes[0].id], note="Before fix")
     queued = manager.task_queue.snapshot()["queued"]
     assert len(queued) == 1 and "note" not in queued[0]["params"]

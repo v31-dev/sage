@@ -13,7 +13,7 @@ from services.backups.commands import apply_catalog
 from services.backups.keys import (APPLICATIONS_PREFIX, BACKUP_TIMESTAMP_FORMAT, archive_scope, archive_write_scope, full_key, metadata_key,
                                    store_scope, volume_archive_key)
 from services.db.models import Backup, Task, Volume
-from services.history import record_task
+from services.history import save_tasks
 from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.builds import BuildsMixin
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
@@ -100,7 +100,7 @@ class Manager(BackupCatalogMixin, BuildsMixin, QueueMixin):
     self.pool, self.started_at = ThreadPoolExecutor(max_workers=1), NOW
     self.queue_facts = []
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool},
-                                record=lambda task, status: None, notify=self._queue_changed)
+                                notify=self._queue_changed)
 
   def container_states(self, containers):
     assert not containers, "its volumes are deleted only from applications without containers here"
@@ -946,7 +946,7 @@ class TestMetadataAndNotes:
     assert notes == {plat: None, vol: "Volume note", corrupt: None}
 
   async def test_request_and_update_backup_note_writes_clears_and_replaces(self, db, manager, stores, monkeypatch):
-    monkeypatch.setattr(manager.task_queue, "_record", record_task)
+    monkeypatch.setattr(manager.task_queue, "_save", save_tasks)
     key = f"backups/platform/{named()}_0.2.0_1.db.enc"
     backup = row(stores.a, key)
     stores.a.put(backup.s3_path, full=True)

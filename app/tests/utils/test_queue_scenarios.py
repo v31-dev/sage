@@ -14,12 +14,22 @@ import pytest
 from utils.cancel import TaskCancelled, cancel_token, cancellable_sleep
 from utils.executor import active_executor, run_in_executor_with_context
 from utils.logging import TaskFailed, task_id
-from utils.queue import Cancelled, OnConflict, Outcome, QueueState, TaskQueue
+from utils.queue import Cancelled, OnConflict, Outcome, QueueState, Store, TaskQueue
 
 # Worker counts of the lanes in utils.executor.LANES.
 POOLS = {"main": 6, "common": 1}
 ROOTS = frozenset({"worker", "domain", "certificate", "backup", "discovery", "settings", "metrics"})
 GATE = object()    # a blocking call that ends when the test opens the thread gate
+
+
+class Names(dict):
+  """The task names of a test's queue: any, required unless given another `Store`."""
+
+  def __contains__(self, name):
+    return True
+
+  def __missing__(self, name):
+    return Store.REQUIRED
 
 
 def conflict(first, second):
@@ -143,11 +153,13 @@ class Sim:
     self.pools = {lane: ThreadPoolExecutor(max_workers=size, thread_name_prefix=f"sim-{lane}")
                   for lane, size in POOLS.items()}
     self.notified = 0
-    self.queue = TaskQueue(ROOTS, self.pools, record=self.record, notify=self.notify)
+    self.names = Names()
+    self.queue = TaskQueue(ROOTS, self.pools, save=self.save, notify=self.notify, names=self.names)
     self.lock = threading.Lock()
     self.thread_gate = threading.Event()
     self.jobs = {}
-    self.recorded = []          # (label, status) in the order recorded
+    self.recorded = []          # (label, status) of the tasks that ended, in the order stored
+    self.stored = {}            # label -> the statuses it was stored with, in order
     self.trace = []             # ("start" | "end", label) in the order the bodies ran
     self.active = {}            # label -> scopes of the bodies running now
     self.violations = []
@@ -189,12 +201,21 @@ class Sim:
       with self.lock:
         self.in_thread[lane] -= 1
 
-  def notify(self):
+  def notify(self, ended):
     self.notified += 1
 
-  def record(self, task, status):
+  def save(self, changes):
     with self.lock:
-      self.recorded.append((task.params["label"], status))
+      for task, status in changes:
+        label = task.params["label"]
+        steps = self.stored.setdefault(label, [])
+        if status not in {None: ("queued", "failed", "cancelled"), "queued": ("running", "cancelled"),
+                          "running": ("completed", "failed", "cancelled")}.get(steps[-1] if steps else None, ()):
+          self.violations.append(f"{label} was stored {status} after {steps}")
+        steps.append(status)
+        if status not in ("queued", "running"):
+          self.recorded.append((label, status))
+    return []
 
   # --- driving it
 
@@ -217,7 +238,7 @@ class Sim:
     jobs = [self.job(label, scopes, **options) for label, scopes, options in requests]
     answers = self.queue.add_tasks(*(dict(
         task=job.task, key=job.key, name=job.name, scopes=set(job.scopes), executor=job.lane, params={"label": job.label},
-        labels={"Job": job.label}, task_id=job.label, on_conflict=job.on_conflict, quiet=job.quiet,
+        labels={"Job": job.label}, task_id=job.label, on_conflict=job.on_conflict,
         refused_by=job.refused_by, cancels=job.cancels, after=job.after) for job in jobs))
     for job, added in zip(jobs, answers):
       job.added = added
@@ -237,6 +258,8 @@ class Sim:
   def job(self, label, scopes, key=None, name=None, on_conflict=OnConflict.DEDUP, quiet=False, refused_by=(),
           cancels=(), after=None, **options):
     job = Job(self, label, key or (label,), scopes, on_conflict=on_conflict, quiet=quiet, name=name, **options)
+    # A name is quiet or not: as its first job was.
+    job.quiet = self.names.setdefault(job.name, Store.FAILURE if quiet else Store.REQUIRED) == Store.FAILURE
     job.after = after
     job.refused_by, job.cancels = (tuple((named, tuple(prefix)) for named, prefix in entries)
                                    for entries in (refused_by, cancels))
@@ -705,27 +728,6 @@ class TestReconciliations:
     assert sorted(label for label in sim.starts() if label.startswith("reconcile")) == [
         f"reconcile-{index}#119" for index in range(6)]
 
-  async def test_a_quiet_request_replacing_a_users_pending_one_stays_quiet(self, sim):
-    deploy = sim.add("deploy", container(1), hold=True)
-    await sim.settle()
-    self.reconcile(sim, "background", 1)
-    self.reconcile(sim, "user", 1, quiet=False)
-    self.reconcile(sim, "background#2", 1)
-    deploy.release()
-    await sim.drain()
-    sim.verify()
-    assert sorted(sim.recorded) == [("deploy", "completed"), ("user", "cancelled")]
-
-  async def test_a_visible_request_joining_a_running_quiet_task_leaves_it_quiet(self, sim):
-    background = sim.add("background", "worker:observations", key=("observe",), quiet=True, hold=True)
-    await sim.settle()
-    user = sim.add("user", "worker:observations", key=("observe",))
-    assert (user.outcome, user.added.task_id) == (Outcome.EXISTING, "background")
-    background.release()
-    await sim.drain()
-    sim.verify()
-    assert sim.recorded == []
-
 
 # --- keys across scopes
 
@@ -1129,22 +1131,23 @@ class TestPauseAndStop:
     await sim.drain()
     sim.verify()
 
-  async def test_stopping_cancels_the_waiting_and_cooperatively_cancels_the_running(self, sim):
+  async def test_stopping_drops_the_waiting_and_cooperatively_cancels_the_running(self, sim):
     sim.add("parent", container(1), hold=True)
     await sim.settle()
     sim.add("waiting", container(1), on_conflict=OnConflict.QUEUE)
     sim.queue.stop()
-    assert sim.recorded == [("waiting", "cancelled")]
+    assert sim.recorded == []
     child = sim.add("child", container(1), on_conflict=OnConflict.QUEUE)
     await sim.until(lambda: not sim.running())
-    assert sorted(sim.recorded) == [("child", "cancelled"), ("parent", "failed"), ("waiting", "cancelled")]
+    assert sim.recorded == [("child", "cancelled")]
+    assert sim.stored == {"parent": ["queued", "running"], "waiting": ["queued"], "child": ["cancelled"]}
     assert child.outcome == Outcome.REFUSED
     assert sim.queue.state == QueueState.STOPPING
     assert sim.violations == []
 
 
 class TestShutdownOfTheLoop:
-  async def test_running_tasks_cancelled_by_shutdown_are_recorded_failed_and_free_their_scopes(self, sim):
+  async def test_running_tasks_cut_off_by_shutdown_have_no_end_and_free_their_scopes(self, sim):
     jobs = [sim.add(f"deploy#{index}", container(index), hold=True) for index in range(5)]
     sim.add("queued-behind", container(0), on_conflict=OnConflict.QUEUE)
     await sim.settle()
@@ -1152,7 +1155,7 @@ class TestShutdownOfTheLoop:
     for token in list(sim.queue._tokens.values()):
       token.cancel(shutdown=True)
     await sim.until(lambda: not sim.running())
-    assert sorted(label for label, status in sim.recorded if status == "failed") == sorted(job.label for job in jobs)
+    assert all(sim.stored[job.label] == ["queued", "running"] for job in jobs)
     assert sim.running() == []
     sim.queue.dispatch_tick()
     await sim.settle()
@@ -1408,7 +1411,7 @@ class TestBruteForce:
     sim.verify()
 
   @pytest.mark.parametrize("seed", range(4))
-  async def test_threads_joining_quiet_work_with_visible_requests_leave_it_quiet(self, sim, eager_threads, seed):
+  async def test_threads_joining_work_never_queue_it_twice(self, sim, eager_threads, seed):
     sim.verify_admission = False
     stop = asyncio.Event()
     ticker = asyncio.create_task(sim.run_ticker(stop))
@@ -1417,7 +1420,7 @@ class TestBruteForce:
     def produce(number):
       rng = random.Random(seed * 100 + number)
       for index in range(per_thread):
-        sim.add(f"t{number}-observe#{index}", "worker:observations", key=("observe",), quiet=rng.random() < 0.7,
+        sim.add(f"t{number}-observe#{index}", "worker:observations", key=("observe",), quiet=True,
                 block=rng.choice([None, rng.uniform(0, 0.002)]), sync=rng.random() < 0.3)
         time.sleep(rng.uniform(0, 0.001))
 
@@ -1428,8 +1431,7 @@ class TestBruteForce:
     stop.set()
     await ticker
     sim.verify()
-    assert any(job.outcome == Outcome.EXISTING and not job.quiet and sim.jobs[job.added.task_id].quiet
-               for job in sim.jobs.values()), "no visible request ever joined a quiet task"
+    assert any(job.outcome == Outcome.EXISTING for job in sim.jobs.values()), "no request ever joined a task"
 
   @pytest.mark.parametrize("seed", range(4))
   async def test_threads_requesting_and_cancelling_lifecycles_leave_one_pending_request_per_container(

@@ -280,7 +280,7 @@ export function taskIndicator(status: string): Indicator {
       ? 'ok'
       : status === 'failed'
         ? 'error'
-        : status === 'cancelled'
+        : status === 'cancelled' || status === 'interrupted'
           ? 'warning'
           : status === 'running'
             ? 'busy'

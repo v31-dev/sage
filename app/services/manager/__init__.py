@@ -7,6 +7,7 @@ from services.builds.commands import interrupt_builds
 from services.certs import Certs
 from services.db import migration_log
 from services.db.database import Database
+from services.history import interrupt_tasks, save_tasks
 from services.logs import Logs
 from services.metrics import Metrics
 from services.notification import Notifications
@@ -81,7 +82,7 @@ class Manager(
       self.removal_failures = {}
       self.cert_failures: dict[str, str] = {}
 
-      self.task_queue = TaskQueue(scopes=SCOPES, executors=LANES, names=TASK_NAMES, record=self._persist_task,
+      self.task_queue = TaskQueue(scopes=SCOPES, executors=LANES, names=TASK_NAMES, save=save_tasks, interrupt=interrupt_tasks,
                                   notify=self._queue_changed)
 
       # Initialize all services
@@ -98,6 +99,8 @@ class Manager(
         consumer.install(saved.values, saved.revision)
       Certs()
       Metrics().start_sampler()
+      # The queue is empty yet: every task still open was cut off when Sage stopped.
+      self.interrupt_lost_tasks()
       Notifications().notify("Manager started.")
       self.notify_migration(migration_log.BOOT)
     except Exception as e:

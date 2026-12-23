@@ -25,7 +25,7 @@ from services.updates import UpdateSource
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from tests.services.containers.test_placement import runtime_labels
 from utils.errors import Conflict
-from utils.queue import TaskQueue
+from utils.queue import Store, TaskQueue
 
 WORKER_CLOCK = datetime(2026, 1, 1, 9)
 
@@ -75,8 +75,9 @@ class Manager(ContainersMixin, BuildsMixin, LifecycleMixin, QueueMixin):
     self.reconciled = 0
     self.dns_reconciled = 0
     self.finished = []
-    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES | {"record_read"}, executors={"main": self.pool},
-                                record=lambda task, status: self.finished.append((task.name, status)), notify=self._queue_changed)
+    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES | {"record_read": Store.REQUIRED}, executors={"main": self.pool},
+                                save=lambda changes: [self.finished.append((task.name, status)) for task, status in changes
+                                                      if status not in ("queued", "running")] and [], notify=self._queue_changed)
 
   def request_worker_reconcile(self, hostname=None, scheduled=False):
     self.reconciled += 1
@@ -455,7 +456,7 @@ class TestDiscoveryRequests:
 class TestReads:
   async def test_the_minutely_look_asks_once_for_the_record_of_a_container_never_read(self, manager, containers):
     await manager.observe_containers()
-    assert queued(manager) == [(("read_record", container.id), False, [f"worker:{container.worker_id}:workload:container:{container.id}"])
+    assert queued(manager) == [(("read_record", container.id), True, [f"worker:{container.worker_id}:workload:container:{container.id}"])
                                for container in containers]
     await manager.run()
     assert {Containers().target(container.id).kind for container in containers} == {"absent"}
@@ -542,11 +543,11 @@ class TestListings:
     await manager.list_records("w1")
     assert queued(manager) == []
 
-  def test_listings_are_visible_and_only_for_the_workers_that_report(self, manager, containers):
+  def test_listings_are_quiet_and_only_for_the_workers_that_report(self, manager, containers):
     report(containers[1])
     manager.request_record_listings()
     assert [(task["key"], task["quiet"], task["scopes"]) for task in manager.task_queue.snapshot()["queued"]] == [
-        (["list_records", "w2"], False, [])]
+        (["list_records", "w2"], True, [])]
 
 
 def requested(manager):

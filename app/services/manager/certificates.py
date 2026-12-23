@@ -47,8 +47,7 @@ class CertificatesMixin:
 
   def request_cloudflare_connection(self):
     """Queues Cloudflare's connection: what `setup_domain` did not find, and the repair of what drifted."""
-    self.add_task(task=self.connect_cloudflare, key=("connect_cloudflare",), scopes={cloudflare_scope()}, executor="main",
-                  quiet=True)
+    self.add_task(task=self.connect_cloudflare, key=("connect_cloudflare",), scopes={cloudflare_scope()}, executor="main")
 
   async def connect_cloudflare(self):
     """Connects to Cloudflare, filling in what is missing and correcting what drifted. When an id other work reads

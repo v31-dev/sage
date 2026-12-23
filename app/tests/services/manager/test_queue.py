@@ -1,15 +1,15 @@
-import logging
-from datetime import datetime
+
+from types import SimpleNamespace
 
 import pytest
 
-from services.db.models import Task
-from services.history import task_history
+from services.history import save_tasks, task_history
+from services.manager.lifecycle import REQUESTS
 from services.manager.queue import TASK_NAMES, QueueMixin
 from services.updates import Fact, UpdateFeed, Updates, UpdateSource
 from tests.conftest import Signals
 from utils.executor import LANES
-from utils.queue import QueuedTask
+from utils.queue import QueuedTask, Store
 
 
 @pytest.fixture
@@ -35,7 +35,7 @@ class TestQueueFacts:
   @pytest.fixture
   def queue(self, hub):
     queue = self.Queue()
-    queue._queue_changed()
+    queue._queue_changed([])
     hub.signals.clear()
     return queue
 
@@ -48,29 +48,29 @@ class TestQueueFacts:
                       UpdateSource.QUEUE_STATE: "paused"}
 
   def test_both_are_shown_the_first_time(self, hub):
-    self.Queue()._queue_changed()
+    self.Queue()._queue_changed([])
     assert sorted(source for source, _ in hub.signals) == [UpdateSource.QUEUE_STATE, UpdateSource.TASKS]
 
   def test_a_change_that_nothing_shows_is_not_a_change(self, queue, hub):
-    queue._queue_changed()
+    queue._queue_changed([])
     assert hub.signals == []
 
   def test_a_task_that_starts_and_ends_changes_the_tasks_only(self, queue, hub):
     queue.snapshot["running"].append({"task_id": "t1", "name": "deploy"})
-    queue._queue_changed()
+    queue._queue_changed([])
     queue.snapshot["running"].clear()
-    queue._queue_changed()
+    queue._queue_changed([])
     assert hub.signals == [(UpdateSource.TASKS, None), (UpdateSource.TASKS, None)]
 
   def test_the_state_changing_changes_the_state_only(self, queue, hub):
     queue.state = "paused"
-    queue._queue_changed()
+    queue._queue_changed([])
     assert hub.signals == [(UpdateSource.QUEUE_STATE, None)]
 
   def test_every_fact_the_queue_is_given_is_checked(self, queue, hub):
     seen = []
     queue.queue_facts.append(Fact(lambda: seen.append("checked") or len(seen), UpdateSource.RESTORING))
-    queue._queue_changed()
+    queue._queue_changed([])
     assert seen == ["checked"]
     assert hub.signals == [(UpdateSource.RESTORING, None)]
 
@@ -80,7 +80,7 @@ class TestQueueFacts:
 
     queue.queue_facts[:0] = [Fact(lambda: 1, on_change=fail)]
     queue.state = "paused"
-    queue._queue_changed()
+    queue._queue_changed([])
     assert hub.signals == [(UpdateSource.QUEUE_STATE, None)]
 
 
@@ -91,37 +91,62 @@ def finished(**fields):
 
 class TestHistoryFilters:
   def test_the_choices_are_every_declared_name_and_lane_with_those_stored_and_the_statuses(self, db, hub):
-    QueueMixin()._persist_task(finished(name="sync_workers", executor="retired"), "completed")
-    QueueMixin()._persist_task(finished(task_id="t-2"), "failed")
+    save_tasks([(finished(name="sync_workers", executor="retired"), "completed")])
+    save_tasks([(finished(task_id="t-2"), "failed")])
     assert QueueMixin().task_history_filters() == {
         "names": sorted({*TASK_NAMES, "sync_workers"}), "executors": sorted({*LANES, "retired"}),
-        "statuses": ["completed", "failed", "cancelled"]}
+        "statuses": ["completed", "failed", "cancelled", "interrupted"]}
 
 
-class TestPersistTask:
-  def test_a_finished_task_is_published_to_the_history_once_it_is_stored(self, db, hub):
-    seen = []
-    hub.publish = lambda feed, rows, key=None: seen.append((feed, rows, Task.select().count()))
-    QueueMixin()._persist_task(finished(), "failed")
-    [(feed, [row], stored)] = seen
-    assert (feed, stored, row["task_id"], row["status"]) == (UpdateFeed.TASK_HISTORY, 1, "t-1", "failed")
+class TestEndedTasks:
+  def test_the_rows_of_ended_tasks_go_to_the_history_feed_as_the_history_returns_them(self, db, hub):
+    queue = TestQueueFacts.Queue()
+    queue._queue_changed(save_tasks([(finished(), "failed")]))
+    [(feed, rows, _)] = hub.published
+    assert (feed, rows) == (UpdateFeed.TASK_HISTORY, task_history()["tasks"])
 
-  def test_the_published_row_is_the_row_the_history_returns(self, db, hub, clock):
-    QueueMixin()._persist_task(finished(queued_at=datetime(2026, 1, 1, 11, 58), started_at=datetime(2026, 1, 1, 11, 59)),
-                               "completed")
-    [(_, rows, _)] = hub.published
-    assert rows == task_history()["tasks"]
-
-  def test_a_task_that_could_not_be_stored_is_logged_and_not_published(self, db, hub, monkeypatch, caplog):
-    def fails(**fields):
-      raise RuntimeError("database is locked")
-
-    monkeypatch.setattr(Task, "create", fails)
-    with caplog.at_level(logging.ERROR):
-      QueueMixin()._persist_task(finished(), "completed")
-    assert any("t-1" in record.getMessage() and "database is locked" in record.getMessage() for record in caplog.records)
+  def test_a_change_that_ends_no_task_publishes_nothing(self, db, hub):
+    TestQueueFacts.Queue()._queue_changed(save_tasks([(finished(), "running")]))
     assert hub.published == []
 
-  def test_a_finished_task_is_not_a_change_of_a_source(self, db, hub):
-    QueueMixin()._persist_task(finished(), "completed")
-    assert hub.signals == []
+
+@pytest.mark.parametrize("given_up", [True, False])
+def test_a_restore_given_up_is_followed_by_what_runs_at_startup(given_up):
+  manager, asked = QueueMixin(), []
+  manager.task_queue = SimpleNamespace(dispatch_tick=lambda: given_up)
+  manager.request_startup = lambda: asked.append("startup")
+  manager.dispatch_tick()
+  assert asked == (["startup"] if given_up else [])
+
+
+class TestStores:
+  """What is stored of each task, by its name."""
+
+  def test_what_a_user_asks_for_and_what_runs_once_is_required(self):
+    for name in (*REQUESTS, "build", "backup_automatic", "backup_platform", "restore_platform", "delete_archive", "clear_store",
+                 "add_worker", "remove_worker", "reboot_worker", "test_s3"):
+      assert TASK_NAMES[name] == Store.REQUIRED, name
+
+  def test_only_corrective_work_runs_without_a_record(self):
+    assert {
+        name for name,
+        store in TASK_NAMES.items() if store == Store.BEST_EFFORT} == {
+        "apply_worker",
+        "apply_dns",
+        "cleanup_orphan",
+        "repair_worker_stack",
+        "repair_registry",
+        "clean_registry",
+        "cleanup_worker_tmp",
+        "prune_worker",
+        "renew_certificates",
+        "prune_backups",
+        "metrics_cleanup",
+        "logs_cleanup",
+        "purge_history",
+        "safety_copies_cleanup"}
+
+  def test_only_what_runs_every_few_minutes_is_stored_if_it_fails(self):
+    assert {name for name, store in TASK_NAMES.items() if store == Store.FAILURE and not name.startswith("check_")} == {
+        "observe_workers", "refresh_worker_paths", "list_tunnels", "connect_cloudflare", "reconcile_worker", "reconcile_dns",
+        "observe_containers", "list_records", "read_record", "flush_metrics"}

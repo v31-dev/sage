@@ -1,5 +1,5 @@
 import { formatDate, parseDate } from '@/lib/utils'
-import type { TaskRunTimes } from '@/services/api'
+import type { FinishedTask, QueueTask, TaskRunTimes } from '@/services/api'
 
 // Seconds under a minute, minutes and seconds from one.
 export function duration(from: string, to: string) {
@@ -8,6 +8,15 @@ export function duration(from: string, to: string) {
   return seconds < 60
     ? `${seconds} ${seconds === 1 ? 'sec' : 'secs'}`
     : `${minutes}:${String(seconds % 60).padStart(2, '0')} ${minutes === 1 ? 'min' : 'mins'}`
+}
+
+// When the task was queued, started and finished, as far as it is known: nobody knows when an interrupted one ended.
+export function taskRunTimes(task: QueueTask | FinishedTask): TaskRunTimes {
+  return {
+    queued_at: 'queued_at' in task ? task.queued_at : task.created_at,
+    started_at: task.started_at,
+    finished_at: 'finished_at' in task && task.status !== 'interrupted' ? task.finished_at : null,
+  }
 }
 
 // A task's times on one line in the order they happened, leaving out those it does not have yet (or never had, for a

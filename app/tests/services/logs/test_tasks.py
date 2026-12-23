@@ -10,12 +10,12 @@ import pytest
 
 import config
 from services.db.models import Task
-from services.history import record_task
+from services.history import save_tasks
 from services.logs.tasks import _CaptureHandler
 from services.updates import UpdateFeed
 from utils.executor import run_in_executor_with_context
 from utils.logging import TaskFailed, task_id
-from utils.queue import OnConflict, TaskQueue
+from utils.queue import OnConflict, Store, TaskQueue
 
 from .builders import stamp, task_entries
 
@@ -25,16 +25,18 @@ log = logging.getLogger("tests.task")
 class Tasks:
   """A queue whose tasks' lines are captured as the service captures them, and written once the tasks are done."""
 
-  def __init__(self, logs, record=None):
+  def __init__(self, logs, save=None):
     self.logs = logs
+    self.names = {}
     self.captured = queue.SimpleQueue()
     self.handler = _CaptureHandler(self.captured)
     self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="lane")
-    self.queue = TaskQueue(frozenset(["app"]), {"app": self.pool}, record=record or (lambda task, status: None),
-                           notify=lambda: None)
+    self.queue = TaskQueue(frozenset(["app"]), {"app": self.pool}, save=save, names=self.names)
 
-  def add(self, task, scope="app:a", key=None, **kwargs):
-    return self.queue.add_task(task=task, key=key or (task.__name__,), scopes={scope}, executor="app", **kwargs)
+  def add(self, task, scope="app:a", key=None, quiet=False, **kwargs):
+    key = key or (task.__name__,)
+    self.names[key[0]] = Store.FAILURE if quiet else Store.REQUIRED
+    return self.queue.add_task(task=task, key=key, scopes={scope}, executor="app", **kwargs)
 
   async def run(self):
     self.queue.dispatch_tick()
@@ -131,23 +133,6 @@ class TestTaskLines:
     tasks.add(sync, task_id="q1", quiet=quiet)
     await tasks.run()
     assert tasks.messages("q1") == ["sync: started", "checking w1", "sync: failed"]
-
-  async def test_a_running_quiet_task_a_visible_request_joins_keeps_its_lines_held(self, tasks):
-    reached, joined = asyncio.Event(), asyncio.Event()
-
-    async def sync():
-      log.info("before")
-      reached.set()
-      await joined.wait()
-      log.info("after")
-
-    tasks.add(sync, task_id="q1", quiet=True)
-    tasks.queue.dispatch_tick()
-    await reached.wait()
-    tasks.add(sync, task_id="v1")
-    joined.set()
-    await tasks.run()
-    assert (tasks.messages("q1"), tasks.messages("v1")) == ([], [])
 
   async def test_threads_logging_in_a_quiet_task_that_fails_lose_no_line_and_keep_each_threads_order(
           self, tasks, eager_threads):
@@ -273,7 +258,7 @@ class TestTaskLines:
     caplog.set_level(logging.INFO)
     generated = iter(["abcdef0100000001", "abcdef0100000002", "abcdef0100000003", "abcdef0100000004"])
     monkeypatch.setattr(secrets, "token_hex", lambda _n: next(generated))
-    recorded = Tasks(logs, record=record_task)
+    recorded = Tasks(logs, save=save_tasks)
     logging.getLogger().addHandler(recorded.handler)
     try:
       async def first():

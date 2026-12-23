@@ -204,7 +204,7 @@ class ContainersMixin:
 
   def request_container_observation(self):
     """Queues the minutely look at every container's state."""
-    self.add_task(task=self.observe_containers, key=("observe_containers",), scopes=set(), executor="main", quiet=True)
+    self.add_task(task=self.observe_containers, key=("observe_containers",), scopes=set(), executor="main")
 
   async def observe_containers(self):
     """Tells the pages of the containers whose state changed, then asks for what reconciliation does about each. A

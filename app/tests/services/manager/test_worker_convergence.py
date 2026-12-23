@@ -225,7 +225,7 @@ class Manager(WorkersMixin, DomainsMixin, LifecycleMixin, QueueMixin):
     self._worker_workable = set()
     self.dns_reconciled, self.woke_routing, self.renewals = 0, 0, 0
     self.control_synced, self.container_observations, self.build_discoveries = [], 0, []
-    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None, notify=self._queue_changed)
+    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, notify=self._queue_changed)
 
   def request_dns_reconcile(self, scheduled=False):
     self.dns_reconciled += 1
@@ -667,7 +667,7 @@ class TestStackRepair:
     assert events() == [("repair", "succeeded")]
     assert WorkerEvent.get(action="repair").reason == {"started": [], "failed": ["vector"]}
     assert notices() == [("warning", "Worker w1: could not restart vector.", WORKER_PAGE)]
-    assert requested(manager) == [("reconcile_worker", ["reconcile_worker", "w1"], ["worker:w1:control"], False)]
+    assert requested(manager) == [("apply_worker", ["reconcile_worker", "w1"], ["worker:w1:control"], False)]
 
   async def test_a_repair_fails_when_an_essential_service_cannot_be_started_and_leaves_the_others_alone(
           self, manager, hosts, worker, notices):
@@ -703,7 +703,7 @@ class TestStackRepair:
     await manager.repair_worker_stack("w1")
     assert hosts.edge_network and hosts.running == set(stack_services(False))
     assert Workers().setup("w1") == "succeeded"
-    assert requested(manager) == [("reconcile_worker", ["reconcile_worker", "w1"], ["worker:w1:control"], False),
+    assert requested(manager) == [("apply_worker", ["reconcile_worker", "w1"], ["worker:w1:control"], False),
                                   ("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
 
   async def test_a_repair_whose_edge_subnet_changed_still_converges_after_refusal_without_dropping_setup(
@@ -736,7 +736,7 @@ class TestStackRepair:
       await manager.repair_worker_stack("w1")
     hosts.fails = None
     await manager.repair_worker_stack("w1")
-    assert [name for name, *_ in requested(manager)] == ["reconcile_worker", "converge_worker"]
+    assert [name for name, *_ in requested(manager)] == ["apply_worker", "converge_worker"]
     for task in list(manager.task_queue.snapshot()["queued"]):
       manager.task_queue.cancel_task(task["task_id"])
     await manager.observe_workers()
@@ -748,7 +748,7 @@ class TestStackRepair:
     Workers().record_setup("w1", "succeeded", "100.64.0.2", edge_subnets=("172.22.0.0/16",))
     hosts.running -= {"traefik"}
     await manager.repair_worker_stack("w1")
-    assert requested(manager) == [("reconcile_worker", ["reconcile_worker", "w1"], ["worker:w1:control"], False)]
+    assert requested(manager) == [("apply_worker", ["reconcile_worker", "w1"], ["worker:w1:control"], False)]
 
   async def test_a_repair_with_every_service_running_starts_nothing_and_records_nothing(self, manager, hosts, worker, notices, caplog):
     caplog.set_level("INFO")
@@ -793,7 +793,7 @@ class TestTraefikNetworks:
     hosts.running -= {"traefik"}
     await manager.repair_worker_stack("w1")
     assert any(" up -d " in command for command in hosts.commands) and self.changes(hosts) == []
-    assert requested(manager) == [("reconcile_worker", ["reconcile_worker", "w1"], ["worker:w1:control"], False)]
+    assert requested(manager) == [("apply_worker", ["reconcile_worker", "w1"], ["worker:w1:control"], False)]
 
   @pytest.fixture
   def other(self, hosts, worker, application, placed):
@@ -862,7 +862,7 @@ class TestTraefikNetworks:
     Worker.create(hostname="w2", subdomain="blue")
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     manager.request_worker_reconcile()
-    assert [tuple(key) for name, key, _, _ in requested(manager) if name == "reconcile_worker"] == [
+    assert [tuple(key) for name, key, _, _ in requested(manager) if name == "apply_worker"] == [
         ("reconcile_worker", "w1")]
 
   @pytest.fixture
@@ -895,7 +895,7 @@ class TestTraefikNetworks:
     manager.request_worker_reconcile("w1")
     manager.request_worker_reconcile("w1")
     ((name, key, scopes, quiet),) = requested(manager)
-    assert (name, tuple(key), set(scopes), quiet) == ("reconcile_worker", ("reconcile_worker", "w1"), {control_scope("w1")}, False)
+    assert (name, tuple(key), set(scopes), quiet) == ("apply_worker", ("reconcile_worker", "w1"), {control_scope("w1")}, False)
     assert _scope_conflict(control_scope("w1"), worker_scope("w1"))
     assert not _scope_conflict(control_scope("w1"), placement_scope("w1", self.GONE))
 
@@ -1604,7 +1604,7 @@ class TestSubdomain:
     monkeypatch.setattr(manager, "wake_routing", lambda: DomainsMixin.wake_routing(manager))
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     manager.worker_edited("w1", {"subdomain"})
-    assert [name for name, *_ in requested(manager)] == ["converge_worker", "reconcile_worker"]
+    assert [name for name, *_ in requested(manager)] == ["converge_worker", "apply_worker"]
     assert manager.dns_reconciled == 1
 
 

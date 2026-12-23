@@ -248,20 +248,24 @@ class Backup(BaseModel):
   deleted_at = DateTimeField(null=True)
 
 
+# A task that was asked for and not ended yet, and one that ended: `interrupted` when nobody knows how.
+TASK_OPEN = ("queued", "running")
+TASK_ENDED = ("completed", "failed", "cancelled", "interrupted")
+
+
 class Task(BaseModel):
-  # Log of finished operations from the in-memory queue. Running tasks live in
-  # memory only (see the live snapshot); a row is written once a task reaches a
-  # terminal state -- completed, failed, or cancelled. `created_at` is when the
-  # task was queued.
+  # The queue's tasks, each stored as it is accepted, starts and ends, or only if it fails (`Store`). What runs and waits is decided from the queue's memory, never from here.
+  # `created_at` is when the task was queued.
   task_id = CharField(primary_key=True)
   name = CharField()
   scopes = JSONField(null=True)
   params = JSONField(null=True)
   labels = JSONField(null=True)
   executor = CharField()
-  status = ChoiceField(("completed", "failed", "cancelled"))
-  started_at = DateTimeField(null=True)  # none for a task cancelled before it started
-  finished_at = DateTimeField(null=True)
+  status = ChoiceField((*TASK_OPEN, *TASK_ENDED))
+  started_at = DateTimeField(null=True)  # none for a task that ended before it started
+  finished_at = DateTimeField(null=True)  # none while it is open; of an interrupted one, when Sage found it
 
   class Meta:
-    indexes = ((("created_at",), False), (("finished_at",), False))
+    # The purge, then the history and the open tasks (no `finished_at`), and the history by status and by name.
+    indexes = ((("created_at",), False), (("finished_at",), False), (("status", "finished_at"), False), (("name", "finished_at"), False))

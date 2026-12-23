@@ -210,7 +210,8 @@ class Manager(WorkersMixin, DomainsMixin, DiscoveryMixin, CertificatesMixin, Que
     self._worker_readiness = {}
     self._worker_workable = set()
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool},
-                                record=lambda task, status: self.finished.append((task.name, status)),
+                                save=lambda changes: [self.finished.append((task.name, status)) for task, status in changes
+                                                      if status not in ("queued", "running")] and [],
                                 notify=self._queue_changed)
 
   def request_convergence(self, hostname, force=False, changed=False):
@@ -311,16 +312,12 @@ def conforming(hosts, provider, domain):
 
 
 class TestWorkerReconcileRequests:
-  def test_scheduled_pass_is_quiet_and_deduped_and_visible_wakeup_replaces_it(self, manager, workers):
+  def test_a_change_takes_the_place_of_a_waiting_pass_and_a_pass_never_that_of_a_change(self, manager, workers):
     manager.request_worker_reconcile("w1", scheduled=True)
     manager.request_worker_reconcile("w1", scheduled=True)
     assert queued(manager) == [(("reconcile_worker", "w1"), [control_scope("w1")],
                                 {"hostname": "w1"}, {"Worker": "w1"}, True)]
-    # A visible wake-up supersedes the pending quiet scheduled pass.
     manager.request_worker_reconcile("w1")
-    assert queued(manager) == [(("reconcile_worker", "w1"), [control_scope("w1")],
-                                {"hostname": "w1"}, {"Worker": "w1"}, False)]
-    # Another scheduled pass does not downgrade the pending visible wake-up.
     manager.request_worker_reconcile("w1", scheduled=True)
     assert queued(manager) == [(("reconcile_worker", "w1"), [control_scope("w1")],
                                 {"hostname": "w1"}, {"Worker": "w1"}, False)]
@@ -428,7 +425,7 @@ class TestWorkerReconcile:
     # Even though reconcile_worker("w1") was running (syncing_since set) when discovery ran,
     # the recorded route error on w1 is NOT masked by syncing -> published online=?0 immediately!
     assert hosts.endpoints("w1", "_discovery-public-shop.yml") == '"shop.example.test";online=?0'
-    assert manager.finished[-1] == ("reconcile_worker", "failed")
+    assert manager.finished[-1] == ("apply_worker", "failed")
 
   async def test_failed_docker_network_connect_still_passes_listed_subnets_to_routes(
           self, manager, internal, project, hosts):

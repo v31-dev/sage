@@ -179,9 +179,11 @@ class DomainsMixin:
     return worker_failures, route_failures
 
   def request_dns_reconcile(self, scheduled: bool = False):
-    """Queues the global Cloudflare DNS reconciliation for domains, discovery and worker drift."""
-    self.add_task(task=self.reconcile_dns, key=("reconcile_dns",), scopes={cloudflare_scope()}, executor="main",
-                  on_conflict=OnConflict.DEDUP if scheduled else OnConflict.REPLACE, quiet=scheduled)
+    """Queues the global Cloudflare DNS reconciliation for domains, discovery and worker drift: the `scheduled` pass, or
+    `apply_dns` for a change, which takes a waiting one's place and is never replaced by a pass."""
+    self.add_task(task=self.reconcile_dns, name="reconcile_dns" if scheduled else "apply_dns", key=("reconcile_dns",),
+                  scopes={cloudflare_scope()}, executor="main",
+                  on_conflict=OnConflict.DEDUP if scheduled else OnConflict.REPLACE)
 
   async def reconcile_dns(self):
     """Lists the Cloudflare zone and tunnels once, removes orphaned domain DNS records, syncs drifted public domain
@@ -340,10 +342,10 @@ class DomainsMixin:
     workers: dict[str, datetime] = {}
     dns: datetime | None = None
     for task in (*snapshot["running"], *snapshot["queued"]):
-      name = task["name"]
-      if name == "reconcile_worker":
+      kind = task["key"][0]
+      if kind == "reconcile_worker":
         hostname = task["key"][1]
         workers[hostname] = min(workers.get(hostname, task["queued_at"]), task["queued_at"])
-      elif name == "reconcile_dns":
+      elif kind == "reconcile_dns":
         dns = task["queued_at"] if dns is None else min(dns, task["queued_at"])
     return workers, dns

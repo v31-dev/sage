@@ -73,8 +73,7 @@ class Manager(WorkersMixin, QueueMixin):
     self._worker_readiness = {}
     self._worker_workable = set()
     self.woke = 0
-    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None,
-                                notify=self._queue_changed)
+    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, notify=self._queue_changed)
 
   def wake_routing(self):
     self.woke += 1
