@@ -13,7 +13,7 @@ const problem = computed(() => appStore.info?.database)
     <OctagonX />
     <AlertTitle class="line-clamp-none">{{ problem }}</AlertTitle>
     <AlertDescription>
-      Until it can, changes are refused, and tasks such as Deploys and scheduled backups don't
+      Until it can, changes may be refused, and tasks such as Deploys and scheduled backups don't
       start. Running applications aren't affected.
     </AlertDescription>
   </Alert>

@@ -19,7 +19,7 @@ class UpdateSource(StrEnum):
   A source of one resource of a parameterised topic is keyed by that topic's argument and changes only the topic of that key."""
   TASKS = "tasks"                    # the running and queued tasks
   QUEUE_STATE = "queue_state"        # running, paused, restoring or stopping
-  DATABASE = "database"              # why the database can't be written, or that it can
+  DATABASE = "database"              # why tasks can't be stored, or that they can
   RESTORING = "restoring"            # the backup being restored
   SETTINGS_APPLYING = "settings_applying"  # the task that makes each settings section apply
   SETTINGS_TESTING = "settings_testing"    # whether each settings section's Test is queued or running

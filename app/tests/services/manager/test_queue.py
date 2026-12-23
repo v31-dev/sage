@@ -255,7 +255,7 @@ class TestStores:
 
 
 class TestUnwritableDatabase:
-  TEXT = ("Sage can't write to its database: it is read-only. Until it can, changes are refused, and tasks such as Deploys and "
+  TEXT = ("Sage can't write to its database: it is read-only. Until it can, changes may be refused, and tasks such as Deploys and "
           "scheduled backups don't start.")
 
   @pytest.fixture
@@ -336,11 +336,14 @@ class TestUnwritableDatabase:
     assert list(db.connection().iterdump()) == before
     assert db.execute_sql("PRAGMA user_version").fetchone() == (7,)
 
-  def test_another_error_is_raised_and_not_told(self, db, queue, told, monkeypatch):
+  def test_another_error_holds_back_tasks_too_so_it_is_shown_and_told_without_its_text(self, db, manager, queue, told, monkeypatch):
     def broken(changes):
       raise KeyError("a mistake")
     monkeypatch.setattr("services.manager.queue.save_tasks", broken)
     with pytest.raises(KeyError):
       self.add(queue)
     self.sent()
-    assert told == []
+    assert manager.database_problem() == "Sage can't store its tasks: its log says why."
+    [(args, kwargs, _)] = told
+    assert args == ("Sage can't store its tasks: its log says why. Until it can, changes may be refused, and tasks such as Deploys "
+                    "and scheduled backups don't start.", "error")

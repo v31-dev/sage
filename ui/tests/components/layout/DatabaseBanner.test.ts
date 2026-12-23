@@ -18,7 +18,7 @@ describe('the database banner', () => {
     store.info = { state: 'running', database: problem } as AppInfo
     await nextTick()
     expect(wrapper.text()).toContain(problem)
-    expect(wrapper.text()).toContain('changes are refused')
+    expect(wrapper.text()).toContain('changes may be refused')
 
     store.info = { state: 'running', database: null } as AppInfo
     await nextTick()

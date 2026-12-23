@@ -1,5 +1,7 @@
 import os
+import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -7,12 +9,14 @@ import config
 from services.metrics.sampler import read_counters, read_sample
 
 MIB = 1024**2
+GIB = 1024**3
 
 
 @pytest.fixture
 def cgroup(tmp_path, monkeypatch):
   """The manager's cgroup as files: `cgroup(**{"cpu.max": "max"})` changes one."""
   monkeypatch.setattr(config, "CGROUP_ROOT", tmp_path)
+  monkeypatch.setattr(config, "DATA_DIR", tmp_path)
 
   def write(**files):
     defaults = {"cpu.stat": "usage_usec 5000000\nuser_usec 4000000\n", "cpu.max": "200000 100000\n",
@@ -44,7 +48,13 @@ def test_memory_is_read_in_megabytes_against_the_cgroups_limit(cgroup):
   peaks, latest = read_sample((0, 0, 0, 0.0), (0, 0, 0, 10.0))
   assert (peaks["mem_used_mb"], peaks["mem_cached_mb"]) == (300, 100)
   assert (latest["cpu_cores"], latest["mem_total_mb"]) == (2, 1024)
-  assert latest["disk_total_gb"] > 0 and 0 <= peaks["disk_used_gb"] <= latest["disk_total_gb"]
+
+
+def test_the_disk_is_the_one_of_the_data_directory(cgroup, tmp_path, monkeypatch):
+  disks = {tmp_path: SimpleNamespace(used=5 * GIB, total=5 * GIB)}
+  monkeypatch.setattr(shutil, "disk_usage", lambda path: disks.get(path, SimpleNamespace(used=20 * GIB, total=100 * GIB)))
+  peaks, latest = read_sample((0, 0, 0, 0.0), (0, 0, 0, 10.0))
+  assert (peaks["disk_used_gb"], latest["disk_total_gb"]) == (5.0, 5.0)
 
 
 def test_without_limits_the_allowance_is_the_hosts_cores_and_the_total_its_memory(cgroup):

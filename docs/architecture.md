@@ -667,6 +667,8 @@ limited to 256 MiB of data and all shards together to 2 GiB or 10% of the data v
 retention. Over a limit, the oldest lines go first (by timestamp), down to 90% of it and never below a
 container's newest 1,000 lines. The check runs after writes (at most every 30 s) and in the daily cleanup.
 The task logs have the same limit as a container's shard and count towards the total.
+The limits count the data in the files. After lines are deleted, by a trim or the daily cleanup, a file more than twice
+its data (`LOG_SHARD_VACUUM_RATIO`) is rewritten to give its space back, which briefly needs free space for the data left.
 
 ## Pushed Updates
 

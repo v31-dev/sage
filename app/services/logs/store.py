@@ -179,11 +179,12 @@ class StoreMixin:
       self._trim_lock.release()
 
   def _compact(self, name: str, store: Store):
-    """Merge the full-text index so the space of deleted lines is free, and rewrite a file that is far bigger
-    than a shard may be."""
+    """After lines are deleted: merge the full-text index so their space is free, and rewrite a file much bigger than the
+    data left in it, as only that file's own later lines would use the space. Not after a mere write: the index frees
+    pages by itself as it merges."""
     if store.index is not None:
       store.index.optimize()
-    if store.file_bytes() > config.LOG_SHARD_MAX_BYTES * config.LOG_SHARD_VACUUM_RATIO:
+    if store.file_bytes() > store.live_bytes() * config.LOG_SHARD_VACUUM_RATIO:
       try:
         store.db.execute_sql("VACUUM")
         store.db.execute_sql("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -201,9 +202,8 @@ class StoreMixin:
       keep = max(config.LOG_KEEP_NEWEST_ROWS, int(rows * limit * config.LOG_TRIM_TO_SHARE / live))
       removed = max(rows - keep, 0)
       store.delete_oldest(removed)
-    if removed or store.file_bytes() > limit * config.LOG_SHARD_VACUUM_RATIO:
-      self._compact(name, store)
     if removed:
+      self._compact(name, store)
       logger.info(f"Trimmed {removed} of the oldest log lines of '{name}' to keep it within {limit // 2**20} MiB.")
     return removed
 
@@ -268,7 +268,6 @@ class StoreMixin:
         self._drop_shard(name)
         logger.info(f"Removed orphaned logs shard '{name}'.")
 
-      # A delete only marks the index's entries, so it is merged after; later writes reuse the freed pages.
       existing = {path.stem for path in logs_dir.glob("*.db")} & live
       deleted = 0
       for name in sorted(existing):
@@ -276,8 +275,7 @@ class StoreMixin:
         expired = store.lines.select().where(store.lines.ts < stored_time(cutoff)).count()
         store.delete_oldest(expired)
         deleted += expired
-        if store.index is not None:
-          store.index.optimize()
+        self._compact(name, store)
 
       trimmed = sum(self.trim_shard(name) for name in sorted(existing)) + self.trim_total()
 

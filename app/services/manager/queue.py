@@ -125,6 +125,14 @@ def interruption_notice(lost: list[dict]) -> tuple[str, str]:
           "again where needed."), page
 
 
+def save_problem(error: Exception | None) -> str | None:
+  """Why tasks can't be stored, given the `error` of a save; None without one. An error that isn't the database's to clear is a
+  bug, which holds back required tasks all the same."""
+  if error is None:
+    return None
+  return unwritable(error) or "Sage can't store its tasks: its log says why."
+
+
 class QueueMixin:
   """Manager-facing surface for the operation queue."""
 
@@ -196,8 +204,8 @@ class QueueMixin:
             Fact(self.database_problem, UpdateSource.DATABASE)]
 
   def database_problem(self) -> str | None:
-    """Why the database can't be written, as the last try to store a task found it (`TaskQueue.save_error`); None when it can."""
-    return unwritable(self.task_queue.save_error)
+    """Why tasks can't be stored, as the last try found it (`TaskQueue.save_error`); None when they can."""
+    return save_problem(self.task_queue.save_error)
 
   def check_stored_tasks(self):
     """The minutely look at what is stored: whether anything can be (`TaskQueue.check_save`), and then the tasks that were lost."""
@@ -230,24 +238,23 @@ class QueueMixin:
 
   def _save_tasks(self, changes: Changes) -> list[dict]:
     """Stores the queue's tasks (`save_tasks`)."""
-    with self._telling_unwritable():
+    with self._telling_failure():
       return save_tasks(changes)
 
   def _check_database(self):
-    with self._telling_unwritable():
+    with self._telling_failure():
       check_writable()
 
   @contextmanager
-  def _telling_unwritable(self):
-    """Sends a notice when what runs in it fails because the database can't be written."""
+  def _telling_failure(self):
+    """Sends a notice when what runs in it fails, which holds back required tasks (`save_problem`)."""
     try:
       yield
     except Exception as error:
-      if message := unwritable(error):
-        # On its own thread: the queue may hold its admission lock here, on the event loop.
-        submit_with_context(NOTIFICATIONS_EXECUTOR, Notifications().notify,
-                            f"{message} Until it can, changes are refused, and tasks such as Deploys and scheduled "
-                            "backups don't start.", "error", key=("database",))
+      # On its own thread: the queue may hold its admission lock here, on the event loop.
+      submit_with_context(NOTIFICATIONS_EXECUTOR, Notifications().notify,
+                          f"{save_problem(error)} Until it can, changes may be refused, and tasks such as Deploys and scheduled "
+                          "backups don't start.", "error", key=("database",))
       raise
 
   def _queue_changed(self, ended: list[dict]):
