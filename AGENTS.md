@@ -28,8 +28,8 @@ Sage is a single-manager + workers micro-PaaS using Tailscale for node connectiv
 - **Behaviour patterns** (examples in [Recovery](docs/backend.md#recovery)):
   1. **Act on what is known.** Lost contact means unknown: change nothing, show it, and look again when contact returns, however long that takes.
   2. **A failure reaches no further than what it touched.** Each resource has its own status, and whatever the work hadn't touched stays as it was.
-  3. **After an interruption, put back what was last asked for.** Only a machine's restart or Sage's own pause counts as one; nothing else makes Sage start a container.
-  4. **Repeat only what stays wanted and is safe to repeat.** Anything else is tried once, and the user decides whether to ask again.
+  3. **An interruption doesn't change what was asked.** Afterwards, Sage returns each resource to the state last asked of it, if it still knows exactly what that was.
+  4. **A failure is an answer.** Sage tries again only what is harmless to repeat. For the rest, the user decides.
   5. **Partial data is never treated as good.**
   6. **What can't be trusted is stopped:** it contradicts its record, or its last operation has no known end.
   7. **Failed work is told where the user will see it:** on the page if it fails at once, as a notice if it fails later.
@@ -37,7 +37,7 @@ Sage is a single-manager + workers micro-PaaS using Tailscale for node connectiv
   They state principles. A new case goes under the one that covers it, never into the list.
 - **How much a failure deserves:**
   1. **Never**, however rare: lose or corrupt data, treat partial data as good, touch another Sage's resources, wedge the Manager, or show something false as true. Scopes and restart recovery hold this strictly.
-  2. **Recover alone:** a Manager restart, a worker reboot, or a brief connection drop. This means reaching a known, honest state through the general recovery path, not finishing the interrupted work: a Deploy that fails because the connection dropped ends stopped.
+  2. **Recover alone:** a Manager restart, a worker reboot, or a brief connection drop. This means reaching a known, honest state through the general recovery path.
   3. **Fail visibly:** everything else, including two of these together. When Sage has a reason to act, stopping with a clear error and a notice is always acceptable.
 
   Repeated work, delay and brief downtime are costs, not harm. Lost housekeeping, notifications and telemetry wait for their next trigger, while still never overlapping writers of what they touch.

@@ -102,10 +102,10 @@ Queue lifecycle states (`QueueState`: `running`, `paused`, `restoring`, `stoppin
 
 ## Recovery
 
-Sage acts on what it knows and waits on what it doesn't. Recovery brings a container to a known, honest state; it does
-not have to finish the work that was cut off. The worker's `record.json` says what was last applied, how the last action
-ended and whether an operation is unfinished. The minutely look at every container (`observe_containers`) compares it
-with what the worker reports.
+Sage acts on what it knows and waits on what it doesn't. Recovery brings a container to a known, honest state first;
+what was last asked of it is then asked again. The worker's `record.json` says what was last applied, how the last
+action ended and whether an operation is unfinished. The minutely look at every container (`observe_containers`)
+compares it with what the worker reports.
 
 These patterns are how Sage is meant to behave, each with an example or two. [Scenarios](scenarios.md) lists what happens
 in every case, with ⚠️ and the pattern's number where Sage doesn't follow it.
@@ -117,12 +117,15 @@ in every case, with ⚠️ and the pattern's number where Sage doesn't follow it
    touched stays as it was. A Deploy pulls or builds its image first, so a wrong tag or a failed build leaves the old
    version running; once the old version is being stopped, a failure ends with the container stopped and an error. A
    backup that fails is a failed backup: its container shows a failure only if Sage can't bring it back.
-3. **After an interruption, put back what was last asked for.** Only a machine's restart or Sage's own pause counts as
-   one; nothing else makes Sage start a container. One that crashed, or was stopped by hand on its worker, stays down
-   and shows it until its worker reboots or you deploy it. One you stopped in Sage stays stopped through a reboot.
-4. **Repeat only what stays wanted and is safe to repeat.** A Stop or a Delete is asked again until it is done, and so is
-   Sage's own upkeep, such as a DNS record. Anything else, such as a Deploy, is tried once and is not resumed after a
-   restart of the manager: you decide whether to ask again. A schedule asks again at its next time.
+3. **An interruption doesn't change what was asked.** Afterwards, Sage returns each resource to the state last asked of
+   it, if it still knows exactly what that was. An interruption is a restart of Sage or of a worker, or Sage's own pause
+   for a backup. A container that ran before its worker rebooted is started again, one you stopped stays stopped, and a
+   Deploy that a restart of Sage cut off is asked again, unless its settings changed meanwhile. A backup, a restore or a
+   build is an action, not a state to return to, so it isn't repeated.
+4. **A failure is an answer.** Sage tries again only what is harmless to repeat. For the rest, the user decides. After a
+   failure, unlike an interruption, Sage saw how the work ended. A Stop, a Delete or a DNS record is tried again until it
+   is done. A container whose Deploy failed stays down until you deploy it. One that crashed, or was stopped by hand on
+   its worker, stays down and shows it until you deploy it or its worker reboots. A schedule asks again at its next time.
 5. **Partial data is never treated as good.** A volume whose restore didn't finish can't be backed up or deployed until
    you acknowledge it.
 6. **What can't be trusted is stopped.** That is a container that contradicts its record, such as one running after a
