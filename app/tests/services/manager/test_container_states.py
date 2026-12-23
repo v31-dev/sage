@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 import config
+from services import notification
 from services.applications.deploy_input import capture_deploy_config
 from services.containers.placement import placement_dir, placement_scope, record_path, runtime_name
 from services.containers.record import Applied, Authority, Operation, Settled, TargetRead, TargetRecord, encode_record
@@ -295,6 +296,23 @@ class TestHealthChanges:
     self.reported(manager, containers[0], 20, health="unhealthy", failing_streak=streak)
     [(_, text, _)] = notices()
     assert text.endswith(f"its health check {said}")
+
+  async def test_each_change_is_told_once_while_its_event_can_not_be_recorded(self, manager, containers, db, monkeypatch, caplog):
+    sent = []
+    monkeypatch.setattr(notification, "submit_with_context", lambda executor, func, notice: sent.append(notice.content))
+    await deployed(containers[0])
+    self.reported(manager, containers[0], 10, health="healthy")
+    db.execute_sql("PRAGMA query_only = 1")
+    for streak in (3, 4, 5):
+      self.reported(manager, containers[0], streak * 10, health="unhealthy", failing_streak=streak)
+    self.reported(manager, containers[0], 60, health="healthy")
+    db.execute_sql("PRAGMA query_only = 0")
+    manager.check_container_state()
+    assert sent == ["Demo / Web on w1 is unhealthy: its health check failed 3 times in a row.", "Demo / Web on w1 is healthy again."]
+    assert self.health_events(containers[0]) == []
+    assert sum("left out of the history" in message for message in caplog.messages) == 2
+    self.reported(manager, containers[0], 70, health="unhealthy", failing_streak=1)
+    assert self.health_events(containers[0]) == [{"health": "unhealthy", "failing_streak": 1}]
 
   async def test_a_container_already_unhealthy_when_first_seen_records_nothing(self, manager, containers, notices):
     await deployed(containers[0])

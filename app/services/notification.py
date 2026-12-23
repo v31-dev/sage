@@ -3,12 +3,13 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import requests
+from peewee import PeeweeException
 from playhouse.shortcuts import model_to_dict
 
 import config
 from services.base import Base
 from services.cloudflare import Cloudflare
-from services.db.models import Notification, db
+from services.db.models import Notification
 from services.updates import UpdateFeed, Updates
 from utils.common import get_env, utcnow
 from utils.executor import NOTIFICATIONS_EXECUTOR, submit_with_context
@@ -114,6 +115,8 @@ class Notifications(Base):
     super().__init__()
     self.notifications_config = {}
     self._revision: int | None = None
+    # When each error and warning was last sent, by its type, text and key: those of the repeat window.
+    self._sent: dict[tuple[str, str, tuple[str, ...] | None], datetime] = {}
 
   def install(self, values: dict, revision: int):
     """Deliver to the channels of `values`, the notifications section saved at `revision`. A revision older than the
@@ -124,29 +127,40 @@ class Notifications(Base):
 
   def notify(self, message: str, type: str = "info", link: str | None = None, key: tuple[str, ...] | None = None):
     """A notice: logged at its level, recorded as a Notification row, pushed on the `notifications` feed and sent to the
-    channels on their pool. An error or a warning the same as one recorded within `NOTIFICATION_REPEAT_WINDOW_SECONDS`
-    (its type, text and key) is only logged, unless a success of its key was recorded after that one. `key` names the
-    operation and its subject's ids, as a task key does (`("deploy", container_id)`), shared by its success and its
-    failure. `link` is the path of a page of the UI, recorded as the manager's full address of it, so a channel's
-    message links to it too."""
+    channels on their pool. One that can't be recorded is only sent. An error or a warning the same as one sent within
+    `NOTIFICATION_REPEAT_WINDOW_SECONDS` (its type, text and key) is only logged, unless a success of its key came
+    after that one; a restart forgets what was sent. `key` names the operation and its subject's ids, as a task key does
+    (`("deploy", container_id)`), shared by its success and its failure. `link` is the path of a page of the UI,
+    recorded as the manager's full address of it, so a channel's message links to it too."""
     log = logger.info if type in ("info", "success") else getattr(logger, type)
-    joined = ":".join(key) if key else None
-    with db.atomic("IMMEDIATE"):
-      same = Notification.select(Notification.created_at).where(
-          (Notification.type == type) & (Notification.content == message)
-          & (Notification.key.is_null() if joined is None else Notification.key == joined)
-          & (Notification.created_at > utcnow() - timedelta(seconds=config.NOTIFICATION_REPEAT_WINDOW_SECONDS))
-      ).order_by(Notification.created_at.desc()).first() if type in ("warning", "error") else None
-      held = same is not None and not (joined is not None and Notification.select().where(
-          (Notification.key == joined) & (Notification.type == "success") & (Notification.created_at > same.created_at)).exists())
-      notification = None if held else Notification.create(
-          content=message, type=type, key=joined, link=link and f"https://{Cloudflare().manager_hostname}{link}")
-    if notification is None:
+    if self._is_repeat(type, message, key):
       log(f"{message} (already sent in the last {config.NOTIFICATION_REPEAT_WINDOW_SECONDS // 60} minutes)")
       return
     log(message)
-    Updates().publish(UpdateFeed.NOTIFICATIONS, [model_to_dict(notification, recurse=False)])
+    notification = Notification(content=message, type=type, key=":".join(key) if key else None,
+                                link=link and f"https://{Cloudflare().manager_hostname}{link}")
+    try:
+      notification.save(force_insert=True)
+    except PeeweeException as error:
+      logger.error(f"Could not record a notice, which is only sent: {error}")
+    else:
+      Updates().publish(UpdateFeed.NOTIFICATIONS, [model_to_dict(notification, recurse=False)])
     submit_with_context(NOTIFICATIONS_EXECUTOR, self.dispatch, notification)
+
+  def _is_repeat(self, type: str, message: str, key: tuple[str, ...] | None) -> bool:
+    """Whether the notice repeats one of the window; one that doesn't is remembered as sent, in the same step."""
+    now = utcnow()
+    with self.lock:
+      if type == "success" and key:
+        self._sent = {sent: at for sent, at in self._sent.items() if sent[2] != key}
+      if type not in ("warning", "error"):
+        return False
+      since = now - timedelta(seconds=config.NOTIFICATION_REPEAT_WINDOW_SECONDS)
+      self._sent = {sent: at for sent, at in self._sent.items() if at > since}
+      if (type, message, key) in self._sent:
+        return True
+      self._sent[type, message, key] = now
+      return False
 
   def get_notification_value(self, key: str, default=None):
     with self.lock:
@@ -189,7 +203,7 @@ class Notifications(Base):
         continue
       try:
         failure = _request_webhook("POST", webhook_url, channel["name"], timeout=config.NOTIFICATION_TIMEOUT_SECONDS,
-                                   json=channel["payload"](instance, source))
+                                   delays=config.NOTIFICATION_RETRY_DELAYS, json=channel["payload"](instance, source))
         if failure:
           logger.error(f"Failed to send notification to {channel['name']}: {failure[0]}")
       except Exception as e:

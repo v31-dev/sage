@@ -1,4 +1,5 @@
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -288,6 +289,15 @@ class TestDispatch:
 
     assert "Failed to send notification to Discord: Discord answered HTTP 500" in caplog.text
 
+  @pytest.mark.parametrize("status, attempts", [(503, 2), (429, 2), (404, 1), (204, 1)])
+  def test_a_failure_that_clears_by_itself_is_tried_once_more_after_two_seconds(
+          self, configured_notifications, session, monkeypatch, status, attempts):
+    sleeps = []
+    monkeypatch.setattr(retry_module.time, "sleep", sleeps.append)
+    session.outcome = http_response(status)
+    configured_notifications.dispatch({"content": "hello"})
+    assert (len(session.calls), sleeps) == (attempts, [2] * (attempts - 1))
+
   def test_an_exception_is_logged_not_raised(self, configured_notifications, webhook, caplog):
     webhook.failure = RuntimeError("boom")
 
@@ -404,6 +414,43 @@ class TestRepeats:
     for _ in range(3):
       notifications.notify("Platform backup created.", level, key=("backup_platform",))
     assert len(sent) == len(self.stored()) == 3
+
+  def test_one_sent_by_many_threads_at_once_is_sent_once(self, notifications, hub, sent, thread_connections, eager_threads):
+    with ThreadPoolExecutor(8) as pool:
+      list(pool.map(lambda _: notifications.notify(self.FAILED, "error", key=("deploy", "c1")), range(40)))
+    assert (sent, len(self.stored())) == ([self.FAILED], 1)
+
+  def test_what_left_the_window_is_forgotten(self, notifications, hub, sent, clock):
+    for minute in range(3):
+      notifications.notify(f"{self.FAILED} {minute}", "error", key=("deploy", "c1"))
+      clock.advance(timedelta(minutes=15))
+    assert len(notifications._sent) == 1
+
+  def test_the_limit_holds_while_nothing_can_be_recorded(self, notifications, hub, sent, db, clock):
+    db.execute_sql("PRAGMA query_only = 1")
+    for _ in range(3):
+      notifications.notify(self.FAILED, "error", key=("deploy", "c1"))
+    notifications.notify("Demo / Web on w1 deployed.", "success", key=("deploy", "c1"))
+    notifications.notify(self.FAILED, "error", key=("deploy", "c1"))
+    assert sent == [self.FAILED, "Demo / Web on w1 deployed.", self.FAILED]
+
+
+class TestNotRecorded:
+  def test_a_notice_that_can_not_be_recorded_is_sent_to_the_channels_and_not_pushed(
+          self, configured_notifications, register, session, monkeypatch, db, caplog):
+    hub = register(Updates, Signals())
+    monkeypatch.setattr(notification, "submit_with_context", lambda executor, func, *args: func(*args))
+    db.execute_sql("PRAGMA query_only = 1")
+
+    configured_notifications.notify("Deploy of Demo / Web on w1 failed", "error", "/projects/demo/web", ("deploy", "c1"))
+
+    [(method, url, request)] = session.calls
+    [embed] = request["json"]["embeds"]
+    assert (method, url, embed["description"], embed["fields"][0]["value"]) == (
+        "POST", URL, "Deploy of Demo / Web on w1 failed", "https://manager.core.example.test/projects/demo/web")
+    assert (hub.published, Notification.select().count()) == ([], 0)
+    assert [message for message in caplog.messages if "record" in message] == [
+        "Could not record a notice, which is only sent: attempt to write a readonly database"]
 
 
 class TestList:

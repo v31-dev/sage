@@ -7,7 +7,7 @@ from services.builds.commands import interrupt_builds
 from services.certs import Certs
 from services.db import migration_log
 from services.db.database import Database
-from services.history import interrupt_tasks, save_tasks
+from services.history import interrupt_tasks
 from services.logs import Logs
 from services.metrics import Metrics
 from services.notification import Notifications
@@ -82,7 +82,7 @@ class Manager(
       self.removal_failures = {}
       self.cert_failures: dict[str, str] = {}
 
-      self.task_queue = TaskQueue(scopes=SCOPES, executors=LANES, names=TASK_NAMES, save=save_tasks, interrupt=interrupt_tasks,
+      self.task_queue = TaskQueue(scopes=SCOPES, executors=LANES, names=TASK_NAMES, save=self._save_tasks, interrupt=interrupt_tasks,
                                   notify=self._queue_changed)
 
       # Initialize all services

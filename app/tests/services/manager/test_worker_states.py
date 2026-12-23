@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 import config
+from services import notification
 from services.certs import Certs
 from services.cloudflare import Cloudflare, CloudflareError
 from services.containers.placement import runtime_name
@@ -423,6 +424,25 @@ class TestEvents:
       await manager.observe_workers()
     assert [(action, reason["status"]) for _, action, _, reason in events()] == [("connectivity", "offline")]
     assert notices() == [("error", "Worker w1 is offline.", "https://manager.core.example.test/workers/w1")]
+
+  async def test_each_change_is_told_once_while_its_event_can_not_be_recorded(self, manager, tailnet, workers, db, monkeypatch):
+    sent = []
+    monkeypatch.setattr(notification, "submit_with_context", lambda executor, func, notice: sent.append(notice.content))
+    tailnet.answers = {"w1": "reachable"}
+    ready("w1")
+    await manager.observe_workers()
+    db.execute_sql("PRAGMA query_only = 1")
+    tailnet.answers = {"w1": "unreachable"}
+    for _ in range(3):
+      await manager.observe_workers()
+    # It comes back not ready, so its event is due in the same step as its notice.
+    Workers().record_setup("w1", "failed")
+    tailnet.answers = {"w1": "reachable"}
+    for _ in range(3):
+      await manager.observe_workers()
+    db.execute_sql("PRAGMA query_only = 0")
+    await manager.observe_workers()
+    assert (sent, events()) == (["Worker w1 is offline.", "Worker w1 is back online."], [])
 
   @pytest.mark.parametrize("found", ["unreachable", "unknown"], ids=["not over the tailnet", "manager cut off"])
   async def test_a_worker_whose_tunnel_still_answers_is_not_offline_until_its_tunnel_is_down_too(

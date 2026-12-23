@@ -13,7 +13,7 @@ from services.db.models import TASK_ENDED, TASK_OPEN, Container, ContainerEvent,
 from services.db.writes import write
 from services.updates import UpdateFeed, Updates
 from utils.common import utcnow
-from utils.db import like_literal
+from utils.db import like_literal, unwritable
 from utils.logging import task_id, task_times
 from utils.queue import QueuedTask
 from values.names import qualified_name
@@ -25,15 +25,15 @@ def record_container_event(container: Container, action: str, transition: str, o
                            reason: dict | None = None, dedupe_key: str | None = None, task: str | None = None) -> bool:
   """Appends what happened to the container, with its `task` (`_event_task` when not given) and the operation it happened
   to, whose details it names under its own `reason`, and sends it to the container's events feed; False when an event
-  with `dedupe_key` is already recorded."""
+  with `dedupe_key` is already recorded, or an observed one can't be (`_append`)."""
   application = container.application
   details = operation.details if operation is not None else None
-  recorded = list(ContainerEvent.insert(
+  recorded = _append(transition, ContainerEvent.insert(
       container=container.id, subject_id=container.id, action=action, transition=transition,
       operation_id=operation.id if operation is not None else None,
       reason={**details, **(reason or {})} if details else reason, task_id=task or _event_task(transition), dedupe_key=dedupe_key,
       application_name=qualified_name(application.project_id, application.name), worker_hostname=container.worker_id,
-  ).on_conflict_ignore().returning(ContainerEvent).execute())
+  ).on_conflict_ignore().returning(ContainerEvent))
   if recorded:
     Updates().publish(UpdateFeed.CONTAINER_EVENTS, _with_task_times(recorded, _running_task()), container.id)
   return bool(recorded)
@@ -42,15 +42,28 @@ def record_container_event(container: Container, action: str, transition: str, o
 def record_worker_event(hostname: str, action: str, transition: str, operation_id: str | None = None,
                         reason: dict | None = None, dedupe_key: str | None = None) -> bool:
   """Appends what happened to the worker, linked to its row when it has one, with its task (`_event_task`), and sends it
-  to the worker's events feed; False when an event with `dedupe_key` is already recorded."""
-  recorded = list(WorkerEvent.insert(
+  to the worker's events feed; False when an event with `dedupe_key` is already recorded, or an observed one can't be
+  (`_append`)."""
+  recorded = _append(transition, WorkerEvent.insert(
       worker=Worker.select(Worker.hostname).where(Worker.hostname == hostname).scalar(), subject_id=hostname,
       action=action, transition=transition, operation_id=operation_id, reason=reason,
       task_id=_event_task(transition), dedupe_key=dedupe_key,
-  ).on_conflict_ignore().returning(WorkerEvent).execute())
+  ).on_conflict_ignore().returning(WorkerEvent))
   if recorded:
     Updates().publish(UpdateFeed.WORKER_EVENTS, _with_task_times(recorded, _running_task()), hostname)
   return bool(recorded)
+
+
+def _append(transition: str, insert) -> list:
+  """The event's row, none when it is already recorded. An observation the database can't take is left out: what was
+  seen has changed all the same, and a check that failed for it would tell of it again."""
+  try:
+    return list(insert.execute())
+  except Exception as error:
+    if transition != "observed" or (message := unwritable(error)) is None:
+      raise
+    logger.error(f"An observed change is left out of the history: {message}")
+    return []
 
 
 def _event_task(transition: str) -> str | None:

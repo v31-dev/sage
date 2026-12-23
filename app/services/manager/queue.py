@@ -1,10 +1,12 @@
 import logging
 
-from services.history import container_events, task_history_filters
+from services.history import container_events, save_tasks, task_history_filters
+from services.notification import Notifications
 from services.settings import SETTING_DEFINITIONS
 from services.updates import Fact, UpdateFeed, Updates, UpdateSource
-from utils.executor import LANES
-from utils.queue import Added, Cancelled, Store
+from utils.db import unwritable
+from utils.executor import LANES, NOTIFICATIONS_EXECUTOR, submit_with_context
+from utils.queue import Added, Cancelled, Changes, Store
 
 from .lifecycle import REQUESTS
 from .settings import SETTING_SECTIONS
@@ -145,6 +147,18 @@ class QueueMixin:
   def interrupt_lost_tasks(self) -> list[dict]:
     """Ends as interrupted the stored tasks the queue doesn't hold (`TaskQueue.interrupt_lost`); their rows."""
     return self.task_queue.interrupt_lost()
+
+  def _save_tasks(self, changes: Changes) -> list[dict]:
+    """Stores the queue's tasks (`save_tasks`); a notice says so when the database can't be written."""
+    try:
+      return save_tasks(changes)
+    except Exception as error:
+      if message := unwritable(error):
+        # On its own thread: the queue may hold its admission lock here, on the event loop.
+        submit_with_context(NOTIFICATIONS_EXECUTOR, Notifications().notify,
+                            f"{message} Until it can, changes are refused, and tasks such as Deploys and scheduled "
+                            "backups don't start.", "error", key=("database",))
+      raise
 
   def _queue_changed(self, ended: list[dict]):
     """TaskQueue change hook, called from any thread after the tasks or the state changed, with the rows of the tasks that

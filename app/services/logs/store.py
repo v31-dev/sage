@@ -17,7 +17,7 @@ from playhouse.sqlite_ext import FTS5Model
 import config
 from services.db.migrator import discard, unsound
 from utils.common import utcnow
-from utils.db import like_literal
+from utils.db import SqliteFile, like_literal
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +84,7 @@ def stored_time(value: datetime | str) -> str:
 
 
 def open_db(path: Path) -> SqliteDatabase:
-  db = SqliteDatabase(
+  db = SqliteFile(
       path,
       pragmas={
           "journal_mode": "wal",

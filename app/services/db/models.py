@@ -1,12 +1,13 @@
-from peewee import SQL, BooleanField, CharField, Check, DateTimeField, FloatField, ForeignKeyField, IntegerField, Model, SqliteDatabase
+from peewee import SQL, BooleanField, CharField, Check, DateTimeField, FloatField, ForeignKeyField, IntegerField, Model
 from playhouse.sqlite_ext import AutoIncrementField
 
 from services.db.fields import (AlphaNumericField, ChoiceField, CleanCharField, EncryptedJSONField, EncryptedKeyValueField, EncryptedTextField,
                                 JSONField, LabelField, OriginListField)
 from utils.common import new_id, utcnow
+from utils.db import SqliteFile
 
 # Deferred: opened by Database at startup.
-db = SqliteDatabase(None)
+db = SqliteFile(None)
 
 
 class BaseModel(Model):

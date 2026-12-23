@@ -23,7 +23,7 @@ and pushed updates. Feature-specific workflows live in code (`app/services/`), d
 
 - **Routes hold no policy:** a route calls a resource command or a `Manager.request_*` method and returns the reader's
   payload or task ID(s). Global handlers in `app/api.py` map `ValueError` → 400, `LookupError` → 404, and
-  `utils.errors.Conflict` → 409.
+  `utils.errors.Conflict` → 409. A database that can't be written (a full disk, say) is a 503 that says why.
 - **Inline CRUD vs. queued work:**
   - Local configuration CRUD (projects, applications, volumes, files, domains, settings, attaching containers) runs
     synchronously in a single non-nested `db.atomic("IMMEDIATE")` transaction (`services/db/writes.py`), publishes
@@ -164,7 +164,7 @@ Executor pools live in `app/utils/executor.py`:
 | `LANES["main"]` | 6 | All scoped tasks and observations; blocking I/O (Cloudflare, S3, ACME, `tailscale` CLI, encryption, heavy file I/O) |
 | `LANES["common"]` | 1 | Unscoped scheduled housekeeping (log/history/safety-copy cleanup, daily summary) |
 | `UPDATES_EXECUTOR` | 2 | Computing pushed Socket.IO state topics off the event loop |
-| `NOTIFICATIONS_EXECUTOR` | 1 | Fire-and-forget notification channel delivery |
+| `NOTIFICATIONS_EXECUTOR` | 1 | Fire-and-forget notification channel delivery, and the notice that the database can't be written |
 | `LOGS_EXECUTOR` | 1 | Worker Vector log ingestion and application log markers |
 
 - **Async vs. sync tasks:** async tasks run on the event loop (holding no pool thread while awaiting `asyncssh`) and

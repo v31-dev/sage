@@ -18,7 +18,8 @@ LANES = {
 # The topics pushed over Socket.IO (`Updates`) are computed here.
 UPDATES_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="sage-updates")
 
-# Fire-and-forget webhook sends (Manager.notify); not a queue lane.
+# Fire-and-forget webhook sends, and the whole notice, its row included, that the database can't be written; not a queue
+# lane.
 NOTIFICATIONS_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sage-notifications")
 
 # Log ingestion and Sage's markers: a request-path write to the log files, so it stays off the operation queue. One

@@ -161,7 +161,6 @@ class ContainersMixin:
         state = current[container.id]
         change, now = health_change(seen.get(container.id), state.view, state.runtime)
         if change is not None:
-          # The notice first: a repeat within its window is only logged, so a call that raises after it can run again.
           label, page = self.container_notice(container)
           streak = {None: "", 0: "", 1: " once"}.get(state.runtime.reading.failing_streak,
                                                      f" {state.runtime.reading.failing_streak} times in a row")

@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 
 import pytest
+from peewee import OperationalError
 
 import config
 from services.builds.commands import begin_build, settle_build
@@ -162,6 +163,29 @@ class TestEventFeeds:
     record_container_event(container, "health", "observed", reason={"health": "unhealthy"})
     [(_, [row], _)] = published
     assert (row["task_id"], row["task"]) == (None, None)
+
+
+class TestUnwritableDatabase:
+  @pytest.fixture(params=["container", "worker"])
+  def record(self, request, container, worker, db):
+    db.execute_sql("PRAGMA query_only = 1")
+    if request.param == "container":
+      return lambda transition: record_container_event(container, "health", transition)
+    return lambda transition: record_worker_event(worker.hostname, "readiness", transition)
+
+  def test_an_observation_is_left_out_with_a_line_in_the_log(self, record, published, caplog):
+    assert record("observed") is False
+    assert published == []
+    assert caplog.messages == ["An observed change is left out of the history: Sage can't write to its database: it is read-only."]
+
+  def test_an_event_of_an_operation_is_an_error(self, record):
+    with pytest.raises(OperationalError, match="readonly"):
+      record("admitted")
+
+  def test_another_error_of_an_observation_is_an_error(self, container, db):
+    db.drop_tables([ContainerEvent], safe=False)
+    with pytest.raises(OperationalError, match="no such table"):
+      record_container_event(container, "health", "observed")
 
 
 class TestReadingAfter:

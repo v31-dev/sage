@@ -1,15 +1,18 @@
 
+import threading
 from types import SimpleNamespace
 
 import pytest
+from peewee import OperationalError
 
 from services.history import save_tasks, task_history
 from services.manager.lifecycle import REQUESTS
-from services.manager.queue import TASK_NAMES, QueueMixin
+from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
+from services.notification import Notifications
 from services.updates import Fact, UpdateFeed, Updates, UpdateSource
 from tests.conftest import Signals
-from utils.executor import LANES
-from utils.queue import QueuedTask, Store
+from utils.executor import LANES, NOTIFICATIONS_EXECUTOR
+from utils.queue import Outcome, QueuedTask, Store, TaskQueue
 
 
 @pytest.fixture
@@ -150,3 +153,63 @@ class TestStores:
     assert {name for name, store in TASK_NAMES.items() if store == Store.FAILURE and not name.startswith("check_")} == {
         "observe_workers", "refresh_worker_paths", "list_tunnels", "connect_cloudflare", "reconcile_worker", "reconcile_dns",
         "observe_containers", "list_records", "read_record", "flush_metrics"}
+
+
+class TestUnwritableDatabase:
+  TEXT = ("Sage can't write to its database: it is read-only. Until it can, changes are refused, and tasks such as Deploys and "
+          "scheduled backups don't start.")
+
+  @pytest.fixture
+  def told(self, register):
+    """The notices sent, each with the thread it was sent on."""
+    told = []
+    register(Notifications, SimpleNamespace(
+        notify=lambda *args, **kwargs: told.append((args, kwargs, threading.current_thread().name))))
+    return told
+
+  @pytest.fixture
+  def queue(self, db, told):
+    manager = QueueMixin()
+    manager.task_queue = TaskQueue(SCOPES, LANES, save=manager._save_tasks, names=TASK_NAMES)
+    return manager.task_queue
+
+  @staticmethod
+  def add(queue, name="deploy"):
+    return queue.add_task(task=lambda: None, key=(name,), scopes=set(), executor="main")
+
+  @staticmethod
+  def sent():
+    """Waits for what was handed to the notifications' thread."""
+    NOTIFICATIONS_EXECUTOR.submit(lambda: None).result()
+
+  def test_a_request_that_can_not_be_stored_is_refused_and_told(self, db, queue, told):
+    db.execute_sql("PRAGMA query_only = 1")
+    with pytest.raises(OperationalError):
+      self.add(queue)
+    self.sent()
+    [(args, kwargs, thread)] = told
+    assert (args, kwargs) == ((self.TEXT, "error"), {"key": ("database",)})
+    assert thread.startswith("sage-notifications")
+
+  async def test_a_start_that_can_not_be_stored_is_told(self, db, queue, told):
+    self.add(queue)
+    db.execute_sql("PRAGMA query_only = 1")
+    queue.dispatch_tick()
+    self.sent()
+    assert [args[0] for args, *_ in told] == [self.TEXT]
+    assert len(queue.snapshot()["queued"]) == 1
+
+  def test_best_effort_work_goes_on_and_is_told(self, db, queue, told):
+    db.execute_sql("PRAGMA query_only = 1")
+    assert self.add(queue, "purge_history").outcome == Outcome.ACCEPTED
+    self.sent()
+    assert [args[0] for args, *_ in told] == [self.TEXT]
+
+  def test_another_error_is_raised_and_not_told(self, db, queue, told, monkeypatch):
+    def broken(changes):
+      raise KeyError("a mistake")
+    monkeypatch.setattr("services.manager.queue.save_tasks", broken)
+    with pytest.raises(KeyError):
+      self.add(queue)
+    self.sent()
+    assert told == []

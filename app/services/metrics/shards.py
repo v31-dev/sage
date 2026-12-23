@@ -1,9 +1,10 @@
 """A host's metrics file: its size, its minutes and its containers' minutes."""
 from pathlib import Path
 
-from peewee import CharField, CompositeKey, DateTimeField, FloatField, IntegerField, Model, SqliteDatabase
+from peewee import CharField, CompositeKey, DateTimeField, FloatField, IntegerField, Model
 
 from services.db.migrator import discard, migrate, models_schema, unsound
+from utils.db import SqliteFile
 
 from . import migrations
 
@@ -11,7 +12,7 @@ from . import migrations
 def open_shard(path: str, again: bool = True) -> dict:
   """The host's file at `path`, created when missing and started again empty, once, when it isn't a sound database:
   its database and its models by name."""
-  db = SqliteDatabase(
+  db = SqliteFile(
       path,
       pragmas={
           "journal_mode": "wal",

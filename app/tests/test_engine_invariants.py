@@ -1313,20 +1313,20 @@ def test_pure_modules_reach_no_client_singleton_queue_or_updates():
   assert not violations, "Pure modules must stay pure:\n" + "\n".join(violations)
 
 
-MODEL_IMPORTS = re.compile(r"(peewee|playhouse/sqlite_ext|services/db/fields|utils/common)/[A-Za-z_]+")
+MODEL_IMPORTS = re.compile(r"(peewee|playhouse/sqlite_ext|services/db/fields|utils/common)/[A-Za-z_]+|utils/db/SqliteFile")
 
 
 def test_models_declare_schema_codecs_and_constraints_only():
-  """`services/db/models.py` declares the schema, its codecs and constraints: it imports only Peewee, the field codecs
-  and the clock, opens no database at import (`SqliteDatabase(None)`), and holds no method but `BaseModel.save`'s
+  """`services/db/models.py` declares the schema, its codecs and constraints: it imports only Peewee, the field codecs,
+  the database's class and the clock, opens no database at import (`SqliteFile(None)`), and holds no method but `BaseModel.save`'s
   timestamp, so no save hook or signal reaches another resource."""
   modules, functions, *_ = _codebase()
   [models] = [module for module in modules if module.name == "services/db/models"]
   violations = [f"imports {target.replace('/', '.')}" for target in models.imports.values() if not MODEL_IMPORTS.fullmatch(target)]
   violations += [f"{fn.where}: {fn.name}" for fn in functions if fn.module is models and fn.name != "BaseModel.save"]
   violations += [f"{models.path}:{node.lineno}: {ast.unparse(node)}" for node in ast.walk(models.tree)
-                 if isinstance(node, ast.Call) and _dotted(node.func)[-1:] == ["SqliteDatabase"]
-                 and ast.unparse(node) != "SqliteDatabase(None)"]
+                 if isinstance(node, ast.Call) and _dotted(node.func)[-1:] in (["SqliteDatabase"], ["SqliteFile"])
+                 and ast.unparse(node) != "SqliteFile(None)"]
   assert not violations, "Models declare schema, codecs and constraints only:\n" + "\n".join(violations)
 
 
