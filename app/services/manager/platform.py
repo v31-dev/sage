@@ -135,12 +135,12 @@ class PlatformMixin:
     if session is None:
       return None
     if slot is None:
-      key, on_conflict, timing = ("backup_platform",), OnConflict.REPLACE, {"requested_at": utcnow().isoformat()}
+      name, key, on_conflict, timing = "backup_platform", ("backup_platform",), OnConflict.REPLACE, {"requested_at": utcnow().isoformat()}
     else:
       at = slot.replace(second=0, microsecond=0).isoformat()
-      key, on_conflict, timing = ("backup_platform", at), OnConflict.DEDUP, {"slot": at}
+      name, key, on_conflict, timing = "backup_platform_automatic", ("backup_platform", at), OnConflict.DEDUP, {"slot": at}
     params = {"storage_id": session.identity, **timing}
-    return self.add_task(task=self.backup_platform, key=key, scopes={archive_write_scope("platform")},
+    return self.add_task(task=self.backup_platform, name=name, key=key, scopes={archive_write_scope("platform")},
                          executor="main", params=params, inputs={"note": cleaned}, on_conflict=on_conflict).task_id
 
   def request_backup_catch_up(self, platform_cron: str):

@@ -1,13 +1,15 @@
 
 import threading
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 from peewee import OperationalError
 
-from services.history import save_tasks, task_history
+from services.db.models import Task
+from services.history import interrupt_tasks, save_tasks, task_history
 from services.manager.lifecycle import REQUESTS
-from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
+from services.manager.queue import NAMED, ONE_TIME, SCOPES, TASK_NAMES, QueueMixin
 from services.notification import Notifications
 from services.updates import Fact, UpdateFeed, Updates, UpdateSource
 from tests.conftest import Signals
@@ -111,6 +113,98 @@ class TestEndedTasks:
   def test_a_change_that_ends_no_task_publishes_nothing(self, db, hub):
     TestQueueFacts.Queue()._queue_changed(save_tasks([(finished(), "running")]))
     assert hub.published == []
+
+
+class TestInterrupted:
+  """The notice of the tasks found interrupted."""
+
+  @pytest.fixture
+  def manager(self, db, hub, monkeypatch):
+    monkeypatch.setattr(Notifications, "dispatch", lambda self, notification: None)
+    manager = QueueMixin()
+    manager.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": None}, save=save_tasks, interrupt=interrupt_tasks)
+    return manager
+
+  @staticmethod
+  def leave(name, task_id, started=True, labels=None):
+    save_tasks([(finished(name=name, task_id=task_id, labels=labels or {}), "queued")])
+    if started:
+      Task.update(status="running", started_at=Task.created_at).where(Task.task_id == task_id).execute()
+
+  def test_what_is_asked_for_again_is_not_told(self, manager, notices):
+    names = ("stop", "build", "add_worker", "discover_backups", "recover", "prune_worker")
+    for name in names:
+      self.leave(name, name)
+    assert len(manager.interrupt_lost_tasks()) == len(names)
+    assert notices() == []
+
+  def test_one_time_actions_are_told_once_and_together_by_what_they_act_on(self, manager, notices):
+    self.leave("restore", "t1", labels={"Application": "shop / web", "Worker": "w1"})
+    self.leave("clear_store", "t2", started=False)
+    self.leave("prune_worker", "t3")
+    manager.interrupt_lost_tasks()
+    manager.interrupt_lost_tasks()
+    [(type, content, _)] = notices()
+    assert type == "warning"
+    assert content.startswith("Interrupted, and may not have finished: ")
+    assert "Restore (shop / web, w1)" in content and "Deletion of all S3 backups" in content and "prune" not in content
+
+  def test_a_schedules_backup_is_told_only_once_it_started(self, manager, notices):
+    """One that had not is asked for again at the start (`request_backup_catch_up`)."""
+    for name in ("backup_automatic", "backup_platform_automatic"):
+      self.leave(name, f"{name}-waiting", started=False)
+    manager.interrupt_lost_tasks()
+    assert notices() == []
+    self.leave("backup_platform", "asked", started=False)
+    self.leave("backup_automatic", "ran")
+    manager.interrupt_lost_tasks()
+    [(_, content, _)] = notices()
+    assert "Platform backup" in content and "Automatic backup" in content
+
+  def test_only_the_first_are_named(self, manager, notices):
+    for index in range(NAMED + 2):
+      self.leave("reboot_worker", f"t{index}", labels={"Worker": f"w{index}"})
+    manager.interrupt_lost_tasks()
+    [(_, content, _)] = notices()
+    assert content.count("Worker restart") == NAMED and "and 2 more" in content
+
+  def test_its_link_shows_what_was_found_then_and_nothing_found_before_or_since(self, manager, notices):
+    self.leave("restore", "then")
+    manager.interrupt_lost_tasks()
+    link = notices()[0][2]
+    path, _, query = link.partition("?")
+    found = Task.get_by_id("then").finished_at
+    for task_id, hours in (("before", -1), ("since", 1)):
+      self.leave("restore", task_id)
+      at = found + timedelta(hours=hours)
+      Task.update(status="interrupted", created_at=at, finished_at=at).where(Task.task_id == task_id).execute()
+    values = dict(part.split("=") for part in query.split("&"))
+    assert path.endswith("/tasks")
+    shown = task_history(status=values["status"], from_ts=datetime.fromisoformat(values["from"]),
+                         to_ts=datetime.fromisoformat(values["to"]))
+    assert [task["task_id"] for task in shown["tasks"]] == ["then"]
+
+  def test_the_queue_says_which_tasks_a_restart_drops(self, manager):
+    names = ("backup", "clear_store", "backup_automatic", "delete_archive", "delete_volume_archives", "deploy", "prune_worker")
+    for name in names:
+      manager.add_task(task=lambda: None, key=(name,), scopes=set(), executor="main",
+                       params={"container_id": "c1"}, inputs={"deploy": SimpleNamespace(content_hash="h")})
+    assert [task["name"] for task in manager.task_snapshot()["queued"] if task["dropped_by_restart"]] == ["backup", "clear_store"]
+
+  def test_every_stored_task_is_a_one_time_action_or_left_out_on_purpose(self):
+    """A new one that nothing asks for again belongs in `ONE_TIME`, or its loss is silent."""
+    assert {name for name, store in TASK_NAMES.items() if store == Store.REQUIRED} - ONE_TIME.keys() == {
+        # From the container's intent, or its record and runtime.
+        "deploy", "stop", "delete", "force_delete", "build", "recover", "reset", "reboot_start",
+        # From the worker's row, or its observation.
+        "add_worker", "remove_worker", "converge_worker", "discover_builds",
+        # By a start.
+        "discover_backups", "refresh_latest_release",
+        # Not worth a notice.
+        "send_summary_notification", "test_notifications", "test_s3"}
+
+  def test_every_one_is_a_task_stored_as_it_is_accepted(self):
+    assert {TASK_NAMES[name] for name in ONE_TIME} == {Store.REQUIRED}
 
 
 @pytest.mark.parametrize("given_up", [True, False])

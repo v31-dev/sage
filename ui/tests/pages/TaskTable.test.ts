@@ -34,6 +34,7 @@ const queued: QueueTask = {
   queued_at: at(0),
   started_at: null,
   quiet: false,
+  dropped_by_restart: false,
   after: null,
 }
 

@@ -15,6 +15,18 @@ from services.db.migrator import SchemaRefused
 from services.db.models import Backup, BaseEvent, BaseModel, Container, ContainerEvent, Instance, Project, Setting, Worker, WorkerEvent
 from services.db.models import db as database
 from utils.common import utcnow
+from utils.logging import task_id
+
+
+@contextlib.contextmanager
+def running(task):
+  """Runs the block as the task."""
+  token = task_id.set(task)
+  try:
+    yield
+  finally:
+    task_id.reset(token)
+
 
 ORPHAN_DOMAIN = [
     "PRAGMA foreign_keys=OFF",
@@ -411,24 +423,28 @@ class TestPlatformCopies:
     [copy] = config.DB_PATH.parent.glob("*.restore-*")
     assert self.tables(copy) == before and counts(database) != before
 
-  def test_the_open_tasks_are_carried_over_and_the_ended_ones_are_not(self, live, tmp_path):
+  def test_only_the_task_that_runs_it_is_carried_over(self, live, tmp_path):
+    """One whose end could not be stored is open too, but its work was on the database that is replaced."""
     from services.db.models import Task
+    Task.create(task_id="d1", name="delete_volume_archives", executor="main", status="running", started_at=utcnow())
     Task.create(task_id="r1", name="restore_platform", executor="main", status="running", params={"s3_path": "x"}, started_at=utcnow())
     [row] = Task.select().where(Task.task_id == "r1").dicts()
     Database().snapshot(tmp_path / "snapshot.db")
-    Database().install(tmp_path / "snapshot.db", {})
+    with running("r1"):
+      Database().install(tmp_path / "snapshot.db", {})
     assert list(Task.select().dicts()) == [row]
 
   @pytest.mark.parametrize("older", [None, *sorted((Path(__file__).parent / "migrations/schemas").glob("*.sql"))],
                            ids=lambda path: path.stem if path else "baseline")
-  def test_a_backup_of_every_version_gets_its_own_rows_and_the_open_task(self, live, tmp_path, older):
+  def test_a_backup_of_every_version_gets_its_own_rows_and_the_restores_task(self, live, tmp_path, older):
     from services.db.models import GlobalEnv, Task
     Task.create(task_id="r1", name="restore_platform", executor="main", status="running")
     with contextlib.closing(sqlite3.connect(tmp_path / "older.db")) as file:
       file.executescript(older.read_text() if older else migrations.BASELINE)
       file.execute(f"PRAGMA user_version = {int(older.stem.removeprefix('schema_')) if older else 0}")
       file.commit()
-    Database().install(tmp_path / "older.db", {})
+    with running("r1"):
+      Database().install(tmp_path / "older.db", {})
     assert [model.select().count() for model in (Instance, GlobalEnv, Worker)] == [1, 1, 0]
     assert [task.task_id for task in Task.select()] == ["r1"] and version(database) == len(migrations.STEPS)
 
@@ -489,6 +505,7 @@ folder, delay = Path(sys.argv[1]), sys.argv[2]
 config.DATA_DIR, config.DB_PATH, config.TMP_DIR = folder, folder / "data.db", folder / "tmp"
 from services.db import migrator
 from services.db.database import Database
+from utils.logging import task_id
 copy = migrator.copy_beside
 Database()
 def then_kill(*args):
@@ -500,6 +517,7 @@ def then_kill(*args):
     os.kill(os.getpid(), signal.SIGKILL)
   threading.Thread(target=kill).start()
 migrator.copy_beside = then_kill
+task_id.set("r1")
 Database().install(folder / "backup.db", {})
 time.sleep(5)
 """
@@ -510,7 +528,7 @@ time.sleep(5)
     ended = subprocess.run([sys.executable, "-c", script, str(folder), str(delay)], cwd=Path(config.__file__).parent, capture_output=True)
     assert ended.returncode == -9, ended.stderr.decode()
 
-  def test_an_install_killed_at_any_point_leaves_the_old_database_or_the_restored_one_and_its_open_task(self, live, tmp_path):
+  def test_an_install_killed_at_any_point_leaves_the_old_database_or_the_restored_one_and_its_own_task(self, live, tmp_path):
     from services.db.models import Notification, Task
     Project.insert_many([{"name": f"p{number}", "label": "x" * 2000} for number in range(1000)]).execute()
     Database().snapshot(tmp_path / "snapshot.db")

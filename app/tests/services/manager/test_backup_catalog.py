@@ -13,7 +13,7 @@ from services.backups.commands import apply_catalog
 from services.backups.keys import (APPLICATIONS_PREFIX, BACKUP_TIMESTAMP_FORMAT, archive_scope, archive_write_scope, full_key, metadata_key,
                                    store_scope, volume_archive_key)
 from services.db.models import Backup, Task, Volume
-from services.history import save_tasks
+from services.history import interrupt_tasks, save_tasks
 from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.builds import BuildsMixin
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
@@ -592,6 +592,71 @@ class TestVolumeDeletion:
     stores.configured = stores.b
     await manager.delete_volume_archives(volume.id, "sa")
     assert stores.a.keys() == {backup.s3_path} and Backup.get_by_id(backup.id).deleted_at is None
+
+
+class TestInterruptedDeletion:
+  """A deletion of archives that a restart cut off, on a queue that stores its tasks."""
+
+  @staticmethod
+  def restart(manager, save=save_tasks):
+    manager.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": manager.pool}, save=save,
+                                   interrupt=interrupt_tasks, notify=manager._queue_changed)
+
+  @pytest.fixture
+  def archive(self, manager, stores, volume):
+    self.restart(manager)
+    backup = row(stores.a, archive_key(volume), volume)
+    stores.a.put(backup.s3_path, full=True)
+    return backup
+
+  @pytest.mark.parametrize("of", ["backup", "volume"])
+  async def test_it_is_done_by_a_new_task_after_the_restart_without_a_notice(self, manager, stores, volume, archive, notices, of):
+    if of == "backup":
+      manager.request_backup_deletion(archive.id)
+    else:
+      manager.request_volume_deletion(volume.id)
+    [before] = queued(manager)
+    [first] = Task.select()
+    self.restart(manager)
+    manager.interrupt_lost_tasks()
+    assert queued(manager) == [before]
+    await manager.run()
+    assert stores.a.keys() == set() and Backup.get_by_id(archive.id).deleted_at is not None
+    assert Task.get_by_id(first.task_id).status == "interrupted"
+    assert [task.status for task in Task.select().where(Task.task_id != first.task_id)] == ["completed"]
+    manager.interrupt_lost_tasks()
+    assert queued(manager) == [] and notices() == []
+
+  async def test_one_that_had_finished_is_done_twice_without_harm(self, manager, stores, archive, notices):
+    manager.request_backup_deletion(archive.id)
+    [first] = Task.select()
+    await manager.run()
+    Task.update(status="running", finished_at=None).where(Task.task_id == first.task_id).execute()
+    self.restart(manager)
+    manager.interrupt_lost_tasks()
+    await manager.run()
+    assert sorted(task.status for task in Task.select()) == ["completed", "interrupted"]
+    assert Backup.get_by_id(archive.id).deleted_at is not None and notices() == []
+
+  def test_one_that_can_not_be_asked_for_again_is_told(self, manager, archive, notices):
+    def full(changes):
+      raise RuntimeError("the disk is full")
+
+    manager.request_backup_deletion(archive.id)
+    self.restart(manager, save=full)
+    manager.interrupt_lost_tasks()
+    assert queued(manager) == []
+    [(level, content, _)] = notices()
+    assert level == "warning" and "Deletion of a backup (data)" in content
+
+  def test_the_clearing_of_the_store_is_only_told(self, manager, stores, archive, notices):
+    """Asked again it would delete the backups taken since."""
+    target = stores.a.target
+    manager.request_store_clear(target.endpoint, target.bucket, target.path)
+    self.restart(manager)
+    manager.interrupt_lost_tasks()
+    assert queued(manager) == []
+    assert "Deletion of all S3 backups" in notices()[0][1]
 
 
 class TestClear:

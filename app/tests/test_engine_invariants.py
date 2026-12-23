@@ -1187,13 +1187,18 @@ def test_placement_writers_stop_their_leftovers():
 
 def test_no_queue_readers_read_identity_from_params():
   """Queue readers identify a task by its key, scopes or name, never its `params`, which only its body reads (as
-  arguments): nothing outside `utils/queue.py` reads a task's `params`."""
+  arguments): nothing outside `utils/queue.py` reads a task's `params`. `_ask_again` may: what it reads is the stored row
+  of a task that ended, whose params it gives to a new one."""
   modules, *_ = _codebase()
   violations = []
   for m in modules:
     if m.path == "utils/queue.py":
       continue
+    allowed = {inner for node in ast.walk(m.tree) if m.path == "services/manager/queue.py"
+               and isinstance(node, ast.FunctionDef) and node.name == "_ask_again" for inner in ast.walk(node)}
     for node in ast.walk(m.tree):
+      if node in allowed:
+        continue
       if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and node.slice.value == "params":
         violations.append(f"{m.path}:{node.lineno}: reads ['params']")
       elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get"

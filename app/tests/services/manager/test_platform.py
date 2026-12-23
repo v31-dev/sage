@@ -22,7 +22,7 @@ from services.db.database import Database
 from services.db.migration_log import record
 from services.db.models import Backup, Build, ContainerEvent, Instance, Notification, Task, Worker, db
 from services.domains.state import Domains
-from services.history import save_tasks
+from services.history import interrupt_tasks, save_tasks
 from services.logs import Logs
 from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.platform import PlatformMixin
@@ -200,6 +200,7 @@ class TestBackup:
     assert [(tuple(task["key"]), task["params"]) for task in manager.task_queue.snapshot()["queued"]] == [
         (("backup_platform",), {"storage_id": "sa", "requested_at": clock.current.isoformat()}),
         (("backup_platform", slot), {"storage_id": "sa", "slot": slot})]
+    assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["backup_platform", "backup_platform_automatic"]
     assert manager.task_queue.snapshot()["queued"][0]["task_id"] == user
 
   def test_a_users_replaces_the_one_waiting(self, manager, stores):
@@ -509,6 +510,22 @@ class TestRestore:
     manager.request_platform_restore(Backup.get().id)
     await manager.run()
     assert states == [["interrupted", "succeeded"]]
+
+  async def test_no_task_from_before_it_is_left_but_its_own(self, manager, stores):
+    """A deletion whose end could not be stored would be asked again, on a volume the restore may have brought back."""
+    Settings().set("s3", STORE_A)
+    await take(manager)
+    manager.task_queue = TaskQueue(SCOPES, {"main": manager.pool}, names=TASK_NAMES, save=save_tasks, interrupt=interrupt_tasks,
+                                   notify=manager._queue_changed)
+    Task.create(task_id="d1", name="delete_volume_archives", executor="main", status="running", started_at=utcnow(),
+                params={"volume_id": "v1", "storage_id": "sa"})
+    rows, real = [], manager.end_restore
+    manager.end_restore = lambda: rows.extend(Task.select(Task.task_id, Task.status).tuples()) or real()
+    restore = manager.request_platform_restore(Backup.get().id)
+    await manager.run()
+    assert rows == [(restore, "running")]
+    assert manager.interrupt_lost_tasks() == []
+    assert Task.get_by_id(restore).status == "completed" and Task.get_or_none(Task.task_id == "d1") is None
 
   async def test_a_cleanup_error_after_install_still_finalizes_the_restore(
           self, manager, stores, worker, application, monkeypatch):

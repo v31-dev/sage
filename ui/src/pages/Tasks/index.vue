@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import FieldHelp from '@/components/FieldHelp.vue'
@@ -11,7 +12,7 @@ import TaskTable from './TaskTable.vue'
 import { useDesktop } from '@/composables/useDesktop'
 import { useFeedList } from '@/composables/useFeedList'
 import { useWatchedState } from '@/composables/useWatchedState'
-import { localTimeToUTC } from '@/lib/utils'
+import { localTimeToUTC, parseDate, toLocalTime } from '@/lib/utils'
 import {
   fetchTaskHistory,
   fetchTaskHistoryFilters,
@@ -39,8 +40,28 @@ const {
 const desktop = useDesktop()
 const queue = computed(() => queueData.value ?? { running: [], queued: [] })
 const choices = ref<TaskHistoryFilters>({ names: [], executors: [], statuses: [] })
-// From and To are local times, as their fields hold them.
-const filters = ref({ name: '', executor: '', status: '', scope: '', label: '', from: '', to: '' })
+const route = useRoute()
+
+function linked(key: string) {
+  const value = route.query[key]
+  return typeof value === 'string' ? value : ''
+}
+
+function linkedTime(key: string) {
+  const time = parseDate(linked(key))
+  return Number.isNaN(time.getTime()) ? '' : toLocalTime(time)
+}
+
+// From and To are local times, as their fields hold them. A notice's link sets the first filters, its times in UTC.
+const filters = ref({
+  name: '',
+  executor: '',
+  status: linked('status'),
+  scope: '',
+  label: '',
+  from: linkedTime('from'),
+  to: linkedTime('to'),
+})
 
 // A quiet task shows only once it fails, in the finished list.
 const queueSections = computed(() => [

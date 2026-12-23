@@ -10,6 +10,7 @@ import config
 from services.base import Base
 from utils.common import new_id, utcnow
 from utils.db import SqliteFile
+from utils.logging import task_id
 
 from . import migrations, migrator
 from .models import (Application, Backup, Build, Container, ContainerEvent, Domain, DomainCaller, File, GlobalEnv, Instance, Notification, Project,
@@ -19,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 MODELS = [Setting, Instance, GlobalEnv, Project, Application, Volume, File, Domain, DomainCaller, Worker, Container, ContainerEvent, WorkerEvent,
           Notification, Backup, Task, Build]
-# What happened rather than what is configured: never in a platform backup, and emptied by a restore, but for the open tasks.
+# What happened rather than what is configured: never in a platform backup, and emptied by a restore, but for its own task.
 HISTORY = (ContainerEvent, WorkerEvent, Notification, Task)
 
 
@@ -73,7 +74,7 @@ class Database(Base):
     """Replaces the live database with the platform backup at `path` and returns its migration's run id. The backup file
     is made the restored state first, in place: checked, migrated, a fresh state generation, the sections in `settings`
     (key to values) kept over the backup's, the history and the Backup rows emptied (discovery rebuilds those), and the
-    live open tasks carried over, the restore's own among them. Then the live database is copied beside itself, to put
+    row of the task that runs it, if any, carried over, so that a kill shows. Then the live database is copied beside itself, to put
     back by hand, and last the file is copied in, which SQLite commits whole or not at all. So a failure or a kill leaves
     the old database or the restored one, never one in between.
     Blocking: offload it, with nothing else writing meanwhile: the platform restore runs it alone, in the queue's
@@ -89,7 +90,7 @@ class Database(Base):
     return run
 
   def _replace_live(self, file: SqliteDatabase, settings: dict[str, dict]):
-    open_tasks = list(Task.select().where(Task.finished_at.is_null()).dicts())
+    own_task = Task.select().where(Task.task_id == task_id.get()).dicts().first()
     with file.atomic():
       self._add_own_rows(file)
       Instance.update(state_generation=new_id()).execute(file)
@@ -98,8 +99,8 @@ class Database(Base):
             conflict_target=[Setting.key], preserve=[Setting.value, Setting.updated_at]).execute(file)
       for model in (*HISTORY, Backup):
         model.delete().execute(file)
-      if open_tasks:
-        Task.insert_many(open_tasks).execute(file)
+      if own_task is not None:
+        Task.insert(own_task).execute(file)
     migrator.copy_beside(config.DB_PATH, f"restore-{utcnow():%Y%m%d_%H%M%S}")
     file.connection().backup(db.connection())
 

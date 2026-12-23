@@ -72,7 +72,11 @@ trigger layer that only calls `Manager.request_*` functions.
     lines, and only if it failed or was cancelled as it ran.
 - **Interrupted tasks:** a row is history and never goes back into the queue. One that has no end while the queue
   doesn't hold its task is `interrupted`: at a start, every task the last run left, and later (checked every minute) one
-  whose end couldn't be stored.
+  whose end couldn't be stored. The deletion of a backup, or of a deleted volume's backups, is then asked again by a new
+  task with the row's params (`_ask_again`). Only idempotent tasks may be: the first may have finished, and the new one
+  runs at any later time, so the params have to name exactly what it acts on. One notice names the other one-time
+  actions among them (`ONE_TIME`), such as a backup or a restore, which nothing asks for again, and links to the Tasks
+  page filtered to what was found then.
 - **Locks:** the admission lock covers a decision about the waiting tasks, the transaction that stores it and the change
   in memory, so both agree. The queue lock, always taken after it, guards the memory alone. A tick that finds the
   admission lock taken starts nothing and leaves it to the next one.
@@ -112,14 +116,14 @@ Queue lifecycle states (`QueueState`: `running`, `paused`, `restoring`, `stoppin
 - **Restoring:** the restore route refuses with 409 while any other main-API mutation is in flight (`CHANGES` in
   `utils/api.py`); once accepted, `request_restore` enters `restoring` immediately. Every subsequent mutation and task
   request is refused, already-queued tasks drain, and `restore_platform` runs alone — replacing `data.db` in one copy,
-  with a fresh `state_generation` and the open task rows carried over, reloading settings/memory, and triggering startup
+  with a fresh `state_generation` and only its own task row carried over, reloading settings/memory, and triggering startup
   reconciliation in `finally`. If its start, or that of a required task queued before it, can't be stored, it is given
   up instead of refusing every request until it can: the queue runs again, and startup reconciliation follows.
 - **Stopping:** the first `SIGTERM`/`SIGINT` (`app/main.py`) stops the scheduler, drops pending tasks,
   cooperatively cancels running tasks (except a running platform restore) with `shutdown=True` so worker units stop
   cleanly, drains them, closes SSH connections, and checkpoints SQLite WAL before exit. A second signal exits
-  immediately. The tasks it cuts off are interrupted at the next start, as after a kill, and a Deploy, Stop or Delete among
-  them is asked again.
+  immediately. The tasks it cuts off are interrupted at the next start, as after a kill ("Interrupted tasks" in
+  [Operation Queue](#operation-queue)).
 
 ## Recovery
 

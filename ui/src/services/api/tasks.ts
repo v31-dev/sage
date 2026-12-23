@@ -23,6 +23,8 @@ export interface TaskRunTimes {
 export interface QueueTask extends TaskFields {
   queued_at: string
   quiet: boolean
+  // Whether it is a one-time action that a restart now would lose.
+  dropped_by_restart: boolean
   // The task it waits for, which was queued with it.
   after: string | null
 }

@@ -29,13 +29,9 @@ const { data: queue, error: tasksError } = useWatchedState<QueueResponse>({
 
 const state = computed(() => appStore.info?.state ?? 'running')
 const running = computed(() => queue.value?.running ?? [])
-// What a restart does with the waiting tasks: a container's Deploy, Stop or Delete is asked again, and so is a Git
-// application's build, for the Deploys that wait for it.
-const ASKED_AGAIN = ['build', 'deploy', 'stop', 'delete', 'force_delete']
-const queuedAgain = computed(
-  () => queue.value?.queued.filter(task => ASKED_AGAIN.includes(task.name)).length ?? 0
+const dropped = computed(
+  () => queue.value?.queued.filter(task => task.dropped_by_restart).length ?? 0
 )
-const queuedDropped = computed(() => (queue.value?.queued.length ?? 0) - queuedAgain.value)
 const safeToStop = computed(
   () => state.value === 'paused' && queue.value !== null && running.value.length === 0
 )
@@ -87,17 +83,8 @@ async function onToggle() {
             <p v-if="safeToStop" class="flex items-center gap-2 font-medium">
               <CircleCheck :class="['h-4 w-4', TONES.success.text]" />
               Safe to stop.
-              <span
-                v-if="queuedAgain || queuedDropped"
-                class="font-normal text-muted-foreground"
-                data-waiting
-              >
-                <template v-if="queuedAgain">
-                  {{ plural(queuedAgain, 'waiting action') }} will continue after the restart.
-                </template>
-                <template v-if="queuedDropped">
-                  {{ plural(queuedDropped, 'waiting action') }} will be dropped.
-                </template>
+              <span v-if="dropped" class="font-normal text-muted-foreground" data-waiting>
+                {{ plural(dropped, 'waiting action') }} will be dropped.
               </span>
             </p>
             <p v-else-if="!queue && tasksError" class="text-destructive" data-tasks-error>

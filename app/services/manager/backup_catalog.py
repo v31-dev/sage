@@ -26,7 +26,7 @@ from utils.common import utcnow
 from utils.errors import Conflict
 from utils.executor import run_in_executor_with_context
 from utils.logging import TaskFailed
-from utils.queue import OnConflict, Outcome
+from utils.queue import Added, OnConflict, Outcome
 
 from .backups import configured_session
 
@@ -90,10 +90,13 @@ class BackupCatalogMixin:
     if backup.status != "succeeded":
       mark_deleted([backup.id])
       return None
-    return self.add_task(task=self.delete_archive, key=("delete_archive", backup.storage_id, backup.s3_path),
-                         scopes={archive_scope(backup.s3_path)}, executor="main",
-                         params={"s3_path": backup.s3_path, "storage_id": backup.storage_id},
-                         labels={"Backup of": backup.source_volume_name if backup.type == "application" else "the platform"}).task_id
+    return self.request_archive_deletion(backup.s3_path, backup.storage_id, {
+        "Backup of": backup.source_volume_name if backup.type == "application" else "the platform"}).task_id
+
+  def request_archive_deletion(self, s3_path: str, storage_id: str, labels: dict[str, str]) -> Added:
+    """Queues the deletion of one archive: a user's request, or the same asked again after an interruption."""
+    return self.add_task(task=self.delete_archive, key=("delete_archive", storage_id, s3_path), scopes={archive_scope(s3_path)},
+                         executor="main", params={"s3_path": s3_path, "storage_id": storage_id}, labels=labels)
 
   def request_backup_note(self, backup_id: str, note: str | None) -> str:
     """Queues writing or clearing the note sidecar for a completed backup in the configured store, then updating its
@@ -209,9 +212,13 @@ class BackupCatalogMixin:
         logger.info("No backup store is configured, so the archives of the deleted volumes are left where they are.")
       return
     for volume in volumes:
-      self.add_task(task=self.delete_volume_archives, key=("delete_volume_archives", session.identity, volume.id),
-                    scopes={store_scope()}, executor="main",
-                    params={"volume_id": volume.id, "storage_id": session.identity}, labels={"Volume": volume.name})
+      self.request_archives_deletion(volume.id, session.identity, {"Volume": volume.name})
+
+  def request_archives_deletion(self, volume_id: str, storage_id: str, labels: dict[str, str]) -> Added:
+    """Queues the deletion of a deleted volume's archives: with the volume, or asked again after an interruption."""
+    return self.add_task(task=self.delete_volume_archives, key=("delete_volume_archives", storage_id, volume_id),
+                         scopes={store_scope()}, executor="main", params={"volume_id": volume_id, "storage_id": storage_id},
+                         labels=labels)
 
   async def delete_volume_archives(self, volume_id: str, storage_id: str):
     """Deletes every archive of the deleted volume from the store, with one listing of its folder, then marks its rows
