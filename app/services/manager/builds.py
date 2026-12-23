@@ -16,6 +16,7 @@ from services.builds.decisions import (build_context, build_failure, build_hash,
 from services.builds.payload import active_builds, application_reference, finished_build, queued_build, registry_active_builds, registry_images
 from services.builds.rendering import (catalog_command, collect_command, delete_command, digests_command, ls_remote_command, manifest_command,
                                        probe_command, registry_url, render_build, render_run_files, tags_command)
+from services.containers.commands import replace_build, waiting_for_build
 from services.containers.decisions import applied_build
 from services.containers.record import Authority
 from services.containers.targets import Containers
@@ -31,7 +32,7 @@ from utils.cancel import TaskCancelled, shield_cancel
 from utils.common import get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
-from utils.queue import Cancelled, OnConflict
+from utils.queue import Cancelled, OnConflict, Outcome
 
 logger = logging.getLogger(__name__)
 
@@ -205,6 +206,19 @@ class BuildsMixin:
                 params={"application_id": application.id, "hostname": hostname}, inputs={"deploy": deploy},
                 labels={"Application": f"{application.project.label} / {application.label}", "Worker": hostname},
                 task_id=build_id, on_conflict=OnConflict.REPLACE, cancels=(("build", key),))
+
+  def request_build_again(self, application: Application, lost: str, deploy: DeployConfig):
+    """Queues a new build in place of `lost`, which a restart cut off, and has every Deploy that waits for that one wait
+    for the new one. Nothing while another build of the application is queued or running, which it must not cancel. Raises
+    as `choose_build_worker` does."""
+    build_id = new_id()
+    hostname = self.choose_build_worker([container.worker_id for container in waiting_for_build(application.id, lost)])
+    added = self.add_task(**{**self.build_request(application, hostname, deploy, build_id),
+                             "on_conflict": OnConflict.DEDUP, "cancels": ()})
+    if added.outcome == Outcome.ACCEPTED:
+      # After it is queued: cut off in between, the lost build is still the one to ask again.
+      replace_build(application.id, lost, build_id)
+      logger.info(f"Builds {application.project.label} / {application.label} again: build {lost} was cut off.")
 
   async def build_application(self, application_id: int, hostname: str, deploy: DeployConfig):
     """Builds the application's image from its frozen inputs on its build worker and pushes it to that worker's

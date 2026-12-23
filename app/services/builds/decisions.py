@@ -122,6 +122,17 @@ def vanished(answers: Mapping[str, str], probe: str, manifests: Mapping[str, str
   return {key for key, url in manifests.items() if answers.get(url) == "404"}
 
 
+def build_outcome(build: str | None, task: str | None) -> str:
+  """How a build that the queue doesn't hold ended, from the status of its row and of its task (None without one):
+  `succeeded`, `failed`, `cancelled`, `interrupted`, also when one is still stored as open, or `gone` when nothing tells.
+  Its own row comes first, since the end of its task may not have been stored."""
+  if build in ("succeeded", "failed", "cancelled"):
+    return build
+  if task in ("failed", "cancelled"):
+    return task
+  return "gone" if build is None and task in (None, "completed") else "interrupted"
+
+
 def build_worker(enabled: Sequence[str], online: set[str], targets: Sequence[str], load: Mapping[str, int]) -> str | None:
   """The build worker for a Deploy of `targets`: of the `enabled` workers that are `online`, a target, so that it pulls
   from its own registry, else any; the one with the fewest builds queued or running (`load`), then the first by

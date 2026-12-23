@@ -7,6 +7,7 @@ from playhouse.shortcuts import model_to_dict
 
 import config
 from services.builds.commands import purge_builds
+from services.containers.commands import follow_task
 from services.containers.record import Operation
 from services.db.database import HISTORY
 from services.db.models import TASK_ENDED, TASK_OPEN, Container, ContainerEvent, Task, Worker, WorkerEvent
@@ -136,9 +137,9 @@ def purge_history(days: int | None = None) -> int:
 
 
 def save_tasks(changes: list[tuple[QueuedTask, str]]) -> list[dict]:
-  """Stores each task at its status in one transaction, and returns the rows of those that ended by it. A row that
-  ended never changes again, and one that is missing is added, whatever the status: an earlier step may not have been
-  stored."""
+  """Stores each task at its status, with the intent of its container (`follow_task`), in one transaction, and returns
+  the rows of those that ended by it. A row that ended never changes again, and one that is missing is added, whatever
+  the status: an earlier step may not have been stored."""
   ended = []
   with write():
     for task, status in changes:
@@ -149,6 +150,7 @@ def save_tasks(changes: list[tuple[QueuedTask, str]]) -> list[dict]:
           executor=task.executor, created_at=task.queued_at, **progress,
       ).on_conflict(conflict_target=[Task.task_id], update=progress, where=Task.finished_at.is_null()).returning(Task).execute())
       ended += [model_to_dict(row, recurse=False) for row in rows if row.finished_at is not None]
+      follow_task(task, status)
   return ended
 
 

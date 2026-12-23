@@ -15,8 +15,8 @@ from utils.common import utcnow
 
 @dataclass(frozen=True)
 class QueuedRequest:
-  """A request waiting its turn on the container: its operation, its task and the task it waits for (a Deploy's
-  build)."""
+  """A request waiting on the container: its operation, its task (for one to be asked again, the task a restart cut off)
+  and the task it waits for (a Deploy's build)."""
   operation: str
   task_id: str
   after: str | None = None
@@ -39,9 +39,13 @@ class ContainerState:
 
 
 def container_state(container: Container, instance: Instance, live: str | None, queued: tuple[QueuedRequest, ...],
-                    desired_hash: str | None) -> ContainerState:
-  """The container's state now, given the operation running on it, the requests queued on it and the fingerprint of
-  its application's current inputs."""
+                    desired_hash: str | None, building: frozenset[str] = frozenset()) -> ContainerState:
+  """The container's state now, given the operation running on it, the requests queued on it, the fingerprint of its
+  application's current inputs and the builds queued or running (`building`, by id). A Deploy a restart cut off that
+  isn't queued again yet (its intent) waits like a queued one."""
+  if container.intent == "deploy" and live != "deploy" and all(request.operation != "deploy" for request in queued):
+    build = container.intent_params.get("build")
+    queued = (*queued, QueuedRequest("deploy", container.intent_params["task"], build if build in building else None))
   target = Containers().target(container.id)
   reachable = {"reachable": True, "unreachable": False}.get(Tailscale().ssh(container.worker_id))
   runtime = runtime_of(WorkerReports().latest(container.worker_id), container.id, target.record, utcnow(), reachable)

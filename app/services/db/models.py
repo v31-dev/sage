@@ -95,9 +95,10 @@ class Container(BaseModel):
   id = CharField(primary_key=True, default=new_id)
   application = ForeignKeyField(Application, backref="containers", on_delete="RESTRICT")
   worker = ForeignKeyField(Worker, backref="containers")
-  # What the user asked of it that has not reached its outcome: a restart resumes it. Not its status.
+  # What the user last asked of it that has not reached its outcome: a restart resumes it. Not its status.
   intent = ChoiceField(("deploy", "stop", "delete"), null=True)
-  # Written and cleared with the intent. A Deploy keeps its request ID, the input fingerprint and any Git build ID.
+  # Written and cleared with the intent: the id of the task that does it, and for a Deploy the input fingerprint and any
+  # Git build ID.
   intent_params = JSONField(null=True)
 
   class Meta:

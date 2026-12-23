@@ -112,7 +112,7 @@ class TestSaves:
     async def upkeep():
       ran.append(task_id.get())
 
-    stored.add(done, key="deploy", scope="app:a", task_id="deploy")
+    stored.add(done, key="backup", scope="app:a", task_id="backup")
     stored.before = fails("queued", "running", "completed")
     stored.add(upkeep, key="free", scope="app:b", task_id="free", store=store)
     stored.add(upkeep, key="behind", scope="app:a", task_id="behind", store=store)
@@ -120,10 +120,10 @@ class TestSaves:
       stored.queue.dispatch_tick()
       while stored.queue.snapshot()["running"]:
         await asyncio.sleep(0)
-    assert (ran, stored.rows()) == (["free"], {"deploy": "queued"})
+    assert (ran, stored.rows()) == (["free"], {"backup": "queued"})
     stored.before = lambda changes: None
     await stored.run()
-    assert (ran, stored.rows()["deploy"]) == (["free", "behind"], "completed")
+    assert (ran, stored.rows()["backup"]) == (["free", "behind"], "completed")
 
   @pytest.mark.parametrize("missed", [("queued",), ("running",), ("queued", "running")])
   async def test_the_row_of_a_best_effort_task_catches_up_with_the_next_save(self, stored, missed):
@@ -142,11 +142,11 @@ class TestSaves:
     assert [row["task_id"] for row in stored.queue.interrupt_lost()] == ["t1"]
 
   def test_a_best_effort_request_that_supersedes_a_required_task_has_to_be_stored(self, stored):
-    stored.add(done, key="deploy", task_id="deploy")
+    stored.add(done, key="backup", task_id="backup")
     stored.before = fails("cancelled")
     with pytest.raises(NotSaved):
-      stored.add(done, key="upkeep", store=Store.BEST_EFFORT, cancels=(("deploy", ("deploy",)),))
-    assert [task["task_id"] for task in stored.queue.snapshot()["queued"]] == ["deploy"]
+      stored.add(done, key="upkeep", store=Store.BEST_EFFORT, cancels=(("backup", ("backup",)),))
+    assert [task["task_id"] for task in stored.queue.snapshot()["queued"]] == ["backup"]
 
   def test_a_request_and_the_task_it_replaces_are_stored_together(self, stored):
     stored.add(done, task_id="t1")

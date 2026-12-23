@@ -70,7 +70,7 @@ class ContainerView:
 
 # The operations that never wait for old work: they stop what it left running and take its record over.
 TAKE_OVER = ("stop", "delete")
-# The intent each request leaves on the container from its task's start until it reaches its outcome, so a restart
+# The intent each request leaves on the container from its acceptance until it reaches its outcome, so a restart
 # resumes it; a resumed Delete is never forced.
 INTENTS = {"deploy": "deploy", "stop": "stop", "delete": "delete", "force_delete": "delete"}
 # The intents of the requests that outrank another on the container, and the refusal of a request while one is pending.
@@ -185,11 +185,11 @@ def acknowledgement_refusal(target: TargetRead, runtime: Runtime, expected: Auth
   return None
 
 
-def deploy_completed(target: TargetRead, expected: Authority, params: dict) -> bool:
-  """Whether the Deploy whose intent has these `params` already succeeded or failed, by this Sage's current record of
-  the container, whatever was done to it since."""
+def deploy_completed(target: TargetRead, expected: Authority, asked: str) -> bool:
+  """Whether the Deploy `asked`, by its task's id, already succeeded or failed, by this Sage's current record of the
+  container, whatever was done to it since."""
   record = target.record
-  return record is not None and record.authority == expected and record.completed_deploy == params["request"]
+  return record is not None and record.authority == expected and record.completed_deploy == asked
 
 
 def stopped_by_intent(target: TargetRead, expected: Authority) -> bool:
@@ -359,10 +359,10 @@ def correction(target: TargetRead, runtime: Runtime, live: str | None, expected:
 
 def reconciliation(found: Correction | None, intent: str | None, reporting: bool) -> Correction | None:
   """What reconciliation does about a container, given its `correction` and its intent: `resume` asks that intent's
-  request again (its cause) when no correction is due, when it is a Stop or a Delete, which takes the record over, or
-  when it is a Deploy and the correction a start after reboot; nothing while its worker does not report. Otherwise
-  the correction."""
-  if intent is not None and (found is None or intent in TAKE_OVER or (intent == "deploy" and found.kind == "reboot_start")):
+  request again (its cause) when no correction is due, or when it is a Stop or a Delete, which takes the record over;
+  nothing while its worker does not report. Otherwise the correction: a Deploy still wanted may have to wait, for its
+  build say, so the container is started after a reboot meanwhile."""
+  if intent is not None and (found is None or intent in TAKE_OVER):
     return Correction("resume", intent) if reporting else None
   return found
 

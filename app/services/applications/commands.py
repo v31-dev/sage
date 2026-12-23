@@ -201,8 +201,8 @@ def patch_volume(volume_id: str, fields: dict) -> Volume:
 
 
 def delete_volume(volume_id: str):
-  """Deletes the volume; refused while one of its backups is running, or while a container of its application is being
-  deployed (its intent), whose Deploy checks its volumes once that intent is recorded."""
+  """Deletes the volume; refused while one of its backups is running, or while a Deploy asked of a container of its
+  application isn't done (its intent)."""
   with write():
     volume = get(Volume, Volume.id == volume_id)
     if Backup.select().where((Backup.source_volume_id == volume_id) & Backup.status.in_(UNFINISHED)).exists():

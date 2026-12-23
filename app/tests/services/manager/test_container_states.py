@@ -77,8 +77,11 @@ class Manager(ContainersMixin, BuildsMixin, LifecycleMixin, QueueMixin):
     self.dns_reconciled = 0
     self.finished = []
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES | {"record_read": Store.REQUIRED}, executors={"main": self.pool},
-                                save=lambda changes: [self.finished.append((task.name, status)) for task, status in changes
-                                                      if status not in ("queued", "running")] and [], notify=self._queue_changed)
+                                save=self.store, notify=self._queue_changed)
+
+  def store(self, changes):
+    self.finished += [(task.name, status) for task, status in changes if status not in ("queued", "running")]
+    return self._save_tasks(changes)
 
   def request_worker_reconcile(self, hostname=None, scheduled=False):
     self.reconciled += 1
@@ -610,8 +613,9 @@ class TestCorrections:
     assert requested(manager) == [("reboot_start", {"container_id": rebooted.id}, False)]
     assert scopes(manager, "reboot_start") == [[placement_scope("w1", rebooted.id)]]
 
-  @pytest.mark.parametrize("intent_value, expected_task", [("deploy", "deploy"), ("stop", "stop"), ("delete", "delete")])
-  async def test_a_pending_intent_takes_precedence_over_a_reboot_start(self, manager, containers, intent_value, expected_task):
+  @pytest.mark.parametrize("intent_value, expected_task", [("deploy", "reboot_start"), ("stop", "stop"), ("delete", "delete")])
+  async def test_a_pending_stop_or_delete_takes_precedence_over_a_reboot_start_and_a_deploy_follows_it(
+          self, manager, containers, intent_value, expected_task):
     container = containers[0]
     await deployed(container, boot_id="boot-1")
     await Containers().read(containers[1])
@@ -654,7 +658,7 @@ def intend(container, intent, params=None):
 
 def asked_deploy(container):
   """The params a Deploy of the application's inputs now leaves with the container's intent."""
-  return {"request": "q1", "inputs": capture_deploy_config(container.application_id).content_hash}
+  return {"task": "q1", "inputs": capture_deploy_config(container.application_id).content_hash}
 
 
 def lifecycle_requests(manager):
@@ -874,12 +878,11 @@ class TestPayloads:
 
   @pytest.mark.parametrize("request_name, force, headline", [
       ("request_stop", None, "stopping"), ("request_delete", False, "deleting"), ("request_delete", True, "deleting")])
-  async def test_a_stop_or_delete_still_queued_is_shown_before_it_records_its_intent(
+  async def test_a_stop_or_delete_still_queued_is_shown(
           self, manager, containers, request_name, force, headline):
     await deployed(containers[0])
     report(containers[0])
     getattr(manager, request_name)(containers[0].id, **({} if force is None else {"force": force}))
-    assert Container.get_by_id(containers[0].id).intent is None
     assert view(manager, Container.get_by_id(containers[0].id)).headline == headline
 
   async def test_a_delete_queued_behind_a_stop_not_done_yet_is_shown(self, manager, containers):

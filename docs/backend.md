@@ -79,17 +79,23 @@ trigger layer that only calls `Manager.request_*` functions.
 
 ### Deploy after a Manager restart
 
-Deploy all captures the application once. Each container records its own request when its Deploy task starts.
-Requests still waiting in the queue at shutdown are lost. The Manager saves the request identity, the fingerprint
-of the captured inputs (`DeployConfig.content_hash`) and, for Git, the build ID in `Container.intent_params`.
-The resolved snapshot can contain secrets and stays in memory.
+A container's intent (`Container.intent`) is what was last asked of it and isn't done yet: a Deploy, a Stop or a Delete.
+It is set in the transaction that stores the request's task as queued, and cleared in the one that stores its end; a
+failed Stop or Delete keeps it and is asked again. An interruption stores no end, so whatever still waited or ran is asked
+again after the restart, by a new task that takes the intent over. A forced Delete is asked again as an ordinary one.
 
-The worker records the request ID in `completed_deploy` alongside a Deploy's success or failure. Later operations
-such as a backup or reset retain it. On restart, a match under the current authority settles that request
+Deploy all captures the application once, and each container has an intent of its own. With a Deploy's intent, the Manager
+saves its task's ID, the fingerprint of the captured inputs (`DeployConfig.content_hash`) and, for Git, the build ID in
+`Container.intent_params`. The resolved snapshot can contain secrets and stays in memory.
+
+The worker records the task's ID in `completed_deploy` alongside a Deploy's success or failure. Later operations
+such as a backup or reset retain it. On restart, a match under the current authority settles that Deploy
 without another deployment. If the Manager exited before adding that outcome to the container's history, Sage adds
 it then, with the success notice, unless a later operation has replaced the Deploy in the worker record.
-A previous Deploy of the same configuration cannot settle a new request. If work remains, Sage recovers any
-interrupted effects before resuming. It uses the original Git build and never starts a replacement build.
+A previous Deploy of the same configuration cannot settle a new one. If work remains, Sage recovers any
+interrupted effects before resuming. It uses the original Git build. One that was cut off too is asked again, once for all
+the Deploys that wait for it, and builds the ref's commit as it then is; each Deploy follows once that build succeeded and
+its worker reports. A build that failed or was cancelled is not repeated, and its Deploys are cleared.
 If Sage cannot verify that the application inputs still match, it clears the request and notifies the operator to deploy
 again. When the worker record cannot be read, the Deploy may already have reached its outcome, so recovery clears the
 request, stops the container and notifies the operator that a new Deploy is required. Once Sage has matched the inputs
@@ -112,7 +118,8 @@ Queue lifecycle states (`QueueState`: `running`, `paused`, `restoring`, `stoppin
 - **Stopping:** the first `SIGTERM`/`SIGINT` (`app/main.py`) stops the scheduler, drops pending tasks,
   cooperatively cancels running tasks (except a running platform restore) with `shutdown=True` so worker units stop
   cleanly, drains them, closes SSH connections, and checkpoints SQLite WAL before exit. A second signal exits
-  immediately. The tasks it cuts off are interrupted at the next start, as after a kill.
+  immediately. The tasks it cuts off are interrupted at the next start, as after a kill, and a Deploy, Stop or Delete among
+  them is asked again.
 
 ## Recovery
 
@@ -134,8 +141,8 @@ in every case, with ⚠️ and the pattern's number where Sage doesn't follow it
 3. **An interruption doesn't change what was asked.** Afterwards, Sage returns each resource to the state last asked of
    it, if it still knows exactly what that was. An interruption is a restart of Sage or of a worker, or Sage's own pause
    for a backup. A container that ran before its worker rebooted is started again, one you stopped stays stopped, and a
-   Deploy that a restart of Sage cut off is asked again, unless its settings changed meanwhile. A backup, a restore or a
-   build is an action, not a state to return to, so it isn't repeated.
+   Deploy that a restart of Sage cut off is asked again, unless its settings changed meanwhile, and so is the build it
+   waits for. A backup or a restore is an action, not a state to return to, so it isn't repeated.
 4. **A failure is an answer.** Sage tries again only what is harmless to repeat. For the rest, the user decides. After a
    failure, unlike an interruption, Sage saw how the work ended. A Stop, a Delete or a DNS record is tried again until it
    is done. A container whose Deploy failed stays down until you deploy it. One that crashed, or was stopped by hand on

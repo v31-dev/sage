@@ -5,8 +5,9 @@ import pytest
 
 from services.applications.deploy_input import DeployConfig
 from services.applications.rules import validate_repo
-from services.builds.decisions import (build_context, build_failure, build_hash, build_tag, build_worker, commit_url, manifest_answer, parse_catalog,
-                                       parse_digests, parse_repo, parse_tags, pushed_digest, resolved_sha, unused_digests, used_digests, vanished)
+from services.builds.decisions import (build_context, build_failure, build_hash, build_outcome, build_tag, build_worker, commit_url, manifest_answer,
+                                       parse_catalog, parse_digests, parse_repo, parse_tags, pushed_digest, resolved_sha, unused_digests,
+                                       used_digests, vanished)
 
 SHA = "a" * 40
 DIGEST = "sha256:" + "ab" * 32
@@ -159,3 +160,23 @@ def test_an_image_is_deleted_once_no_container_uses_it_and_its_newest_build_is_p
 ], ids=["a step killed", "the build killed", "killed in its output", "another exit code", "a timeout"])
 def test_a_build_that_ran_out_of_memory_says_so_and_any_other_failure_says_its_error(error, memory, said):
   assert build_failure(error, "w1", memory, 512) == said
+
+
+@pytest.mark.parametrize("build, task, expected", [
+    ("succeeded", "interrupted", "succeeded"),
+    ("failed", "interrupted", "failed"),
+    ("cancelled", "cancelled", "cancelled"),
+    ("interrupted", None, "interrupted"),
+    ("running", "interrupted", "interrupted"),
+    (None, "interrupted", "interrupted"),
+    ("running", "running", "interrupted"),
+    ("running", None, "interrupted"),
+    (None, "running", "interrupted"),
+    (None, "queued", "interrupted"),
+    (None, "failed", "failed"),
+    (None, "cancelled", "cancelled"),
+    (None, "completed", "gone"),
+    (None, None, "gone"),
+])
+def test_how_a_build_ended_is_told_by_its_row_before_its_task(build, task, expected):
+  assert build_outcome(build, task) == expected

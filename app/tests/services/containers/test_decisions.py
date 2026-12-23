@@ -440,7 +440,7 @@ READ, RECOVER, RESET, REBOOT = (Correction("read"), Correction("recover", "inter
     (READ, "deploy", True, READ),
     (RECOVER, "deploy", True, RECOVER),
     (RESET, "deploy", True, RESET),
-    (REBOOT, "deploy", True, Correction("resume", "deploy")),
+    (REBOOT, "deploy", True, REBOOT),
     (RESET, "stop", True, Correction("resume", "stop")),
     (REBOOT, "stop", True, Correction("resume", "stop")),
     (READ, "delete", True, Correction("resume", "delete")),

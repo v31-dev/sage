@@ -174,7 +174,7 @@ class TestUnwritableDatabase:
     return manager.task_queue
 
   @staticmethod
-  def add(queue, name="deploy"):
+  def add(queue, name="build"):
     return queue.add_task(task=lambda: None, key=(name,), scopes=set(), executor="main")
 
   @staticmethod

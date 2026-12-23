@@ -1383,11 +1383,11 @@ def _in_write(fn: _Function, node: ast.AST) -> bool:
   return False
 
 
-def test_commands_write_in_their_transaction_and_intent_is_recorded_by_the_task():
+def test_commands_write_in_a_transaction_and_only_the_stored_task_sets_an_intent():
   """A resource command writes in its own transaction: a Peewee write in `services/*/commands.py` is inside `with
-  write():`, or in a private helper (`_name`) that is only called inside one. Task-lifetime intent is recorded by the
-  task as its first step: `record_intent` is never reached from a `request_*` or a function that enqueues."""
-  _, functions, _, resolve_calls, _ = _codebase()
+  write():`, or in a private helper (`_name`) that is only called inside one, or in `follow_task`, a step of the
+  transaction that stores a task (`save_tasks`), which alone sets a container's intent."""
+  _, functions, *_ = _codebase()
   commands = [fn for fn in functions if re.fullmatch(r"services/[a-z_]+/commands", fn.module.name) and fn.parent is None]
   helpers = {(fn.module.name, fn.node.name) for fn in commands if fn.node.name.startswith("_") and any(
       isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in PEEWEE_WRITES
@@ -1399,32 +1399,28 @@ def test_commands_write_in_their_transaction_and_intent_is_recorded_by_the_task(
         continue
       called = (_dotted(node.func) or [""])[-1]
       if called in PEEWEE_WRITES and isinstance(node.func, ast.Attribute) and not fn.node.name.startswith("_") \
-              and not _in_write(fn, node):
+              and fn.node.name != "follow_task" and not _in_write(fn, node):
         violations.append(f"{fn.where} ({fn.name}): {ast.unparse(node.func)} outside `with write():`")
       if ((fn.module.name, called) in helpers and isinstance(node.func, ast.Name) and not fn.node.name.startswith("_")
-              and not _in_write(fn, node)):
+              and fn.node.name != "follow_task" and not _in_write(fn, node)):
         violations.append(f"{fn.where} ({fn.name}): calls the writing helper {called} outside `with write():`")
 
-  def records_intent(fn):
-    return any(isinstance(node, ast.Call) and (_dotted(node.func) or [""])[-1] == "record_intent"
-               for node in _own_nodes(fn.node))
-
+  followers = 0
   for fn in functions:
-    own = [node for node in _own_nodes(fn.node) if isinstance(node, ast.Call)]
-    if not (fn.node.name.startswith("request_") or any((_dotted(node.func) or [""])[-1] in ENQUEUE_CALLS for node in own)):
-      continue
-    seen, stack = {fn}, [(fn, [fn.name])]
-    while stack:
-      cur, path = stack.pop()
-      if records_intent(cur):
-        violations.append(f"{fn.where} ({' -> '.join(path)}): records intent where a task is requested")
+    for node in _own_nodes(fn.node):
+      if not isinstance(node, ast.Call):
         continue
-      for callee in resolve_calls(cur):
-        if callee not in seen:
-          seen.add(callee)
-          stack.append((callee, [*path, callee.name]))
+      called = (_dotted(node.func) or [""])[-1]
+      if called == "follow_task":
+        followers += 1
+        if fn.name != "save_tasks" or not _in_write(fn, node):
+          violations.append(f"{fn.where} ({fn.name}): follow_task outside the transaction of save_tasks")
+      if fn.node.name != "follow_task" and called in PEEWEE_WRITES and any(
+              keyword.arg == "intent" and ast.unparse(keyword.value) != "None" for keyword in node.keywords):
+        violations.append(f"{fn.where} ({fn.name}): sets an intent")
   assert helpers, "No writing command helper found."
-  assert not violations, "Commands must write in their transaction, and intent is the task's:\n" + "\n".join(violations)
+  assert followers == 1, "save_tasks no longer keeps the intent in step."
+  assert not violations, "Commands must write in a transaction, and an intent follows its task:\n" + "\n".join(violations)
 
 
 def _reads_config(expr: ast.AST | None) -> bool:

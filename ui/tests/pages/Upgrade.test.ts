@@ -345,11 +345,34 @@ describe('preparing to stop', () => {
     const { wrapper, topics } = await mountPage('paused')
     topics.topic('tasks').push({ running: [running('a')], queued: [] })
 
-    topics.topic('tasks').push({ running: [], queued: [running('b'), running('c')] })
+    topics
+      .topic('tasks')
+      .push({ running: [], queued: [running('b', 'backup'), running('c', 'backup')] })
     await flushPromises()
 
     expect(wrapper.text()).toContain('Safe to stop.')
     expect(wrapper.text()).toContain('2 waiting actions will be dropped.')
+  })
+
+  it('says which waiting actions continue after the restart, builds among them', async () => {
+    const { wrapper, topics } = await mountPage('paused')
+
+    topics.topic('tasks').push({
+      running: [],
+      queued: [
+        running('a', 'stop'),
+        { ...running('b', 'deploy'), after: 'ended' },
+        running('c', 'build'),
+        { ...running('d', 'deploy'), after: 'c' },
+        running('e', 'backup'),
+        running('f', 'build'),
+      ],
+    })
+    await flushPromises()
+
+    expect(wrapper.get('[data-waiting]').text().replace(/\s+/g, ' ')).toBe(
+      '5 waiting actions will continue after the restart. 1 waiting action will be dropped.'
+    )
   })
 
   it('says why the tasks could not be loaded instead of loading forever', async () => {

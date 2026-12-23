@@ -26,7 +26,8 @@ from services.containers.placement import UNIT_PREFIX, placement_dir, placement_
 from services.containers.record import Applied, Authority, Operation, Recovery, Settled, TargetRead, TargetRecord, decode_record, encode_record
 from services.containers.rendering import deployment_hash
 from services.containers.targets import Containers
-from services.db.models import Application, BaseModel, Container, ContainerEvent, Domain, File, Instance, Volume
+from services.db.models import Application, BaseModel, Container, ContainerEvent, Domain, File, Instance, Task, Volume
+from services.history import interrupt_tasks
 from services.logs import Logs
 from services.manager.builds import BuildsMixin
 from services.manager.containers import ContainersMixin
@@ -37,7 +38,7 @@ from services.worker_reports import ContainerReading, HostReading, Snapshot, Wor
 from services.workers.rendering import BUILD_UNIT, PRUNE_UNIT, WORKER_UNIT, workload_scope
 from tests.services.containers.test_placement import runtime_labels
 from utils.cancel import TaskCancelled, cancellable_sleep, check_cancelled
-from utils.common import new_id, stop_unit_command
+from utils.common import stop_unit_command
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
 from utils.queue import TaskQueue
@@ -318,7 +319,8 @@ class Lifecycle(ContainersMixin, BuildsMixin, LifecycleMixin, QueueMixin):
     self._worker_readiness = {}
     self._worker_workable = set()
     self.reconciled_workers, self.woke_routing = [], 0
-    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, notify=self._queue_changed)
+    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, notify=self._queue_changed,
+                                save=self._save_tasks, interrupt=interrupt_tasks)
     self.container_state = self.containers_state_fact()
 
   def request_worker_reconcile(self, hostname=None, scheduled=False):
@@ -403,13 +405,8 @@ async def deploy(manager, container):
 
 
 async def run_deploy(manager, container, requested, build=None):
-  """Runs the body of a Deploy of `requested` with its intent recorded, as its task does."""
-  params = {"request": new_id(), "inputs": requested.content_hash}
-  commands.record_intent(container.id, "deploy", params)
-  try:
-    await manager.deploy_container(container.id, requested, build)
-  finally:
-    commands.settle_intent(container.id, "deploy", params)
+  """Runs the body of a Deploy of `requested`."""
+  await manager.deploy_container(container.id, requested, build)
 
 
 pytestmark = pytest.mark.usefixtures("thread_connections", "in_task")
@@ -849,18 +846,19 @@ class TestRefusals:
       await run_deploy(manager, container, requested)
       assert events(container)[-1][:2] == ("deploy", "succeeded")
 
-  async def test_a_volume_deleted_between_a_deploys_request_and_its_start_refuses_it_and_clears_its_intent(
+  async def test_a_volume_deleted_as_a_deploy_is_asked_refuses_it_and_clears_its_intent(
           self, manager, worker_host, container, application):
     volume = Volume.create(application=application, name="data", path="/data")
-    manager.request_deploy(container.id)
+    request = manager.deploy_request(container, capture_deploy_config(application.id))
     delete_volume(volume.id)
+    manager.add_task(**request)
     await manager.run()
     assert (intent(container), worker_record(container)) == (None, None)
     assert events(container) == [("deploy", "rejected", {"refusal": "volume_deleted"})]
 
-  def test_a_container_being_deployed_refuses_its_volumes_deletion(self, container, application):
+  def test_a_container_with_a_deploy_asked_refuses_its_volumes_deletion(self, manager, container, application):
     volume = Volume.create(application=application, name="data", path="/data")
-    commands.record_intent(container.id, "deploy")
+    manager.request_deploy(container.id)
     with pytest.raises(Conflict, match="every container of its application is stopped"):
       delete_volume(volume.id)
     assert Volume.get_or_none(Volume.id == volume.id) is not None
@@ -1092,11 +1090,11 @@ class TestDeleteRequests:
   def test_the_queue_itself_refuses_a_request_while_it_is_being_deleted(self, manager, container, monkeypatch, resume):
     delete = manager.request_delete(container.id)
     monkeypatch.setattr(manager, "request_refusal", lambda container, name: None)
-    monkeypatch.setattr(manager, "resumable_deploy", lambda container, deploy: {"request": "q1"})
+    monkeypatch.setattr(manager, "resumable_deploy", lambda container, deploy: {"task": "q1"})
     with pytest.raises(Conflict, match="^This container can't take this request: it is being deleted.$"):
       manager.request_deploy(container.id, resume=resume)
     assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [delete]
-    assert intent(container) is None
+    assert (intent(container), intent_params(container)) == ("delete", {"task": delete})
 
   def test_a_request_for_all_is_refused_while_a_container_is_being_deleted(self, manager, application, container, other):
     manager.request_delete(other.id)
@@ -1144,26 +1142,119 @@ def intent(container):
   return Container.get_by_id(container.id).intent
 
 
+def kill(manager):
+  """The Manager is gone at once: what runs is cut off, and nothing it does is stored any more."""
+  def gone(changes):
+    raise RuntimeError("killed")
+
+  manager.task_queue._save = gone
+  for handle in list(manager.task_queue._handles):
+    handle.cancel()
+
+
 class TestIntent:
-  async def test_a_request_records_what_was_asked_as_its_task_starts(self, manager, container):
+  @pytest.mark.parametrize("operation", ["deploy", "stop", "delete"])
+  def test_a_request_is_its_intent_as_soon_as_it_is_accepted(self, manager, container, operation):
+    task = getattr(manager, f"request_{operation}")(container.id)
+    assert (intent(container), intent_params(container)["task"]) == (operation, task)
+
+  @pytest.mark.parametrize("operation", ["deploy", "stop", "delete"])
+  @pytest.mark.parametrize("ends", ["stopped", "killed"])
+  async def test_a_request_still_queued_when_the_manager_exits_is_done_after_its_restart(
+          self, manager, worker_host, container, operation, ends):
+    place(container, deployed(container))
+    worker_host.run(container, "running d0")
+    task = getattr(manager, f"request_{operation}")(container.id)
+    manager.stop_tasks() if ends == "stopped" else kill(manager)
+    await restart(worker_host, container)
+    assert Task.get_by_id(task).status == "interrupted"
+    if operation == "delete":
+      assert Container.get_or_none(Container.id == container.id) is None and worker_host.runtime(container) is None
+      return
+    record = worker_record(container)
+    assert (intent(container), record.operation.contract, record.settled.result) == (None, operation, "succeeded")
+    assert record.settled.runtime_goal == {"deploy": "running", "stop": "stopped"}[operation]
+
+  async def test_a_kill_while_a_stop_waits_for_the_deploy_it_cancels_does_not_deploy_again(
+          self, manager, worker_host, container):
+    async def holds(container_id, deploy):
+      await asyncio.Event().wait()
+
+    manager.deploy_container = holds
+    manager.request_deploy(container.id)
+    manager.task_queue.dispatch_tick()
+    await asyncio.sleep(0)
+    manager.request_stop(container.id)
+    kill(manager)
+    await asyncio.sleep(0)
+    await restart(worker_host, container)
+    record = worker_record(container)
+    assert (intent(container), record.operation.contract, record.settled.runtime_goal, deploys(container)) == (
+        None, "stop", "stopped", 0)
+
+  async def test_the_latest_request_accepted_is_the_intent_whatever_becomes_of_the_ones_it_replaced(self, manager, container):
+    replaced = manager.request_deploy(container.id)
+    latest = manager.request_deploy(container.id)
+    assert (Task.get_by_id(replaced).status, intent_params(container)["task"]) == ("cancelled", latest)
+    manager.request_stop(container.id)
+    assert (Task.get_by_id(latest).status, intent(container)) == ("cancelled", "stop")
+    manager.request_delete(container.id)
+    assert intent(container) == "delete"
+
+  async def test_a_request_the_queue_does_not_take_leaves_the_running_ones(self, manager, container):
     release = asyncio.Event()
 
     async def holds(container_id, deploy):
       await release.wait()
 
     manager.deploy_container = holds
-    manager.request_deploy(container.id)
-    assert intent(container) is None
+    running = manager.request_deploy(container.id)
     manager.task_queue.dispatch_tick()
     await asyncio.sleep(0)
-    assert intent(container) == "deploy"
+    with pytest.raises(Conflict):
+      manager.request_deploy(container.id)
+    assert intent_params(container)["task"] == running
     release.set()
     await manager.run()
-
-  def test_a_request_still_queued_when_the_manager_stops_leaves_none(self, manager, container):
-    manager.request_stop(container.id)
-    manager.task_queue.stop()
     assert intent(container) is None
+
+  def test_a_request_that_can_not_be_stored_leaves_the_one_before_it(self, manager, container, monkeypatch):
+    before = manager.request_deploy(container.id)
+
+    def fails(task, status):
+      follow_task(task, status)
+      raise RuntimeError("the disk is full")
+
+    follow_task = commands.follow_task
+    monkeypatch.setattr("services.history.follow_task", fails)
+    with pytest.raises(RuntimeError):
+      manager.request_stop(container.id)
+    assert (intent(container), intent_params(container)["task"]) == ("deploy", before)
+    assert [(row.task_id, row.status) for row in Task.select()] == [(before, "queued")]
+    assert [task["task_id"] for task in manager.task_queue.snapshot()["queued"]] == [before]
+
+  @pytest.mark.parametrize("operation", ["deploy", "stop"])
+  async def test_one_whose_end_can_not_be_stored_is_settled_once_it_can_and_a_deploy_not_done_twice(
+          self, manager, worker_host, container, operation):
+    save = manager.task_queue._save
+
+    def fails_at_the_end(changes):
+      if any(status == "completed" for _, status in changes):
+        raise RuntimeError("the disk is full")
+      return save(changes)
+
+    manager.task_queue._save = fails_at_the_end
+    task = getattr(manager, f"request_{operation}")(container.id)
+    await manager.run()
+    assert (intent(container), Task.get_by_id(task).status) == (operation, "running")
+    manager.task_queue._save = save
+    manager.interrupt_lost_tasks()
+    assert Task.get_by_id(task).status == "interrupted"
+    report_runtime(worker_host, container)
+    await manager.observe_containers()
+    await manager.run()
+    assert intent(container) is None and worker_record(container).settled.result == "succeeded"
+    assert deploys(container) == (1 if operation == "deploy" else 0)
 
   async def test_a_forced_delete_is_its_own_task_and_leaves_the_intent_of_a_delete_until_it_succeeds(
           self, manager, container):
@@ -1175,30 +1266,6 @@ class TestIntent:
     [entry] = manager.task_queue.snapshot()["queued"]
     assert (entry["task_id"], entry["name"], entry["key"], entry["params"]) == (
         forced, "force_delete", ["delete", container.id, "force"], {"container_id": container.id, "force": True})
-    await manager.run()
-    assert intent(container) is None
-
-  async def test_a_request_the_queue_does_not_take_writes_none_and_the_running_one_clears_its_own(
-          self, manager, container, monkeypatch):
-    release, written = asyncio.Event(), []
-    record_intent = commands.record_intent
-
-    async def holds(container_id, deploy):
-      await release.wait()
-
-    def recording(container_id, name, params=None):
-      written.append(name)
-      record_intent(container_id, name, params)
-
-    monkeypatch.setattr(commands, "record_intent", recording)
-    manager.deploy_container = holds
-    manager.request_deploy(container.id)
-    manager.task_queue.dispatch_tick()
-    await asyncio.sleep(0)
-    with pytest.raises(Conflict):
-      manager.request_deploy(container.id)
-    assert (written, intent(container)) == (["deploy"], "deploy")
-    release.set()
     await manager.run()
     assert intent(container) is None
 
@@ -1263,7 +1330,7 @@ class TestIntent:
     await manager.run()
     assert intent(container) == "deploy"
 
-  async def test_stop_cancelling_deploy_followed_by_shutdown_still_clears_deploy_intent(self, manager, container):
+  async def test_a_shutdown_while_a_stop_waits_for_the_deploy_it_cancels_keeps_the_stop(self, manager, container):
     started, release = asyncio.Event(), asyncio.Event()
 
     async def holds(container_id, deploy):
@@ -1277,11 +1344,11 @@ class TestIntent:
     await started.wait()
     assert intent(container) == "deploy"
 
-    manager.request_stop(container.id)
+    stop = manager.request_stop(container.id)
     manager.stop_tasks()
     release.set()
     await manager.run()
-    assert intent(container) is None
+    assert (intent(container), intent_params(container)) == ("stop", {"task": stop})
 
   async def test_a_delete_asked_while_a_deploy_runs_keeps_its_own_once_the_deploy_ends(self, manager, container):
     release, deleting = asyncio.Event(), asyncio.Event()
@@ -1327,6 +1394,7 @@ async def restart(worker_host, *containers):
   """A new Manager over the same database and workers, until it has read the records and converged."""
   Containers().clear()
   manager = Lifecycle()
+  manager.interrupt_lost_tasks()
   try:
     for _ in range(5):
       for container in containers:
@@ -1401,7 +1469,7 @@ class TestDeployAfterARestart:
     Application.update(env="SECRET=s3cr3t").execute()
     await self.crash(manager, worker_host, container, monkeypatch, "pull")
     params = intent_params(container)
-    assert params == {"request": params["request"], "inputs": capture_deploy_config(container.application_id).content_hash}
+    assert params == {"task": Task.get().task_id, "inputs": capture_deploy_config(container.application_id).content_hash}
 
   @pytest.mark.parametrize("outcome", ["succeeded", "failed"])
   @pytest.mark.parametrize("change", ["none", "env", "undeployable"])
@@ -1409,7 +1477,7 @@ class TestDeployAfterARestart:
           self, manager, worker_host, container, monkeypatch, notices, outcome, change):
     await self.crash(manager, worker_host, container, monkeypatch, outcome)
     record, noticed = worker_record(container), notices()
-    assert (record.settled.result, record.completed_deploy) == (outcome, intent_params(container)["request"])
+    assert (record.settled.result, record.completed_deploy) == (outcome, intent_params(container)["task"])
     if change != "none":
       Application.update(**({"env": "NEW=1"} if change == "env" else {"image": ""})).execute()
     await restart(worker_host, container)
@@ -1489,7 +1557,7 @@ class TestDeployAfterARestart:
     else:
       await manager.stop_container(container.id)
     record = worker_record(container)
-    assert (record.operation.phase, record.completed_deploy) == ("settled", intent_params(container)["request"])
+    assert (record.operation.phase, record.completed_deploy) == ("settled", intent_params(container)["task"])
 
   async def test_one_that_succeeded_is_started_not_deployed_after_its_worker_rebooted_too(
           self, manager, worker_host, container, monkeypatch):
@@ -1510,24 +1578,26 @@ class TestDeployAfterARestart:
     assert (intent(container), deploys(container), worker_host.runtime(container)) == (None, 1, stopped)
 
   @pytest.mark.parametrize("at, begun", [("pull", 1), ("up", 2)])
-  async def test_one_cut_off_before_its_outcome_is_done_with_the_same_inputs_as_the_same_request(
+  async def test_one_cut_off_before_its_outcome_is_done_with_the_same_inputs_by_a_new_task(
           self, manager, worker_host, container, monkeypatch, at, begun):
     await self.crash(manager, worker_host, container, monkeypatch, at)
-    request = intent_params(container)["request"]
+    cut_off = intent_params(container)["task"]
     await restart(worker_host, container)
     record = worker_record(container)
-    assert (record.settled.result, record.completed_deploy, intent(container), deploys(container)) == (
-        "succeeded", request, None, begun)
+    assert (record.settled.result, intent(container), deploys(container)) == ("succeeded", None, begun)
+    assert record.completed_deploy == record.operation.task_ref != cut_off
+    assert Task.get_by_id(cut_off).status == "interrupted" and Task.get_by_id(record.completed_deploy).status == "completed"
     assert worker_host.runtime(container) == f"running {record.applied.deployment_id}"
 
   async def test_one_resumed_that_reached_its_outcome_before_a_second_crash_is_not_done_again(
           self, manager, worker_host, container, monkeypatch):
     await self.crash(manager, worker_host, container, monkeypatch, "pull")
     params = intent_params(container)
-    manager.request_deploy(container.id, resume=True)
+    resumed = manager.request_deploy(container.id, resume=True)
+    assert intent_params(container) == {**params, "task": resumed}
     with crash_after_outcome(monkeypatch):
       await manager.run()
-    assert intent_params(container) == params
+    assert intent_params(container) == {**params, "task": resumed}
     record = worker_record(container)
     await restart(worker_host, container)
     assert (intent(container), worker_record(container), deploys(container)) == (None, record, 1)
@@ -1573,44 +1643,19 @@ class TestDeployAfterARestart:
     assert (intent(container), deploys(container), worker_host.runtime(container)) == (None, 1, None)
     assert notices() == [("warning", UNREADABLE, PAGE)]
 
+  async def test_an_unreadable_record_leaves_a_deploy_still_queued_to_run(self, manager, worker_host, container):
+    place(container, "not a record\n")
+    task = manager.request_deploy(container.id)
+    await manager.recover_container(container.id, "unreadable")
+    assert (intent(container), intent_params(container)["task"]) == ("deploy", task)
+    await manager.run()
+    assert (intent(container), worker_record(container).completed_deploy) == (None, task)
+
   async def test_a_record_from_before_a_platform_restore_does_not_tell_its_outcome(
           self, manager, worker_host, container, monkeypatch):
     await self.crash(manager, worker_host, container, monkeypatch, "succeeded")
     Instance.update(state_generation="9999999999999999").execute()
-    assert not deploy_completed(TargetRead("present", worker_record(container)), authority(container), intent_params(container))
-
-  async def test_a_resume_that_finds_the_outcome_as_it_starts_changes_nothing(
-          self, manager, worker_host, container, monkeypatch):
-    await self.crash(manager, worker_host, container, monkeypatch, "pull")
-    manager.request_deploy(container.id, resume=True)
-    done = deployed(container)
-    record = replace(done, completed_deploy=intent_params(container)["request"], operation=replace(done.operation, details=DETAILS))
-    place(container, record)
-    worker_host.run(container, "running d0")
-    await manager.run()
-    assert (intent(container), worker_record(container), worker_host.runtime(container), deploys(container)) == (
-        None, record, "running d0", 0)
-    assert events(container) == [("deploy", "succeeded", DETAILS)]
-
-  async def test_a_resume_queued_for_an_intent_replaced_since_does_nothing_and_keeps_the_newer_one(
-          self, manager, worker_host, container, monkeypatch):
-    await self.crash(manager, worker_host, container, monkeypatch, "pull")
-    manager.request_deploy(container.id, resume=True)
-    newer = {**intent_params(container), "request": "q2"}
-    commands.record_intent(container.id, "deploy", newer)
-    await manager.run()
-    assert (intent_params(container), worker_record(container)) == (newer, None)
-
-  async def test_a_late_end_of_one_leaves_the_intent_of_a_newer_one(self, manager, container):
-    newer = {"request": "q2", "inputs": "a" * 64}
-
-    async def outlived(container_id, deploy):
-      commands.record_intent(container_id, "deploy", newer)
-
-    manager.deploy_container = outlived
-    manager.request_deploy(container.id)
-    await manager.run()
-    assert (intent(container), intent_params(container)) == ("deploy", newer)
+    assert not deploy_completed(TargetRead("present", worker_record(container)), authority(container), intent_params(container)["task"])
 
   async def test_each_deploy_of_a_deploy_all_is_told_apart(self, manager, worker_host, container, other, application, monkeypatch):
     worker_host.cancels_at, worker_host.cancels_shutdown = f"{runtime_name(other.id)} down", True
@@ -1619,7 +1664,7 @@ class TestDeployAfterARestart:
       await manager.run()
     worker_host.cancels_at = None
     first, second = intent_params(container), intent_params(other)
-    assert first["request"] != second["request"] and first["inputs"] == second["inputs"]
+    assert first["task"] != second["task"] and first["inputs"] == second["inputs"]
     await restart(worker_host, container, other)
     assert [(intent(row), deploys(row), worker_record(row).settled.result) for row in (container, other)] == [
         (None, 1, "succeeded"), (None, 2, "succeeded")]
@@ -1922,8 +1967,7 @@ class TestRebootStart:
 
     assert (worker_host.runtime(container), worker_record(container), events(container)) == ("exited d0", before, [])
 
-  @pytest.mark.parametrize("setup", ["deleted", "pending_stop", "pending_delete", "pending_deploy",
-                                     "absent_record", "unreachable", "already_running", "stopped", "failed", "restored"])
+  @pytest.mark.parametrize("setup", ["deleted", "absent_record", "unreachable", "already_running", "stopped", "failed", "restored"])
   async def test_nothing_is_done_when_a_reboot_start_is_no_longer_called_for(self, manager, worker_host, container, setup):
     worker_host.boot_id = NEW_BOOT_ID
     before = deployed(container)
@@ -1933,11 +1977,7 @@ class TestRebootStart:
       await manager.reboot_start(container_id)
       assert events(container) == []
       return
-    if setup.startswith("pending_"):
-      place(container, before)
-      worker_host.run(container, "exited d0")
-      commands.record_intent(container.id, setup.removeprefix("pending_"))
-    elif setup == "absent_record":
+    if setup == "absent_record":
       worker_host.run(container, "exited d0")
     elif setup == "unreachable":
       place(container, before)
@@ -2399,6 +2439,7 @@ class TestStopPrecedence:
 
     manager.stop_container = manager.delete_container = ends
     scope = placement_scope(container.worker_id, container.id)
+    requested = capture_deploy_config(container.application_id)
     manager.add_task(task=holds, key=("recover", container.id), scopes={scope}, executor="main")
     manager.task_queue.dispatch_tick()
     await asyncio.sleep(0)
@@ -2412,7 +2453,8 @@ class TestStopPrecedence:
                  ("read_record", ("read_record", container.id)), *([("stop", ("stop", container.id))] if name == "delete" else []),
                  *([("delete", ("delete", container.id))] if force else [])]
     for task_name, key in outranked:
-      manager.add_task(task=holds, key=key, name=task_name, scopes={scope}, executor="main")
+      manager.add_task(task=holds, key=key, name=task_name, scopes={scope}, executor="main",
+                       params={"container_id": container.id}, inputs={"deploy": requested} if task_name == "deploy" else {})
     added = manager.request_stop(container.id) if name == "stop" else manager.request_delete(container.id, force=force)
     assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [shared.task_id, added]
     release.set()
@@ -2431,15 +2473,14 @@ class TestStopPrecedence:
     assert manager.request_stop(container.id) == stop
     assert [entry["task_id"] for entry in manager.task_queue.snapshot()["queued"]] == [stop]
 
-  async def test_lifecycle_request_closure_retains_no_orm_model_and_tracks_intent(self, manager, container):
+  async def test_lifecycle_request_closure_retains_no_orm_model(self, manager, container):
     seen = []
 
     async def body(container_id):
-      seen.append((container_id, Container.get_by_id(container_id).intent))
+      seen.append(container_id)
 
     request = manager.lifecycle_request(container, "stop", body, {})
     captured = [cell.cell_contents for cell in (request["task"].__closure__ or ())]
     assert not any(isinstance(value, BaseModel) for value in captured)
     await request["task"](**request["params"], **request["inputs"])
-    assert seen == [(container.id, "stop")]
-    assert Container.get_by_id(container.id).intent is None
+    assert seen == [container.id]

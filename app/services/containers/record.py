@@ -86,7 +86,7 @@ class TargetRecord:
   # The id of the volume restore whose effects began and never succeeded, which may have left the volume part
   # replaced: set as it begins, cleared by its success or the operator's acknowledgement, and kept by all else.
   restore_incident: str | None = None
-  # The request (its id in the container's intent) of the last Deploy that succeeded or failed here, kept by all else: a
+  # The task (its id in the container's intent) of the last Deploy that succeeded or failed here, kept by all else: a
   # Deploy still in the container's intent is done when it is this one. An interrupted Deploy never reached its outcome.
   completed_deploy: str | None = None
 

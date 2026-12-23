@@ -5,9 +5,8 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 
 import config
-from services.containers import commands
-from services.containers.decisions import (BLOCKING, INTENTS, PRECEDENCE, RUNNING, TAKE_OVER, RuntimeReading, container_refusal, deploy_completed,
-                                           lifecycle_refusal, restore_incident, runs_deployment)
+from services.containers.decisions import (BLOCKING, INTENTS, PRECEDENCE, RUNNING, TAKE_OVER, RuntimeReading, container_refusal, lifecycle_refusal,
+                                           restore_incident, runs_deployment)
 from services.containers.placement import (LABEL_CONTAINER, LABEL_DEPLOYMENT, LABEL_GENERATION, LABEL_INSTANCE, labels_authority, placement_scope,
                                            placement_unit, runtime_name)
 from services.containers.record import RESTORES, Authority, Operation, Recovery, Settled, TargetRecord
@@ -17,7 +16,6 @@ from services.history import record_container_event
 from services.logs import Logs
 from services.notification import Notifications
 from services.tailscale import Tailscale
-from utils.cancel import TaskCancelled
 from utils.common import new_id, utcnow
 from utils.errors import Conflict
 from utils.executor import LOGS_EXECUTOR, run_in_executor_with_context
@@ -150,18 +148,15 @@ class LifecycleMixin:
 
   def lifecycle_request(self, container: Container, name: str, task, inputs: dict, params: dict | None = None,
                         scopes: tuple[str, ...] = (), labels: dict[str, str] | None = None, resume: bool = False,
-                        intent: tuple[str, ...] = (), checked: bool = False, after: str | None = None,
-                        intent_params: dict | None = None) -> dict:
+                        intent: tuple[str, ...] = (), checked: bool = False, after: str | None = None) -> dict:
     """The arguments of `add_task` for the request `name` on the container, in its slot (`REQUESTS`), its key the slot, the container and
     `intent` (what of the container it asks, so that only a request for the same replaces a waiting one), standing to
     the others as `PRECEDENCE` says in the queue's own admission: a Stop or a Delete removes the container's queued requests it outranks and
     cancels its running ones as the queue takes it, and a request is refused while one that outranks it is pending or running. Any request
-    but a Delete is refused first when the container refuses it (`request_refusal`), unless the caller `checked` that. One of `INTENTS` is recorded as
-    the container's intent as its task starts, with `intent_params` (what its resume needs), and cleared at its outcome;
-    a Stop's or a Delete's (`TAKE_OVER`) only once it succeeds, so a failed one is asked again. A request `resume`d from
-    its intent replaces nothing and cancels nothing: one queued or running with its key does it instead; a Deploy's does
-    nothing unless that intent, whose `intent_params` it is given, still stands as its task starts. `after`: the
-    task it waits for, added with it (`TaskQueue.add_task`)."""
+    but a Delete is refused first when the container refuses it (`request_refusal`), unless the caller `checked` that. One of `INTENTS` is the
+    container's intent from its acceptance to its end (`follow_task`). A request `resume`d from that intent is a new task
+    that takes it over; it replaces nothing and cancels nothing: one queued or running with its key does it instead.
+    `after`: the task it waits for, added with it (`TaskQueue.add_task`)."""
     slot, on_conflict = REQUESTS[name]
     forced, intended = name == "force_delete", INTENTS.get(name)
     if resume:
@@ -174,30 +169,11 @@ class LifecycleMixin:
       admission.update(cancels=())
     body = task
 
-    # On user cancel, non-take-over intent is cleared; on shutdown, intent is preserved so restart resumes it. Its end
-    # checks the containers' state, so whether it serves reaches discovery at once rather than at the next report or
-    # minutely check.
+    # Its end checks the containers' state, so whether it serves reaches discovery at once rather than at the next report
+    # or minutely check.
     async def task(**arguments):
-      container_id = arguments["container_id"]
-      if resume and intended == "deploy":
-        if not commands.holds_intent(container_id, intended, intent_params):
-          logger.info(f"The Deploy of container {container_id} to resume is no longer asked; nothing to do.")
-          return
-      elif intended is not None:
-        commands.record_intent(container_id, intended, intent_params)
       try:
         await body(**arguments)
-      except TaskCancelled as cancelled:
-        if not cancelled.shutdown and intended is not None and intended not in TAKE_OVER:
-          commands.settle_intent(container_id, intended, intent_params)
-        raise
-      except Exception:
-        if intended is not None and intended not in TAKE_OVER:
-          commands.settle_intent(container_id, intended, intent_params)
-        raise
-      else:
-        if intended is not None:
-          commands.settle_intent(container_id, intended, intent_params)
       finally:
         self.check_container_state()
 
@@ -244,7 +220,7 @@ class LifecycleMixin:
   async def begin_lifecycle(self, container_id: str, contract: str, input_hash: str | None = None, force: bool = False,
                             prepare=None) -> tuple[Container, TargetRecord | None] | None:
     """The container and the record that begins the operation on it, once its record was read and nothing refuses it;
-    None when the container is gone, or its intent's Deploy is already done (`deploy_completed`). `prepare`, awaited with
+    None when the container is gone. `prepare`, awaited with
     the container and its record under this Sage's current authority (None without one), checks what the operation itself
     needs, raising `Refused`, and gives the operation's details, if any. A refusal is recorded and fails the task (`Rejected`), with the record untouched; one with a detail, what
     failed in `prepare`, sends a notice with it unless that was noticed already. A forced operation on a worker that can't be asked begins with no
@@ -258,10 +234,6 @@ class LifecycleMixin:
     instance = Instance.get()
     authority = Authority(instance.id, instance.state_generation, container.id)
     target = await Containers().read(container)
-    if contract == "deploy" and deploy_completed(target, authority, container.intent_params):
-      logger.info(f"The Deploy asked of container {container.id} already reached its outcome; nothing to do.")
-      self.record_completed_deploy(container, target.record.operation)
-      return None
     refusal = lifecycle_refusal(target, authority, contract)
     if refusal == "unreachable" and force:
       record_container_event(container, contract, "admitted", reason={"worker": "unreachable"})
