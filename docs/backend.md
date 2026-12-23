@@ -105,10 +105,10 @@ Queue lifecycle states (`QueueState`: `running`, `paused`, `restoring`, `stoppin
 - **Paused:** `dispatch_tick` starts no new tasks while running tasks finish. In memory only.
 - **Restoring:** the restore route refuses with 409 while any other main-API mutation is in flight (`CHANGES` in
   `utils/api.py`); once accepted, `request_restore` enters `restoring` immediately. Every subsequent mutation and task
-  request is refused, already-queued tasks drain, and `restore_platform` runs alone — replacing `data.db` with a fresh
-  `state_generation`, reloading settings/memory, and triggering startup reconciliation in `finally`. If its start, or that
-  of a required task queued before it, can't be stored, it is given up instead of refusing every request until it can:
-  the queue runs again, and startup reconciliation follows.
+  request is refused, already-queued tasks drain, and `restore_platform` runs alone — replacing `data.db` in one copy,
+  with a fresh `state_generation` and the open task rows carried over, reloading settings/memory, and triggering startup
+  reconciliation in `finally`. If its start, or that of a required task queued before it, can't be stored, it is given
+  up instead of refusing every request until it can: the queue runs again, and startup reconciliation follows.
 - **Stopping:** the first `SIGTERM`/`SIGINT` (`app/main.py`) stops the scheduler, drops pending tasks,
   cooperatively cancels running tasks (except a running platform restore) with `shutdown=True` so worker units stop
   cleanly, drains them, closes SSH connections, and checkpoints SQLite WAL before exit. A second signal exits

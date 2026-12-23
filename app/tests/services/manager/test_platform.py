@@ -492,10 +492,10 @@ class TestRestore:
     assert sorted(manager.requested) == STARTUP and manager.fetched == [True]
     assert ran == [2], "the task queued before the restore ran first, on the configuration it was queued against"
     assert manager.notices[-1] == (f"Platform restored from the backup taken at {taken_at(backup.s3_path)}.", "success", "/backups")
-    steps = [message for message in caplog.messages if message.startswith(("Downloaded and decrypted", "Installed it"))]
+    steps = [message for message in caplog.messages if message.startswith(("Downloaded and decrypted", "Installed it", "Settings and memory"))]
     assert steps[0] == f"Downloaded and decrypted the backup taken at {taken_at(backup.s3_path)}."
-    assert steps[1].startswith("Installed it (migration run ") and steps[1].endswith("); settings and memory reloaded.")
-    assert len(steps) == 2
+    assert steps[1].startswith("Installed it (migration run ") and steps[1].endswith(").")
+    assert steps[2:] == ["Settings and memory reloaded."]
 
   async def test_the_builds_a_backup_holds_running_are_interrupted_before_the_queue_reopens(self, manager, stores, worker, application):
     Settings().set("s3", STORE_A)
@@ -522,19 +522,13 @@ class TestRestore:
 
     import os
 
-    real_path_unlink, real_os_unlink = Path.unlink, os.unlink
-
-    def failing_path_unlink(self, *args, **kwargs):
-      if ".restore-" in self.name:
-        raise OSError("busy")
-      return real_path_unlink(self, *args, **kwargs)
+    real_os_unlink = os.unlink
 
     def failing_os_unlink(path, *args, **kwargs):
       if Path(path).is_relative_to(config.TMP_DIR):
         raise OSError("temp busy")
       return real_os_unlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "unlink", failing_path_unlink)
     monkeypatch.setattr(os, "unlink", failing_os_unlink)
     manager.request_platform_restore(row.id)
     await manager.run()

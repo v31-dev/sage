@@ -229,9 +229,10 @@ describe('indicators', () => {
     expect(eventIndicator(transition)).toEqual(expected)
   })
 
-  it('migrationIndicator says whether a run was applied or refused', () => {
-    expect(migrationIndicator(false)).toEqual({ state: 'ok', label: 'applied' })
-    expect(migrationIndicator(true)).toEqual({ state: 'error', label: 'refused' })
+  it('migrationIndicator says whether a run was applied, refused or not finished', () => {
+    expect(migrationIndicator('applied')).toEqual({ state: 'ok', label: 'applied' })
+    expect(migrationIndicator('refused')).toEqual({ state: 'error', label: 'refused' })
+    expect(migrationIndicator('unfinished')).toEqual({ state: 'warning', label: 'not finished' })
   })
 
   it.each([

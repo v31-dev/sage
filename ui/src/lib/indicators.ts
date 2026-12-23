@@ -11,6 +11,7 @@ import type {
   Indicator,
   IndicatorState,
   InfraContainer,
+  MigrationRun,
   SettingState,
   TunnelStatus,
   WorkerCertificate,
@@ -304,6 +305,12 @@ export function eventIndicator(transition: string): Indicator | undefined {
   return EVENT_INDICATORS[transition]
 }
 
-export function migrationIndicator(refused: boolean): Indicator {
-  return refused ? { state: 'error', label: 'refused' } : { state: 'ok', label: 'applied' }
+const MIGRATION_INDICATORS: Record<MigrationRun['outcome'], Indicator> = {
+  applied: { state: 'ok', label: 'applied' },
+  refused: { state: 'error', label: 'refused' },
+  unfinished: { state: 'warning', label: 'not finished' },
+}
+
+export function migrationIndicator(outcome: MigrationRun['outcome']): Indicator {
+  return MIGRATION_INDICATORS[outcome]
 }

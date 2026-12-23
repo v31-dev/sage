@@ -70,13 +70,14 @@ export interface MigrationLogLine {
 }
 
 // A migration run, at a start of Sage (`boot`) or a platform restore's install (`restore`), with the release that ran
-// it, whether a file was refused, how many manual actions it left and its log, the actions last.
+// it, its outcome (`unfinished` when it was cut off before it was in place), how many manual actions it left and its
+// log, the actions last.
 export interface MigrationRun {
   run: string
   trigger: 'boot' | 'restore'
   release: string
   at: string
-  refused: boolean
+  outcome: 'applied' | 'refused' | 'unfinished'
   actions: number
   lines: MigrationLogLine[]
 }

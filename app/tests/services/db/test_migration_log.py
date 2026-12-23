@@ -43,9 +43,10 @@ class TestTheRunnerLogs:
     migrate(file, BASELINE, [renamed], LATEST)
 
     [run] = migration_runs()
-    assert (run["run"], run["trigger"], run["release"], run["refused"], run["actions"]) == (
-        migration_log.BOOT, "boot", "1.2.3", False, 0)
-    assert messages(run) == [("INFO", f"Migrated [{file.database}] from version [0] to [1] (Sage [1.2.3]).")]
+    assert (run["run"], run["trigger"], run["release"], run["outcome"], run["actions"]) == (
+        migration_log.BOOT, "boot", "1.2.3", "applied", 0)
+    assert messages(run) == [("INFO", f"Migrating [{file.database}] from version [0] to [1] (Sage [1.2.3])."),
+                             ("INFO", f"Migrated [{file.database}] from version [0] to [1] (Sage [1.2.3]).")]
     assert (config.DATA_DIR / "migrations" / f"migration-{migration_log.BOOT}.log").exists()
 
   def test_nothing_for_a_new_file_or_one_already_current(self, file):
@@ -63,7 +64,7 @@ class TestTheRunnerLogs:
       migrate(file, BASELINE, [failing], LATEST, run="r1", trigger="restore")
 
     [run] = migration_runs()
-    assert (run["run"], run["trigger"], run["refused"]) == ("r1", "restore", True)
+    assert (run["run"], run["trigger"], run["outcome"]) == ("r1", "restore", "refused")
     assert messages(run)[-1] == ("ERROR", f"Refused [{file.database}] at version [0]: its migration step 1 failed (broken).")
     assert file.execute_sql("PRAGMA user_version").fetchone()[0] == 0
 
@@ -120,8 +121,8 @@ class TestTheRunnerLogs:
     migrate(file, BASELINE, [logging_step], LATEST)
 
     [run] = migration_runs()
-    assert [message for _, message in messages(run)] == [
-        "Renamed [text] to [body].", f"Migrated [{file.database}] from version [0] to [1] (Sage [{config.VERSION}])."]
+    versions = f"[{file.database}] from version [0] to [1] (Sage [{config.VERSION}])."
+    assert [message for _, message in messages(run)] == [f"Migrating {versions}", "Renamed [text] to [body].", f"Migrated {versions}"]
 
   def test_nothing_is_left_listening_once_the_file_is_migrated(self, file):
     before = list(logging.getLogger().handlers)
@@ -144,7 +145,7 @@ class TestAPlatformRestore:
       Database().install(tmp_path / "snapshot.db", {})
 
     [run] = migration_runs()
-    assert (run["trigger"], run["refused"]) == ("restore", True)
+    assert (run["trigger"], run["outcome"]) == ("restore", "refused")
     assert run["run"] != migration_log.BOOT
 
 
@@ -163,11 +164,21 @@ class TestRuns:
 
     assert sorted(path.name for path in (data_dir / "migrations").iterdir()) == ["migration-a.log", "migration-b.log"]
     first, second = migration_runs()
-    assert (first["run"], first["refused"], first["actions"]) == ("b", True, 0)
-    assert (second["run"], second["at"], second["refused"], second["actions"]) == ("a", "2026-01-01T00:00:00", False, 2)
+    assert (first["run"], first["outcome"], first["actions"]) == ("b", "refused", 0)
+    assert (second["run"], second["at"], second["outcome"], second["actions"]) == ("a", "2026-01-01T00:00:00", "applied", 2)
     assert messages(second) == [
         ("INFO", "Migrated [data.db]."), ("WARNING", "Recreating [tasks.db] empty."),
         ("CRITICAL", "Worker [w1] - Run command to move [a].\n###\nmv a b\n###"), ("CRITICAL", "Sage - Add [shop] again.")]
+
+  def test_a_run_is_unfinished_until_each_file_it_started_has_ended(self, data_dir):
+    def outcome():
+      return [run["outcome"] for run in migration_runs()]
+
+    migration_log.start("a", "boot", "data.db", [{"ts": "t", "level": "INFO", "message": "Migrating [data.db]."}])
+    record("a", "boot", "recreated", [], path="metrics.db")
+    assert outcome() == ["unfinished"] and MigrationRuns().latest()["outcome"] == "recreated"
+    record("a", "boot", "migrated", [], path="data.db")
+    assert outcome() == ["applied"]
 
   def test_a_line_cut_off_or_a_log_without_its_first_line_is_skipped(self, data_dir):
     record("a", "boot", "migrated", [{"ts": "t", "level": "INFO", "message": "kept"}])

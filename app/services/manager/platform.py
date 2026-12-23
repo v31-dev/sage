@@ -101,8 +101,8 @@ class PlatformMixin:
     self.request_release_check()
 
   def request_cleanup(self):
-    """Requests the daily cleanup, each part a task of its own: the metrics, logs, history and an interrupted restore's
-    safety copies past their retention, each worker's temp folder and unused images, each build worker's registry, and
+    """Requests the daily cleanup, each part a task of its own: the metrics, logs, history and the copies
+    beside the database past their retention, each worker's temp folder and unused images, each build worker's registry, and
     the store's old backups."""
     self.add_task(task=Metrics().cleanup, key=("metrics_cleanup",), scopes={metrics_scope()}, executor="main")
     self.add_task(task=Logs().cleanup, key=("logs_cleanup",), scopes=set(), executor="common")
@@ -228,6 +228,7 @@ class PlatformMixin:
         logger.info(f"Downloaded and decrypted the backup taken at {taken_at(s3_path)}.")
         run = await run_in_executor_with_context(Database().install, plain, {"s3": store})
         restored = True
+        logger.info(f"Installed it (migration run {run}).")
       Settings().load_all()
       for consumer, key in ((S3(), "s3"), (Notifications(), "notifications")):
         saved = Settings().snapshot(key)
@@ -243,7 +244,7 @@ class PlatformMixin:
       self._container_availability.clear()
       self._worker_readiness.clear()
       self._worker_workable.clear()
-      logger.info(f"Installed it (migration run {run}); settings and memory reloaded.")
+      logger.info("Settings and memory reloaded.")
     except Exception as error:
       Notifications().notify(f"The platform restore from the backup taken at {taken_at(s3_path)} failed"
                              f"{'' if restored else '; nothing changed'}: {error}", "error", "/backups", ("restore_platform",))

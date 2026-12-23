@@ -137,8 +137,8 @@ def purge_history(days: int | None = None) -> int:
 
 def save_tasks(changes: list[tuple[QueuedTask, str]]) -> list[dict]:
   """Stores each task at its status in one transaction, and returns the rows of those that ended by it. A row that
-  ended never changes again, and one that is missing is added, whatever the status: a platform restore empties the
-  table under its own task."""
+  ended never changes again, and one that is missing is added, whatever the status: an earlier step may not have been
+  stored."""
   ended = []
   with write():
     for task, status in changes:

@@ -316,7 +316,7 @@ class TestInterrupted:
 
 
 class TestRestore:
-  async def test_a_restore_that_empties_the_table_is_stored_as_it_ends(self, stored):
+  async def test_a_restore_whose_row_is_gone_is_stored_as_it_ends(self, stored):
     async def restore():
       assert stored.queue.interrupt_lost() == []
       Task.delete().execute()

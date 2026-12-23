@@ -273,8 +273,9 @@ models, all in one transaction: a failure anywhere leaves the database as it was
 runs a step, the runner copies the database beside it as `data.db.migration-<its version>` (0 is the baseline),
 replacing a copy of that name, and the run's log names it; a copy that can't be written stops the boot. Put back as
 `data.db`, a copy is the database as the release that wrote it left it. Several migrations leave several copies, and
-the daily cleanup removes those older than `config.MIGRATION_COPY_RETENTION_DAYS` (90). A platform restore takes
-none: its backup in the store is the copy.
+the daily cleanup removes those older than `config.MIGRATION_COPY_RETENTION_DAYS` (90). A platform restore migrates
+the backup in a file of its own before it touches the database, so it takes no such copy, but
+[one of the whole database](architecture.md#platform-backup-and-restore).
 
 To change the schema, add the next step: SQL that takes the previous version's schema to the new one and carries the
 rows across, written without the models (they describe only the latest version). A step is a module whose name, and
@@ -330,21 +331,24 @@ reads (an S3 key, a file name, a DNS record, a container's record on its worker)
 name what is dropped.
 
 **History.** Each run, a boot's or a platform restore's install, has a log of its own,
-`data/migrations/migration-<run>.log` (`app/services/db/migration_log.py`): a first line naming the run, its trigger
-and release, then a JSON line for each line logged, kept whole. It is outside the databases, since a refused run rolls
-its database back. While a file migrates, the runner keeps every line its thread logs (time, level, message, at the
-configured `LOG_LEVEL`), so each file's versions and outcome are in the log itself ("Migrated [...] from version [0] to
-[1]", "Recreating [...] empty: ...", "Refused [...]: ...") and a step tells what it did by logging it, with ids and
-names in `[]`. A step can also return the manual actions its change leaves, each with where to take it (a worker,
-Cloudflare, the store, Sage), the exact command when there is one and why; the step builds them while it has both the
-old rows and the new ids, and they go in the log as CRITICAL lines, its command between `###` lines. `GET
-/api/migrations` gives the runs, newest first, each with whether a file was refused, how many actions it left and its
-`lines`, the actions last. The Upgrade page shows them in its Migration Logs dialog, a log like a task's, with a note
-above it when a run left steps to do by hand, so a refused upgrade is visible once the previous release runs again. The manager also keeps the
-latest run of its own start in memory (`MigrationRuns`), a boot's or a platform restore's, and `GET /api` carries it as
-`migration`: a run that left steps to do by hand opens the Upgrade page on it once in each browser. Each such run is
-also a notification, sent once the Manager is set up or the restore is done, saying what it brought the data up to and
-how many steps it left, with a link to `/upgrade?migration=<run>`, which opens the Migration Logs on that run.
+`data/migrations/migration-<run>.log` (`app/services/db/migration_log.py`): a first line naming the run, its trigger and
+release, then a JSON line for each line logged, kept whole. It is outside the databases, since a refused run rolls its
+database back. The runner writes to it as a file starts its steps, and again as it ends: once the file is in place
+(committed at a boot, copied in by a restore) or refused. A run cut off in between is not finished, and has no manual
+actions, which are written only with the end. While a file migrates, the runner keeps every line its thread logs (time,
+level, message, at the configured `LOG_LEVEL`), so each file's versions and outcome are in the log itself ("Migrating
+[...] from version [0] to [1]", "Migrated [...] from version [0] to [1]", "Recreating [...] empty: ...", "Refused [...]:
+...") and a step tells what it did by logging it, with ids and names in `[]`. A step can also return the manual actions
+its change leaves, each with where to take it (a worker, Cloudflare, the store, Sage), the exact command when there is
+one and why; the step builds them while it has both the old rows and the new ids, and they go in the log as CRITICAL
+lines, its command between `###` lines. `GET /api/migrations` gives the runs, newest first, each with its outcome
+(`applied`, `refused` or `unfinished`), how many actions it left and its `lines`, the actions last. The Upgrade page
+shows them in its Migration Logs dialog, a log like a task's, with a note above it when a run left steps to do by hand,
+so a refused upgrade is visible once the previous release runs again. The manager also keeps the latest run of its own
+start in memory (`MigrationRuns`), a boot's or a platform restore's, and `GET /api` carries it as `migration`: a run
+that left steps to do by hand opens the Upgrade page on it once in each browser. Each such run is also a notification,
+sent once the Manager is set up or the restore is done, saying what it brought the data up to and how many steps it
+left, with a link to `/upgrade?migration=<run>`, which opens the Migration Logs on that run.
 
 **Release notes.** A manual upgrade step goes in the release notes only in an emergency the automatic migration can't
 solve; the boot's refusal links the release page, so its notes can be corrected without a new release.

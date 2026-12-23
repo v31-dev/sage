@@ -27,6 +27,12 @@ const TRIGGERS: Record<MigrationRun['trigger'], string> = {
   restore: 'Platform restore',
 }
 
+const OUTCOMES: Record<MigrationRun['outcome'], string> = {
+  applied: '',
+  refused: ' · Refused',
+  unfinished: ' · Not finished',
+}
+
 const desktop = useDesktop()
 const isOpen = ref(false)
 const loading = ref(false)
@@ -39,7 +45,7 @@ let loads = 0
 const selectedRun = computed(() => runs.value.find(candidate => candidate.run === selected.value))
 
 function label(candidate: MigrationRun) {
-  return `${formatDate(candidate.at)} · Sage ${candidate.release} · ${TRIGGERS[candidate.trigger]}${candidate.refused ? ' · Refused' : ''}`
+  return `${formatDate(candidate.at)} · Sage ${candidate.release} · ${TRIGGERS[candidate.trigger]}${OUTCOMES[candidate.outcome]}`
 }
 
 async function load() {
@@ -78,7 +84,7 @@ watch(
     title="Migration Logs"
     :run-id="selectedRun?.run ?? null"
     run-label="Run"
-    :indicator="selectedRun ? migrationIndicator(selectedRun.refused) : undefined"
+    :indicator="selectedRun ? migrationIndicator(selectedRun.outcome) : undefined"
   >
     <template #trigger>
       <Button variant="outline" size="sm" @click="load"><History />Migration Logs</Button>

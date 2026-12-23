@@ -9,6 +9,7 @@ import re
 import sqlite3
 import sys
 import threading
+from collections.abc import Callable
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -119,8 +120,23 @@ def built_schema(script: str) -> dict[str, dict]:
     return describe(built.execute)
 
 
+def copy_beside(path: Path, suffix: str) -> Path:
+  """Copies the database at `path` beside itself as `<name>.<suffix>`, whole or not at all, replacing a copy of that name."""
+  copy = path.with_name(f"{path.name}.{suffix}")
+  written = config.TMP_DIR / copy.name
+  try:
+    with closing(sqlite3.connect(path)) as source, closing(sqlite3.connect(written)) as target:
+      source.backup(target)
+    os.replace(written, copy)
+  except BaseException:
+    written.unlink(missing_ok=True)
+    raise
+  return copy
+
+
 def migrate(db: SqliteDatabase, baseline: str, steps: list, latest: str, disposable: bool = False,
-            run: str = migration_log.BOOT, trigger: str = "boot", keep_copy: bool = False):
+            run: str = migration_log.BOOT, trigger: str = "boot", keep_copy: bool = False,
+            put_in_place: Callable[[], None] | None = None):
   """Brings the file `db` has open to the latest version, `len(steps)`, whose schema is `latest`, and checks it, all in
   one transaction with foreign keys off, ending with the foreign key check. A step is a function of the database that
   may return the manual actions its change leaves (each `where` to run it, the exact `command` or None, and `why`), or
@@ -129,9 +145,10 @@ def migrate(db: SqliteDatabase, baseline: str, steps: list, latest: str, disposa
   itself as `<name>.migration-<its version>`, replacing a copy of that name; a copy that can't be written refuses
   the migration. Any failure rolls the whole run back, `user_version` included, and
   raises `SchemaRefused`; a `disposable` file is recreated empty instead, whether it doesn't fit or its migration
-  failed, so it never stops the boot. A file it migrates, recreates or refuses goes in the migration history under
-  `run`, which `trigger` (boot, restore) started, with every line this thread logged meanwhile and, migrated, its
-  steps' actions in order."""
+  failed, so it never stops the boot. `put_in_place` is what the migrated file still needs to count, called once it is
+  committed, migrated or already current: its failure is raised. A file it migrates, recreates or refuses goes in the migration history under
+  `run`, which `trigger` (boot, restore) started, with every line this thread logged meanwhile: as it starts its steps, and as it ends, with
+  the steps' actions in order only once it is migrated and in place."""
   # Only this thread's lines: other threads go on logging their own work meanwhile.
   capture = logging.handlers.BufferingHandler(capacity=sys.maxsize)
   owner = threading.get_ident()
@@ -146,6 +163,7 @@ def migrate(db: SqliteDatabase, baseline: str, steps: list, latest: str, disposa
   db.execute_sql("PRAGMA foreign_keys=OFF")
   # Why a disposable file is started again empty after its migration failed.
   failed = None
+  started = False
   try:
     # The pragma is ignored inside a transaction.
     if foreign_keys and db.execute_sql("PRAGMA foreign_keys").fetchone()[0]:
@@ -176,13 +194,14 @@ def migrate(db: SqliteDatabase, baseline: str, steps: list, latest: str, disposa
             for statement in statements(latest):
               db.execute_sql(statement)
             pending = []
+          if pending:
+            logger.info(f"Migrating [{db.database}] from version [{version}] to [{len(steps)}] (Sage [{config.VERSION}]).")
+            migration_log.start(run, trigger, str(db.database), captured())
+            capture.flush()
+            started = True
           if keep_copy and pending:
-            copy = Path(db.database).with_name(f"{Path(db.database).name}.migration-{version}")
-            written = config.TMP_DIR / copy.name
             try:
-              with closing(sqlite3.connect(db.database)) as source, closing(sqlite3.connect(written)) as target:
-                source.backup(target)
-              os.replace(written, copy)
+              copy = copy_beside(Path(db.database), f"migration-{version}")
             except (sqlite3.Error, OSError) as e:
               raise SchemaRefused(db.database, f"its copy from before the migration could not be written ({e}).") from e
             logger.info(f"Copied [{db.database}] to [{copy}] before migrating it: put it back to return to version "
@@ -206,16 +225,23 @@ def migrate(db: SqliteDatabase, baseline: str, steps: list, latest: str, disposa
         refused = e if isinstance(e, SchemaRefused) else SchemaRefused(db.database, f"the data in it refuses the change ({e}).")
         if not disposable or failed:
           logger.error(f"Refused [{db.database}] at version [{version}]: {refused.reason}")
-          migration_log.record(run, trigger, "refused", captured())
+          migration_log.record(run, trigger, "refused", captured(), path=str(db.database))
           if refused is e:
             raise
           raise refused from e
         failed = f"its migration failed: {refused.reason}"
+    if put_in_place is not None:
+      put_in_place()
     if recreated:
-      migration_log.record(run, trigger, "recreated", captured())
+      migration_log.record(run, trigger, "recreated", captured(), path=str(db.database))
     elif found and version < len(steps):
       logger.info(f"Migrated [{db.database}] from version [{version}] to [{len(steps)}] (Sage [{config.VERSION}]).")
-      migration_log.record(run, trigger, "migrated", captured(), actions)
+      migration_log.record(run, trigger, "migrated", captured(), actions, str(db.database))
+  except Exception as e:
+    if started and not isinstance(e, SchemaRefused):
+      logger.error(f"The migrated [{db.database}] could not be put in place: {e}")
+      migration_log.record(run, trigger, "refused", captured(), path=str(db.database))
+    raise
   finally:
     logging.getLogger().removeHandler(capture)
     db.execute_sql(f"PRAGMA foreign_keys={'ON' if foreign_keys else 'OFF'}")

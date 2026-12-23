@@ -577,8 +577,14 @@ A restore puts a backup's configuration in place of the current one:
   alone.
 - It installs the backup with a fresh state generation, keeps the S3 settings in use (every other setting comes from
   the backup) and starts the history and the backup list empty. Sage then starts its work as it does at startup, which
-  lists the store's backups again. A backup that can't be installed leaves the database as it was and still runs the
-  startup checks to reconcile any follow-ups refused while waiting.
+  lists the store's backups again. The backup is
+  checked and migrated in a file of its own and then copied in at once, so a failure or a kill leaves the old database or
+  the restored one, never one in between. A restore that fails before that still runs the startup checks to reconcile any
+  follow-ups refused while waiting.
+- The database from before stays beside it as `data.db.restore-<time>` for 14 days, a way back from a restore that was a
+  mistake: stop Sage, delete `data.db-wal` and `data.db-shm`, and put the copy in place of `data.db`. It brings back only
+  Sage's own data, not the containers the restore stopped, nor the volume data of those it removed, so it helps most
+  when used quickly.
 - Each container with a record on its worker from before the restore, running or not, is stopped once its worker
   reports, and shows an error until it is deployed again. This includes recovering onto a new volume while the workers
   kept serving. The applications are down until they are deployed. A platform restore leaves the worker's volume
