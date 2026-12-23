@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
@@ -214,6 +215,10 @@ class TaskQueue:
   and ends, so it is never lost without a trace. A stored task never comes back into the queue: one that is
   stored as not ended while the queue doesn't hold it was interrupted (`interrupt_lost`).
 
+  Once a save failed (`save_error`), required tasks don't start until one succeeds, which `check_save` tries every minute:
+  a try at every tick would block the event loop for SQLite's whole wait each time while another program holds the
+  database's lock.
+
   Two locks, since producers call from FastAPI's sync-route threadpool while the dispatcher and the tasks run on the
   event loop. `_lock` guards the memory and nothing runs under it. `_admission`, always taken before `_lock`, is held
   from a decision about the waiting tasks, over its `save`, until memory follows, so what is stored and what is held
@@ -223,7 +228,7 @@ class TaskQueue:
 
   def __init__(self, scopes: frozenset[str], executors: dict[str, ThreadPoolExecutor],
                save: Callable[[Changes], list] | None = None, interrupt: Callable[[set[str]], list] | None = None,
-               notify: Callable[[list], None] | None = None, names: Mapping[str, Store] | None = None):
+               notify: Callable[[list], None] | None = None, check: Callable[[], None] | None = None, names: Mapping[str, Store] | None = None):
     self._scopes = scopes
     self._executors = executors
     # The task names it takes, each with what is stored of it. Not given, it takes any, required.
@@ -232,9 +237,12 @@ class TaskQueue:
     self._save = save or (lambda changes: [])
     # Stores every task not ended yet as interrupted, but those with the ids given, and returns their rows.
     self._interrupt = interrupt or (lambda held: [])
-    # Called, outside the locks and on the thread that made the change, when the running or queued tasks or the
-    # queue state changed or a task's end was stored, with the rows of the tasks that ended.
+    # Called, outside the locks and on the thread that made the change, when the running or queued tasks, the queue
+    # state or `save_error` changed or a task's end was stored, with the rows of the tasks that ended.
     self._notify = notify or (lambda ended: None)
+    # Writes to where `save` does, changing nothing there; raises when it can't.
+    self._check = check or (lambda: None)
+    self.save_error: Exception | None = None  # why the last save failed, none once one succeeded
 
     self._admission = Lock()
     self._lock = Lock()
@@ -293,7 +301,7 @@ class TaskQueue:
       if new_task.after is not None and new_task.after not in {earlier.task_id for earlier, *_ in entries[:index]}:
         raise ValueError(f"A task waits only for an earlier task added with it, not {new_task.after}.")
     tokens, cancelled, ended = [], [], []
-    with self._admission:
+    with self._admitting():
       with self._lock:
         state, running, queue = self._state, list(self._running), list(self._queue)
       admissions = []
@@ -360,7 +368,7 @@ class TaskQueue:
     restore = QueuedTask(name=name, key=tuple(key) if key else (name,), scopes=frozenset(), task=task, executor=executor, params=params or {},
                          labels=labels or {}, task_id=task_id or new_id(), store=self._store_of(name))
     self._validate(restore)
-    with self._admission:
+    with self._admitting():
       if self._state != QueueState.RUNNING:
         return Added(Outcome.REFUSED)
       self._store([(restore, "queued")])
@@ -378,7 +386,7 @@ class TaskQueue:
     cancelled. It only triggers, and returns at once, saying which of these it did. Raises, with the task left as it
     is, when a pending one's end can't be stored."""
     tokens, ended = [], []
-    with self._admission:
+    with self._admitting():
       with self._lock:
         removed = next((task for task in self._queue if task.task_id == task_id), None)
         running = next((task for task in self._running if task.task_id == task_id), None)
@@ -500,6 +508,38 @@ class TaskQueue:
       self._emit(ended)
     return ended
 
+  @contextmanager
+  def _admitting(self):
+    """The admission lock; a save that fails under it is told of once it is released."""
+    try:
+      with self._admission:
+        yield
+    except Exception:
+      self._emit()
+      raise
+
+  def _try_save(self, save: Callable, *args):
+    try:
+      result = save(*args)
+    except Exception as e:
+      self.save_error = e
+      raise
+    self.save_error = None
+    return result
+
+  def check_save(self) -> bool:
+    """Whether tasks can be stored now, tried by a write that changes nothing: it finds out while nothing else is saved, and
+    lets the required tasks start again. Not tried, and False, while the restore replaces the database or once stopping."""
+    with self._lock:
+      if self._state == QueueState.STOPPING or any(task.task_id == self._restore_id for task in self._running):
+        return False
+    try:
+      self._try_save(self._check)
+    except Exception as e:
+      logger.error(f"Tasks can't be stored, so required ones don't start: {e}")
+    self._emit()
+    return self.save_error is None
+
   def _store(self, changes: Changes) -> list:
     """Saves the tasks at their statuses, but those stored only if they fail, which `run_task` saves; the rows of those
     that ended. Raises when it can't, unless every one is best effort."""
@@ -507,7 +547,7 @@ class TaskQueue:
     if not changes:
       return []
     try:
-      return self._save(changes)
+      return self._try_save(self._save, changes)
     except Exception as e:
       if any(task.store == Store.REQUIRED for task, _ in changes):
         raise
@@ -573,7 +613,7 @@ class TaskQueue:
 
   def dispatch_tick(self) -> bool:
     """Start every pending task whose scopes conflict with no running task and no task queued before it, and the
-    restore once nothing runs or waits. When it can't be stored, the required ones wait for the next tick and the others start.
+    restore once nothing runs or waits. When it can't be stored, the required ones wait until a save succeeds and the others start.
     While a request is being admitted nothing does, rather than keep the event loop waiting. A waiting restore is given
     up then, since every request is refused until it ends: its row is left to `interrupt_lost`, the queue runs again,
     and True tells that what was refused meanwhile has to be asked again."""
@@ -583,6 +623,10 @@ class TaskQueue:
     try:
       with self._lock:
         pending = next_to_start(self._state, self._queue, self._running, self._restore)
+        restore = self._restore
+      # A waiting restore is not held back but tried, and given up: it refuses every request until it ends.
+      if self.save_error is not None and restore is None:
+        pending = [task for task in pending if task.store != Store.REQUIRED]
       if not pending:
         return False
       loop = asyncio.get_running_loop()
@@ -590,14 +634,12 @@ class TaskQueue:
       try:
         self._store([(task, "running") for task in starting])
       except Exception as e:
-        logger.error(f"Could not store the start of tasks, which wait for the next try: {e}")
+        logger.error(f"Could not store the start of tasks, which wait until a save succeeds: {e}")
         with self._lock:
           if self._restore is not None:
             dropped, self._restore, self._state = self._restore, None, QueueState.RUNNING
         # Those left waiting go on holding back what conflicts with them.
         starting = [task for task in starting if task.store != Store.REQUIRED]
-        if not starting and dropped is None:
-          return False
       waiting_tasks = {task.task_id: task for task in pending}
       with self._lock:
         for task in starting:
@@ -689,7 +731,7 @@ class TaskQueue:
       ended = []
       if status is not None and (status != "completed" or not task.quiet):
         try:
-          ended = self._save([(task, status)])
+          ended = self._try_save(self._save, [(task, status)])
         except Exception as e:
           logger.error(f"Could not store the end of {task.name} {task.task_id} ({status}): {e}")
       with self._lock:

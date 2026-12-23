@@ -267,6 +267,7 @@ function setManagerState(state: api.AppInfo['state'], s3: api.SettingState = 'ok
     start_time: '2026-01-01T00:00:00Z',
     state,
     restoring_from: null,
+    database: null,
     migration: null,
     settings: {
       tailscale: {

@@ -14,6 +14,8 @@ export interface AppInfo {
   start_time: string
   state: 'running' | 'paused' | 'restoring' | 'stopping'
   restoring_from: string | null
+  // Why the manager can't write to its database, none while it can.
+  database: string | null
   // The latest migration run of this start of the manager, a boot's or a platform restore's, or none.
   migration: MigrationRunSummary | null
   settings: SettingsStatus | null

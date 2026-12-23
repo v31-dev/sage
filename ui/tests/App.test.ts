@@ -30,6 +30,7 @@ const stubs = {
   SidebarInset: slot,
   AppSidebar: { template: '<nav data-shell />' },
   Header: true,
+  DatabaseBanner: true,
   PausedBanner: true,
   RestoreOverlay: { template: '<div data-restore-overlay />' },
   MigrationNotice: true,

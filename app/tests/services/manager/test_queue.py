@@ -1,4 +1,5 @@
 
+import asyncio
 import threading
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -29,6 +30,7 @@ class TestQueueFacts:
     def __init__(self):
       self.snapshot = {"running": [], "queued": []}
       self.state = "running"
+      self.problem = None
       self.queue_facts = self.tasks_queue_facts()
 
     def task_snapshot(self):
@@ -36,6 +38,9 @@ class TestQueueFacts:
 
     def task_state(self):
       return self.state
+
+    def database_problem(self):
+      return self.problem
 
   @pytest.fixture
   def queue(self, hub):
@@ -50,11 +55,11 @@ class TestQueueFacts:
     queue.snapshot["running"].append({"task_id": "t1"})
     values = {fact._source: fact._compute() for fact in queue.tasks_queue_facts()}
     assert values == {UpdateSource.TASKS: {"running": [{"task_id": "t1"}], "queued": []},
-                      UpdateSource.QUEUE_STATE: "paused"}
+                      UpdateSource.QUEUE_STATE: "paused", UpdateSource.DATABASE: None}
 
-  def test_both_are_shown_the_first_time(self, hub):
+  def test_each_is_shown_the_first_time(self, hub):
     self.Queue()._queue_changed([])
-    assert sorted(source for source, _ in hub.signals) == [UpdateSource.QUEUE_STATE, UpdateSource.TASKS]
+    assert sorted(source for source, _ in hub.signals) == [UpdateSource.DATABASE, UpdateSource.QUEUE_STATE, UpdateSource.TASKS]
 
   def test_a_change_that_nothing_shows_is_not_a_change(self, queue, hub):
     queue._queue_changed([])
@@ -262,9 +267,15 @@ class TestUnwritableDatabase:
     return told
 
   @pytest.fixture
-  def queue(self, db, told):
+  def manager(self, db, told, hub):
     manager = QueueMixin()
-    manager.task_queue = TaskQueue(SCOPES, LANES, save=manager._save_tasks, names=TASK_NAMES)
+    manager.task_queue = TaskQueue(SCOPES, LANES, save=manager._save_tasks, interrupt=interrupt_tasks,
+                                   notify=manager._queue_changed, check=manager._check_database, names=TASK_NAMES)
+    manager.queue_facts = manager.tasks_queue_facts()
+    return manager
+
+  @pytest.fixture
+  def queue(self, manager):
     return manager.task_queue
 
   @staticmethod
@@ -285,19 +296,45 @@ class TestUnwritableDatabase:
     assert (args, kwargs) == ((self.TEXT, "error"), {"key": ("database",)})
     assert thread.startswith("sage-notifications")
 
-  async def test_a_start_that_can_not_be_stored_is_told(self, db, queue, told):
-    self.add(queue)
+  @pytest.mark.parametrize("name", ["build", "purge_history"])
+  async def test_a_start_that_can_not_be_stored_is_told(self, db, queue, told, name):
+    self.add(queue, name)
     db.execute_sql("PRAGMA query_only = 1")
     queue.dispatch_tick()
     self.sent()
-    assert [args[0] for args, *_ in told] == [self.TEXT]
-    assert len(queue.snapshot()["queued"]) == 1
+    assert told and {args[0] for args, *_ in told} == {self.TEXT}
+    assert len(queue.snapshot()["queued"]) == (name == "build")
+    while queue.snapshot()["running"]:
+      await asyncio.sleep(0.01)
+    self.sent()
 
   def test_best_effort_work_goes_on_and_is_told(self, db, queue, told):
     db.execute_sql("PRAGMA query_only = 1")
     assert self.add(queue, "purge_history").outcome == Outcome.ACCEPTED
     self.sent()
     assert [args[0] for args, *_ in told] == [self.TEXT]
+
+  def test_an_idle_sage_finds_out_shows_it_and_shows_when_it_is_over(self, db, manager, told, hub):
+    manager.check_stored_tasks()
+    assert (manager.database_problem(), told) == (None, [])
+    hub.signals.clear()
+    db.execute_sql("PRAGMA query_only = 1")
+    manager.check_stored_tasks()
+    manager.check_stored_tasks()
+    self.sent()
+    assert manager.database_problem() == "Sage can't write to its database: it is read-only."
+    assert {args[0] for args, *_ in told} == {self.TEXT}
+    db.execute_sql("PRAGMA query_only = 0")
+    manager.check_stored_tasks()
+    assert manager.database_problem() is None
+    assert hub.signals == [(UpdateSource.DATABASE, None)] * 2
+
+  def test_the_look_at_the_database_changes_nothing_in_it(self, db, manager):
+    db.execute_sql("PRAGMA user_version = 7")
+    before = list(db.connection().iterdump())
+    manager.check_stored_tasks()
+    assert list(db.connection().iterdump()) == before
+    assert db.execute_sql("PRAGMA user_version").fetchone() == (7,)
 
   def test_another_error_is_raised_and_not_told(self, db, queue, told, monkeypatch):
     def broken(changes):

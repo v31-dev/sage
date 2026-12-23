@@ -22,7 +22,7 @@ def manager(monkeypatch):
 async def test_a_trigger_makes_one_request_of_the_manager_with_arguments_it_takes(manager, trigger):
   await trigger()
   [(name, _, _)] = manager.calls
-  assert name.startswith("request_") or name in ("dispatch_tick", "interrupt_lost_tasks")
+  assert name.startswith("request_") or name in ("dispatch_tick", "check_stored_tasks")
 
 
 @pytest.mark.parametrize("trigger, wanted", [

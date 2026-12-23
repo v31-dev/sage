@@ -11,7 +11,7 @@ TOPICS = {
     UpdateTopic.INFO: Topic(lambda: Manager().info(), frozenset({
         UpdateSource.QUEUE_STATE, UpdateSource.RESTORING, UpdateSource.SETTINGS_APPLYING, UpdateSource.SETTINGS_TESTING,
         UpdateSource.CHECKS, UpdateSource.CERTIFICATES, UpdateSource.TUNNELS, UpdateSource.CLOUDFLARE,
-        UpdateSource.LATEST_VERSION})),
+        UpdateSource.LATEST_VERSION, UpdateSource.DATABASE})),
     UpdateTopic.TASKS: Topic(lambda: Manager().task_snapshot(), frozenset({UpdateSource.TASKS})),
     UpdateTopic.BACKUP_STATUS: Topic(lambda: Manager().backup_status(), frozenset({UpdateSource.BACKUP_STATUS})),
     UpdateTopic.BACKUPS: Topic(lambda: Manager().platform_backup_list(), frozenset({UpdateSource.BACKUPS})),

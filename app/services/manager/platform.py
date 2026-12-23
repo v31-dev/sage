@@ -71,6 +71,7 @@ class PlatformMixin:
         "start_time": self.started_at.isoformat(),
         "state": self.task_state(),
         "restoring_from": self.restoring_from(),
+        "database": self.database_problem(),
         "migration": MigrationRuns().latest(),
         "settings": settings,
     }

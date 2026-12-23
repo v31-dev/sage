@@ -31,14 +31,19 @@ class Stored:
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=2)
     self.before = self.after = lambda changes: None
-    self.told = []
+    self.told, self.errors = [], []
+    self.check = lambda: None
     self.names = {"restore": Store.REQUIRED}
     self.queue = self.boot()
 
   def boot(self):
     """A queue as a start of Sage finds it: empty, over the rows the last one left."""
-    return TaskQueue(frozenset({"app"}), {"app": self.pool}, save=self.save, interrupt=interrupt_tasks, notify=self.told.extend,
-                     names=self.names)
+    return TaskQueue(frozenset({"app"}), {"app": self.pool}, save=self.save, interrupt=interrupt_tasks, notify=self.notify,
+                     check=lambda: self.check(), names=self.names)
+
+  def notify(self, ended):
+    self.told.extend(ended)
+    self.errors.append(self.queue.save_error)
 
   def save(self, changes):
     self.before(changes)
@@ -122,6 +127,7 @@ class TestSaves:
         await asyncio.sleep(0)
     assert (ran, stored.rows()) == (["free"], {"backup": "queued"})
     stored.before = lambda changes: None
+    assert stored.queue.check_save()
     await stored.run()
     assert (ran, stored.rows()["backup"]) == (["free", "behind"], "completed")
 
@@ -174,18 +180,77 @@ class TestSaves:
       assert [row["task_id"] for row in stored.queue.interrupt_lost()] == ["t2"]
     assert [task["task_id"] for task in stored.queue.snapshot()["queued"]] == ["t1"]
     stored.before = stored.after = lambda changes: None
+    stored.queue.check_save()
     await stored.run()
     assert stored.rows()["t1"] == "completed"
 
-  async def test_tasks_whose_start_is_not_stored_wait_for_the_next_tick(self, stored):
+  async def test_a_start_that_is_not_stored_is_tried_again_only_once_something_can_be(self, stored):
+    tries = []
+
+    def fail(changes):
+      tries.append([status for _, status in changes])
+      raise NotSaved("the database is locked")
+
+    def locked():
+      raise NotSaved("the database is locked")
+
     stored.add(done, task_id="t1")
-    stored.before = fails("running")
+    stored.before, stored.check = fail, locked
+    for _ in range(5):
+      stored.queue.dispatch_tick()
+    assert not stored.queue.check_save()
     stored.queue.dispatch_tick()
+    assert tries == [["running"]]
+    # A full disk may take a small write and refuse the next.
+    stored.check = lambda: None
+    assert stored.queue.check_save()
+    for _ in range(5):
+      stored.queue.dispatch_tick()
+    assert tries == [["running"]] * 2
     snapshot = stored.queue.snapshot()
     assert ([task["task_id"] for task in snapshot["queued"]], snapshot["running"], stored.rows()) == (["t1"], [], {"t1": "queued"})
     stored.before = lambda changes: None
+    assert stored.queue.check_save()
     await stored.run()
     assert stored.rows() == {"t1": "completed"}
+
+  @pytest.mark.parametrize("store", list(Store))
+  async def test_a_save_that_succeeds_lets_a_waiting_start_go(self, stored, store):
+    stored.add(done, task_id="t1")
+    stored.before = fails("running")
+    stored.queue.dispatch_tick()
+    stored.before = lambda changes: None
+    stored.add(done, key="other", scope="app:b", store=store)
+    await stored.run()
+    # A task stored only if it fails saves nothing as it is asked for, so it shows nothing about the database.
+    assert stored.rows()["t1"] == ("queued" if store == Store.FAILURE else "completed")
+
+  @pytest.mark.parametrize("step", ["request", "restore", "cancel", "start", "end", "best effort", "check"])
+  async def test_each_failed_save_is_told_and_so_is_the_next_that_succeeds(self, stored, step):
+    if step in ("cancel", "start", "end"):
+      stored.add(done, task_id="t1")
+    stored.before = fails(*({"queued", "cancelled", "completed"} if step == "end" else {"queued", "cancelled", "running"}))
+    if step == "request":
+      with pytest.raises(NotSaved):
+        stored.add(done)
+    elif step == "restore":
+      with pytest.raises(NotSaved):
+        stored.queue.request_restore(done, "restore", "app")
+    elif step == "cancel":
+      with pytest.raises(NotSaved):
+        stored.queue.cancel_task("t1")
+    elif step == "best effort":
+      stored.add(done, key="upkeep", store=Store.BEST_EFFORT)
+    elif step == "check":
+      stored.check = lambda: stored.before([(None, "queued")])
+      assert not stored.queue.check_save()
+    else:
+      await stored.run()
+    assert isinstance(stored.queue.save_error, NotSaved)
+    assert stored.errors[-1] is stored.queue.save_error
+    stored.before = lambda changes: None
+    assert stored.queue.check_save()
+    assert stored.queue.save_error is None and stored.errors[-1] is None
 
   async def test_a_task_whose_end_is_not_stored_frees_its_scope_and_is_found_interrupted(self, stored):
     stored.add(done, task_id="t1")
@@ -359,6 +424,34 @@ class TestRestore:
     assert "r1" not in ran and stored.rows()["r1"] == "interrupted" and stored.rows()["after"] == "completed"
     assert stored.rows().get("before") == {None: None, Store.REQUIRED: "completed", Store.BEST_EFFORT: "interrupted"}[ahead]
 
+  async def test_a_restore_requested_before_a_save_failed_is_not_held_back_but_given_up(self, stored):
+    stored.add(done, key="before", task_id="before")
+    stored.queue.request_restore(done, "restore", "app", task_id="r1")
+    stored.before = fails("running", "completed")
+    stored.check = lambda: stored.before([(None, "running")])
+    assert not stored.queue.check_save()
+    assert stored.queue.dispatch_tick() is True
+    assert stored.queue.state == QueueState.RUNNING
+
+  async def test_the_database_is_not_tried_while_a_restore_runs_or_once_stopping(self, stored):
+    release, tried = asyncio.Event(), []
+    stored.check = lambda: tried.append(True)
+
+    async def restore():
+      await release.wait()
+      stored.queue.end_restore()
+
+    stored.queue.request_restore(restore, "restore", "app", task_id="r1")
+    assert stored.queue.check_save()
+    stored.queue.dispatch_tick()
+    assert not stored.queue.check_save()
+    release.set()
+    await stored.run()
+    assert stored.queue.check_save()
+    stored.queue.stop()
+    assert not stored.queue.check_save()
+    assert len(tried) == 2
+
   async def test_a_running_restore_is_never_given_up(self, stored):
     release = asyncio.Event()
 
@@ -463,6 +556,8 @@ class TestAtOnce:
         stored.queue.dispatch_tick()
         if draw() < 0.3:
           stored.queue.interrupt_lost()
+        if draw() < 0.3:
+          stored.queue.check_save()
         await asyncio.sleep(0.0005)
     for future in producing:
       future.result()
@@ -477,6 +572,7 @@ class TestAtOnce:
     else:
       held = set()
       stored.before = stored.after = lambda changes: None
+      stored.queue.check_save()
       await stored.run()
       assert stored.queue.snapshot() == {"running": [], "queued": []}
     stored.before = stored.after = lambda changes: None

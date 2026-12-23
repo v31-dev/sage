@@ -1,6 +1,8 @@
 import logging
+from contextlib import contextmanager
 from datetime import timedelta
 
+from services.db.writes import check_writable
 from services.history import container_events, save_tasks, task_history_filters
 from services.notification import Notifications
 from services.settings import SETTING_DEFINITIONS
@@ -189,8 +191,18 @@ class QueueMixin:
     return container_events(container_id, self._live_tasks(), limit, after_id)
 
   def tasks_queue_facts(self) -> list[Fact]:
-    """What the queue itself holds that topics show: its tasks and its state."""
-    return [Fact(self.task_snapshot, UpdateSource.TASKS), Fact(self.task_state, UpdateSource.QUEUE_STATE)]
+    """What the queue itself holds that topics show: its tasks, its state and whether they can be stored."""
+    return [Fact(self.task_snapshot, UpdateSource.TASKS), Fact(self.task_state, UpdateSource.QUEUE_STATE),
+            Fact(self.database_problem, UpdateSource.DATABASE)]
+
+  def database_problem(self) -> str | None:
+    """Why the database can't be written, as the last try to store a task found it (`TaskQueue.save_error`); None when it can."""
+    return unwritable(self.task_queue.save_error)
+
+  def check_stored_tasks(self):
+    """The minutely look at what is stored: whether anything can be (`TaskQueue.check_save`), and then the tasks that were lost."""
+    if self.task_queue.check_save():
+      self.interrupt_lost_tasks()
 
   def interrupt_lost_tasks(self) -> list[dict]:
     """Ends as interrupted the stored tasks the queue doesn't hold (`TaskQueue.interrupt_lost`), asks again for those it can
@@ -217,9 +229,19 @@ class QueueMixin:
     return True
 
   def _save_tasks(self, changes: Changes) -> list[dict]:
-    """Stores the queue's tasks (`save_tasks`); a notice says so when the database can't be written."""
-    try:
+    """Stores the queue's tasks (`save_tasks`)."""
+    with self._telling_unwritable():
       return save_tasks(changes)
+
+  def _check_database(self):
+    with self._telling_unwritable():
+      check_writable()
+
+  @contextmanager
+  def _telling_unwritable(self):
+    """Sends a notice when what runs in it fails because the database can't be written."""
+    try:
+      yield
     except Exception as error:
       if message := unwritable(error):
         # On its own thread: the queue may hold its admission lock here, on the event loop.

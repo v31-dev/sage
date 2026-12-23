@@ -21,7 +21,7 @@ SUBPROCESS_CALLS = {"create_subprocess_exec", "create_subprocess_shell"}
 ENQUEUE_CALLS = {"add_task", "add_tasks", "add_restore"}
 QUEUE_MUTATIONS = ENQUEUE_CALLS | {
     "cancel_task", "pause_tasks", "resume_tasks",
-    "end_restore", "stop_tasks", "dispatch_tick", "interrupt_lost_tasks",
+    "end_restore", "stop_tasks", "dispatch_tick", "interrupt_lost_tasks", "check_stored_tasks",
 }
 LOCK_FORBIDDEN_CALLS = QUEUE_MUTATIONS | {"changed", "publish"}
 QUEUE_READERS = {"task_snapshot", "has_task", "is_busy"}

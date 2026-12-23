@@ -83,7 +83,7 @@ class Manager(
       self.cert_failures: dict[str, str] = {}
 
       self.task_queue = TaskQueue(scopes=SCOPES, executors=LANES, names=TASK_NAMES, save=self._save_tasks, interrupt=interrupt_tasks,
-                                  notify=self._queue_changed)
+                                  notify=self._queue_changed, check=self._check_database)
 
       # Initialize all services
       Database()

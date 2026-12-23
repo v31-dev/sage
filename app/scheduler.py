@@ -18,8 +18,8 @@ async def dispatch_tick():
   Manager().dispatch_tick()
 
 
-async def interrupt_lost_tasks():
-  Manager().interrupt_lost_tasks()
+async def check_stored_tasks():
+  Manager().check_stored_tasks()
 
 
 async def observe_workers():
@@ -97,7 +97,7 @@ async def check_settings():
 # Job scheduling
 _JOBS = [
     (dispatch_tick, IntervalTrigger(seconds=1)),
-    (interrupt_lost_tasks, IntervalTrigger(seconds=60)),
+    (check_stored_tasks, IntervalTrigger(seconds=60)),
     (observe_workers, IntervalTrigger(seconds=30)),
     (refresh_worker_paths, IntervalTrigger(seconds=60)),
     (list_tunnels, CronTrigger.from_crontab("* * * * *")),

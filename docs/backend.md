@@ -70,6 +70,10 @@ trigger layer that only calls `Manager.request_*` functions.
     can't be stored; the next one that can be adds or updates its row.
   - `FAILURE`: what runs every few minutes, such as polling, checks and reconciles. Only its end is stored, with its log
     lines, and only if it failed or was cancelled as it ran.
+- **While nothing can be stored:** any failed save of the queue holds back required starts until one succeeds. Every minute,
+  also while paused, Sage tries a write that changes nothing, so it finds a full disk or a locked database while idle and goes on by
+  itself once it can write again. Until then every page shows why (`database` in `GET /api`), and a notice is sent to the
+  notification channels, repeated every 15 minutes. A locked database blocks the event loop for up to 5 seconds at each try.
 - **Interrupted tasks:** a row is history and never goes back into the queue. One that has no end while the queue
   doesn't hold its task is `interrupted`: at a start, every task the last run left, and later (checked every minute) one
   whose end couldn't be stored. The deletion of a backup, or of a deleted volume's backups, is then asked again by a new
