@@ -35,6 +35,7 @@ from services.updates import Fact
 from services.worker_reports import WorkerReports
 from services.workers.rendering import LOCAL_REGISTRY, registry_host
 from services.workers.state import is_workable
+from utils.cancel import finish_on_stop
 from utils.common import OPAQUE_ID, get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
@@ -648,11 +649,12 @@ class ContainersMixin:
 
   async def deploy_container(self, container_id: str, deploy: DeployConfig, build: str | None = None):
     """Gets the deployment's image while the container still runs, then stops it, writes the deployment's files,
-    starts it and verifies it runs this deployment. Refused when a volume of its input was deleted since its request,
-    when its CPU limit is more than its worker's CPUs in the worker's current report (Docker would refuse it after
-    the stop; without a current report Docker decides), or for a Git application unless its `build` succeeded with
-    these inputs (its failure noticed by the build); then, once what earlier work on it left running is stopped, when
-    its image can't be pulled: a Git application's from its build worker's registry, by the digest its build pushed."""
+    starts it and verifies it runs this deployment: a stop of Sage lets that finish. Refused when a volume of its
+    input was deleted since its request, when its CPU limit is more than its worker's CPUs in the worker's current
+    report (Docker would refuse it after the stop; without a current report Docker decides), or for a Git application
+    unless its `build` succeeded with these inputs (its failure noticed by the build); then, once what earlier work on
+    it left running is stopped, when its image can't be pulled: a Git application's from its build worker's registry,
+    by the digest its build pushed."""
     volume_ids = [volume_id for volume_id, _ in deploy.volumes]
     image = None
 
@@ -683,6 +685,7 @@ class ContainersMixin:
     unit = placement_unit(container.id)
     if deploy.emergency_mode:
       logger.info("Deploys in Emergency mode: `sleep` runs in place of the application, with no health check.")
+    finish_on_stop()
     try:
       await Containers().write(container, record)
       await self.stop_runtime(container.worker_id, container.id)

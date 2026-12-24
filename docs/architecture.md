@@ -52,9 +52,13 @@ following, by design:
 
 ## Manager Runtime
 
-The container entrypoint (`app/entrypoint.sh`) first brings up the manager's own tailnet
-node — `tailscaled` in userspace networking mode, state under `/app/data/tailscale` — and
-then starts the manager process once the node has its tailnet address. The manager reads that address once as it
+The container runs two processes under [s6-overlay](https://github.com/just-containers/s6-overlay) (`app/s6/`). It
+first starts the manager's own tailnet node, `tailscaled` in userspace networking mode with its state under
+`/app/data/tailscale`, then joins the tailnet (`app/join_tailnet.sh`), and starts the manager process, the image's
+command, once the node has its tailnet address. s6 starts `tailscaled` again when it dies, while the manager runs on and
+reconnects. When the manager ends, the container does too, with its exit code. A stop signal goes to the manager alone,
+and `tailscaled` stops once the manager has ended. s6 has to be the container's process 1, so it can't run under another
+init (`docker run --init`). The manager reads that address once as it
 starts (`Tailscale`), before anything serves, and a failure stops the start; it can't change while the manager runs.
 Tailnet connections to the node's IP are delivered to
 the same port on `127.0.0.1` inside the container, so `:443`, `:80` and `:9001` need no published

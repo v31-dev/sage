@@ -22,6 +22,7 @@ class CancelToken:
     self._cancelled = False
     self._shutdown = False
     self._shield_depth = 0
+    self._finishes_on_stop = False
     self._event = asyncio.Event()
 
   @property
@@ -41,7 +42,7 @@ class CancelToken:
 
   def cancel(self, *, shutdown: bool = False):
     with self._lock:
-      if self._cancelled:
+      if self._cancelled or (shutdown and self._finishes_on_stop):
         return
       self._cancelled = True
       self._shutdown = shutdown
@@ -52,6 +53,13 @@ class CancelToken:
     with self._lock:
       if self._cancelled and self._shield_depth == 0:
         raise TaskCancelled(shutdown=self._shutdown)
+
+  def finish_on_stop(self):
+    """From here on a shutdown no longer cancels the task; anyone else still can. Raises when it is cancelled already."""
+    with self._lock:
+      if self._cancelled and self._shield_depth == 0:
+        raise TaskCancelled(shutdown=self._shutdown)
+      self._finishes_on_stop = True
 
   async def wait(self):
     await self._event.wait()
@@ -73,6 +81,13 @@ cancel_token: ContextVar[CancelToken | None] = ContextVar("cancel_token", defaul
 def check_cancelled():
   if (token := cancel_token.get()) is not None:
     token.check()
+
+
+def finish_on_stop():
+  """Lets the running task finish when Sage stops, from here to its end: for work that is worse cut off than left to the
+  worker, as a kill leaves it. A Stop or a Delete still cuts it off."""
+  if (token := cancel_token.get()) is not None:
+    token.finish_on_stop()
 
 
 @contextmanager

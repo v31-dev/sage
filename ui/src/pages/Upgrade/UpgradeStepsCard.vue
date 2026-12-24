@@ -109,8 +109,8 @@ async function onToggle() {
         </li>
       </ol>
       <p class="text-sm text-muted-foreground">
-        Stopping without pausing also works if the container's stop grace period gives running
-        actions time to finish.
+        Stopping without pausing also works: Sage stops what is running first. Deploys continue
+        after the restart, but a backup may have to be taken again.
       </p>
     </CardContent>
   </Card>

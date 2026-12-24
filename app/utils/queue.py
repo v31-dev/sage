@@ -471,8 +471,9 @@ class TaskQueue:
 
   def stop(self):
     """Stop for good when Sage exits: pending tasks (a waiting restore included) are dropped, and running ones (except a
-    running platform restore) cooperatively cancelled. Those the stop cuts off stay stored as not ended, as after a
-    kill, for `interrupt_lost` at the next start. A task added later is recorded as cancelled."""
+    running platform restore, and a task past `finish_on_stop`) cooperatively cancelled. Those the stop cuts off stay
+    stored as not ended, as after a kill, for `interrupt_lost` at the next start. A task added later is recorded as
+    cancelled."""
     with self._admission, self._lock:
       self._state = QueueState.STOPPING
       dropped = self._pending()

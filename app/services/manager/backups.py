@@ -27,7 +27,7 @@ from services.history import record_container_event
 from services.notification import Notifications
 from services.s3 import S3, S3Session
 from services.tailscale import Tailscale
-from utils.cancel import TaskCancelled, check_cancelled, shield_cancel
+from utils.cancel import TaskCancelled, check_cancelled, finish_on_stop, shield_cancel
 from utils.common import get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed
@@ -396,6 +396,7 @@ class BackupsMixin:
     container, record = begun
     operation = record.operation
     run = await self._prepare_restore(container, record, session, backup, volume, "restore_stopped")
+    finish_on_stop()
     try:
       await Containers().write(container, record)
       await self._apply_restore(container, run, backup, volume)
@@ -432,6 +433,7 @@ class BackupsMixin:
     container, record = begun
     operation = record.operation
     run = await self._prepare_restore(container, record, session, backup, volume, "restore_live")
+    finish_on_stop()
     try:
       await Containers().write(container, record)
       await self._apply_restore(container, run, backup, volume)

@@ -1445,6 +1445,47 @@ def intent_params(container):
 UNREADABLE = "Demo / Web on w1 was stopped: its worker record could not be read. A new Deploy is required."
 
 
+class TestDeployAsSageStops:
+  @pytest.fixture
+  def stops_at(self, manager, worker_host, monkeypatch):
+    """Stops Sage as a command holding the text begins."""
+    def at(text):
+      original = worker_host.exec_command
+
+      async def exec_command(hostname, command, *args, **kwargs):
+        if text in command:
+          manager.stop_tasks()
+        return await original(hostname, command, *args, **kwargs)
+
+      monkeypatch.setattr(worker_host, "exec_command", exec_command)
+    return at
+
+  @pytest.mark.parametrize("command", [" down", " up -d "])
+  async def test_one_that_stops_the_old_version_finishes_and_is_not_asked_again(
+          self, manager, worker_host, container, stops_at, command):
+    await deploy(manager, container)
+    old = worker_record(container).applied.deployment_id
+    stops_at(command)
+    task = manager.request_deploy(container.id)
+    await manager.run()
+    assert manager.task_state() == "stopping"
+    record = worker_record(container)
+    assert record.applied.deployment_id != old and record.operation.outcome == "succeeded"
+    assert worker_host.runtime(container) == f"running {record.applied.deployment_id}"
+    assert Task.get(Task.task_id == task).status == "completed" and intent(container) is None
+
+  async def test_one_that_only_pulls_is_cut_off_with_the_old_version_running_and_asked_again(
+          self, manager, worker_host, container, stops_at):
+    await deploy(manager, container)
+    before = worker_record(container)
+    stops_at("docker pull")
+    manager.request_deploy(container.id)
+    await manager.run()
+    assert worker_record(container) == before
+    assert worker_host.runtime(container) == f"running {before.applied.deployment_id}"
+    assert intent(container) == "deploy"
+
+
 class TestDeployAfterARestart:
   @pytest.fixture
   def other(self, application):

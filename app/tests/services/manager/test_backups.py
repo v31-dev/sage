@@ -1874,6 +1874,47 @@ class TestLiveRestore:
     assert notices()[-1] == ("success", f"Volume dump of Demo / Web on w1 restored from the backup of dump taken at "
                              f"{taken_at(dumped.s3_path)}.", PAGE)
 
+  @pytest.mark.parametrize("runs", [True, False])
+  async def test_one_that_replaces_files_finishes_as_sage_stops(
+          self, manager, worker_host, container, dump, dumped, monkeypatch, runs):
+    if not runs:
+      Volume.update(backup_command=None).where(Volume.id == dump.id).execute()
+      place(container, stopped(container))
+      worker_host.run(container, "exited d0")
+      await Containers().read(container)
+    original = worker_host.exec_command
+
+    async def exec_command(hostname, command, *args, **kwargs):
+      if command.endswith("/restore_apply.sh"):
+        manager.stop_tasks()
+      return await original(hostname, command, *args, **kwargs)
+
+    monkeypatch.setattr(worker_host, "exec_command", exec_command)
+    manager.request_restore(container.id, dumped.id, dump.id)
+    await manager.run()
+    assert manager.task_state() == "stopping"
+    assert self.files(container, dump) == {"db.sql": "dump with 1\n"}
+    assert worker_host.runtime(container) == ("running d0" if runs else None)
+    record = worker_record(container)
+    assert (record.operation.contract, record.operation.outcome, record.restore_incident) == (
+        "restore_live" if runs else "restore_stopped", "succeeded", None)
+
+  async def test_one_that_only_brings_the_backup_over_is_cut_off_as_sage_stops(
+          self, manager, worker_host, container, dump, dumped, monkeypatch):
+    before, files = worker_record(container), self.files(container, dump)
+    original = worker_host.exec_command
+
+    async def exec_command(hostname, command, *args, **kwargs):
+      if command.endswith("/restore_stage.sh"):
+        manager.stop_tasks()
+      return await original(hostname, command, *args, **kwargs)
+
+    monkeypatch.setattr(worker_host, "exec_command", exec_command)
+    manager.request_restore(container.id, dumped.id, dump.id)
+    await manager.run()
+    assert worker_record(container) == before and self.files(container, dump) == files
+    assert worker_host.runtime(container) == "running d0"
+
   @pytest.mark.parametrize("setup", ["stopped", "never deployed"])
   async def test_one_without_a_restore_command_is_restored_into_a_container_that_does_not_run(
           self, manager, worker_host, container, dump, dumped, setup):

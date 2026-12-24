@@ -23,6 +23,7 @@ services:
     # Fail fast in dev: a failed init (e.g. ACME) should stop, not restart-loop
     # and hammer Let's Encrypt rate limits.
     restart: "no"
+    stop_grace_period: 5m
     # Allow attaching live profilers (py-spy, memray) via `docker exec`.
     cap_add: ["SYS_PTRACE"]
     healthcheck:

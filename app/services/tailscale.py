@@ -98,7 +98,7 @@ class Tailscale(Base):
     # row since it was last known.
     self._connected: bool | None = None
     self._failures = 0
-    # The manager's own address in the tailnet, which can't change while it runs: the entrypoint starts it only once
+    # The manager's own address in the tailnet, which can't change while it runs: it starts only once
     # the node has one.
     try:
       result = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=10)

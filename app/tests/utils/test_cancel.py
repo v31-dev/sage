@@ -3,7 +3,7 @@ import threading
 
 import pytest
 
-from utils.cancel import CancelToken, TaskCancelled, cancel_token, cancellable_sleep, check_cancelled, shield_cancel
+from utils.cancel import CancelToken, TaskCancelled, cancel_token, cancellable_sleep, check_cancelled, finish_on_stop, shield_cancel
 
 
 def test_task_cancelled_is_base_exception():
@@ -117,5 +117,37 @@ async def test_context_helpers_and_cancellable_sleep():
     with shield_cancel():
       check_cancelled()
       await cancellable_sleep(0.01)
+  finally:
+    cancel_token.reset(var)
+
+
+@pytest.mark.asyncio
+async def test_a_task_that_finishes_on_stop_is_only_cut_off_by_a_cancel():
+  finish_on_stop()
+  token = CancelToken(asyncio.get_running_loop())
+  var = cancel_token.set(token)
+  try:
+    finish_on_stop()
+    token.cancel(shutdown=True)
+    check_cancelled()
+    await cancellable_sleep(0.01)
+    token.cancel()
+    with pytest.raises(TaskCancelled) as info:
+      check_cancelled()
+    assert info.value.shutdown is False
+  finally:
+    cancel_token.reset(var)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shutdown", [True, False])
+async def test_a_task_cancelled_before_it_would_finish_on_stop_is_cut_off_there(shutdown):
+  token = CancelToken(asyncio.get_running_loop())
+  token.cancel(shutdown=shutdown)
+  var = cancel_token.set(token)
+  try:
+    with pytest.raises(TaskCancelled) as info:
+      finish_on_stop()
+    assert info.value.shutdown is shutdown
   finally:
     cancel_token.reset(var)

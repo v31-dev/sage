@@ -14,7 +14,7 @@ from utils.common import utcnow
 logger = logging.getLogger(__name__)
 
 # Setting key -> its fields. Every field is optional and is set from the UI. Tailscale
-# and Cloudflare are required env vars instead (entrypoint.sh).
+# and Cloudflare are required env vars instead (join_tailnet.sh).
 SETTING_DEFINITIONS = {
     "s3": ("access_key", "secret_key", "bucket", "endpoint", "path"),
     "notifications": tuple(CHANNELS),

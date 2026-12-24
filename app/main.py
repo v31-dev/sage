@@ -49,27 +49,32 @@ class Server(uvicorn.Server):
       return super().handle_exit(sig, frame)
 
     # The first signal drains: no new triggers or user changes; Manager().stop_tasks()
-    # drops pending tasks and cooperatively cancels running tasks (except a running
-    # platform restore) so worker units stop cleanly and SQLite checkpoints within the
-    # host stop grace period.
+    # drops pending tasks and cooperatively cancels running tasks (except those it lets
+    # finish) so worker units stop cleanly and SQLite checkpoints within the host stop
+    # grace period.
     self.draining = True
     shutdown_scheduler()
     loop = asyncio.get_running_loop()
     loop.call_soon_threadsafe(loop.create_task, self.drain(sig))
 
   async def drain(self, sig: int):
-    # Drops pending tasks and signals running tasks (except a running platform restore)
+    # Drops pending tasks and signals running tasks (except those it lets finish)
     # to stop cooperatively, then waits for them to finish before closing SSH and checkpointing SQLite.
-    Manager().stop_tasks()
-    running = Manager().task_snapshot()["running"]
-    if running:
-      logger.info(f"Stopping: waiting for {len(running)} running task(s) to finish.")
-    while Manager().task_snapshot()["running"]:
-      await asyncio.sleep(0.5)
-    logger.info("Stopping: no tasks running.")
-    await Tailscale().close()
-    Database().checkpoint()
-    super().handle_exit(sig, None)
+    # Whatever fails here, the process still exits: what was left undone is then as after a kill.
+    try:
+      Manager().stop_tasks()
+      running = Manager().task_snapshot()["running"]
+      if running:
+        logger.info(f"Stopping: waiting for {len(running)} running task(s) to finish.")
+      while Manager().task_snapshot()["running"]:
+        await asyncio.sleep(0.5)
+      logger.info("Stopping: no tasks running.")
+      await Tailscale().close()
+      Database().checkpoint()
+    except Exception:
+      logger.exception("Stopping: could not finish cleanly, so Sage exits as it is.")
+    finally:
+      super().handle_exit(sig, None)
 
 
 class BackgroundServer(uvicorn.Server):

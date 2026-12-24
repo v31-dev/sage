@@ -62,12 +62,12 @@ It builds the manager from `app/Dockerfile` (`ENV=development`, debugpy on `:567
 The manager container runs the API/UI (plain HTTP on `:80`; tailnet traffic is already
 encrypted by WireGuard), metrics and log capture.
 
-The container joins the tailnet as its own node: `app/entrypoint.sh` starts `tailscaled`
-in userspace networking mode (state in `/app/data/tailscale`, `TS_DEBUG_MTU=1230`), logs in
-with `TS_AUTH_KEY` only when the node has no tailnet identity yet, then starts the Python
-process. A node that can't join the tailnet (a bad key, or no address after 30 seconds)
-stops the container with a `[CRITICAL]` line in Sage's log format, after stopping
-`tailscaled` so that its output doesn't bury it. The container exits when either process does. No host Tailscale socket, TUN
+The container joins the tailnet as its own node: s6-overlay starts `tailscaled`
+in userspace networking mode (state in `/app/data/tailscale`, `TS_DEBUG_MTU=1230`),
+`app/join_tailnet.sh` logs in with `TS_AUTH_KEY` only when the node has no tailnet identity
+yet, and then the container's command, the Python process, starts. A node that can't join the tailnet (a bad key, or no address after 30 seconds)
+stops the container with a `[CRITICAL]` line in Sage's log format. The container exits when the
+Python process does, while s6 starts a `tailscaled` that died again. No host Tailscale socket, TUN
 device or published ports are needed; tailnet traffic to the node's ports reaches the
 container's listeners.
 
@@ -255,7 +255,9 @@ The top-level `Dockerfile` builds:
    only. Debian has no package for it, and asyncssh loads it at import to offer the workers post-quantum key exchange
    (`mlkem768x25519-sha256`, which their Tailscale SSH server offers). The build fails if asyncssh can't load it. To
    move the pin, change both values in both Dockerfiles; the checksum is that of the release's GitHub source tarball.
-3. the Python app image that serves the built frontend from `/app/static` and exposes it at `/` while leaving `/api` on the backend
+3. s6-overlay, pinned by `S6_OVERLAY_VERSION` and a checksum for each of its two archives at the top of both
+   Dockerfiles. The checksums are in the release's `.sha256` files.
+4. the Python app image that serves the built frontend from `/app/static` and exposes it at `/` while leaving `/api` on the backend
 
 `VITE_LOAD_DELAY` (milliseconds, 300 when unset) makes `request` (`ui/src/lib/api.ts`) wait before every call, so that development simulates a slow network: the instant status updates after an action and the protection against a second click can be seen and tried. Raise it (for example `VITE_LOAD_DELAY=2000`) to test them harder, and set it to 0 to judge how responsive the UI really is. The production UI build and the UI tests set it to 0.
 

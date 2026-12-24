@@ -7,8 +7,8 @@ and pushed updates. Feature-specific workflows live in code (`app/services/`), d
 
 - **Stack:** Python 3.14, FastAPI, APScheduler + `croniter`, Peewee + SQLite (WAL mode), `httpx` (Cloudflare API),
   `asyncssh` over `tailscale nc`, `boto3` (sync, offloaded), `python-socketio`.
-- **Entrypoints:** `app/entrypoint.sh` brings up userspace `tailscaled`; `app/main.py` starts `api_health.py`,
-  `api.py` (main API, UI SPA, Socket.IO), `api_ingest.py` (worker pushes on `:9001`), and `scheduler.py`.
+- **Entrypoints:** s6-overlay (`app/s6/`) starts userspace `tailscaled`, joins the tailnet (`app/join_tailnet.sh`) and
+  then runs `app/main.py`, which starts `api_health.py`, `api.py` (main API, UI SPA, Socket.IO), `api_ingest.py` (worker pushes on `:9001`), and `scheduler.py`.
 - **Configuration & codecs:** `app/config.py` holds paths, endpoints, and timings (read as `config.NAME` where used so
   tests can override attributes). `Database` opens `config.DB_PATH` lazily at startup. Pure codecs and value rules live
   in `services/db/fields.py`, `services/db/encryption.py`, and `values/` with no disk/env side effects on import.
@@ -124,9 +124,10 @@ Queue lifecycle states (`QueueState`: `running`, `paused`, `restoring`, `stoppin
   reconciliation in `finally`. If its start, or that of a required task queued before it, can't be stored, it is given
   up instead of refusing every request until it can: the queue runs again, and startup reconciliation follows.
 - **Stopping:** the first `SIGTERM`/`SIGINT` (`app/main.py`) stops the scheduler, drops pending tasks,
-  cooperatively cancels running tasks (except a running platform restore) with `shutdown=True` so worker units stop
-  cleanly, drains them, closes SSH connections, and checkpoints SQLite WAL before exit. A second signal exits
-  immediately. The tasks it cuts off are interrupted at the next start, as after a kill ("Interrupted tasks" in
+  cooperatively cancels running tasks with `shutdown=True` so worker units stop cleanly, drains them, closes SSH
+  connections, and checkpoints SQLite WAL before exit. It lets finish what is worse cut off: a running platform restore,
+  a volume restore that is replacing files, and a Deploy that has begun to stop the old version (`finish_on_stop`,
+  `app/utils/cancel.py`). What outlasts the stop grace period is killed. A second signal exits immediately. The tasks it cuts off are interrupted at the next start, as after a kill ("Interrupted tasks" in
   [Operation Queue](#operation-queue)).
 
 ## Recovery

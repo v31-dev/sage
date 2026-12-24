@@ -15,7 +15,7 @@ set at container creation, so it must be present **before** the incident — you
 add it to a running container without recreating it (which would destroy the live state
 you want to capture).
 
-PID `1` is the container entrypoint (`app/entrypoint.sh`); the manager is its child.
+PID `1` is s6-overlay's init; the manager is one of its children.
 Look up the manager's PID first:
 
 ```bash

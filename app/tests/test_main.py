@@ -1,5 +1,6 @@
 import os
 import queue
+import signal
 import socket
 import subprocess
 import sys
@@ -9,6 +10,7 @@ import time
 from pathlib import Path
 
 import httpx
+import pytest
 
 APP = Path(__file__).parent.parent
 
@@ -50,6 +52,54 @@ READY_DRIVER = textwrap.dedent("""
     main.initialize_encryption = lambda key: None
     main.start_scheduler = lambda: None
     asyncio.run(main.main())
+""")
+
+# The API server alone, with one running task that ends when the test says, or a checkpoint that fails.
+STOP_DRIVER = textwrap.dedent("""
+    import asyncio, sys, threading
+    from types import SimpleNamespace
+
+    import uvicorn
+
+    import main
+    from services.base import Singleton
+    from services.db.database import Database
+    from services.manager import Manager
+    from services.tailscale import Tailscale
+
+    running = ["task"]
+    fails = sys.argv[1] == "fails"
+
+    async def close():
+      print("closed", flush=True)
+
+    def checkpoint():
+      if fails:
+        raise RuntimeError("disk I/O error")
+      print("checkpointed", flush=True)
+
+    Singleton._instances[Manager] = SimpleNamespace(
+        stop_tasks=lambda: print("draining", flush=True), task_snapshot=lambda: {"running": list(running)})
+    Singleton._instances[Tailscale] = SimpleNamespace(close=close)
+    Singleton._instances[Database] = SimpleNamespace(checkpoint=checkpoint)
+
+    def end_task():
+      sys.stdin.readline()
+      running.clear()
+
+    async def app(scope, receive, send):
+      pass
+
+    async def serve():
+      server = main.Server(uvicorn.Config(app, host="127.0.0.1", port=0, lifespan="off", log_config=None))
+      serving = asyncio.create_task(server.serve())
+      while not server.started:
+        await asyncio.sleep(0.01)
+      print("serving", flush=True)
+      await serving
+
+    threading.Thread(target=end_task, daemon=True).start()
+    asyncio.run(serve())
 """)
 
 
@@ -127,3 +177,58 @@ class TestStartup:
       finally:
         process.kill()
         reader.join()
+
+
+class TestStop:
+  @pytest.fixture
+  def sage(self, request):
+    with subprocess.Popen([sys.executable, "-c", STOP_DRIVER, request.param], cwd=APP, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
+      # Ends the reads below should the process hang.
+      timer = threading.Timer(30, process.kill)
+      timer.start()
+      try:
+        self.read_until(process, "serving")
+        process.send_signal(signal.SIGTERM)
+        self.read_until(process, "draining")
+        yield process
+      finally:
+        timer.cancel()
+        process.kill()
+
+  @staticmethod
+  def read_until(process, text: str):
+    lines = []
+    for line in process.stdout:
+      lines.append(line)
+      if text in line:
+        return
+    raise AssertionError(f"no {text!r}:\n{''.join(lines)}")
+
+  @staticmethod
+  def end_task(process):
+    process.stdin.write("end\n")
+    process.stdin.flush()
+
+  @pytest.mark.parametrize("sage", ["works"], indirect=True)
+  def test_one_signal_waits_for_the_running_task_and_then_closes_everything(self, sage):
+    with pytest.raises(subprocess.TimeoutExpired):
+      sage.wait(1)
+    self.end_task(sage)
+    output = sage.stdout.read()
+    assert sage.wait(10) == -signal.SIGTERM
+    assert output.index("closed") < output.index("checkpointed")
+
+  @pytest.mark.parametrize("sage", ["works"], indirect=True)
+  def test_a_second_signal_exits_without_waiting_for_the_task(self, sage):
+    sage.send_signal(signal.SIGTERM)
+    output = sage.stdout.read()
+    assert sage.wait(10) == -signal.SIGTERM
+    assert "checkpointed" not in output
+
+  @pytest.mark.parametrize("sage", ["fails"], indirect=True)
+  def test_a_failure_at_its_end_is_logged_and_still_exits(self, sage):
+    self.end_task(sage)
+    output = sage.stdout.read()
+    assert sage.wait(10) == -signal.SIGTERM
+    assert "Stopping: could not finish cleanly" in output and "disk I/O error" in output

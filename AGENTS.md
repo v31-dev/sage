@@ -19,7 +19,7 @@ Sage is a single-manager + workers micro-PaaS using Tailscale for node connectiv
 - **Architecture:** single manager (runs anywhere Docker runs; no host dependencies) + dedicated bare-VM workers with Docker over Tailscale. Never design for shared hosts.
 - **Scale:** one customer, one domain, ~10 workers and ~50 applications on 1–4 core / 1–8 GB machines. Horizontal scaling and multi-tenancy are out of scope.
 - **No auth by design:** tailnet policy is the only gate. Never add login, access control, secret masking, agent/ingestion tokens, or SSH host-key pinning unless asked, and keep `README.md` stating there is no login. Non-auth hardening (least-privilege containers, file modes, network isolation) is welcome.
-- **Cold vs. hot config:** the manager runs userspace Tailscale (`app/entrypoint.sh`) and serves the UI only at `https://<TS_NAME>.core.<DOMAIN>`. Required env vars (`TS_AUTH_KEY`, `TS_NAME`, `ENCRYPTION_KEY` — immutable after first boot, `DOMAIN`, `CLOUDFLARE_API_TOKEN`) are cold config changed by restart, converging workers by stamp. Optional services (S3, notifications) are hot config in the UI (`Setting` table).
+- **Cold vs. hot config:** the manager runs userspace Tailscale (`app/s6/`) and serves the UI only at `https://<TS_NAME>.core.<DOMAIN>`. Required env vars (`TS_AUTH_KEY`, `TS_NAME`, `ENCRYPTION_KEY` — immutable after first boot, `DOMAIN`, `CLOUDFLARE_API_TOKEN`) are cold config changed by restart, converging workers by stamp. Optional services (S3, notifications) are hot config in the UI (`Setting` table).
 - **Worker ownership:** workers are added manually and stamped with their owning `Instance`; foreign workers are refused.
 - **Queue vs. CRUD:** long or remote-touching operations run through the in-memory operation queue (`app/utils/queue.py`). Local entity CRUD is an instant route-side DB write, except where remote work is needed (`add_worker`, `remove_worker`, `delete_container`, and S3 cleanups on backup/volume/application delete).
 - **Application vs. Container:** Application owns shared config/membership and exposes active/total counts only (no application status). Container owns lifecycle, status, and target evidence. Bulk actions (Deploy all / Stop all / volume Backup all) admit all-or-nothing in both API and UI.
@@ -46,7 +46,7 @@ Sage is a single-manager + workers micro-PaaS using Tailscale for node connectiv
 
 | Path | Purpose |
 | --- | --- |
-| `app/` | Python/FastAPI manager backend (`entrypoint.sh`, `main.py`, `api*.py`, `routes/`, `templates/`) — see [app/AGENTS.md](app/AGENTS.md) |
+| `app/` | Python/FastAPI manager backend (`s6/`, `main.py`, `api*.py`, `routes/`, `templates/`) — see [app/AGENTS.md](app/AGENTS.md) |
 | `app/services/` | Singleton services, resource packages (`applications`, `containers`, `domains`, `workers`, `backups`), `manager/` orchestration, and `db/` models/migrations |
 | `app/utils/queue.py` / `executor.py` | Hierarchical-scope operation queue and context-preserving thread-pool lanes |
 | `app/scheduler.py` | APScheduler cron/interval triggers feeding the queue |
