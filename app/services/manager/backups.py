@@ -283,7 +283,10 @@ class BackupsMixin:
       container, record = begun
       operation, failure, unconfirmed = record.operation, None, None
       try:
-        await Containers().write(container, record)
+        await self.begin_effects(container, record)
+      except Exception as error:
+        await self.fail_lifecycle(container, record, error, write_record=False)
+      try:
         await self.quiesce_runtime(container.worker_id, container.id)
         try:
           failure = next(iter((await self._archive(container, session, plan)).values()), None)
@@ -341,9 +344,7 @@ class BackupsMixin:
     container, record = begun
     operation = record.operation
     run = await self._prepare_restore(container, record, session, backup, volume, "restore_stopped")
-    finish_on_stop()
     try:
-      await Containers().write(container, record)
       await self._apply_restore(container, run, backup, volume)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
       now = utcnow()
@@ -378,9 +379,7 @@ class BackupsMixin:
     container, record = begun
     operation = record.operation
     run = await self._prepare_restore(container, record, session, backup, volume, "restore_live")
-    finish_on_stop()
     try:
-      await Containers().write(container, record)
       await self._apply_restore(container, run, backup, volume)
       reading, verified_at, _ = await self.inspect_runtime(container.worker_id, container.id)
       if record.settled is not None and record.settled.runtime_goal == "running":
@@ -428,10 +427,10 @@ class BackupsMixin:
 
   async def _prepare_restore(self, container: Container, record, session: S3Session, backup: Backup,
                              volume: Volume, contract: str) -> str:
-    """Pre-effect staging for a volume restore: downloads, verifies, decrypts and unpacks the archive into a private
-    temp folder, and re-verifies the volume's commands and the container's runtime. A failure
-    cleans up the temp folder, records the failure and notifies without touching the record, volume or runtime. Returns
-    the staged temp folder path."""
+    """What a volume restore does before its effects: downloads, verifies, decrypts and unpacks the archive into a private
+    temp folder, re-verifies the volume's commands and the container's runtime, then writes the executing record
+    (`begin_effects`), from where on a stop of Sage lets the restore finish. A failure cleans up the temp folder, records
+    the failure and notifies without touching the volume or runtime. Returns the staged temp folder path."""
     run = f"{config.WORKER_TMP_DIR}/restore-{new_id()}"
     try:
       await self._stage_restore(container, run, session, backup, volume)
@@ -445,6 +444,8 @@ class BackupsMixin:
       refusal = maintenance_refusal(rule, record.settled, record.applied, reading, record.authority)
       if refusal is not None:
         raise Exception(REFUSALS[refusal])
+      finish_on_stop()
+      await self.begin_effects(container, record)
     except TaskCancelled:
       await self._cleanup_run(container.worker_id, run, container.id)
       raise

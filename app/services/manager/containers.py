@@ -423,10 +423,10 @@ class ContainersMixin:
     logger.info(f"Worker rebooted ({record.settled.boot_id} -> {boot_id}); starting deployment {record.applied.deployment_id}.")
     try:
       await Tailscale().stop_unit(container.worker_id, placement_unit(container.id))
+      await self.begin_effects(container, executing)
     except Exception as error:
       await self.fail_lifecycle(container, executing, error, write_record=False)
     try:
-      await Containers().write(container, executing)
       await Tailscale().exec_command(
           container.worker_id, f"docker compose -p {runtime_name(container.id)} start",
           timeout=config.CONTAINER_DOWN_TIMEOUT_SECONDS, unit=placement_unit(container.id))
@@ -687,7 +687,10 @@ class ContainersMixin:
       logger.info("Deploys in Emergency mode: `sleep` runs in place of the application, with no health check.")
     finish_on_stop()
     try:
-      await Containers().write(container, record)
+      await self.begin_effects(container, record)
+    except Exception as error:
+      await self.fail_lifecycle(container, record, error, write_record=False)
+    try:
       await self.stop_runtime(container.worker_id, container.id)
 
       files = render_placement(deploy, record.authority, operation.id, home, image)
@@ -769,30 +772,48 @@ class ContainersMixin:
     logger.info(f"Pulled {image}.")
     return image
 
+  @staticmethod
+  async def _announce(container: Container, record):
+    """Writes the record that a Stop or a Delete begins, which takes the container's names out of discovery before it
+    stops. Without it they go on: the container's intent has them asked again however they are cut off, and a Delete may
+    be what frees a full disk."""
+    try:
+      await Containers().write(container, record)
+    except Exception as error:
+      logger.warning(f"Goes on, though that it began could not be recorded on the worker: {error}")
+
   async def stop_container(self, container_id: str):
     """Stops what earlier work on the container left running and the container, verifies nothing of it runs, and
-    settles it stopped. A volume restore that may be incomplete stays so, and its notice says it. Its backups still
-    running were cut off by it and are cancelled first, even when it is refused."""
+    settles it stopped. When that can't be recorded, it fails with a notice that says so, and is asked again. A volume
+    restore that may be incomplete stays so, and its notice says it. Its backups still running were cut off by it and are
+    cancelled first, even when it is refused."""
     cancel_unfinished_backups(container_id)
     begun = await self.begin_lifecycle(container_id, "stop")
     if begun is None:
       return
     container, record = begun
     operation = record.operation
+    name, page = self.container_notice(container)
+    await self._announce(container, record)
     try:
-      await Containers().write(container, record)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
-      now = utcnow()
+    except Exception as error:
+      await self.fail_lifecycle(container, record, error)
+    now = utcnow()
+    try:
       await Containers().write(container, replace(
           record, settled=Settled(operation.id, "stopped", "succeeded", now),
           operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
                             verified_on_worker_at=verified_at)))
     except Exception as error:
-      await self.fail_lifecycle(container, record, error)
+      reason = f"it is stopped, but that could not be recorded on its worker: {error}"
+      record_container_event(container, "stop", "failed", operation, reason={"error": reason}, dedupe_key=f"{operation.id}:failed")
+      Notifications().notify(f"{name} is stopped, but that could not be recorded on its worker. Sage tries again until it is: "
+                             f"{error}", "warning", page, ("stop", container.id))
+      raise TaskFailed(reason)
     record_container_event(container, "stop", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Stopped")
     self.request_worker_reconcile(container.worker_id)
-    name, page = self.container_notice(container)
     if record.restore_incident is not None:
       Notifications().notify(f"{name} stopped. Its last volume restore may be incomplete and is still to be acknowledged.",
                              "warning", page, ("stop", container.id))
@@ -867,8 +888,8 @@ class ContainersMixin:
       await mark(container, "Removed from Sage; the worker was not cleaned up")
     else:
       operation = record.operation
+      await self._announce(container, record)
       try:
-        await Containers().write(container, record)
         await self.stop_runtime(container.worker_id, container.id, "--volumes --remove-orphans")
       except Exception as error:
         await self.fail_lifecycle(container, record, error)

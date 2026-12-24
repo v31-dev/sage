@@ -972,6 +972,20 @@ class TestAutomaticBackup:
     assert worker_record(container).settled == deployed(container).settled
     assert not any(map(is_step("down"), log)) and len(notices()) == 1 and outcomes() == [("data", "succeeded", None)]
 
+  async def test_one_whose_first_record_cannot_be_written_never_pauses_the_container(
+          self, manager, worker_host, container, volumes, notices):
+    running(container, worker_host)
+    before, log = worker_record(container), commands_with_lost(worker_host)
+    worker_host.records_fail = True
+    with pytest.raises(TaskFailed):
+      await take(manager.backup_automatic, container, volumes[:1])
+    assert worker_host.runtime(container) == "running d0" and worker_record(container) == before
+    assert not any(is_step(step)(command) for step in ("stop", "start", "down") for command in log)
+    [(level, text, _)] = notices()
+    assert level == "error" and "nothing was changed" in text and "try again" not in text
+    [(_, status, reason)] = outcomes()
+    assert status == "failed" and "nothing was changed" in reason
+
   async def test_a_shutdown_during_the_pause_leaves_the_start_to_recovery(self, manager, worker_host, container, volumes, notices):
     running(container, worker_host)
     log = commands_with_lost(worker_host)
@@ -2161,6 +2175,42 @@ class TestLiveRestore:
       manager.request_restore(container.id, dumped.id, dump.id)
 
 
+class TestRestoreThatCannotBegin:
+  @pytest.mark.parametrize("live", [False, True])
+  @pytest.mark.parametrize("arrives", [False, True])
+  async def test_one_whose_first_record_is_not_confirmed_touches_neither_the_container_nor_its_volume(
+          self, manager, worker_host, store, container, volumes, dump, notices, live, arrives):
+    volume = dump if live else volumes[0]
+    if live:
+      running(container, worker_host)
+    else:
+      place(container, stopped(container))
+    await take(manager.backup_volumes, container, [volume])
+    before, runtime, original = worker_record(container), worker_host.runtime(container), worker_host.sync_file
+
+    def files():
+      root = Path(volume_dir(config.WORKER_HOME_DIR, container.id, volume.id))
+      return {path: (path.stat().st_ino, path.read_bytes()) for path in root.rglob("*") if path.is_file()}
+
+    async def sync_file(hostname, src, dst, *args, **kwargs):
+      if dst.endswith("record.json"):
+        if arrives:
+          await original(hostname, src, dst, *args, **kwargs)
+        worker_host.sync_file = original
+        raise CommandError("its connection closed before it ended", transient=True)
+      await original(hostname, src, dst, *args, **kwargs)
+
+    kept, worker_host.sync_file = files(), sync_file
+    with pytest.raises(TaskFailed):
+      await manager.restore_volume(container.id, Backup.get().id, volume.id, "s1")
+    assert kept and files() == kept and worker_host.runtime(container) == runtime
+    assert not any(Path(config.WORKER_TMP_DIR).glob("restore-*"))
+    assert notices()[-1][0] == "error" and "nothing was changed" in notices()[-1][1]
+    assert (worker_record(container) == before) != arrives
+    await drain(manager)
+    assert Containers().target(container.id).record == worker_record(container)
+
+
 class TestIncompleteRestore:
   """A restore whose effects began and never succeeded, until the operator acknowledges it."""
 
@@ -2493,7 +2543,7 @@ class TestEarlierWorkStoppedFirst:
                       if command == stop_unit_command(f"{placement_unit(container.id)}.service"))
     assert first_stop < next(index for index, command in enumerate(log) if self.acts(command))
 
-  @pytest.mark.parametrize("contract", [contract for contract in WRITERS if contract != "backup_stopped"])
+  @pytest.mark.parametrize("contract", [contract for contract in WRITERS if contract not in ("backup_stopped", "delete")])
   async def test_one_whose_record_cannot_be_written_still_stops_what_earlier_work_left_running_before_it_acts(
           self, manager, worker_host, store, container, volumes, dump, contract):
     run = await self.writer(manager, worker_host, container, volumes, dump, contract)

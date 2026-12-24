@@ -167,6 +167,10 @@ in every case, with ⚠️ and the pattern's number where Sage doesn't follow it
    that fails later sends a notice, since you may have left. This is about work Sage was doing, not what it only
    notices, such as an application that crashes.
 
+Work on a container begins once its record is written. When that fails, as on a full disk, the work fails with the
+container left as it was. A Stop, a Delete and a reset stop the container all the same: a
+Delete then goes on to remove its files, which may be what frees the disk, and a Stop is asked again until it is recorded.
+
 A backup writes its container's record only when it pauses the container: a scheduled one of a running container whose
 volume has no backup command. It tries once to bring the container back and never stops it
 for good. Recovery tries the same once more (`resume_runtime`).

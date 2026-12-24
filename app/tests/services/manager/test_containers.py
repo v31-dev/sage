@@ -652,12 +652,18 @@ class TestDeploy:
     assert Containers().target(container.id) == TargetRead("present", record)
     assert [(action, transition) for action, transition, _ in events(container)] == [("deploy", "admitted"), ("deploy", "failed")]
 
-  async def test_a_begin_write_that_may_have_failed_counts_as_begun(self, manager, worker_host, container):
-    worker_host.run(container, "running old")
+  async def test_a_deploy_whose_first_record_cannot_be_written_leaves_the_old_version_running(
+          self, manager, worker_host, container, notices):
+    place(container, deployed(container))
+    worker_host.run(container, "running d0")
+    before = worker_record(container)
     worker_host.records_fail = True
     with pytest.raises(TaskFailed):
       await deploy(manager, container)
-    assert worker_host.runtime(container) is None
+    assert worker_host.runtime(container) == "running d0" and worker_record(container) == before
+    [(level, text, _)] = notices()
+    assert level == "error" and text.startswith("Deploy of Demo / Web on w1 failed: nothing was changed, since its record")
+    assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["read_record"]
     assert [(action, transition) for action, transition, _ in events(container)] == [("deploy", "admitted"), ("deploy", "failed")]
 
   async def test_a_deploy_marks_the_application_logs(self, manager, worker_host, container, application):
@@ -681,6 +687,59 @@ class TestDeploy:
     worker_host.boot_id = ""
     with pytest.raises(Exception, match="Unexpected answer from the worker"):
       await manager.inspect_runtime(container.worker_id, container.id)
+
+
+class TestFullDisk:
+  """A Stop and a Delete on a worker that can't take the container's record."""
+
+  async def test_a_stop_stops_the_container_says_so_and_settles_once_it_can_be_recorded(
+          self, manager, worker_host, container, notices):
+    place(container, deployed(container))
+    worker_host.run(container, "running d0")
+    before = worker_record(container)
+    worker_host.records_fail = True
+    with pytest.raises(TaskFailed, match="^it is stopped, but that could not be recorded"):
+      await manager.stop_container(container.id)
+    assert worker_host.runtime(container) is None and worker_record(container) == before
+    [(level, text, _)] = notices()
+    assert level == "warning" and text.startswith("Demo / Web on w1 is stopped, but that could not be recorded on its worker.")
+    assert [(action, transition) for action, transition, _ in events(container)] == [("stop", "admitted"), ("stop", "failed")]
+    worker_host.records_fail = False
+    await manager.stop_container(container.id)
+    settled = worker_record(container).settled
+    assert (settled.runtime_goal, settled.result) == ("stopped", "succeeded")
+    assert notices()[-1][:2] == ("success", "Demo / Web on w1 stopped.")
+
+  async def test_a_stop_that_cannot_be_recorded_keeps_its_intent(self, manager, worker_host, container):
+    place(container, deployed(container))
+    worker_host.run(container, "running d0")
+    await Containers().read(container)
+    worker_host.records_fail = True
+    manager.request_stop(container.id)
+    await manager.run()
+    assert Container.get_by_id(container.id).intent == "stop"
+
+  async def test_a_delete_removes_the_container_its_files_and_its_row(self, manager, worker_host, container, notices):
+    place(container, deployed(container))
+    worker_host.run(container, "running d0")
+    directory = Path(placement_dir(config.WORKER_HOME_DIR, container.id))
+    (directory / "volumes").mkdir()
+    (directory / "volumes" / "data").write_text("x")
+    worker_host.records_fail = True
+    await manager.delete_container(container.id)
+    assert worker_host.runtime(container) is None and not directory.exists()
+    assert Container.get_or_none(Container.id == container.id) is None
+    assert notices()[-1][:2] == ("success", "Demo / Web on w1 deleted.")
+
+  async def test_a_delete_whose_container_cannot_be_stopped_keeps_its_files_and_its_row(self, manager, worker_host, container):
+    place(container, deployed(container))
+    worker_host.run(container, "running d0")
+    worker_host.records_fail = True
+    worker_host.flag("down-fails")
+    with pytest.raises(TaskFailed):
+      await manager.delete_container(container.id)
+    assert Path(placement_dir(config.WORKER_HOME_DIR, container.id)).exists()
+    assert Container.get_or_none(Container.id == container.id) is not None
 
 
 def report_memory(container, megabytes):
@@ -1984,6 +2043,22 @@ class TestRebootStart:
         "Started after worker reboot (task t1)"]
     assert manager.reconciled_workers == ["w1"]
     assert notices() == []
+
+  async def test_one_whose_first_record_cannot_be_written_keeps_the_container_and_starts_it_once_it_can(
+          self, manager, worker_host, container, notices):
+    place(container, deployed(container))
+    worker_host.run(container, "exited d0")
+    worker_host.boot_id = NEW_BOOT_ID
+    before = worker_record(container)
+    worker_host.records_fail = True
+    for _ in range(2):
+      with pytest.raises(TaskFailed):
+        await manager.reboot_start(container.id)
+      assert worker_host.runtime(container) == "exited d0" and worker_record(container) == before
+    assert {level for level, _, _ in notices()} == {"error"} and "nothing was changed" in notices()[0][1]
+    worker_host.records_fail = False
+    await manager.reboot_start(container.id)
+    assert worker_host.runtime(container) == "running d0" and worker_record(container).settled.boot_id == NEW_BOOT_ID
 
   async def test_starts_an_emergency_mode_container_and_keeps_it_in_emergency_mode(
           self, manager, worker_host, container):

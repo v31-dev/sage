@@ -275,6 +275,16 @@ class LifecycleMixin:
                                    operation.id if contract in RESTORES else restore_incident(target, authority),
                                    kept.completed_deploy if kept else None)
 
+  async def begin_effects(self, container: Container, record: TargetRecord):
+    """Writes the record that begins the operation, before its first effect. Raises when that isn't confirmed: nothing was
+    changed yet, so the operation fails with the container left alone. Its record is read again then, since the write
+    may have reached the worker. Not for a Stop, a Delete or a reset, which stop the container all the same."""
+    try:
+      await Containers().write(container, record)
+    except Exception as error:
+      self.request_record_read(container)
+      raise Exception(f"nothing was changed, since its record on the worker could not be written: {error}") from error
+
   def record_completed_deploy(self, container: Container, operation: Operation | None):
     """Records in history the outcome of the Deploy the container's record says is done, when the Manager exited before it
     did, with the notice of a success, which follows its event (a failure's precedes it). Nothing once a later operation
@@ -295,7 +305,7 @@ class LifecycleMixin:
   async def fail_lifecycle(self, container: Container, record: TargetRecord, error: Exception, *, write_record: bool = True):
     """After a failure of a begun operation: stops the container, settles the record stopped with the failure, or
     leaves it recovering when the stop is not verified, then fails the task. With `write_record=False`, leave the
-    runtime and record alone because the placement directory may still be disappearing."""
+    runtime and record alone: nothing was changed yet, or the placement directory may still be disappearing."""
     operation, reason = record.operation, str(error) or type(error).__name__
     name, page = self.container_notice(container)
     Notifications().notify(f"{NAMES[operation.contract]} of {name} failed: {reason}", "error", page,
