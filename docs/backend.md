@@ -147,14 +147,16 @@ in every case, with ⚠️ and the pattern's number where Sage doesn't follow it
    version running; once the old version is being stopped, a failure ends with the container stopped and an error. A
    backup that fails is a failed backup: its container shows a failure only if Sage can't bring it back.
 3. **An interruption doesn't change what was asked.** Afterwards, Sage returns each resource to the state last asked of
-   it, if it still knows exactly what that was. An interruption is a restart of Sage or of a worker, or Sage's own pause
-   for a backup. A container that ran before its worker rebooted is started again, one you stopped stays stopped, and a
-   Deploy that a restart of Sage cut off is asked again, unless its settings changed meanwhile, and so is the build it
-   waits for. A backup or a restore is an action, not a state to return to, so it isn't repeated.
-4. **A failure is an answer.** Sage tries again only what is harmless to repeat. For the rest, the user decides. After a
-   failure, unlike an interruption, Sage saw how the work ended. A Stop, a Delete or a DNS record is tried again until it
-   is done. A container whose Deploy failed stays down until you deploy it. One that crashed, or was stopped by hand on
-   its worker, stays down and shows it until you deploy it or its worker reboots. A schedule asks again at its next time.
+   it, if it still knows exactly what that was. An interruption is Sage itself being cut off, a worker or its Docker
+   restarting under applications that were running, whoever caused it, or Sage's own pause for a backup. A container that
+   ran before its worker rebooted is started again, one you stopped stays stopped, and a Deploy that a restart of Sage cut
+   off is asked again, unless its settings changed meanwhile, and so is the build it waits for. A backup or a restore is an
+   action, not a state to return to, so it isn't repeated.
+4. **A failure is an answer.** Sage tries again only what is harmless to repeat. For the rest, the user decides. Work
+   that Sage sees go wrong has failed, also when it loses its worker: the work may be what took the worker down, so a Deploy
+   or a build isn't asked again. A Stop, a Delete or a DNS record is tried again until it is done. A container whose
+   Deploy failed stays down until you deploy it. One that crashed, or was stopped by hand on its worker, stays down and
+   shows it until you deploy it or its worker reboots. A schedule asks again at its next time.
 5. **Partial data is never treated as good.** A volume whose restore didn't finish can't be backed up or deployed until
    you acknowledge it.
 6. **What can't be trusted is stopped.** That is a container that contradicts its record, such as one running after a

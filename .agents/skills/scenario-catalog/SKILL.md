@@ -1,6 +1,6 @@
 ---
 name: scenario-catalog
-description: "Use only when the user explicitly invokes scenario-catalog. Enumerate what Sage does in every scenario from the code, bring docs/scenarios.md up to date, and suggest refinements to its categories and to the behaviour patterns."
+description: "Use only when the user explicitly invokes scenario-catalog. Work out the categories of docs/scenarios.md from the code, or bring one category up to date with every scenario Sage has in it, and suggest refinements to the categories and the behaviour patterns."
 ---
 
 # Scenario Catalog
@@ -8,94 +8,170 @@ description: "Use only when the user explicitly invokes scenario-catalog. Enumer
 Run only when the user explicitly invokes this skill. A general review, debugging or documentation request does not
 qualify.
 
-[docs/scenarios.md](../../../docs/scenarios.md) says what happens in each scenario **today**. This skill is the only one
-that updates it: other work neither has to read it nor keep it in step. The catalogue describes behaviour; the
-[patterns](../../../docs/backend.md#recovery) say what behaviour is wanted, and ⚠️ with a pattern's
-number marks where the two differ. A flag that can't name a pattern is wrong, or a pattern is missing: say which in step 4
-and don't add the flag. A flag stays until the code or the
-pattern changes: no difference is marked as accepted.
+[docs/scenarios.md](../../../docs/scenarios.md) says what happens **today** in every scenario of Sage: what users do, what Sage
+does by a schedule or by itself, and what happens outside it. Someone debugging Sage looks their situation up in it, however
+rare or ordinary it is. This skill is the only one that updates it: other work neither has to read it nor keep it in step.
 
-**No change is a valid result.** A catalogue that still matches the code needs no new entries, no new category and no
-rule change. Never stretch for one: an entry earns its place only when it tells the reader something no existing entry
-does. Rewording an entry that is already true is not a change.
+This is not a bug hunt. An entry's text records what happens without judging it; its flag is the only judgement. Change no
+code, tests, rules or other docs.
 
-This is not a bug hunt. An entry's text records what happens without judging it; its flag is the only judgement. Change no code, tests, rules or other docs.
+## Modes
 
-## Inputs
+The invocation names one. If it doesn't, or names several categories, list the categories with their number of entries and when
+each was last checked, and ask which one to run.
+
+- **Categories:** work out the categories from the code, then compare the catalogue's headings and entries with them. The entries are
+  judged by their text, not verified in the code. No entry is written or reworded.
+- **One category:** enumerate it from the code, completely, and reconcile the result with its entries.
+
+One run reads much of the code, so each covers one category, in this session: **use no subagents,** and don't go on to another
+category after it.
+
+## Before either
 
 - **Subject:** the working tree at the current commit. Record the full SHA and `git status --short`. A dirty tree is
   normal; catalogue it as it is and say so.
-- **Focus:** the whole catalogue unless the invocation names an area (a group, a feature) or a change (a revision range).
-- **Passes:** one, unless the user asks for more. Passes find different things, so a first run over a new area can be
-  worth two or three. Run them one after another, and stop early once a pass adds nothing that matters. A whole-catalogue
-  pass reads much of the code: tell the user it is expensive before starting more than one.
-- **Run directory:** `<session scratchpad>/scenarios-<short-sha>-<YYYYMMDD>/` (append `-2` on same-day reruns). Only this
-  session writes `docs/scenarios.md`, and only in step 3.
+- **Stay independent.** The tracker stays closed for the whole run, its index too, so that known findings neither lead the run nor get
+  left out as known. Don't open earlier versions of the catalogue, in git or elsewhere, or the folders of other runs.
+- **Read only the frame of the catalogue:** its introduction and legend (`sed '/^## /q' docs/scenarios.md`), and its headings with their
+  scopes (`grep -E '^(##|_)' docs/scenarios.md`). The entries stay closed until the step that opens them, and in a
+  categories run the headings too, until step 4.
+- **Run directory:** `<session scratchpad>/scenarios-<short-sha>-<YYYYMMDD>/`, always a new one: append the next free number if it
+  exists.
 
-## Phases
+## Categories
 
-1. **Find what went stale** (this session):
-   - Run `python3 -I .agents/skills/scenario-catalog/scripts/check_catalog.py` from the repo root. An entry whose file or
-     function is gone has to be checked again.
-   - Compare the ⚠️ flags with the patterns as they read now, since a changed pattern can make a flag wrong or missing even
-     when no code changed.
-   - Read `git log --oneline` and `git diff --stat` from the catalogue's "Last checked" commit to the working tree. List
-     the entries whose files changed in a way that could change behaviour.
-2. **Enumerate** (one general-purpose subagent per pass, with a fresh context, following the global rules for model and
-   effort). Give it only this prompt with its values filled in. Where the client has no subagents, do it inline before
-   opening the catalogue.
-   > Follow **Enumerate** and **What an entry says** in `.agents/skills/scenario-catalog/SKILL.md` for
-   > `<whole catalogue | area | change>` at commit `<full sha>`. Write only under `<run dir>/pass-<n>/`. Reply with the
-   > path to your candidates and their counts, the disagreements, and the areas you covered least. Do not delegate.
-3. **Verify and merge** (this session, after each pass):
-   - Read the code behind every candidate and every stale entry before changing the catalogue. Drop candidates that are
-     wrong, already covered, or only a rewording.
-   - Correct entries that no longer hold, remove those whose situation can't happen any more, and add the new ones to
-     their group, a variant under its scenario. Mark each as the catalogue's legend says. Judge the ending of the operation
-     itself, not only of the application. The markers and flags of existing entries may be corrected too: the user reviews
-     the result before committing it.
-   - Settle each disagreement from the code. If it can't be settled by reading, keep the entry and add "(not verified)".
-   - Set "Last checked" to the subject's short SHA only after a whole-catalogue pass or a check of every change since the
-     last one. Run the check script again; it must report no problems.
-4. **Step back** (this session, once). Report these as suggestions only, and leave them out when there are none:
-   - **Categories:** suggest a change when several entries fit no marker, or one marker hides a difference that matters
-     to the reader. One awkward entry is not enough. Change the categories themselves only after the user agrees.
-   - **Patterns:** group the ⚠️ entries by number, then by cause. The decision belongs to the cause, not to each entry. For
-     each cause suggest one of two: change the code, which is the usual answer, or change the pattern.
-     The patterns state principles, not cases: an outlier is first an entry in the catalogue. Suggest a pattern change only
-     when its principle is wrong, unclear or contradicts another, never to list another case. A rare scenario seldom justifies one: judge it by "How much a failure deserves" in
-     [AGENTS.md](../../../AGENTS.md#core-context-to-preserve).
+A scenario belongs to what it happens to, not to what caused it. Each category has its scope in one line: what it is about, and what a reader
+might look for in it that is in another category. It names no finding or expected outcome.
 
-## Enumerate
+1. List what can start work: `python3 -I .agents/skills/scenario-catalog/scripts/list_starts.py`.
+2. Work out the categories from the code, before looking at the catalogue's headings. Group the starts by what a user would look up: the thing
+   affected, or the operation on it. Place what has no start in the code, from [what counts as a scenario](#what-counts-as-a-scenario): with
+   the group it happens to, or in a group of its own when it happens to many. Size each group so that one run can read all of its code:
+   split what is too big, and join small ones that share most of theirs.
+3. Write `<run dir>/plan.md`: each category with its scope and the ids of its starts, each start in one category. Check it with
+   `list_starts.py --missing <run dir>/plan.md`.
+4. **Without headings in the catalogue,** write yours into it, in the order a user would look for them: `###` headings as below, under `##`
+   headings where that helps to scan them. The run ends here.
+5. **With headings,** read the whole catalogue and compare it with your plan. Judge the entries by their text, and open the code behind one only
+   where that leaves a doubt: what it happens to, or whether two that look like doubles differ. Whether entries are true or complete is for
+   the runs on their category.
+   - **Headings:** look for a category or part of one that only your plan has, one that is too big or too small, two that overlap, a scope that
+     no longer says what its entries are about, and entries that would make a category of their own. A heading that differs from yours but
+     serves as well stays, and one that was never checked isn't too small for having no entries.
+   - **Entries:** look for one that another category's scope fits better, and for the same scenario in two categories.
+6. Hand off one list of proposed changes: headings and scopes to change, entries to move (from, to and why), and doubles to merge (which stays, and
+   what it takes over from the other). Change the file only after the user agrees, moving entries as they are. No change is a valid result.
 
-1. **Stay independent.** Don't open `docs/scenarios.md`, the tracker, or another pass's folder until your own draft is
-   finished.
-2. Read `AGENTS.md`, `app/AGENTS.md` and `docs/` for orientation, then establish each behaviour from the code: `app/` and,
-   for what is shown, `ui/src`. Where docs and code differ, the code is what happens.
-3. Cross each thing that can start work with each thing that can go wrong at each stage of it:
-   - **Starts:** Deploy (image, Git build, Deploy all), Stop, Delete, backups (by hand and scheduled, with and without a
-     backup command, container running or stopped), restores, acknowledging a restore, Emergency mode, settings,
-     import/export/clone, domains, certificates, builds, adding, removing or rebooting a worker, worker setup, platform
-     backup and restore, pause, upgrade, and what nobody asked for (a crash, an unhealthy container, a change by hand on
-     the worker, a full disk, a missing or unreadable record).
-   - **Goes wrong:** a command fails; the connection is lost briefly or for long, before, during and after the effect;
-     reports stop while SSH works, and the reverse; the manager stops cleanly or is killed; the worker reboots; another
-     request arrives meanwhile; S3, Cloudflare or a registry is unavailable; two of these together, only where the result
-     differs in a way worth knowing.
-4. Write the draft to `draft.md` in your folder. Only then open the catalogue and write `candidates.md`: scenarios it
-   doesn't cover, entries the code contradicts, and entries whose situation can't happen any more, each with `file:line`
-   evidence. An empty list is a valid result. Don't edit the catalogue.
+```
+### <Category>
+
+_<Scope in one line.>_
+_Last checked: never._
+```
+
+## One category
+
+1. **Plan:** the category's scope as the catalogue has it decides what is in it. Write `<run dir>/plan.md`: the scope, and the ids of the starts that
+   belong to it, from `list_starts.py`, and of no others. One that sets off work in several categories, such as a daily job, belongs to
+   each of them for its part.
+2. **Read** `AGENTS.md`, `app/AGENTS.md` and the parts of `docs/` on the category for orientation, then its code in full, with what it calls:
+   `app/`, and `ui/src` for what is offered, disabled and shown. Where docs and code differ, the code is what happens.
+3. **Enumerate** into `<run dir>/entries.md`. The list has to be complete: don't leave a scenario out because it seems unimportant or
+   works as designed.
+   - Go through the starts, one after another, and cross each with [what can go wrong](#what-can-go-wrong). Then go through
+     [what counts as a scenario](#what-counts-as-a-scenario) for what no start covers.
+   - Search the category's code for each notice, refusal, status word, timeout, limit and retry: a scenario has to lead to it.
+   - Number every scenario, a variant under its scenario, with its `file:line` evidence on a line below it.
+4. **Check the coverage** in `<run dir>/coverage.md`: a table of the starts, by their ids, by the lines of [what can go wrong](#what-can-go-wrong),
+   each cell with the entries' numbers or why there is none ("same as 12", "can't happen: …"). Fill the gaps. Then
+   `list_starts.py --missing <run dir>/plan.md <run dir>/coverage.md` has to find none.
+5. **Reconcile.** Only now open the category's entries, and those of the others only where a scope borders on this one.
+   - Write into `<run dir>/merge.md` what became of each of your entries: added, in the catalogue already (which entry), another category's, or
+     wrong. None is dropped as minor.
+   - Read the code again behind every entry that gets a flag or that corrects or contradicts another, and a sample of the rest. If one of a
+     sample is wrong, check them all.
+   - Correct entries that no longer hold, and remove those whose situation can't happen any more. One that you didn't find isn't wrong for
+     that: check it in the code. `git diff` from the category's "Last checked" commit shows what changed since.
+   - What can't be settled by reading stays, with "(not verified)".
+   - An entry that belongs to another category goes there only if it is missing there.
+   - **No change is a valid result** of this step, when all your entries are in the catalogue already. Rewording one that is already true
+     is not a change.
+6. **Mark and flag** each entry as the legend says, and set the category's "Last checked" to the subject's short SHA. Then
+   `python3 -I .agents/skills/scenario-catalog/scripts/check_catalog.py` has to report no problems.
+7. **Step back.** Report as suggestions only, and leave out when there are none:
+   - **Patterns:** group the category's ⚠️ entries by cause. For each cause suggest one of two: change the code, which is the usual answer, or change
+     the pattern. The patterns state principles, not cases: suggest a change only when a principle is wrong, unclear or contradicts
+     another, never to list another case.
+   - **This category:** a scope or heading that didn't fit, a category too big to read and enumerate well in one run or too small for one of its
+     own, entries that would be found better elsewhere, or a marker when several entries fit none.
+
+## What counts as a scenario
+
+Anything that happens to something Sage manages or shows. The list below is a start, not a limit: add what the code shows.
+
+- **What a user does,** in the UI or through the API: each action, its options and variants, the normal way and each refusal.
+  Also asking twice, asking for something else meanwhile, two pages or people at once, undoing it, and leaving the page.
+- **What Sage does by a schedule or at its start,** also when there is nothing to do and when a time was missed.
+- **What Sage does by itself after it noticed something:** recovery, corrections, repairs, retries, follow-ups of other work, and
+  cleanup of what is left over.
+- **What happens outside Sage:** a worker, its Docker, disk, memory, clock or network; the tailnet; Cloudflare, S3, a registry, a Git
+  host, Let's Encrypt, GitHub and the notification channel being slow, unavailable, refusing or changing; and what someone
+  changes by hand on a worker, in Cloudflare or in S3.
+- **What an application does itself:** it crashes, ends, hangs, turns unhealthy, starts or stops slowly, runs out of memory, listens
+  elsewhere, or keeps data where it doesn't last.
+- **Time and limits:** timeouts, retention, expiry, sizes, counts and capacity that run out, waiting behind other work, and Sage or a
+  worker being away for minutes, days or weeks.
+- **Sage's own life:** the first start, a restart, a kill, a pause, changed environment variables, an upgrade, going back to an earlier
+  version, lost data, and a second Sage beside it.
+- **What doesn't happen** though a user may expect it: nothing is restarted, retried, told, updated or cleaned up.
+
+## What can go wrong
+
+Cross each thing that starts work with each of these, at every stage of it (asked, waiting, before, during and after its effect, and
+as it is recorded):
+
+- a command fails, or takes too long;
+- the connection to the worker is lost, briefly or for long; its reports stop while SSH works, and the reverse;
+- Sage stops cleanly, or is killed;
+- the worker reboots, or its Docker restarts or hangs;
+- another request or a scheduled job arrives meanwhile;
+- the settings, or what it works on, are changed or deleted meanwhile;
+- S3, Cloudflare, a registry or another service is unavailable;
+- a disk is full: the worker's, or Sage's own;
+- a record or file is missing, unreadable or changed by hand;
+- two of these together, where the result differs.
 
 ## What an entry says
 
-One to three short sentences in plain words, with no function names in them: what happens to the application or the thing
-acted on, what the user sees (status words as the page shows them, notice, history), what Sage does next by itself and
-whether it gives up, and what the user must do. Variants with the same outcome share an entry. End with where it is
-decided, as `path:function` for Python and the path alone otherwise, never a line number. Add "(not verified)" where you
-inferred it.
+One to three short sentences in plain words, with no function names in them:
+
+- what starts it, and what happens to the application or the thing acted on;
+- what the user sees: status words as the page shows them, notice, history, or nothing;
+- what Sage does next by itself, and whether it ever gives up;
+- what the user must do.
+
+**When any of the four differs, it is a scenario or variant of its own. Wording alone is no difference:** situations that end in the same status, tell the
+user in the same place and leave the same to do are one entry, which names the situations and quotes a message only where it helps to
+recognise it. So the refusals of one request are usually one entry, and what a page shows or disables belongs to the entry of the action or state
+it is about.
+
+End with where it is decided, as `path:function` for Python and the path alone otherwise, never a line number. Add "(not verified)"
+where you inferred it.
+
+## Flags
+
+The catalogue describes behaviour; the [patterns](../../../docs/backend.md#recovery) say what behaviour is wanted, and ⚠️ with a
+pattern's number marks where the two differ. ⚠️0 marks harm that must never happen (level 1 of "How much a failure deserves" in
+[AGENTS.md](../../../AGENTS.md#core-context-to-preserve)) and that no pattern names. Judge every entry by both, also one that
+works as designed. Any other flag that can't name a pattern is wrong, or a pattern is missing: say which in step 7 and don't
+add the flag. A flag stays until the code or the pattern changes: no difference is marked as accepted.
+
+Judge the ending (✅ ⏳ ❌) of the operation itself, not only of the application. The user reviews the result before committing it.
 
 ## Hand-off
 
-Reply with what changed in the catalogue (added, corrected, removed, or no change), the entries most worth knowing, the
-areas covered least, and any suggestions from step 4. Then ask which suggestions to take up. A suggestion about code goes
-to the tracker only when the user says so, with its details copied in full.
+Reply with what changed (added, corrected, removed, or no change) with the number of entries before and after, the entries most
+worth knowing, what was covered least, and any suggestions. For a categories run, reply with the categories, their scopes and number of
+starts, and the closest calls. Then ask which suggestions to take up. A suggestion about code goes to the tracker only when the user
+says so, with its details copied in full.
