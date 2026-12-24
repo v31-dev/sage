@@ -230,12 +230,11 @@ def runs_deployment(reading: RuntimeReading | None, expected: Authority, deploym
 def maintenance_refusal(contract: str, settled: Settled | None, applied: Applied | None,
                         reading: RuntimeReading | None, expected: Authority) -> str | None:
   """Why a backup or a volume restore may not begin on a container, from its last intentional outcome under this
-  Sage's current authority and its runtime (None when not known): a manual backup needs it stopped by an outcome that
-  succeeded, and a restore too, though one never deployed can receive data before its first Deploy; a backup by its
-  volumes' commands needs it running by an outcome that succeeded, running the deployment it applied; an automatic
-  backup keeps the runtime it finds, so it needs that outcome to have succeeded and the runtime to agree with it,
-  running the deployment it applied; so does a restore in place, which never deployed can receive data too. None of
-  those that need it running takes one running in Emergency mode, where the application doesn't run."""
+  Sage's current authority and its runtime (None when not known): a backup of volumes as they are needs it stopped by an
+  outcome that succeeded, and a restore too, though one never deployed can receive data before its first Deploy; a
+  backup by its volumes' commands, or one that pauses it, needs it running by an outcome that succeeded, running the deployment it
+  applied; a restore in place keeps the runtime it finds, so it needs that outcome to have succeeded and the runtime to
+  agree with it, though one never deployed can receive data too. None of those that need it running takes one running in Emergency mode, where the application doesn't run."""
   running = reading is not None and reading.state in RUNNING
   if contract in ("restore_stopped", "restore_live") and settled is None:
     return "running" if running else None

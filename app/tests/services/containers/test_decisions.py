@@ -500,20 +500,6 @@ MAINTENANCE = {
     "a manual backup of one stopped by its record that runs": ("backup_stopped", STOPPED_OK, APPLIED, RuntimeReading("running", "d1"),
                                                                "running"),
     "a manual backup of one never deployed": ("backup_stopped", None, None, RuntimeReading("absent"), "not_deployed"),
-    "an automatic backup of one running its deployment": ("backup_preserve", RUNNING_OK, APPLIED, RuntimeReading("running", "d1", authority=OURS), None),
-    "an automatic backup of one stopped": ("backup_preserve", STOPPED_OK, APPLIED, RuntimeReading("absent"), None),
-    "an automatic backup after a failure": ("backup_preserve", FAILED, APPLIED, RuntimeReading("exited"), "failed"),
-    "an automatic backup of one that exited": ("backup_preserve", RUNNING_OK, APPLIED, RuntimeReading("exited", "d1", authority=OURS), "unexpected_runtime"),
-    "an automatic backup of one running another deployment": ("backup_preserve", RUNNING_OK, APPLIED, RuntimeReading("running", "d0", authority=OURS),
-                                                              "unexpected_runtime"),
-    "an automatic backup of one running without authority": ("backup_preserve", RUNNING_OK, APPLIED, RuntimeReading("running", "d1"),
-                                                             "unexpected_runtime"),
-    "an automatic backup of one running stale authority": ("backup_preserve", RUNNING_OK, APPLIED, RuntimeReading("running", "d1", authority=RESTORED),
-                                                           "unexpected_runtime"),
-    "an automatic backup of one stopped that runs": ("backup_preserve", STOPPED_OK, APPLIED, RuntimeReading("running", "d1", authority=OURS),
-                                                     "unexpected_runtime"),
-    "an automatic backup whose runtime is not known": ("backup_preserve", STOPPED_OK, APPLIED, None, "unexpected_runtime"),
-    "an automatic backup of one never deployed": ("backup_preserve", None, None, RuntimeReading("absent"), "not_deployed"),
     "a backup by commands of one running its deployment": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("running", "d1", authority=OURS), None),
     "a backup by commands of one stopped": ("backup_live", STOPPED_OK, APPLIED, RuntimeReading("absent"), "not_running"),
     "a backup by commands of one that exited": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("exited", "d1", authority=OURS), "not_running"),
@@ -523,6 +509,10 @@ MAINTENANCE = {
                                                         RuntimeReading("running", "d1", authority=OURS), "failed"),
     "a backup by commands of one running another deployment": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("running", "d0", authority=OURS),
                                                                "unexpected_runtime"),
+    "a backup by commands of one running without authority": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("running", "d1"),
+                                                              "unexpected_runtime"),
+    "a backup by commands of one running stale authority": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("running", "d1", authority=RESTORED),
+                                                            "unexpected_runtime"),
     "a backup by commands whose runtime is not known": ("backup_live", RUNNING_OK, APPLIED, None, "not_running"),
     "a backup by commands of one never deployed": ("backup_live", None, None, RuntimeReading("running", "d1", authority=OURS), "not_deployed"),
     "a restore into a stopped container": ("restore_stopped", STOPPED_OK, APPLIED, RuntimeReading("absent"), None),
@@ -541,8 +531,6 @@ MAINTENANCE = {
                                                                RuntimeReading("running", "d0", authority=OURS), "unexpected_runtime"),
     "a backup by commands of one in Emergency mode": ("backup_live", RUNNING_OK, EMERGENCY, RuntimeReading("running", "d1", authority=OURS),
                                                       "emergency"),
-    "an automatic backup of one in Emergency mode": ("backup_preserve", RUNNING_OK, EMERGENCY, RuntimeReading("running", "d1", authority=OURS),
-                                                     "emergency"),
     "a restore in place into one in Emergency mode": ("restore_live", RUNNING_OK, EMERGENCY, RuntimeReading("running", "d1", authority=OURS),
                                                       "emergency"),
     "a backup of one stopped after Emergency mode": ("backup_stopped", STOPPED_OK, EMERGENCY, RuntimeReading("absent"), None),
@@ -590,7 +578,7 @@ def test_every_combination_gets_the_backup_refusal_its_rules_give():
                       for deployment in (None, "d0", "d1")
                       for authority in (None, OURS, RESTORED, FOREIGN))]
   for contract, settled, applied, reading in itertools.product(
-          ("backup_stopped", "backup_live", "backup_preserve", "restore_stopped", "restore_live"),
+          ("backup_stopped", "backup_live", "restore_stopped", "restore_live"),
           (None, RUNNING_OK, STOPPED_OK, FAILED, Settled("d1", "running", "failed", AT)),
           (None, APPLIED, EMERGENCY), readings):
     result = maintenance_refusal(contract, settled, applied, reading, OURS)
@@ -607,9 +595,9 @@ def test_every_combination_gets_the_backup_refusal_its_rules_give():
       kept = applied is not None and reading.authority == OURS and reading.deployment_id == applied.deployment_id
       assert result == ("failed" if settled.result == "failed" else "emergency" if emergency
                         else None if kept else "unexpected_runtime"), facts
-    elif contract not in ("backup_preserve", "restore_live") and (settled.runtime_goal == "running" or running):
+    elif contract != "restore_live" and (settled.runtime_goal == "running" or running):
       assert result == "running", facts
-    elif contract not in ("backup_preserve", "restore_live"):
+    elif contract != "restore_live":
       assert result == ("failed" if settled.result == "failed" else None), facts
     elif settled.result == "failed":
       assert result == "failed", facts

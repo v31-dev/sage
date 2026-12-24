@@ -8,8 +8,7 @@ from datetime import datetime
 from utils.common import OPAQUE_ID
 
 FORMAT_VERSION = 2
-CONTRACTS = ("deploy", "stop", "delete", "backup_stopped", "backup_preserve", "restore_stopped", "restore_live", "reset",
-             "reboot_start")
+CONTRACTS = ("deploy", "stop", "delete", "backup_preserve", "restore_stopped", "restore_live", "reset", "reboot_start")
 RESTORES = ("restore_stopped", "restore_live")
 PHASES = ("executing", "recovering", "settled")
 READS = ("unobserved", "present", "absent", "invalid", "unreachable")

@@ -1,9 +1,8 @@
-"""Volume backups: the manual backup of a stopped container's volumes, the backup of a running container's volumes by
-their backup commands, manual or automatic, and the automatic backup of the others that keeps its container's runtime;
-and the restore of a backup into a stopped container's volume, or in place into a volume with a backup command, with
-the requests that queue them. Tasks name volumes
-by their names in their labels: their ids mean nothing to people, and a backup can be restored into another volume, on
-another container and worker."""
+"""Volume backups: the backup of a container's volumes with its runtime left alone, manual or automatic, by their backup
+commands while it runs or as they are while it is stopped, and the automatic backup that pauses a running container; and
+the restore of a backup into a stopped container's volume, or in place into a volume with a backup command, with
+the requests that queue them. Tasks name volumes by their names in their labels: their ids mean nothing to people, and a
+backup can be restored into another volume, on another container and worker."""
 import logging
 from contextlib import contextmanager
 from dataclasses import replace
@@ -156,101 +155,61 @@ class BackupsMixin:
 
   async def backup_volumes(self, container_id: str, volume_ids: list[str], storage_id: str, requested_at: str,
                            note: str | None = None):
-    """A manual backup of the container's volumes still configured, of the kind they are as it starts: by their backup
-    commands while it runs (`backup_container_live`), else with it stopped (`backup_container`); refused when they
-    are of both kinds then. Nothing when the container or its volumes are gone."""
+    """A manual backup of the container's volumes still configured, of the kind they are as it starts
+    (`backup_container`). Nothing when the container or its volumes are gone."""
     container = Container.get_or_none(Container.id == container_id)
     volumes = list(Volume.select().where((Volume.application == container.application_id) & Volume.id.in_(volume_ids))
                    .order_by(Volume.name)) if container is not None else []
     if not volumes:
       logger.info(f"The volumes of container {container_id} were deleted before their backup; nothing to do.")
       return
-    if any(backs_up_live(volume.backup_command) for volume in volumes):
-      await self.backup_container_live(container, volumes, storage_id, requested_at=requested_at, note=note)
-    else:
-      await self.backup_container(container, volumes, storage_id, requested_at, note=note)
+    await self.backup_container(container, volumes, storage_id, requested_at=requested_at, note=note)
 
   async def backup_automatic(self, container_id: str, volume_id: str, slot: str, storage_id: str):
-    """An automatic backup of the container's volume for its `slot`, of the kind the volume is as it starts: by its
-    backup command while the container runs (`backup_container_live`), else with the runtime kept
-    (`backup_container_preserving`). Nothing when the volume or the container is gone."""
+    """An automatic backup of the container's volume for its `slot`, when that is not taken yet in the store it was
+    requested for (`slot_due`): with the runtime left alone (`backup_container`) by its backup command, or while the
+    container is meant to be stopped (`stopped_by_intent`), else by pausing it (`backup_container_preserving`). Nothing,
+    recording nothing, when the volume or the container is gone, while the container is meant to run in Emergency mode
+    (`emergency_by_intent`), or for a volume with a backup command while it is meant to be stopped."""
     container = Container.get_or_none(Container.id == container_id)
     volume = (Volume.get_or_none((Volume.id == volume_id) & (Volume.application == container.application_id))
               if container is not None else None)
     if volume is None:
       logger.info(f"Volume {volume_id} of container {container_id} was deleted before its backup; nothing to do.")
       return
-    if backs_up_live(volume.backup_command):
-      await self.backup_container_live(container, [volume], storage_id, slot=slot)
+    if self._slot_taken(container.id, volume.id, storage_id, datetime.fromisoformat(slot)):
+      logger.info(f"Volume {volume.name} is already backed up for the slot {slot}; nothing to do.")
+      return
+    instance = Instance.get()
+    target, authority = await Containers().read(container), Authority(instance.id, instance.state_generation, container.id)
+    live, stopped = backs_up_live(volume.backup_command), stopped_by_intent(target, authority)
+    if live and stopped:
+      logger.info(f"The container is stopped, and volume {volume.name} is backed up only while it runs; nothing to do.")
+      return
+    if emergency_by_intent(target, authority):
+      logger.info(f"The container is in Emergency mode, where its application doesn't run; volume {volume.name} is not "
+                  "backed up.")
+      return
+    logger.info(f"Volume {volume.name} is due for the slot {slot}.")
+    if live or stopped:
+      await self.backup_container(container, [volume], storage_id, slot=slot)
     else:
       await self.backup_container_preserving(container, volume, slot, storage_id)
 
-  async def backup_container(self, container: Container, volumes: list[Volume], storage_id: str, requested_at: str,
-                             note: str | None = None):
-    """Records the backups of the volumes of a stopped container, takes them into the store it was requested for, then
-    commits it stopped and succeeded. Refused while it runs, after a failed action, or once the configured store is
-    another; an archive that fails fails it. Its backups are cancelled when the container is deleted before it begins.
-    What earlier work left running in it is stopped first."""
-    cleaned = validate_note(note)
-    session, now = configured_session(storage_id), utcnow()
-    keys = [session.get_full_path(volume_archive_key(volume.id, container.id, archive_name(now)))
-            for volume in volumes] if session is not None else []
-    backup_ids = add_backups(storage_id, datetime.fromisoformat(requested_at), False, keys, volumes, container, note=cleaned) if keys else []
-    plan = list(zip(backup_ids, volumes, keys))
-    with failing(backup_ids):
-      begun = await self.begin_lifecycle(container.id, "backup_stopped", prepare=self._backup_check(
-          "backup_stopped", session, volumes))
-      if begun is None:
-        settle_backups(backup_ids, "cancelled", "its container was deleted")
-        return
-      container, record = begun
-      operation = record.operation
-      try:
-        await Containers().write(container, record)
-        failures = await self._archive(container, session, plan, note=cleaned)
-        if failures:
-          raise Exception("; ".join(f"volume {name}: {reason}" for name, reason in failures.items()))
-        verified_at = await self.stop_runtime(container.worker_id, container.id)
-        now = utcnow()
-        await Containers().write(container, replace(
-            record, settled=Settled(operation.id, "stopped", "succeeded", now),
-            operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now, verified_on_worker_at=verified_at)))
-      except Exception as error:
-        await self.fail_lifecycle(container, record, error)
-    record_container_event(container, "backup_stopped", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
-    await mark(container, "Backed up")
-    name, page = self.container_notice(container)
-    Notifications().notify(f"Backup of {', '.join(volume.name for volume in volumes)} from {name} created.", "success", page,
-                           ("backup_stopped", container.id))
-
-  async def backup_container_live(self, container: Container, volumes: list[Volume], storage_id: str,
-                                  requested_at: str | None = None, slot: str | None = None, note: str | None = None):
-    """Records the backups of the volumes of a running container, then for each runs its backup command in the
-    container and takes the volume into the store it was requested for; refused when one of them has no command. It
-    never acts on the runtime: it begins no operation on the worker, leaves the container's
-    record as it is, and its failure leaves the container running. What earlier work left running in it is stopped
-    first. Refused unless the container runs the
-    deployment its last action, which succeeded, applied, or once the configured store is another. Its backups are
-    cancelled when the container is deleted before it begins. An automatic one names its `slot` and backs up its one
-    volume when the slot is not taken yet (`slot_due`), and does nothing, recording nothing, while the container is
-    meant to be stopped (`stopped_by_intent`) or to run in Emergency mode (`emergency_by_intent`); it tells only of a
+  async def backup_container(self, container: Container, volumes: list[Volume], storage_id: str,
+                             requested_at: str | None = None, slot: str | None = None, note: str | None = None):
+    """Records the backups of the container's volumes, then takes each into the store it was requested for: volumes with
+    a backup command by running it in the running container, the others as they are, with the container stopped. It
+    never acts on the runtime: it begins no operation on the worker and leaves the container's record as it is, so its
+    failure or interruption leaves the container as it was. What earlier work left running in it is stopped first.
+    Refused unless the container is as its last action, which succeeded, left it, running its deployment or stopped as
+    the volumes need, for volumes of both kinds, or once the configured store is another. Its backups are
+    cancelled when the container is deleted before it begins. An automatic one names its `slot` and tells only of a
     failure, a refusal included."""
     cleaned = validate_note(note)
-    names, contract = ", ".join(volume.name for volume in volumes), "backup_live_automatic" if slot else "backup_live"
-    if slot is not None:
-      if self._slot_taken(container.id, volumes[0].id, storage_id, datetime.fromisoformat(slot)):
-        logger.info(f"Volume {names} is already backed up for the slot {slot}; nothing to do.")
-        return
-      instance = Instance.get()
-      target, authority = await Containers().read(container), Authority(instance.id, instance.state_generation, container.id)
-      if stopped_by_intent(target, authority):
-        logger.info(f"The container is stopped, and volume {names} is backed up only while it runs; nothing to do.")
-        return
-      if emergency_by_intent(target, authority):
-        logger.info(f"The container is in Emergency mode, where its application doesn't run; volume {names} is not "
-                    "backed up.")
-        return
-      logger.info(f"Volume {names} is due for the slot {slot}.")
+    names, live = ", ".join(volume.name for volume in volumes), any(backs_up_live(volume.backup_command) for volume in volumes)
+    rule = "backup_live" if live else "backup_stopped"
+    contract = rule if slot is None else "backup_live_automatic" if live else "backup_preserve"
     session, now = configured_session(storage_id), utcnow()
     keys = [session.get_full_path(volume_archive_key(volume.id, container.id, archive_name(now)))
             for volume in volumes] if session is not None else []
@@ -259,8 +218,7 @@ class BackupsMixin:
     plan = list(zip(backup_ids, volumes, keys))
     with failing(backup_ids):
       try:
-        begun = await self.begin_lifecycle(container.id, contract, prepare=self._backup_check(
-            "backup_live", session, volumes))
+        begun = await self.begin_lifecycle(container.id, contract, prepare=self._backup_check(rule, session, volumes))
       except Rejected as rejected:
         if slot is not None:
           name, page = self.container_notice(container)
@@ -299,33 +257,21 @@ class BackupsMixin:
     Notifications().notify(f"Backup of {names} from {name} created.", "success", page, (contract, container.id))
 
   async def backup_container_preserving(self, container: Container, volume: Volume, slot: str, storage_id: str):
-    """Archives the container's volume when its `slot` is not taken yet in the store it was requested for (`slot_due`),
-    recording its backup first, and keeps its runtime: it is stopped as it is, and brought back once after the archive,
-    whatever that did (`resume_runtime`). Nothing when the slot is taken. A failed archive with the runtime back fails
-    the task and keeps the container's last outcome. When the pause, which Docker may still be finishing, or the return
+    """Archives a running container's volume for its `slot` into the store it was requested for, recording its backup
+    first, and keeps its runtime: it is stopped as it is, and brought back once after the archive, whatever that did
+    (`resume_runtime`). A failed archive with the runtime back fails the task and keeps the container's last outcome. When the pause, which Docker may still be finishing, or the return
     is not confirmed, the task fails with the operation unsettled, for `recover_container`.
     Refused, failing the task with a notice, when its last action failed, its runtime disagrees with it, its worker
     can't be reached or the configured store is another. Its backup is cancelled when the container is deleted
-    before it begins. Nothing, recording nothing, while the container is meant to run in Emergency mode
-    (`emergency_by_intent`). What earlier work left running in it is stopped first."""
-    slot_at = datetime.fromisoformat(slot)
-    if self._slot_taken(container.id, volume.id, storage_id, slot_at):
-      logger.info(f"Volume {volume.name} is already backed up for the slot {slot}; nothing to do.")
-      return
-    instance = Instance.get()
-    if emergency_by_intent(await Containers().read(container), Authority(instance.id, instance.state_generation, container.id)):
-      logger.info(f"The container is in Emergency mode, where its application doesn't run; volume {volume.name} is not "
-                  "backed up.")
-      return
-    logger.info(f"Volume {volume.name} is due for the slot {slot}.")
+    before it begins. What earlier work left running in it is stopped first."""
     session, now = configured_session(storage_id), utcnow()
     keys = [session.get_full_path(volume_archive_key(volume.id, container.id, archive_name(now)))] if session is not None else []
-    backup_ids = add_backups(storage_id, slot_at, True, keys, [volume], container) if keys else []
+    backup_ids = add_backups(storage_id, datetime.fromisoformat(slot), True, keys, [volume], container) if keys else []
     plan = list(zip(backup_ids, [volume], keys))
     with failing(backup_ids):
       try:
         begun = await self.begin_lifecycle(container.id, "backup_preserve", prepare=self._backup_check(
-            "backup_preserve", session, [volume]))
+            "backup_live", session, [volume]))
       except Rejected as rejected:
         name, page = self.container_notice(container)
         Notifications().notify(f"Automatic backup of {volume.name} from {name} failed: {rejected}", "error", page,
@@ -338,8 +284,7 @@ class BackupsMixin:
       operation, failure, unconfirmed = record.operation, None, None
       try:
         await Containers().write(container, record)
-        if record.settled.runtime_goal == "running":
-          await self.quiesce_runtime(container.worker_id, container.id)
+        await self.quiesce_runtime(container.worker_id, container.id)
         try:
           failure = next(iter((await self._archive(container, session, plan)).values()), None)
         except (Exception, TaskCancelled) as error:

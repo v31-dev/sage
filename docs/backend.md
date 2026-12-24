@@ -97,7 +97,7 @@ saves its task's ID, the fingerprint of the captured inputs (`DeployConfig.conte
 `Container.intent_params`. The resolved snapshot can contain secrets and stays in memory.
 
 The worker records the task's ID in `completed_deploy` alongside a Deploy's success or failure. Later operations
-such as a backup or reset retain it. On restart, a match under the current authority settles that Deploy
+such as a restore or a reset retain it. On restart, a match under the current authority settles that Deploy
 without another deployment. If the Manager exited before adding that outcome to the container's history, Sage adds
 it then, with the success notice, unless a later operation has replaced the Deploy in the worker record.
 A previous Deploy of the same configuration cannot settle a new one. If work remains, Sage recovers any
@@ -167,7 +167,9 @@ in every case, with ⚠️ and the pattern's number where Sage doesn't follow it
    that fails later sends a notice, since you may have left. This is about work Sage was doing, not what it only
    notices, such as an application that crashes.
 
-The backup itself tries once to bring its container back and never stops it for good; both use `resume_runtime`.
+A backup writes its container's record only when it pauses the container: a scheduled one of a running container whose
+volume has no backup command. It tries once to bring the container back and never stops it
+for good. Recovery tries the same once more (`resume_runtime`).
 
 Before a volume restore can replace files, the worker record stores the operation ID in `restore_incident`. Stop and
 recovery keep it, even across a platform restore, so partial data is never backed up as good. Only the restore's

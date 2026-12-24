@@ -343,25 +343,19 @@ class LifecycleMixin:
 
   async def resume_runtime(self, container: Container, record: TargetRecord, outcome: str, reason: str | None = None,
                            recovery: Recovery | None = None) -> TargetRecord:
-    """Brings the container back as its last settled outcome left it, after the automatic backup `record` began, once
-    what that left running is stopped: started again, running its applied deployment, or still stopped. The record to
-    write then: the backup settled with `outcome`, `reason` and `recovery`, the last outcome kept, on the worker's boot
-    when it runs. Raises when the container is not verified back."""
-    settled, unit = record.settled, placement_unit(container.id)
+    """Starts the container again, running its applied deployment, after the automatic backup `record` began paused it,
+    once what that left running is stopped. The record to write then: the backup settled with `outcome`, `reason` and `recovery`, the last outcome kept, on the worker's boot
+    now. Raises when the container is not verified back."""
+    unit = placement_unit(container.id)
     await Tailscale().stop_unit(container.worker_id, unit)
-    if settled.runtime_goal == "running":
-      await Tailscale().exec_command(container.worker_id, f"docker compose -p {runtime_name(container.id)} start",
-                                     timeout=config.CONTAINER_DOWN_TIMEOUT_SECONDS, unit=unit)
+    await Tailscale().exec_command(container.worker_id, f"docker compose -p {runtime_name(container.id)} start",
+                                   timeout=config.CONTAINER_DOWN_TIMEOUT_SECONDS, unit=unit)
     reading, verified_at, boot_id = await self.inspect_runtime(container.worker_id, container.id)
-    if settled.runtime_goal == "running":
-      if reading.state != "running" or not runs_deployment(reading, record.authority, record.applied.deployment_id):
-        raise Exception(f"it is {reading.state} with deployment {reading.deployment_id} after it was started again, "
-                        f"not running {record.applied.deployment_id}")
-      settled = replace(settled, boot_id=boot_id)
-    elif reading.state in RUNNING:
-      raise Exception(f"it is {reading.state}, though it was stopped before the backup")
-    logger.info(f"Verified {settled.runtime_goal}, as before the backup.")
-    return replace(record, settled=settled, operation=replace(
+    if reading.state != "running" or not runs_deployment(reading, record.authority, record.applied.deployment_id):
+      raise Exception(f"it is {reading.state} with deployment {reading.deployment_id} after it was started again, "
+                      f"not running {record.applied.deployment_id}")
+    logger.info("Verified running, as before the backup.")
+    return replace(record, settled=replace(record.settled, boot_id=boot_id), operation=replace(
         record.operation, phase="settled", outcome=outcome, reason=reason, recovery=recovery, finished_at=utcnow(),
         verified_on_worker_at=verified_at))
 
