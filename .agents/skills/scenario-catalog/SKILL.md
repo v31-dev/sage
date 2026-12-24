@@ -1,6 +1,6 @@
 ---
 name: scenario-catalog
-description: "Use only when the user explicitly invokes scenario-catalog. Work out the categories of docs/scenarios.md from the code, or bring one category's file up to date with every scenario Sage has in it."
+description: "Use only when the user explicitly invokes scenario-catalog. Work out the categories of docs/scenarios.md from the code, or bring one category's file up to date with every scenario Sage has in it. Load it alone, before opening any file: it says which have to stay closed."
 ---
 
 # Scenario Catalog
@@ -63,7 +63,9 @@ might look for in it that is in another category. It names no finding or expecte
      no longer says what its entries are about, and entries that would make a category of their own. A heading that differs from yours but
      serves as well stays, and one that was never checked isn't too small for having no entries.
    - **Entries:** look for one that another category's scope fits better, and for the same scenario in two categories.
-6. Hand off one list of proposed changes: headings and scopes to change, entries to move (from, to and why), and doubles to merge (which stays, and
+   - **Flags:** look for entries that end the same way and have another ending mark or other flags, also within one category. The
+     [flags](#flags) say which is right; open the code where the texts don't settle it.
+6. Hand off one list of proposed changes: headings and scopes to change, entries to move (from, to and why), marks to change (from, to and why), and doubles to merge (which stays, and
    what it takes over from the other). Change the files only after the user agrees, moving entries as they are. No change is a valid result.
 
 ```
@@ -105,8 +107,9 @@ The marks, and what this category covers, are explained in [Scenarios](../scenar
 5. **Reconcile.** Only now open the category's file, and those of the others only where a scope borders on this one or the search below leads.
    - Write into `<run dir>/merge.md` what became of each of your entries: added, in the catalogue already (which entry), another category's, or
      wrong. None is dropped as minor.
-   - Read the code again behind every entry that gets a flag or that corrects or contradicts another, and behind every claim that
-     something isn't told, noticed, shown or tried again.
+   - Open the code again behind every entry that gets a flag or that corrects or contradicts another, and behind every claim that
+     something isn't told, noticed, shown or tried again. List each of them in `merge.md` with the line that proves it, copied from the
+     code as `path:line`.
    - Correct entries that no longer hold, and remove those whose situation can't happen any more. One that you didn't find isn't wrong for
      that: check it in the code. `git diff` from the category's "Last checked" commit shows what changed since.
    - What can't be settled by reading stays, with "(not verified)".

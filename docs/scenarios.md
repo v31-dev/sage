@@ -40,7 +40,7 @@ where they differ, the code is right.
 
 ## Applications
 
-### Projects, applications and their configuration
+### [Projects, applications and their configuration](scenarios/projects-applications-and-their-configuration.md)
 
 _Creating, editing, importing, exporting, cloning and deleting projects and applications, with their variables, files, volumes and response headers, and what a change means for what already runs. The backups that a deleted volume leaves are in Stored backups._
 _Last checked: never._
@@ -57,7 +57,7 @@ _Last checked: `f04a644`._
 
 ### [Running containers](scenarios/running-containers.md)
 
-_What happens to a container while nobody is acting on it: its application crashes, hangs or turns unhealthy, its worker reboots or goes silent, it is changed by hand, or its record or its runtime is missing, unreadable or left over. A cut-off Deploy, Stop or Delete is in Deploying, stopping and deleting containers, a cut-off backup or restore in Volume backups or Volume restores._
+_What happens to a container while nobody is acting on it: its application crashes, hangs or turns unhealthy, its worker reboots or goes silent, it is changed by hand, or its record or its runtime is missing, unreadable or left over; and opening a shell in it. A cut-off Deploy, Stop or Delete is in Deploying, stopping and deleting containers, a cut-off backup or restore in Volume backups or Volume restores._
 _Last checked: `f04a644`._
 
 ### Domains and discovery
@@ -67,15 +67,15 @@ _Last checked: never._
 
 ## Backups
 
-### Volume backups
+### [Volume backups](scenarios/volume-backups.md)
 
 _Backing up a container's volumes, by hand, by a schedule or for a slot missed while Sage was down, with the application stopped, paused or running, and what becomes of the container. Its file in S3 afterwards is in Stored backups._
-_Last checked: never._
+_Last checked: `401aea6`._
 
-### Volume restores
+### [Volume restores](scenarios/volume-restores.md)
 
 _Putting a backup into a container's volume, its own or another's, with and without commands, and the acknowledgement of a restore that didn't finish._
-_Last checked: never._
+_Last checked: `401aea6`._
 
 ### [Stored backups](scenarios/stored-backups.md)
 
@@ -91,10 +91,10 @@ _Last checked: never._
 
 ### [Adding, changing and removing workers](scenarios/adding-changing-and-removing-workers.md)
 
-_A worker's setup: adding it, changing its subdomain or its builds, setting it up again by itself or by a resync, a worker of another Sage, and removing it, also when it can't be reached._
+_A worker's setup: adding it, changing its subdomain or its builds, setting it up again by itself or by a resync, what someone changes by hand of that setup, a worker of another Sage, and removing it, also when it can't be reached._
 _Last checked: `929eeb8`._
 
-### Running workers
+### [Running workers](scenarios/running-workers.md)
 
 _A worker that is set up: its connection, reports and status, its reboot, its own services with their repair, its disk, memory and clock, and the daily cleanup on it. What its containers do meanwhile is in Running containers, its registry in Builds, its tunnel in Certificates and Cloudflare._
 _Last checked: never._
@@ -118,10 +118,10 @@ _Last checked: never._
 
 ### [Sage itself](scenarios/sage-itself.md)
 
-_The manager's own life: its first start, a restart, stop, kill or pause, its queue and database, disk and tailnet connection, changed environment variables, a second Sage beside it, removing it, and its pages losing contact with it. What an interruption does to one piece of work is with that work. Upgrades are in Upgrading Sage._
+_The manager's own life: its first start, a restart, stop, kill or pause, its queue and database, disk and tailnet connection, changed environment variables, a second Sage beside it, removing it, how its pages are reached, and their losing contact with it. What a first start or a changed variable does at Cloudflare and to the certificates is in Certificates and Cloudflare. What an interruption does to one piece of work is with that work. Upgrades are in Upgrading Sage._
 _Last checked: never._
 
-### Upgrading Sage
+### [Upgrading Sage](scenarios/upgrading-sage.md)
 
 _New releases and how Sage finds them, an upgrade with what it changes in Sage's data and leaves to do by hand, a start that refuses the data, and going back to an earlier version. The workers' setup after an upgrade is in Adding, changing and removing workers._
 _Last checked: never._
