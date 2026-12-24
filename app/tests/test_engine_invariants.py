@@ -1724,7 +1724,8 @@ def test_random_ids_are_not_sliced():
 
 def test_deployment_authority_is_checked_by_the_container_owner():
   """Manager reads applied builds through the container owner (never `applied.build` directly), and runtime
-  `deployment_id` equality checks go through `runs_deployment` in `services/containers/decisions.py`."""
+  `deployment_id` equality checks go through `runs_deployment` in `services/containers/decisions.py`, whose
+  `deploy_completed` alone compares the applied one with the Deploy that was asked."""
   modules, *_ = _codebase()
   violations = []
   for m in modules:
@@ -1733,7 +1734,8 @@ def test_deployment_authority_is_checked_by_the_container_owner():
         if isinstance(node, ast.Attribute) and node.attr == "build" and isinstance(node.value, ast.Attribute) and node.value.attr == "applied":
           violations.append(f"{m.path}:{node.lineno}: {ast.unparse(node)}")
     for item in m.tree.body:
-      if m.path == "services/containers/decisions.py" and isinstance(item, ast.FunctionDef) and item.name == "runs_deployment":
+      if m.path == "services/containers/decisions.py" and isinstance(item, ast.FunctionDef) and item.name in (
+              "runs_deployment", "deploy_completed"):
         continue
       for node in ast.walk(item):
         if isinstance(node, ast.Compare) and any(isinstance(op, (ast.Eq, ast.NotEq)) for op in node.ops):

@@ -63,12 +63,12 @@ SCENARIOS = {
     "a manual backup or volume restore from stopped": (present(settled=STOPPED_OK), known("absent", None), None, "h1", "inactive",
                                                        "not_deployed", None),
     "an automatic backup cut off by a restart": (
-        present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("b1", "backup_preserve", "executing", AT)), known("exited"), None,
+        present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("b1", "backup_preserve", "executing")), known("exited"), None,
         "h1", "checking", "current", "backup_interrupted"),
-    "a deploy cut off by a restart": (present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("d3", "deploy", "executing", AT)),
+    "a deploy cut off by a restart": (present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("d3", "deploy", "executing")),
                                       known(), None, "h1", "recovering", "current", "interrupted"),
     "a live operation that owns its unfinished record": (
-        present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("d3", "deploy", "executing", AT)), known("exited"), "deploy", "h1",
+        present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("d3", "deploy", "executing")), known("exited"), "deploy", "h1",
         "deploying", "current", None),
     "a deployed container that exited by itself": (DEPLOYED, known("exited", exit_code=137, oom_killed=True), None, "h1", "error",
                                                    "current", "unexpected_exit"),
@@ -104,7 +104,7 @@ SCENARIOS = {
                                                         "unexpected_deployment"),
     "a running container without authority labels": (DEPLOYED, known(authority=None), None, "h1", "error", "current",
                                                      "unexpected_deployment"),
-    "a reset after a failure": (present(applied=APPLIED, settled=FAILED, operation=Operation("r1", "reset", "executing", AT)),
+    "a reset after a failure": (present(applied=APPLIED, settled=FAILED, operation=Operation("r1", "reset", "executing")),
                                 known("exited"), "reset", "h1", "error", "current", "failed"),
     "a live delete": (DEPLOYED, known(), "delete", "h1", "deleting", "current", None),
     "a live forced delete": (DEPLOYED, known(), "force_delete", "h1", "deleting", "current", None),
@@ -138,8 +138,8 @@ def test_a_known_runtime_needs_a_reading():
 
 
 def every_record():
-  operations = [(None, None)] + [(Operation("o1", contract, phase, AT), None) for contract, phase in itertools.product(CONTRACTS, PHASES)]
-  operations += [(Operation("o1", "stop", phase, AT), "r1") for phase in ("executing", "settled")]
+  operations = [(None, None)] + [(Operation("o1", contract, phase), None) for contract, phase in itertools.product(CONTRACTS, PHASES)]
+  operations += [(Operation("o1", "stop", phase), "r1") for phase in ("executing", "settled")]
   for authority, applied, settled, (operation, incident) in itertools.product(
           (OURS, RESTORED, FOREIGN), (None, APPLIED, EMERGENCY),
           (None, RUNNING_OK, RUNNING_BOOT, STOPPED_OK, FAILED, Settled("d2", "running", "failed", AT)), operations):
@@ -289,7 +289,7 @@ def test_every_occupancy_keeps_the_invariants():
 @pytest.mark.parametrize("target, runtime, live, expected", [
     (DEPLOYED, known(), None, True),
     (DEPLOYED, known(), "deploy", True),
-    (present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("d3", "deploy", "executing", AT)), known(), "deploy", False),
+    (present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("d3", "deploy", "executing")), known(), "deploy", False),
     (present(applied=APPLIED, settled=STOPPED_OK), known("exited"), None, False),
     (present(applied=APPLIED, settled=FAILED), known("exited"), None, False),
     (DEPLOYED, known("exited"), None, False),
@@ -332,7 +332,7 @@ class TestLifecycleRefusal:
 
   def test_every_read(self):
     records = [None, *(TargetRecord(authority, APPLIED, RUNNING_OK, operation) for authority in (OURS, RESTORED, FOREIGN)
-                       for operation in (None, *(Operation("o1", "deploy", phase, AT) for phase in PHASES)))]
+                       for operation in (None, *(Operation("o1", "deploy", phase) for phase in PHASES)))]
     seen = set()
     for kind in READS:
       for kept in records:
@@ -348,11 +348,11 @@ class TestLifecycleRefusal:
     assert seen == {None, "unreachable", "invalid_record", "authority", "interrupted"}
 
   def test_a_settled_record_from_before_a_restore_does_not_refuse(self):
-    settled = Operation("o1", "deploy", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)
+    settled = Operation("o1", "deploy", "settled", finished_at=AT, outcome="succeeded", verified_on_worker_at=AT)
     assert lifecycle_refusal(TargetRead("present", TargetRecord(RESTORED, APPLIED, RUNNING_OK, settled)), OURS, "deploy") is None
 
 
-UNSETTLED = Operation("d3", "deploy", "executing", AT)
+UNSETTLED = Operation("d3", "deploy", "executing")
 
 
 @pytest.mark.parametrize("target, incident", [
@@ -378,7 +378,7 @@ CORRECTIONS = {
     "a deploy from before a restore that never settled": (TargetRead("present", TargetRecord(RESTORED, operation=UNSETTLED)),
                                                           known(), True, Correction("recover", "interrupted")),
     "an automatic backup that never settled": (
-        present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("b1", "backup_preserve", "executing", AT)),
+        present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("b1", "backup_preserve", "executing")),
         known("exited"), True, Correction("recover", "interrupted")),
     "another Sage's record": (TargetRead("present", TargetRecord(FOREIGN, APPLIED, RUNNING_OK)), known(authority=FOREIGN),
                               True, None),
@@ -411,7 +411,10 @@ REBOOT_CORRECTIONS = {
     "exited in Emergency mode after worker reboot": (present(applied=EMERGENCY, settled=RUNNING_BOOT), known("exited"), "boot-2",
                                                      Correction("reboot_start", "worker_reboot")),
     "exited on same boot (crash)": (DEPLOYED_BOOT, known("exited"), "boot-1", None),
-    "running on another boot": (DEPLOYED_BOOT, known("running"), "boot-2", None),
+    "running on another boot": (DEPLOYED_BOOT, known("running"), "boot-2", Correction("reboot_start", "worker_reboot")),
+    "running on the same boot": (DEPLOYED_BOOT, known("running"), "boot-1", None),
+    "paused on another boot": (DEPLOYED_BOOT, known("paused"), "boot-2", None),
+    "running without a reported boot id": (DEPLOYED_BOOT, known("running"), None, None),
     "exited without a reported boot id": (DEPLOYED_BOOT, known("exited"), None, None),
     "stopped after worker reboot": (present(applied=APPLIED, settled=STOPPED_OK), known("exited"), "boot-2", None),
     "failed after worker reboot": (present(applied=APPLIED, settled=FAILED), known("exited"), "boot-2", None),
@@ -487,7 +490,12 @@ def test_every_combination_of_facts_gets_the_correction_its_rules_give():
       agrees = (record is not None and reading.authority == OURS and record.settled is not None
                 and record.settled.runtime_goal == "running" and record.applied is not None
                 and reading.deployment_id == record.applied.deployment_id)
-      assert (result is None) == agrees and (result is None or result.kind == "reset"), facts
+      old_boot = (agrees and record.settled.result == "succeeded" and reading.state == "running"
+                  and boot_id is not None and record.settled.boot_id != boot_id)
+      if agrees:
+        assert result == (Correction("reboot_start", "worker_reboot") if old_boot else None), facts
+      else:
+        assert result.kind == "reset", facts
   assert {result.kind for result in seen if result} == {"read", "recover", "reset", "reboot_start"}
   assert {result.cause for result in seen if result and result.kind == "reset"} == {
       "restored", "unexpected_running", "unexpected_deployment", "no_record"}
@@ -626,7 +634,7 @@ def test_applied_build_and_runs_deployment_require_matching_authority():
   assert runs_deployment(None, OURS, "d1") is False
 
 
-INTERRUPTED = Operation("d3", "deploy", "executing", AT)
+INTERRUPTED = Operation("d3", "deploy", "executing")
 STOPPED_BY_INTENT = {
     "no record": (TargetRead("absent"), True),
     "stopped by an outcome that succeeded": (present(applied=APPLIED, settled=STOPPED_OK), True),
@@ -666,7 +674,7 @@ def test_a_container_is_meant_to_run_in_emergency_mode_only_by_its_own_current_r
 
 
 class TestIncompleteRestore:
-  STOP = Operation("s1", "stop", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)
+  STOP = Operation("s1", "stop", "settled", finished_at=AT, outcome="succeeded", verified_on_worker_at=AT)
   FIELDS = {"applied": APPLIED, "settled": STOPPED_OK, "operation": STOP, "restore_incident": "r1"}
   TARGET = present(**FIELDS)
   STOPPED = known("absent", None, None)
@@ -707,7 +715,7 @@ class TestIncompleteRestore:
       (TargetRead("unreachable", TARGET.record), STOPPED, {}, "This container's worker can't be reached."),
       (TARGET, Runtime("unreachable"), {}, "This container's worker can't be reached."),
       (TargetRead("present", TargetRecord(RESTORED, **FIELDS)), STOPPED, {}, "Sage is still recovering this container."),
-      (present(**{**FIELDS, "operation": Operation("s2", "stop", "executing", AT)}), STOPPED, {}, "Sage is still recovering this container."),
+      (present(**{**FIELDS, "operation": Operation("s2", "stop", "executing")}), STOPPED, {}, "Sage is still recovering this container."),
       (TARGET, Runtime("stale", STOPPED.reading), {}, "Sage is still checking whether this container is stopped."),
       (TARGET, known("exited", authority=FOREIGN), {}, "This container's runtime on its worker is not from this Sage's current state."),
       (TARGET, known("running"), {}, "This container is still running."),

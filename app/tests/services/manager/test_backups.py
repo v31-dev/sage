@@ -220,7 +220,7 @@ def gone(pid) -> bool:
 def stopped(container, at=VERIFIED):
   """A record of a stop that succeeded after a deploy."""
   return TargetRecord(authority(container), Applied("d0", "a" * 64, at, "nginx"), Settled("s0", "stopped", "succeeded", at),
-                      Operation("s0", "stop", "settled", at, at, outcome="succeeded", verified_on_worker_at=at))
+                      Operation("s0", "stop", "settled", finished_at=at, outcome="succeeded", verified_on_worker_at=at))
 
 
 def in_emergency_mode(container):
@@ -749,8 +749,7 @@ class TestManualRequests:
   async def test_backup_and_restore_are_refused_while_a_container_is_being_recovered(
           self, manager, worker_host, store, container, others, volumes):
     await self.held(container, stopped(container))
-    await self.held(others, replace(stopped(others), operation=Operation(
-        "d9", "deploy", "recovering", VERIFIED, input_hash="a" * 64, outcome="interrupted")))
+    await self.held(others, replace(stopped(others), operation=Operation("d9", "deploy", "recovering", outcome="interrupted")))
     with pytest.raises(Conflict, match="^A container of this application can't take this request: its last action was cut off"):
       manager.request_backup(container.application_id, ids(volumes))
     [backup_id] = add_backups(store.identity, utcnow(), False, [store.get_full_path(volume_archive_key(
@@ -1107,8 +1106,7 @@ class TestVolumeDeletion:
     if setup == "deployed":
       await self.held(others, deployed(others))
     elif setup == "recovering":
-      await self.held(others, replace(stopped(others), operation=Operation(
-          "d9", "deploy", "recovering", VERIFIED, input_hash="a" * 64, outcome="interrupted")))
+      await self.held(others, replace(stopped(others), operation=Operation("d9", "deploy", "recovering", outcome="interrupted")))
     elif setup == "failed":
       await self.held(others, replace(stopped(others), settled=Settled("s0", "stopped", "failed", VERIFIED, "boom")))
     elif setup == "unreachable":
@@ -1568,20 +1566,20 @@ class TestInterruptedAutomaticBackup:
     """A running container whose automatic backup stopped it and never settled."""
     record = deployed(container)
     place(container, TargetRecord(authority(container, generation), record.applied, record.settled,
-                                  Operation("b1", "backup_preserve", "executing", VERIFIED), **kept))
+                                  Operation("b1", "backup_preserve", "executing"), **kept))
     worker_host.run(container, "exited d0", labelled=authority(container, generation))
 
   async def test_what_it_left_running_is_stopped_then_it_is_brought_back_on_the_boot_it_now_runs_on(
           self, manager, worker_host, container, notices):
-    self.interrupted(container, worker_host, restore_incident="r1", completed_deploy="q1")
+    self.interrupted(container, worker_host, restore_incident="r1")
     worker_host.leave_unit(container.id)
     worker_host.boot_id = NEW_BOOT_ID
     await manager.recover_container(container.id, "b1")
     assert worker_host.units() == [] and notices() == []
     record = worker_record(container)
-    assert (record.operation.phase, record.operation.outcome, record.operation.recovery.result) == ("settled", "interrupted", "verified")
+    assert (record.operation.phase, record.operation.outcome) == ("settled", "interrupted")
     assert record.settled == replace(deployed(container).settled, boot_id=NEW_BOOT_ID)
-    assert (record.restore_incident, record.completed_deploy) == ("r1", "q1")
+    assert record.restore_incident == "r1"
     assert worker_host.runtime(container) == "running d0"
     assert [transition for _, transition, _ in events(container)] == ["interrupted", "recovered"]
 
@@ -1689,6 +1687,7 @@ class TestRestore:
 
   async def test_a_backup_is_restored_into_a_container_on_another_worker_never_deployed(
           self, manager, worker_host, container, other, volumes, archived, notices):
+    task_id.set("t2")
     await manager.restore_volume(other.id, archived["data"].id, volumes[0].id, "s1")
     assert self.files(other, volumes[0]) == {"data.txt": f"data of {container.id}"}
     assert notices()[-1] == ("success", f"Volume data of Demo / Web on w2 restored from the backup of data taken at "
@@ -1902,6 +1901,7 @@ class TestLiveRestore:
     from services.db.models import Domain
     Domain.create(container=container, type="public", name="web", port=8000)
     before, folder = worker_record(container), self.folder(container, dump)
+    task_id.set("t2")
     await manager.restore_volume(container.id, dumped.id, dump.id, "s1")
     assert set(self.files(container, dump)) == {"db.sql"} and self.folder(container, dump) == folder
     assert self.files(container, dump)["db.sql"] == "dump with 1\n"
@@ -2303,7 +2303,7 @@ class TestIncompleteRestore:
     await manager.reset_container(container.id, "unexpected_running")
     assert worker_record(container).operation.contract == "reset"
     await self.refuses_all_work(manager, worker_host, container, volumes, incident)
-    place(container, replace(worker_record(container), operation=Operation("s9", "stop", "executing", VERIFIED)))
+    place(container, replace(worker_record(container), operation=Operation("s9", "stop", "executing")))
     await manager.recover_container(container.id, "s9")
     await self.refuses_all_work(manager, worker_host, container, volumes, incident)
 
@@ -2355,7 +2355,7 @@ class TestIncompleteRestore:
     if change == "runs":
       worker_host.run(container, "running d0")
     elif change == "unsettled":
-      place(container, replace(worker_record(container), operation=Operation("s9", "stop", "executing", VERIFIED)))
+      place(container, replace(worker_record(container), operation=Operation("s9", "stop", "executing")))
     elif change == "stop asked":
       Container.update(intent="stop").where(Container.id == container.id).execute()
     elif change == "unreachable":

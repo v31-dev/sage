@@ -25,7 +25,7 @@ def container(application, worker):
 
 
 def operation(operation_id, details=None):
-  return Operation(operation_id, "deploy", "executing", datetime(2026, 1, 1), input_hash="a" * 64, details=details)
+  return Operation(operation_id, "deploy", "executing", details=details)
 
 
 @pytest.fixture

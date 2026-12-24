@@ -6,7 +6,7 @@ from datetime import datetime
 import pytest
 
 from services.containers.placement import placement_dir, records_command
-from services.containers.record import (Applied, Authority, Operation, Recovery, Settled, TargetRead, TargetRecord, decode_record, encode_record,
+from services.containers.record import (Applied, Authority, Operation, Settled, TargetRead, TargetRecord, decode_record, encode_record,
                                         parse_record_listing)
 
 AT = datetime(2026, 1, 2, 3, 4, 5, 678901)
@@ -16,8 +16,7 @@ FULL = TargetRecord(
     AUTHORITY,
     Applied("d1", HASH, AT, "nginx"),
     Settled("d1", "running", "succeeded", AT, None, "boot-1"),
-    Operation("b1", "backup_preserve", "recovering", AT, None, None, "interrupted", "manager restarted",
-              Recovery("unresolved", "old work still settling"), "task1"),
+    Operation("b1", "backup_preserve", "recovering", outcome="interrupted", reason="manager restarted"),
 )
 
 
@@ -37,29 +36,25 @@ def test_a_record_survives_its_encoding_on_one_line_with_its_format_version():
 
 @pytest.mark.parametrize("record", [
     TargetRecord(AUTHORITY),
-    TargetRecord(AUTHORITY, operation=Operation("d2", "deploy", "executing", AT, input_hash=HASH, task_ref="t1")),
-    TargetRecord(AUTHORITY, operation=Operation("d2", "deploy", "executing", AT, input_hash=HASH,
-                                                details={"image": "nginx@sha256:" + "ab" * 32, "version": "latest (abababababab)"})),
-    TargetRecord(AUTHORITY, operation=Operation("d2", "deploy", "executing", AT, input_hash=HASH,
-                                                details={"image": "nginx@sha256:" + "ab" * 32, "version": "latest (abababababab)",
-                                                         "emergency_mode": True})),
+    TargetRecord(AUTHORITY, operation=Operation("d2", "deploy", "executing")),
+    TargetRecord(AUTHORITY, operation=Operation("d2", "deploy", "executing", details={"image": "nginx@sha256:" + "ab" * 32, "version": "latest (abababababab)"})),
+    TargetRecord(AUTHORITY, operation=Operation("d2", "deploy", "executing", details={"image": "nginx@sha256:" + "ab" * 32, "version": "latest (abababababab)",
+                                                                                      "emergency_mode": True})),
     TargetRecord(AUTHORITY, Applied("d2", HASH, AT, "nginx"), Settled("d2", "running", "succeeded", AT, boot_id="boot-1"),
-                 Operation("d2", "deploy", "settled", AT, AT, HASH, outcome="succeeded", verified_on_worker_at=AT)),
+                 Operation("d2", "deploy", "settled", finished_at=AT, outcome="succeeded", verified_on_worker_at=AT)),
     TargetRecord(AUTHORITY, settled=Settled("d3", "stopped", "failed", AT, "pull: timeout"),
-                 operation=Operation("d3", "deploy", "recovering", AT, input_hash=HASH, outcome="failed", reason="pull: timeout",
-                                     recovery=Recovery("verified"))),
-    TargetRecord(AUTHORITY, operation=Operation("s1", "stop", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)),
+                 operation=Operation("d3", "deploy", "recovering", outcome="failed", reason="pull: timeout")),
+    TargetRecord(AUTHORITY, operation=Operation("s1", "stop", "settled", finished_at=AT, outcome="succeeded", verified_on_worker_at=AT)),
     TargetRecord(AUTHORITY, Applied("d4", HASH, AT, "nginx", emergency_mode=True), Settled("d4", "running", "succeeded", AT, boot_id="boot-1")),
     TargetRecord(AUTHORITY, Applied("d5", HASH, AT, image="nginx@sha256:" + "ab" * 32), Settled("d5", "running", "succeeded", AT, boot_id="boot-1")),
     TargetRecord(AUTHORITY, Applied("d4", HASH, AT, "nginx"), Settled("r1", "running", "succeeded", AT, boot_id="boot-2"),
-                 Operation("r1", "reboot_start", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)),
+                 Operation("r1", "reboot_start", "settled", finished_at=AT, outcome="succeeded", verified_on_worker_at=AT)),
     TargetRecord(AUTHORITY, Applied("d4", HASH, AT, "nginx"), Settled("d4", "running", "succeeded", AT, boot_id="boot-1"),
-                 Operation("l1", "restore_live", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)),
-    TargetRecord(AUTHORITY, Applied("d2", HASH, AT, "nginx"), Settled("d2", "running", "succeeded", AT, boot_id="boot-1"), completed_deploy="q1"),
+                 Operation("l1", "restore_live", "settled", finished_at=AT, outcome="succeeded", verified_on_worker_at=AT)),
     TargetRecord(AUTHORITY, settled=Settled("s1", "stopped", "succeeded", AT), restore_incident="r1",
-                 operation=Operation("s1", "stop", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)),
+                 operation=Operation("s1", "stop", "settled", finished_at=AT, outcome="succeeded", verified_on_worker_at=AT)),
 ], ids=["new", "a deploy running", "a deploy with its details", "a deploy in emergency mode with its details", "a deploy committed",
-        "a failed deploy recovered", "a stop", "in emergency mode", "with its image", "a reboot start", "a live restore", "a completed deploy",
+        "a failed deploy recovered", "a stop", "in emergency mode", "with its image", "a reboot start", "a live restore",
         "a stop after an incomplete restore"])
 def test_each_shape_of_record_survives_its_encoding(record):
   assert decode_record(encode_record(record)) == record
@@ -96,10 +91,7 @@ def put(value_at, *path):
     mutated(put("settled", "operation", "phase")),
     mutated(put(None, "operation", "outcome")),
     mutated(put("succeeded", "operation", "outcome")),
-    mutated(put("deploy", "operation", "contract")),
-    mutated(put(HASH, "operation", "input_hash")),
     mutated(put({}, "operation", "baseline")),
-    mutated(put("abandoned", "operation", "recovery", "result")),
     mutated(put("", "operation", "id")),
     mutated(put("yes", "applied", "emergency_mode")),
     mutated(put("", "applied", "image")),
@@ -115,8 +107,7 @@ def put(value_at, *path):
 ], ids=["not JSON", "not an object", "an unknown field", "a missing field", "another format version", "a boolean version",
         "an authority that is not an id", "a fingerprint that is not one", "an unknown goal", "an aware time", "not a time",
         "settled without a finish", "recovering without an outcome",
-        "recovering after success", "a deploy without a fingerprint", "a fingerprint outside a deploy",
-        "an unknown operation field", "an unknown recovery",
+        "recovering after success", "an unknown operation field",
         "an empty id", "an emergency mode that is not a boolean", "an empty image", "no image", "a running outcome without a boot id", "an empty boot id", "a non-string boot id",
         "a boot id on a stopped outcome", "an empty restore incident", "details that are not an object", "a detail neither text nor a boolean", "an empty detail"])
 def test_anything_else_is_refused(text):
@@ -127,15 +118,14 @@ def test_anything_else_is_refused(text):
 @pytest.mark.parametrize("path", [
     (*parent, field) for parent, value in (
         ((), FULL), (("authority",), FULL.authority), (("applied",), FULL.applied), (("settled",), FULL.settled),
-        (("operation",), FULL.operation), (("operation", "recovery"), FULL.operation.recovery)) for field in asdict(value)],
+        (("operation",), FULL.operation)) for field in asdict(value)],
     ids=".".join)
 def test_a_record_missing_any_field_is_refused(path):
   with pytest.raises(ValueError):
     decode_record(mutated(drop(*path)))
 
 
-SETTLED_STOP = TargetRecord(AUTHORITY, operation=Operation("s1", "stop", "settled", AT, AT, outcome="succeeded",
-                                                           verified_on_worker_at=AT))
+SETTLED_STOP = TargetRecord(AUTHORITY, operation=Operation("s1", "stop", "settled", finished_at=AT, outcome="succeeded", verified_on_worker_at=AT))
 
 
 @pytest.mark.parametrize("field, value, message", [

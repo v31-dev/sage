@@ -187,9 +187,13 @@ def acknowledgement_refusal(target: TargetRead, runtime: Runtime, expected: Auth
 
 def deploy_completed(target: TargetRead, expected: Authority, asked: str) -> bool:
   """Whether the Deploy `asked`, by its task's id, already succeeded or failed, by this Sage's current record of the
-  container, whatever was done to it since."""
+  container: it is the deployment applied last, or the last operation, with its outcome. An interrupted one reached none."""
   record = target.record
-  return record is not None and record.authority == expected and record.completed_deploy == asked
+  if record is None or record.authority != expected:
+    return False
+  if record.applied is not None and record.applied.deployment_id == asked:
+    return True
+  return record.operation is not None and record.operation.id == asked and record.operation.outcome in ("succeeded", "failed")
 
 
 def stopped_by_intent(target: TargetRead, expected: Authority) -> bool:
@@ -319,7 +323,8 @@ def correction(target: TargetRead, runtime: Runtime, live: str | None, expected:
   worker reports and the worker's current boot id. A record never read is read; one whose read failed is read again
   while the worker reports, and only then is anything else done. Only a current runtime counts, and another Sage's
   record or runtime is left alone: a reset stops a runtime that contradicts its record, and a reboot start starts a
-  settled running deployment whose worker has rebooted since its settled boot id."""
+  settled running deployment whose worker has rebooted since its settled boot id, or records the boot of one that runs
+  already: with the old one, a later crash would count as that reboot."""
   if live is not None:
     return None
   if target.kind == "unobserved":
@@ -341,10 +346,10 @@ def correction(target: TargetRead, runtime: Runtime, live: str | None, expected:
   if record.authority != expected:
     return Correction("reset", "restored")
   settled = record.settled
+  rebooted = (settled is not None and settled.runtime_goal == "running" and settled.result == "succeeded"
+              and record.applied is not None and boot_id is not None and settled.boot_id != boot_id)
   if not (running and ours):
-    if (reading is not None and not running and reading.authority in (None, expected) and settled is not None
-            and settled.runtime_goal == "running" and settled.result == "succeeded" and record.applied is not None
-            and boot_id is not None and settled.boot_id != boot_id):
+    if rebooted and reading is not None and not running and reading.authority in (None, expected):
       return Correction("reboot_start", "worker_reboot")
     return None
   if reading.authority != expected:
@@ -353,7 +358,7 @@ def correction(target: TargetRead, runtime: Runtime, live: str | None, expected:
     return Correction("reset", "unexpected_running")
   if record.applied is None or not runs_deployment(reading, expected, record.applied.deployment_id):
     return Correction("reset", "unexpected_deployment")
-  return None
+  return Correction("reboot_start", "worker_reboot") if rebooted and reading.state == "running" else None
 
 
 def reconciliation(found: Correction | None, intent: str | None, reporting: bool) -> Correction | None:

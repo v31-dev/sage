@@ -129,7 +129,7 @@ async def deployed(container, boot_id="boot-1"):
   config_hash = deployment_hash(capture_deploy_config(container.application_id))
   await Containers().write(container, TargetRecord(
       authority(container), Applied("d1", config_hash, at, "nginx"), Settled("d1", "running", "succeeded", at, boot_id=boot_id),
-      Operation("d1", "deploy", "settled", at, at, config_hash, outcome="succeeded", verified_on_worker_at=WORKER_CLOCK)))
+      Operation("d1", "deploy", "settled", finished_at=at, outcome="succeeded", verified_on_worker_at=WORKER_CLOCK)))
 
 
 def report(container, state="running", deployment="d1", hostname=None, at=None, health=None, failing_streak=None, boot_id=None):
@@ -523,8 +523,7 @@ class TestReads:
     if placed == "settled":
       placed = TargetRecord(authority(containers[0]), settled=Settled("s1", "stopped", "succeeded", datetime(2026, 1, 1)))
     elif placed == "executing":
-      placed = TargetRecord(authority(containers[0]), operation=Operation("d1", "deploy", "executing", datetime(2026, 1, 1),
-                                                                          input_hash="a" * 64))
+      placed = TargetRecord(authority(containers[0]), operation=Operation("d1", "deploy", "executing"))
     if placed is not None:
       place(containers[0], placed)
     await manager.read_record(containers[0].id)
@@ -582,8 +581,7 @@ def scopes(manager, name):
 class TestCorrections:
   async def test_an_interrupted_operation_is_asked_to_be_recovered_at_each_look_until_it_settles(self, manager, containers):
     container = containers[0]
-    place(container, TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing", datetime(2026, 1, 1),
-                                                                            input_hash="a" * 64)))
+    place(container, TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing")))
     await Containers().read(container)
     report(container)
     await manager.observe_containers()
@@ -699,8 +697,7 @@ class TestResume:
   async def test_a_stop_or_delete_not_done_yet_is_asked_again_before_any_correction_and_shown(
           self, manager, containers, operation):
     container = containers[0]
-    place(container, TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing", datetime(2026, 1, 1),
-                                                                            input_hash="a" * 64)))
+    place(container, TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing")))
     await Containers().read(container)
     report(container)
     intend(container, operation)
@@ -717,8 +714,7 @@ class TestResume:
 
   async def test_it_waits_for_the_recovery_of_an_operation_the_restart_cut_off(self, manager, containers):
     container = containers[0]
-    place(container, TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing", datetime(2026, 1, 1),
-                                                                            input_hash="a" * 64)))
+    place(container, TargetRecord(authority(container), operation=Operation("d9", "deploy", "executing")))
     await Containers().read(container)
     report(container)
     intend(container, "deploy", asked_deploy(container))
@@ -847,7 +843,7 @@ class TestPayloads:
     Domain.create(name="api", type="internal", port=80, container=second, namespace_worker="w2")
     Domain.create(name="www", type="public", port=80, container=first)
     for transition in ("admitted", "succeeded"):
-      record_container_event(first, "deploy", transition, Operation("d1", "deploy", "executing", WORKER_CLOCK, input_hash="a" * 64))
+      record_container_event(first, "deploy", transition, Operation("d1", "deploy", "executing"))
 
     page = manager.application_page("demo", "web")
     assert [container["id"] for container in page["containers"]] == [first.id, second.id]

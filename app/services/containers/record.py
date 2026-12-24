@@ -15,7 +15,6 @@ READS = ("unobserved", "present", "absent", "invalid", "unreachable")
 GOALS = ("running", "stopped")
 RESULTS = ("succeeded", "failed")
 OUTCOMES = ("succeeded", "failed", "interrupted")
-RECOVERIES = ("unresolved", "verified")
 
 
 @dataclass(frozen=True)
@@ -27,8 +26,8 @@ class Authority:
 
 @dataclass(frozen=True)
 class Applied:
-  """The last successful deployment: its operation id, the fingerprint of the inputs it applied, the image it runs,
-  pulled, by its digest, whether it runs `sleep` in place of the application (Emergency mode), and for a Git
+  """The last successful deployment: its operation id (its task's), the fingerprint of the inputs it applied, the image it
+  runs, pulled, by its digest, whether it runs `sleep` in place of the application (Emergency mode), and for a Git
   application the build's task id (its `Build` row holds the ref and the commit)."""
   deployment_id: str
   config_hash: str
@@ -51,26 +50,17 @@ class Settled:
 
 
 @dataclass(frozen=True)
-class Recovery:
-  result: str
-  reason: str | None = None
-
-
-@dataclass(frozen=True)
 class Operation:
-  """The latest admitted operation. `outcome`, `finished_at` and `verified_on_worker_at` stay None until it settles.
+  """The latest admitted operation, its id that of the task that does it. `outcome`, `finished_at` and
+  `verified_on_worker_at` stay None until it settles.
   `verified_on_worker_at` is on the worker's clock, when its outcome was verified there: a report gathered before it
   says nothing about that outcome."""
   id: str
   contract: str
   phase: str
-  admitted_at: datetime
   finished_at: datetime | None = None
-  input_hash: str | None = None
   outcome: str | None = None
   reason: str | None = None
-  recovery: Recovery | None = None
-  task_ref: str | None = None
   verified_on_worker_at: datetime | None = None
   # What the operation works on, as each of its events names it: a deploy's image and version, and its Emergency mode.
   details: dict[str, str | bool] | None = None
@@ -85,9 +75,6 @@ class TargetRecord:
   # The id of the volume restore whose effects began and never succeeded, which may have left the volume part
   # replaced: set as it begins, cleared by its success or the operator's acknowledgement, and kept by all else.
   restore_incident: str | None = None
-  # The task (its id in the container's intent) of the last Deploy that succeeded or failed here, kept by all else: a
-  # Deploy still in the container's intent is done when it is this one. An interrupted Deploy never reached its outcome.
-  completed_deploy: str | None = None
 
 
 @dataclass(frozen=True)
@@ -155,24 +142,17 @@ def decode_record(text: str) -> TargetRecord:
       raise ValueError("A running outcome, and only one, carries a boot id.")
     return decoded
 
-  def recovery(value):
-    value = fields(value, ("result", "reason"))
-    return Recovery(choice(value["result"], RECOVERIES), text_of(value["reason"], nullable=True))
-
   def details(value):
     if not isinstance(value, dict):
       raise ValueError("details must be an object.")
     return {text_of(key): item if isinstance(item, bool) else text_of(item) for key, item in value.items()}
 
   def operation(value):
-    value = fields(value, ("id", "contract", "phase", "admitted_at", "finished_at", "input_hash", "outcome", "reason", "recovery",
-                           "task_ref", "verified_on_worker_at", "details"))
+    value = fields(value, ("id", "contract", "phase", "finished_at", "outcome", "reason", "verified_on_worker_at", "details"))
     decoded = Operation(
-        text_of(value["id"]), choice(value["contract"], CONTRACTS), choice(value["phase"], PHASES), time(value["admitted_at"]),
-        time(value["finished_at"], nullable=True), text_of(value["input_hash"], nullable=True, pattern="[0-9a-f]{64}"),
-        choice(value["outcome"], OUTCOMES, nullable=True),
-        text_of(value["reason"], nullable=True), optional(value["recovery"], recovery), text_of(value["task_ref"], nullable=True),
-        time(value["verified_on_worker_at"], nullable=True), optional(value["details"], details))
+        text_of(value["id"]), choice(value["contract"], CONTRACTS), choice(value["phase"], PHASES),
+        time(value["finished_at"], nullable=True), choice(value["outcome"], OUTCOMES, nullable=True),
+        text_of(value["reason"], nullable=True), time(value["verified_on_worker_at"], nullable=True), optional(value["details"], details))
     if decoded.phase == "settled":
       if None in (decoded.outcome, decoded.finished_at, decoded.verified_on_worker_at):
         raise ValueError("A settled operation has an outcome, a finish and a verification.")
@@ -182,22 +162,20 @@ def decode_record(text: str) -> TargetRecord:
       raise ValueError("An executing operation has no outcome yet.")
     if decoded.phase == "recovering" and decoded.outcome not in ("failed", "interrupted"):
       raise ValueError("A recovering operation has failed or been interrupted.")
-    if (decoded.contract == "deploy") != (decoded.input_hash is not None):
-      raise ValueError("A deploy, and only a deploy, applies an input fingerprint.")
     return decoded
 
   try:
     value = json.loads(text)
   except json.JSONDecodeError as error:
     raise ValueError(f"Not JSON: {error}.") from error
-  value = fields(value, ("format_version", "authority", "applied", "settled", "operation", "restore_incident", "completed_deploy"))
+  value = fields(value, ("format_version", "authority", "applied", "settled", "operation", "restore_incident"))
   if value["format_version"] != FORMAT_VERSION or isinstance(value["format_version"], bool):
     raise ValueError(f"Unknown format version {value['format_version']!r}.")
   authority = fields(value["authority"], ("instance_id", "state_generation", "container_id"))
   return TargetRecord(
       Authority(*(text_of(authority[key], pattern=OPAQUE_ID) for key in ("instance_id", "state_generation", "container_id"))),
       optional(value["applied"], applied), optional(value["settled"], settled), optional(value["operation"], operation),
-      text_of(value["restore_incident"], nullable=True), text_of(value["completed_deploy"], nullable=True))
+      text_of(value["restore_incident"], nullable=True))
 
 
 def parse_record_listing(lines: list[str]) -> dict[str, TargetRead]:

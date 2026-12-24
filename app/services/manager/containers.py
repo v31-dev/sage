@@ -22,7 +22,7 @@ from services.containers.decisions import (PROGRESS, Runtime, acknowledgement_re
                                            runs_deployment)
 from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placement_unit,
                                            placements_command, records_command, runtime_name, runtime_owner, volume_dir)
-from services.containers.record import Applied, Authority, Operation, Recovery, Settled, TargetRead, TargetRecord, parse_record_listing
+from services.containers.record import Applied, Authority, Operation, Settled, TargetRead, TargetRecord, parse_record_listing
 from services.containers.rendering import deployment_hash, docker_config, pinned_image, pull_command, render_placement
 from services.containers.state import ContainerState, QueuedRequest, container_payload, container_state
 from services.containers.targets import Containers
@@ -316,15 +316,14 @@ class ContainersMixin:
                 f"Found an unsettled {NAMES[operation.contract].lower()} ({operation.id}); recovering.")
     kept = record if record is not None and record.authority == authority else None
     if operation is None:
-      operation = Operation(new_id(), "reset", "recovering", utcnow(), outcome="interrupted",
-                            reason="its worker record could not be read. A new Deploy is required",
-                            recovery=Recovery("unresolved"), task_ref=task_id.get() or None)
+      operation = Operation(task_id.get(), "reset", "recovering", outcome="interrupted",
+                            reason="its worker record could not be read. A new Deploy is required")
     record_container_event(container, operation.contract, "interrupted", operation,
                            dedupe_key=f"{operation.id}:interrupted")
     reason = operation.reason or f"its {NAMES[operation.contract].lower()} was interrupted"
     if operation.contract == "backup_preserve" and kept is not None and kept.settled is not None and kept.settled.result == "succeeded":
       try:
-        resumed = await self.resume_runtime(container, record, "interrupted", recovery=Recovery("verified"))
+        resumed = await self.resume_runtime(container, record, "interrupted")
       except Exception as error:
         reason = f"it could not be brought back after its automatic backup: {error}"
         logger.warning(f"Stopping it, since {reason}")
@@ -348,8 +347,7 @@ class ContainersMixin:
     await Containers().write(container, TargetRecord(
         authority, kept.applied if kept else None, Settled(operation.id, "stopped", "failed", now, reason),
         replace(operation, phase="settled", outcome=operation.outcome or "interrupted", finished_at=now,
-                verified_on_worker_at=verified_at, recovery=Recovery("verified")), restore_incident(target, authority),
-        kept.completed_deploy if kept else None))
+                verified_on_worker_at=verified_at), restore_incident(target, authority)))
     record_container_event(container, operation.contract, "recovered", operation, dedupe_key=f"{operation.id}:recovered")
     await mark(container, "Stopped and settled after an interrupted operation")
     name, page = self.container_notice(container)
@@ -372,9 +370,9 @@ class ContainersMixin:
       return
     logger.info(f"Its runtime contradicts its record: {RESETS[found.cause]}; stopping it.")
     kept = target.record if target.record is not None and target.record.authority == authority else None
-    operation = Operation(new_id(), "reset", "executing", utcnow(), task_ref=task_id.get() or None)
+    operation = Operation(task_id.get(), "reset", "executing")
     record = TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation,
-                          restore_incident(target, authority), kept.completed_deploy if kept else None)
+                          restore_incident(target, authority))
     record_container_event(container, "reset", "admitted", operation, reason={"cause": found.cause},
                            dedupe_key=f"{operation.id}:admitted")
     try:
@@ -399,7 +397,10 @@ class ContainersMixin:
 
   async def reboot_start(self, container_id: str):
     """Starts a container whose worker rebooted since its settled running outcome, keeping its applied deployment,
-    once its record and runtime, read again now, still call for it."""
+    once its record and runtime, read again now, still call for it. Its record is written only once it runs, since
+    starting it again is harmless: one cut off leaves the record calling for it still, and one that runs by then is only
+    recorded. A start that fails stops the container; one that can't be recorded leaves it running, and fails with a
+    notice to be done again."""
     container = Container.get_or_none(Container.id == container_id)
     if container is None:
       logger.info(f"Container {container_id} was deleted before its start after reboot; nothing to do.")
@@ -410,43 +411,51 @@ class ContainersMixin:
     if target.kind != "present":
       logger.info(f"Container {container.id}'s record is {target.kind}; nothing to start after reboot.")
       return
-    reading, _, boot_id = await self.inspect_runtime(container.worker_id, container.id)
+    reading, verified_at, boot_id = await self.inspect_runtime(container.worker_id, container.id)
     found = correction(target, Runtime("known", reading), None, authority, True, boot_id)
     if found is None or found.kind != "reboot_start":
       logger.info(f"Container {container.id} no longer needs a start after reboot; nothing to do.")
       return
     record = target.record
-    operation = Operation(new_id(), "reboot_start", "executing", utcnow(), task_ref=task_id.get() or None)
-    executing = replace(record, operation=operation)
+    operation = Operation(task_id.get(), "reboot_start", "executing")
     record_container_event(container, "reboot_start", "admitted", operation, reason={"boot_id": boot_id},
                            dedupe_key=f"{operation.id}:admitted")
-    logger.info(f"Worker rebooted ({record.settled.boot_id} -> {boot_id}); starting deployment {record.applied.deployment_id}.")
+    logger.info(f"Worker rebooted ({record.settled.boot_id} -> {boot_id}); its deployment is {record.applied.deployment_id}.")
+    if reading.state != "running":
+      try:
+        await Tailscale().stop_unit(container.worker_id, placement_unit(container.id))
+      except Exception as error:
+        await self.fail_lifecycle(container, replace(record, operation=operation), error, write_record=False)
+      try:
+        await Tailscale().exec_command(
+            container.worker_id, f"docker compose -p {runtime_name(container.id)} start",
+            timeout=config.CONTAINER_DOWN_TIMEOUT_SECONDS, unit=placement_unit(container.id))
+        reading, verified_at, boot_id = await self.inspect_runtime(container.worker_id, container.id)
+        if reading.state != "running":
+          raise Exception(f"The container is {reading.state} after it was started.")
+        if not runs_deployment(reading, authority, record.applied.deployment_id):
+          raise Exception(f"The container runs deployment {reading.deployment_id}, not {record.applied.deployment_id}.")
+      except Exception as error:
+        await self.fail_lifecycle(container, replace(record, operation=operation), error)
+    logger.info(f"Running deployment {record.applied.deployment_id} on boot {boot_id}, verified.")
+    self.request_worker_reconcile(container.worker_id)
+    now = utcnow()
     try:
-      await Tailscale().stop_unit(container.worker_id, placement_unit(container.id))
-      await self.begin_effects(container, executing)
-    except Exception as error:
-      await self.fail_lifecycle(container, executing, error, write_record=False)
-    try:
-      await Tailscale().exec_command(
-          container.worker_id, f"docker compose -p {runtime_name(container.id)} start",
-          timeout=config.CONTAINER_DOWN_TIMEOUT_SECONDS, unit=placement_unit(container.id))
-      reading, verified_at, boot_id = await self.inspect_runtime(container.worker_id, container.id)
-      if reading.state != "running":
-        raise Exception(f"The container is {reading.state} after it was started.")
-      if not runs_deployment(reading, authority, record.applied.deployment_id):
-        raise Exception(f"The container runs deployment {reading.deployment_id}, not {record.applied.deployment_id}.")
-      logger.info(f"Running deployment {record.applied.deployment_id} on boot {boot_id}, verified.")
-      now = utcnow()
       await Containers().write(container, replace(
-          executing, settled=Settled(operation.id, "running", "succeeded", now, boot_id=boot_id),
+          record, settled=Settled(operation.id, "running", "succeeded", now, boot_id=boot_id),
           operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
                             verified_on_worker_at=verified_at)))
     except Exception as error:
-      await self.fail_lifecycle(container, executing, error)
+      reason = f"it runs, but that could not be recorded on its worker: {error}"
+      record_container_event(container, "reboot_start", "failed", operation, reason={"error": reason},
+                             dedupe_key=f"{operation.id}:failed")
+      name, page = self.container_notice(container)
+      Notifications().notify(f"{name} runs after its worker's reboot, but that could not be recorded on its worker. Sage tries "
+                             f"again until it is: {error}", "warning", page, ("reboot_start", container.id))
+      raise TaskFailed(reason)
     record_container_event(container, "reboot_start", "succeeded", operation, reason={"boot_id": boot_id},
                            dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Started after worker reboot")
-    self.request_worker_reconcile(container.worker_id)
     self.check_container_state()
 
   def request_record_read(self, container: Container):
@@ -675,11 +684,10 @@ class ContainersMixin:
       return (deploy_details(image, deploy.image, build, built.ref, built.sha, emergency_mode=deploy.emergency_mode)
               if built is not None else deploy_details(image, deploy.image, emergency_mode=deploy.emergency_mode))
 
-    begun = await self.begin_lifecycle(container_id, "deploy", deployment_hash(deploy), prepare=prepare)
+    begun = await self.begin_lifecycle(container_id, "deploy", prepare=prepare)
     if begun is None:
       return
     container, record = begun
-    completed = replace(record, completed_deploy=record.operation.task_ref)
     operation, host, home = record.operation, container.worker_id, config.WORKER_HOME_DIR
     directory = placement_dir(home, container.id)
     unit = placement_unit(container.id)
@@ -722,12 +730,12 @@ class ContainersMixin:
       logger.info(f"Running deployment {operation.id}, verified.")
       now = utcnow()
       await Containers().write(container, replace(
-          completed, applied=Applied(operation.id, deployment_hash(deploy), now, image, deploy.emergency_mode, build),
+          record, applied=Applied(operation.id, deployment_hash(deploy), now, image, deploy.emergency_mode, build),
           settled=Settled(operation.id, "running", "succeeded", now, boot_id=boot_id),
           operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
                             verified_on_worker_at=verified_at)))
     except Exception as error:
-      await self.fail_lifecycle(container, completed, error)
+      await self.fail_lifecycle(container, record, error)
     record_container_event(container, "deploy", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Deployed in Emergency mode" if deploy.emergency_mode else "Deployed")
     self.request_worker_reconcile(container.worker_id)
@@ -856,8 +864,7 @@ class ContainersMixin:
       if refusal is not None:
         raise Exception(refusal)
       now = utcnow()
-      operation = Operation(new_id(), "stop", "settled", now, now, outcome="succeeded", task_ref=task_id.get() or None,
-                            verified_on_worker_at=verified_at)
+      operation = Operation(task_id.get(), "stop", "settled", finished_at=now, outcome="succeeded", verified_on_worker_at=verified_at)
       await Containers().write(container, replace(
           target.record, settled=Settled(operation.id, "stopped", "succeeded", now), operation=operation, restore_incident=None))
     except Exception as error:

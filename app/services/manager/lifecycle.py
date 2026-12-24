@@ -9,14 +9,14 @@ from services.containers.decisions import (BLOCKING, INTENTS, PRECEDENCE, RUNNIN
                                            restore_incident, runs_deployment)
 from services.containers.placement import (LABEL_CONTAINER, LABEL_DEPLOYMENT, LABEL_GENERATION, LABEL_INSTANCE, labels_authority, placement_scope,
                                            placement_unit, runtime_name)
-from services.containers.record import RESTORES, Authority, Operation, Recovery, Settled, TargetRecord
+from services.containers.record import RESTORES, Authority, Operation, Settled, TargetRecord
 from services.containers.targets import Containers
 from services.db.models import Application, Container, Instance, Project
 from services.history import record_container_event
 from services.logs import Logs
 from services.notification import Notifications
 from services.tailscale import Tailscale
-from utils.common import new_id, utcnow
+from utils.common import utcnow
 from utils.errors import Conflict
 from utils.executor import LOGS_EXECUTOR, run_in_executor_with_context
 from utils.logging import TaskFailed, task_id
@@ -217,7 +217,7 @@ class LifecycleMixin:
         raise Conflict(f"A container of this application can't take this request: {REFUSALS[refusal]}.")
     return [added.task_id for added in answers if added.outcome == Outcome.ACCEPTED]
 
-  async def begin_lifecycle(self, container_id: str, contract: str, input_hash: str | None = None, force: bool = False,
+  async def begin_lifecycle(self, container_id: str, contract: str, force: bool = False,
                             prepare=None) -> tuple[Container, TargetRecord | None] | None:
     """The container and the record that begins the operation on it, once its record was read and nothing refuses it;
     None when the container is gone. `prepare`, awaited with
@@ -267,18 +267,17 @@ class LifecycleMixin:
       record_container_event(container, interrupted.contract, "interrupted", interrupted,
                              dedupe_key=f"{interrupted.id}:interrupted")
       logger.info(f"Takes over the interrupted {NAMES[interrupted.contract].lower()} ({interrupted.id}).")
-    operation = Operation(new_id(), contract, "executing", utcnow(), input_hash=input_hash,
-                          task_ref=task_id.get() or None, details=details)
+    operation = Operation(task_id.get(), contract, "executing", details=details)
     record_container_event(container, contract, "admitted", operation, dedupe_key=f"{operation.id}:admitted")
     logger.info(f"Begins operation {operation.id}.")
     return container, TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation,
-                                   operation.id if contract in RESTORES else restore_incident(target, authority),
-                                   kept.completed_deploy if kept else None)
+                                   operation.id if contract in RESTORES else restore_incident(target, authority))
 
   async def begin_effects(self, container: Container, record: TargetRecord):
     """Writes the record that begins the operation, before its first effect. Raises when that isn't confirmed: nothing was
     changed yet, so the operation fails with the container left alone. Its record is read again then, since the write
-    may have reached the worker. Not for a Stop, a Delete or a reset, which stop the container all the same."""
+    may have reached the worker. Not for a Stop, a Delete or a reset, which stop the container all the same, nor for a
+    start after a reboot, which is harmless to repeat."""
     try:
       await Containers().write(container, record)
     except Exception as error:
@@ -293,7 +292,7 @@ class LifecycleMixin:
       return
     recorded = record_container_event(
         container, "deploy", operation.outcome, operation, dedupe_key=f"{operation.id}:{operation.outcome}",
-        reason={"error": operation.reason} if operation.outcome == "failed" else None, task=operation.task_ref)
+        reason={"error": operation.reason} if operation.outcome == "failed" else None, task=operation.id)
     if recorded and operation.outcome == "succeeded":
       self.notify_deployed(container, operation)
 
@@ -351,10 +350,10 @@ class LifecycleMixin:
       raise Exception(f"The container is still {reading.state} after it was stopped.")
     logger.info("Paused for the backup.")
 
-  async def resume_runtime(self, container: Container, record: TargetRecord, outcome: str, reason: str | None = None,
-                           recovery: Recovery | None = None) -> TargetRecord:
+  async def resume_runtime(self, container: Container, record: TargetRecord, outcome: str,
+                           reason: str | None = None) -> TargetRecord:
     """Starts the container again, running its applied deployment, after the automatic backup `record` began paused it,
-    once what that left running is stopped. The record to write then: the backup settled with `outcome`, `reason` and `recovery`, the last outcome kept, on the worker's boot
+    once what that left running is stopped. The record to write then: the backup settled with `outcome` and `reason`, the last outcome kept, on the worker's boot
     now. Raises when the container is not verified back."""
     unit = placement_unit(container.id)
     await Tailscale().stop_unit(container.worker_id, unit)
@@ -366,7 +365,7 @@ class LifecycleMixin:
                       f"not running {record.applied.deployment_id}")
     logger.info("Verified running, as before the backup.")
     return replace(record, settled=replace(record.settled, boot_id=boot_id), operation=replace(
-        record.operation, phase="settled", outcome=outcome, reason=reason, recovery=recovery, finished_at=utcnow(),
+        record.operation, phase="settled", outcome=outcome, reason=reason, finished_at=utcnow(),
         verified_on_worker_at=verified_at))
 
   async def inspect_runtime(self, hostname: str, container_id: str) -> tuple[RuntimeReading, datetime, str]:

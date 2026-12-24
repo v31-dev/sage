@@ -1131,7 +1131,7 @@ class TestApplicationBuilds:
 
     instance = Instance.get()
     stale = Authority(instance.id, "0" * 16, container.id)
-    record = replace(deployed(container), operation=Operation("b1", "backup_preserve", "executing", datetime(2026, 1, 1)))
+    record = replace(deployed(container), operation=Operation("b1", "backup_preserve", "executing"))
     real_inspect = manager.inspect_runtime
 
     for bad_authority in (None, stale):

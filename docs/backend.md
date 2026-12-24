@@ -96,10 +96,11 @@ Deploy all captures the application once, and each container has an intent of it
 saves its task's ID, the fingerprint of the captured inputs (`DeployConfig.content_hash`) and, for Git, the build ID in
 `Container.intent_params`. The resolved snapshot can contain secrets and stays in memory.
 
-The worker records the task's ID in `completed_deploy` alongside a Deploy's success or failure. Later operations
-such as a restore or a reset retain it. On restart, a match under the current authority settles that Deploy
-without another deployment. If the Manager exited before adding that outcome to the container's history, Sage adds
-it then, with the success notice, unless a later operation has replaced the Deploy in the worker record.
+An operation in the worker's record has the ID of the task that does it. A Deploy is done when the deployment applied
+last is that of the task in the intent, or when it is the record's last operation and succeeded or failed. On restart,
+that settles it under the current authority, without another deployment. If the Manager exited before adding that outcome
+to the container's history, Sage adds it then, with the success notice, unless a later operation has replaced the Deploy
+in the worker record.
 A previous Deploy of the same configuration cannot settle a new one. If work remains, Sage recovers any
 interrupted effects before resuming. It uses the original Git build. One that was cut off too is asked again, once for all
 the Deploys that wait for it, and builds the ref's commit as it then is; each Deploy follows once that build succeeded and
@@ -170,10 +171,12 @@ in every case, with ⚠️ and the pattern's number where Sage doesn't follow it
 Work on a container begins once its record is written. When that fails, as on a full disk, the work fails with the
 container left as it was. A Stop, a Delete and a reset stop the container all the same: a
 Delete then goes on to remove its files, which may be what frees the disk, and a Stop is asked again until it is recorded.
+A start after a worker's reboot writes no record before it, since it is harmless to repeat: one that is cut off is done
+again, or only recorded if the application runs by then. One that can't be recorded leaves the application running, sends
+a notice and is done again.
 
 A backup writes its container's record only when it pauses the container: a scheduled one of a running container whose
-volume has no backup command. It tries once to bring the container back and never stops it
-for good. Recovery tries the same once more (`resume_runtime`).
+volume has no backup command. It tries once to bring the container back and never stops it for good. Recovery tries the same once more (`resume_runtime`).
 
 Before a volume restore can replace files, the worker record stores the operation ID in `restore_incident`. Stop and
 recovery keep it, even across a platform restore, so partial data is never backed up as good. Only the restore's
