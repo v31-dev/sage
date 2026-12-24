@@ -66,7 +66,8 @@ might look for in it that is in another category. It names no finding or expecte
    - **Flags:** look for entries that end the same way and have another ending mark or other flags, also within one category. The
      [flags](#flags) say which is right; open the code where the texts don't settle it.
 6. Hand off one list of proposed changes: headings and scopes to change, entries to move (from, to and why), marks to change (from, to and why), and doubles to merge (which stays, and
-   what it takes over from the other). Change the files only after the user agrees, moving entries as they are. No change is a valid result.
+   what it takes over from the other), each entry by its category and [number](#numbers). Change the files only after the user agrees, moving
+   entries as they are but for their number, which the new file gives them. No change is a valid result.
 
 ```
 ### <Category>
@@ -88,6 +89,12 @@ The marks, and what this category covers, are explained in [Scenarios](../scenar
 <entries>
 ```
 
+### Numbers
+
+Each entry has a number in its category's file and a variant its entry's number with a letter, so that "Builds 12a" names it anywhere. They are
+there to refer to, not to show an order: an entry keeps its number for good, also when it is corrected or stands elsewhere in the file, and a gap
+left by a removed one isn't filled again. Write new entries where they belong and without a number; `check_catalog.py --number` gives them the next ones.
+
 ## One category
 
 1. **Plan:** the category's scope as the catalogue has it decides what is in it. Write `<run dir>/plan.md`: the scope, and the ids of the starts that
@@ -100,10 +107,12 @@ The marks, and what this category covers, are explained in [Scenarios](../scenar
    - Go through the starts, one after another, and cross each with [what can go wrong](#what-can-go-wrong). Then go through
      [what counts as a scenario](#what-counts-as-a-scenario) for what no start covers.
    - Search the category's code for each notice, refusal, status word, timeout, limit and retry: a scenario has to lead to it.
-   - Number every scenario, a variant under its scenario, with its evidence as `path:function` on a line below it.
+   - Number every scenario, a variant under its scenario, with its evidence as `path:function` on a line below it. These numbers are the
+     run's own, not the catalogue's.
 4. **Check the coverage** in `<run dir>/coverage.md`: a table of the starts, by their ids, by the lines of [what can go wrong](#what-can-go-wrong),
    each cell with the entries' numbers or why there is none ("same as 12", "can't happen: …"). Fill the gaps. Then
-   `list_starts.py --missing <run dir>/plan.md <run dir>/coverage.md` has to find none.
+   `list_starts.py --missing <run dir>/plan.md <run dir>/coverage.md` has to find none. The table is there to find gaps, so it is
+   written and passes that check before any file in `docs/scenarios/` is opened or written.
 5. **Reconcile.** Only now open the category's file, and those of the others only where a scope borders on this one or the search below leads.
    - Write into `<run dir>/merge.md` what became of each of your entries: added, in the catalogue already (which entry), another category's, or
      wrong. None is dropped as minor.
@@ -115,7 +124,7 @@ The marks, and what this category covers, are explained in [Scenarios](../scenar
    - What can't be settled by reading stays, with "(not verified)".
    - Search the other categories' files for the `path:function` that each of your entries ends with, and for its situation.
    - **A scenario stands once,** in the category whose scope fits it best. If that is another category, add yours there only if it is
-     missing. If it is this one, move the other's entry here, with what only it says. Two entries on one event both stay only where they
+     missing. If it is this one, move the other's entry here, with what only it says and without its number. Two entries on one event both stay only where they
      tell of different things, such as the worker and its certificate.
    - Where two entries that stay describe the same behaviour, compare their text as well as their flags. Settle a difference from the code
      and correct the wrong one, there too.
@@ -123,7 +132,7 @@ The marks, and what this category covers, are explained in [Scenarios](../scenar
      is not a change.
 6. **Mark and flag** each entry as the legend says. Then compare the flagged entries with the unflagged ones that end the same way, such as
    a page that goes on showing "ready" or a failure that only the Tasks page shows: the same outcome gets the same flag. Create [the category's file](#a-categorys-file) if it has none, and set the category's "Last checked" in `docs/scenarios.md` to the subject's short SHA. Then
-   `python3 -I .agents/skills/scenario-catalog/scripts/check_catalog.py` has to report no problems.
+   `python3 -I .agents/skills/scenario-catalog/scripts/check_catalog.py --number` [numbers](#numbers) the new entries and has to report no problems.
 7. **Step back.** Report as suggestions only, and leave out when there are none: a scope or heading that didn't fit, a category too big
    to read and enumerate well in one run or too small for one of its own, entries that would be found better elsewhere, or a marker
    when several entries fit none.
@@ -188,12 +197,13 @@ pattern's number marks where the two differ. ⚠️0 marks harm that must never 
 [AGENTS.md](../../../AGENTS.md#core-context-to-preserve)) and that no pattern names. Judge every entry by both, also one that
 works as designed. A false state or result is one the user would act on wrongly, such as a container shown as running that isn't
 or a failed action shown as done; an imprecise reason or label is none. Any other flag that can't name a pattern is wrong: leave
-it out, and name the entry in the hand-off if its outcome still seems wrong. A flag stays until the code or the pattern changes: no difference is marked as accepted.
+it out, and name the entry in the hand-off if its outcome still seems wrong. Housekeeping that failed and is tried again at its next
+trigger, such as a daily cleanup, gets no ⚠️7; one the user asked for does. A flag stays until the code or the pattern changes: no difference is marked as accepted.
 
 Judge the ending (✅ ⏳ ❌) of the operation itself, not only of the application. The user reviews the result before committing it.
 
 ## Hand-off
 
 Reply with what changed (added, corrected, removed, or no change) with the number of entries before and after, the flagged entries
-and others most worth knowing, what was moved or corrected in other categories, what was covered least, and any suggestions about the categories. For a categories run, reply with the
+and others most worth knowing, by their numbers, what was moved or corrected in other categories, what was covered least, and any suggestions about the categories. For a categories run, reply with the
 categories, their scopes and number of starts, and the closest calls. Then ask which suggestions to take up.

@@ -1,15 +1,18 @@
-"""Checks docs/scenarios.md and the category files it links: each category's scope and "Last checked", each entry's markers, that
-the files and functions it names still exist, and that the legend names the behaviour patterns as AGENTS.md and docs/backend.md do.
+"""Checks docs/scenarios.md and the category files it links: each category's scope and "Last checked", each entry's number and
+markers, that the files and functions it names still exist, and that the legend names the behaviour patterns as AGENTS.md and
+docs/backend.md do.
 
-Usage, from the repo root: python3 -I .agents/skills/scenario-catalog/scripts/check_catalog.py [index]
-Prints each category's entries and when it was last checked, the counts and each problem; exits 1 when there is one."""
+Usage, from the repo root: python3 -I .agents/skills/scenario-catalog/scripts/check_catalog.py [--number] [index]
+Prints each category's entries and when it was last checked, the counts and each problem; exits 1 when there is one. With --number,
+first numbers the entries that have none, each after the highest in its file, or a variant after the last letter of its entry."""
 import ast
 import re
 import sys
 from collections import Counter
 from pathlib import Path
+from string import ascii_lowercase
 
-ENTRY = re.compile(r"(?P<indent>\s*)- (?:(?P<start>👤|🚀|⏰|🔧|⚡) )?(?P<end>✅|⏳|❌)(?P<flags>(?: (?:🔻|🗑️|⚠️[0-9]))*) (?!🔻|🗑|⚠)\S")
+ENTRY = re.compile(r"(?P<indent>\s*)- (?:\*\*(?P<id>\d+[a-z]?)\*\* )?(?:(?P<start>👤|🚀|⏰|🔧|⚡) )?(?P<end>✅|⏳|❌)(?P<flags>(?: (?:🔻|🗑️|⚠️[0-9]))*) (?!🔻|🗑|⚠)\S")
 REFERENCE = re.compile(r"`((?:app|ui|docs)/[\w./-]+|README\.md)(?::(\w+))?`")
 
 
@@ -38,9 +41,32 @@ def entries(counts: Counter) -> int:
   return sum(counts[end] for end in "✅⏳❌")
 
 
+def number_entries(path: Path):
+  """Numbers the entries of one category's file that have no number; the others keep theirs."""
+  lines = path.read_text().split("\n")
+  used = [match[1] for line in lines if (match := re.match(r"\s*- \*\*(\d+[a-z]?)\*\* ", line))]
+  highest, main = max((int(number.rstrip(ascii_lowercase)) for number in used), default=0), None
+  for index, line in enumerate(lines):
+    bullet = re.match(r"(\s*)- (?:\*\*(\d+)[a-z]?\*\* )?", line)
+    if bullet is None:
+      continue
+    if bullet[2] is None:
+      if bullet[1]:
+        letters = [number[-1] for number in used if re.fullmatch(rf"{main}[a-z]", number)]
+        number = f"{main}{ascii_lowercase[ascii_lowercase.index(max(letters)) + 1 if letters else 0]}"
+      else:
+        highest += 1
+        number = str(highest)
+      used.append(number)
+      lines[index] = f"{bullet[0]}**{number}** {line[bullet.end():]}"
+    if not bullet[1]:
+      main = bullet[2] or number
+  path.write_text("\n".join(lines))
+
+
 def check_entries(path: Path, title: str, problems: list[str], defined: dict, seen: dict) -> Counter:
   """Checks one category's file and counts its markers."""
-  counts = Counter()
+  counts, numbers, main = Counter(), set(), None
   lines = path.read_text().splitlines()
   if lines[:1] != [f"# {title}"]:
     problems.append(f"{path}:1: its title isn't the category's, {title}")
@@ -52,6 +78,16 @@ def check_entries(path: Path, title: str, problems: list[str], defined: dict, se
     if entry is None or bool(entry["indent"]) == bool(entry["start"]):
       problems.append(f"{where}: markers: a main entry has a start and an end, a variant only an end, and ⚠️ the number of its pattern, or 0")
       continue
+    own = entry["id"]
+    if not entry["indent"]:
+      main = own
+    if own is None:
+      problems.append(f"{where}: it has no number: run this with --number")
+    elif not re.fullmatch(rf"{main}[a-z]" if entry["indent"] else r"\d+", own):
+      problems.append(f"{where}: {own} isn't a number of its own, or, for a variant, its entry's number with a letter")
+    elif own in numbers:
+      problems.append(f"{where}: {own} is there twice")
+    numbers.add(own)
     counts.update([entry["end"], *filter(None, [entry["start"]]), *entry["flags"].split()])
     text = line[entry.end() - 1:]
     if text in seen:
@@ -66,7 +102,8 @@ def check_entries(path: Path, title: str, problems: list[str], defined: dict, se
 
 
 def main():
-  index = Path(sys.argv[1] if len(sys.argv) > 1 else "docs/scenarios.md")
+  arguments = [argument for argument in sys.argv[1:] if argument != "--number"]
+  index = Path(arguments[0] if arguments else "docs/scenarios.md")
   problems, total, defined, seen, linked = [], Counter(), {}, {}, set()
   lines = index.read_text().splitlines()
   first = next((number for number, line in enumerate(lines) if line.startswith("## ")), len(lines))
@@ -90,6 +127,8 @@ def main():
     if not path.exists():
       problems.append(f"{index}:{number}: {path} is missing")
       continue
+    if "--number" in sys.argv:
+      number_entries(path)
     counts = check_entries(path, title, problems, defined, seen)
     total.update(counts)
     print(f"{title}: {entries(counts)} entries, last checked {block[1] if block else '?'}")
