@@ -48,7 +48,7 @@ _Last checked: never._
 ### [Deploying, stopping and deleting containers](scenarios/deploying-stopping-and-deleting-containers.md)
 
 _Adding a container to a worker, and its Deploy, Stop and Delete, for one or for all, from the request to its end, also when it waits, fails or is cut off. Building an image is in Builds, and a container nobody is acting on in Running containers._
-_Last checked: `269a4ab`._
+_Last checked: `2107b36`._
 
 ### [Builds](scenarios/builds.md)
 
