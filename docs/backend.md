@@ -178,9 +178,10 @@ a notice and is done again.
 A backup writes its container's record only when it pauses the container: a scheduled one of a running container whose
 volume has no backup command. It tries once to bring the container back and never stops it for good. Recovery tries the same once more (`resume_runtime`).
 
-Before a volume restore can replace files, the worker record stores the operation ID in `restore_incident`. Stop and
-recovery keep it, even across a platform restore, so partial data is never backed up as good. Only the restore's
-success or an [operator acknowledgement](volume-backups.md#if-a-restore-does-not-finish) clears it.
+Before a volume restore removes the first file, its script writes the operation's ID into `restore_incomplete`, a file of
+its own beside `record.json`. It is there or it isn't, so it outlasts a record that is damaged or of another format, a
+Stop, a recovery and a platform restore, and partial data is never backed up as good. Only the restore's success or an
+[operator acknowledgement](volume-backups.md#if-a-restore-does-not-finish), a Stop that names it, removes it.
 
 ## Execution Modes, Pools And Logging
 

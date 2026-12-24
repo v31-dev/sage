@@ -10,6 +10,7 @@ import {
   acknowledgeRestore,
   fetchContainerEvents,
   type Application,
+  type Container,
   type Domain,
   type DomainStatus,
   type WorkerStatus,
@@ -128,12 +129,12 @@ describe('an incomplete restore', () => {
       expect(dialog()!.textContent).toContain('Web on w1')
       expect(dialog()!.textContent).toContain('scheduled')
       expect(dialog()!.textContent).toContain('does not repair')
-      const refusal = 'The worker is offline.'
-      await wrapper.setProps({
-        container: { ...affected, restore_acknowledgement_refusal: refusal },
-      })
+      const stop = { operation: 'stop' as const, task_id: 't0', after: null }
+      await wrapper.setProps({ container: { ...affected, queued: [stop] } as Container })
+      expect(confirm().disabled).toBe(false)
+      await wrapper.setProps({ container: { ...affected, live: 'delete' } as Container })
       expect(confirm().disabled).toBe(true)
-      expect(dialog()!.textContent).toContain(refusal)
+      expect(dialog()!.textContent).toContain('This container is being deleted.')
       await wrapper.setProps({ container: affected })
       expect(confirm().disabled).toBe(false)
       await wrapper.setProps({ container: { ...affected, restore_incident: 'r2' } })

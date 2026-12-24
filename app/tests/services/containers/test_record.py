@@ -2,10 +2,11 @@ import json
 import subprocess
 from dataclasses import asdict, replace
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
-from services.containers.placement import placement_dir, records_command
+from services.containers.placement import incident_path, placement_dir, records_command
 from services.containers.record import (Applied, Authority, Operation, Settled, TargetRead, TargetRecord, decode_record, encode_record,
                                         parse_record_listing)
 
@@ -51,11 +52,8 @@ def test_a_record_survives_its_encoding_on_one_line_with_its_format_version():
                  Operation("r1", "reboot_start", "settled", finished_at=AT, outcome="succeeded", verified_on_worker_at=AT)),
     TargetRecord(AUTHORITY, Applied("d4", HASH, AT, "nginx"), Settled("d4", "running", "succeeded", AT, boot_id="boot-1"),
                  Operation("l1", "restore_live", "settled", finished_at=AT, outcome="succeeded", verified_on_worker_at=AT)),
-    TargetRecord(AUTHORITY, settled=Settled("s1", "stopped", "succeeded", AT), restore_incident="r1",
-                 operation=Operation("s1", "stop", "settled", finished_at=AT, outcome="succeeded", verified_on_worker_at=AT)),
 ], ids=["new", "a deploy running", "a deploy with its details", "a deploy in emergency mode with its details", "a deploy committed",
-        "a failed deploy recovered", "a stop", "in emergency mode", "with its image", "a reboot start", "a live restore",
-        "a stop after an incomplete restore"])
+        "a failed deploy recovered", "a stop", "in emergency mode", "with its image", "a reboot start", "a live restore"])
 def test_each_shape_of_record_survives_its_encoding(record):
   assert decode_record(encode_record(record)) == record
 
@@ -100,7 +98,6 @@ def put(value_at, *path):
     mutated(put("", "settled", "boot_id")),
     mutated(put(123, "settled", "boot_id")),
     mutated(put("stopped", "settled", "runtime_goal")),
-    mutated(put("", "restore_incident")),
     mutated(put(["image"], "operation", "details")),
     mutated(put({"image": 1}, "operation", "details")),
     mutated(put({"image": ""}, "operation", "details")),
@@ -109,7 +106,7 @@ def put(value_at, *path):
         "settled without a finish", "recovering without an outcome",
         "recovering after success", "an unknown operation field",
         "an empty id", "an emergency mode that is not a boolean", "an empty image", "no image", "a running outcome without a boot id", "an empty boot id", "a non-string boot id",
-        "a boot id on a stopped outcome", "an empty restore incident", "details that are not an object", "a detail neither text nor a boolean", "an empty detail"])
+        "a boot id on a stopped outcome", "details that are not an object", "a detail neither text nor a boolean", "an empty detail"])
 def test_anything_else_is_refused(text):
   with pytest.raises(ValueError):
     decode_record(text)
@@ -192,6 +189,20 @@ def test_the_listing_command_reads_the_records_of_a_real_placements_directory(tm
   reads = parse_record_listing(output.splitlines())
   assert reads.keys() == {"2222222222222222", "3333333333333333"}
   assert reads["2222222222222222"] == TargetRead("present", FULL)
+
+
+@pytest.mark.parametrize("content, incident", [("r1\n", "r1"), ("", "unknown"), ("r1\ndamaged", "r1")])
+@pytest.mark.parametrize("record, kind", [(encode_record(FULL), "present"), ("damaged", "invalid"), (None, "absent")])
+def test_both_commands_read_the_incident_whatever_became_of_the_record(tmp_path, content, incident, record, kind):
+  home, container_id = str(tmp_path), "2222222222222222"
+  directory = Path(placement_dir(home, container_id))
+  directory.mkdir(parents=True)
+  Path(incident_path(home, container_id)).write_text(content)
+  if record is not None:
+    (directory / "record.json").write_text(record)
+  for command in (records_command(home), records_command(home, container_id)):
+    lines = subprocess.run(["sh", "-c", command], capture_output=True, text=True, check=True).stdout.splitlines()
+    assert parse_record_listing(lines) == {container_id: TargetRead(kind, FULL if kind == "present" else None, incident)}
 
 
 def test_the_listing_command_lists_nothing_when_there_are_no_placements(tmp_path):

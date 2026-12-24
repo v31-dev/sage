@@ -8,8 +8,10 @@ from datetime import datetime
 from utils.common import OPAQUE_ID
 
 FORMAT_VERSION = 2
+# The files of a placement: its record, and the id of the volume restore that may have left its data incomplete.
+RECORD_FILE = "record.json"
+INCIDENT_FILE = "restore_incomplete"
 CONTRACTS = ("deploy", "stop", "delete", "backup_preserve", "restore_stopped", "restore_live", "reset", "reboot_start")
-RESTORES = ("restore_stopped", "restore_live")
 PHASES = ("executing", "recovering", "settled")
 READS = ("unobserved", "present", "absent", "invalid", "unreachable")
 GOALS = ("running", "stopped")
@@ -72,17 +74,16 @@ class TargetRecord:
   applied: Applied | None = None
   settled: Settled | None = None
   operation: Operation | None = None
-  # The id of the volume restore whose effects began and never succeeded, which may have left the volume part
-  # replaced: set as it begins, cleared by its success or the operator's acknowledgement, and kept by all else.
-  restore_incident: str | None = None
 
 
 @dataclass(frozen=True)
 class TargetRead:
-  """What the last read of the record found, with the last record decoded (kept while a later read could not reach
-  the worker)."""
+  """What the last read of the placement found: its record, with the last one decoded, and its `incident`, the id of the
+  volume restore that began to replace files and never succeeded (both kept while a later read could not reach the
+  worker). The incident is a file of its own beside the record, so it outlasts a record that is lost or can't be read."""
   kind: str
   record: TargetRecord | None = None
+  incident: str | None = None
 
 
 def encode_record(record: TargetRecord) -> str:
@@ -168,27 +169,31 @@ def decode_record(text: str) -> TargetRecord:
     value = json.loads(text)
   except json.JSONDecodeError as error:
     raise ValueError(f"Not JSON: {error}.") from error
-  value = fields(value, ("format_version", "authority", "applied", "settled", "operation", "restore_incident"))
+  value = fields(value, ("format_version", "authority", "applied", "settled", "operation"))
   if value["format_version"] != FORMAT_VERSION or isinstance(value["format_version"], bool):
     raise ValueError(f"Unknown format version {value['format_version']!r}.")
   authority = fields(value["authority"], ("instance_id", "state_generation", "container_id"))
   return TargetRecord(
       Authority(*(text_of(authority[key], pattern=OPAQUE_ID) for key in ("instance_id", "state_generation", "container_id"))),
-      optional(value["applied"], applied), optional(value["settled"], settled), optional(value["operation"], operation),
-      text_of(value["restore_incident"], nullable=True))
+      optional(value["applied"], applied), optional(value["settled"], settled), optional(value["operation"], operation))
 
 
 def parse_record_listing(lines: list[str]) -> dict[str, TargetRead]:
-  """Each placement's record from `grep -H .` over the records (`<dir>/<container id>/record.json:<line>`), by
-  container id: present, or invalid when it is not one record of that container. A placement without a record is
-  not listed."""
+  """Each placement's record and incident from the lines of both files (`<dir>/<container id>/<file>:<line>`), by
+  container id: present, absent without a record, or invalid when it is not one record of that container. The incident
+  file counts whatever it holds. A placement with neither is not listed."""
   found: dict[str, list[str]] = {}
+  incidents: dict[str, str] = {}
   for line in lines:
     path, separator, content = line.partition(":")
-    match = re.fullmatch(rf".*/({OPAQUE_ID})/record\.json", path)
-    if separator and match:
+    match = re.fullmatch(rf".*/({OPAQUE_ID})/({re.escape(RECORD_FILE)}|{re.escape(INCIDENT_FILE)})", path)
+    if not separator or not match:
+      continue
+    if match[2] == RECORD_FILE:
       found.setdefault(match[1], []).append(content)
-  reads = {}
+    else:
+      incidents.setdefault(match[1], content.strip() or "unknown")
+  reads = {container_id: TargetRead("absent", None, incident) for container_id, incident in incidents.items()}
   for container_id, contents in found.items():
     try:
       if len(contents) != 1:
@@ -196,7 +201,7 @@ def parse_record_listing(lines: list[str]) -> dict[str, TargetRead]:
       record = decode_record(contents[0])
       if record.authority.container_id != container_id:
         raise ValueError("The record belongs to another container.")
-      reads[container_id] = TargetRead("present", record)
+      reads[container_id] = TargetRead("present", record, incidents.get(container_id))
     except ValueError:
-      reads[container_id] = TargetRead("invalid")
+      reads[container_id] = TargetRead("invalid", None, incidents.get(container_id))
   return reads

@@ -28,6 +28,7 @@ import {
   type Container,
   type Domain,
   fetchContainerEvents,
+  refusal,
 } from '@/services/api'
 import ContainerStatus from '@/components/ContainerStatus.vue'
 import DomainCard from '@/components/DomainCard.vue'
@@ -70,6 +71,12 @@ const workerIndicator = computed(() => {
 const buildCommit = computed(() =>
   props.container.build ? buildCommitLabel(props.container.build) : ''
 )
+
+// Why the restore can't be acknowledged now, which its container's Stop does; empty when it can.
+const acknowledgeRefusal = computed(() => {
+  const refused = refusal(props.container, 'stop')
+  return refused ? `This container is ${refused}.` : ''
+})
 
 async function onAcknowledgeRestore() {
   const { application, id, restore_incident } = props.container
@@ -161,12 +168,11 @@ async function onAcknowledgeRestore() {
             triggerClass="w-full text-foreground"
             title="Acknowledge incomplete restore?"
             :description="`${props.container.application.label} on ${props.container.worker.hostname}`"
-            body="The volume may contain only part of its data. Acknowledging leaves the container stopped and allows deployments, restores and scheduled or manual backups again. It does not repair the data."
+            body="The volume may contain only part of its data. Acknowledging stops the container if it still runs, and allows deployments, restores and scheduled or manual backups again. It does not repair the data."
             confirmText="Acknowledge"
             destructive
-            :disabled="!!props.container.restore_acknowledgement_refusal"
-            :disabledReason="props.container.restore_acknowledgement_refusal ?? undefined"
-            :loading="props.container.live === 'acknowledge_restore'"
+            :disabled="!!acknowledgeRefusal"
+            :disabledReason="acknowledgeRefusal"
             :onConfirm="onAcknowledgeRestore"
           />
         </AlertDescription>

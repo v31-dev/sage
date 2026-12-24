@@ -58,6 +58,14 @@ kill_volume_commands
 
 # The folder stays, so a running container's bind mount sees the files put back.
 mkdir -p "$VOLUME_DIR"
+
+# From here on the container's data may be left incomplete, which Sage has to know however this ends: on the disk before
+# the first file goes. Whole or not at all, so a full disk stops the restore with nothing touched.
+printf '%s\n' "${INCIDENT}" > "$RUN_DIR/incident"
+sync "$RUN_DIR/incident"
+mv "$RUN_DIR/incident" "${INCIDENT_PATH}"
+sync "$PLACEMENT_DIR"
+
 find "$VOLUME_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
 find "$SOURCE_DIR" -mindepth 1 -maxdepth 1 -exec mv -t "$VOLUME_DIR" {} +
 chown --reference="$SOURCE_DIR" "$VOLUME_DIR"

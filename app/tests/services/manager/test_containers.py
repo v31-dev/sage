@@ -22,7 +22,8 @@ from services.applications.deploy_input import capture_deploy_config
 from services.backups.commands import add_backups, settle_backups
 from services.containers import commands
 from services.containers.decisions import deploy_completed
-from services.containers.placement import UNIT_PREFIX, placement_dir, placement_scope, placement_unit, record_path, runtime_name, volume_dir
+from services.containers.placement import (UNIT_PREFIX, incident_path, placement_dir, placement_scope, placement_unit, record_path, runtime_name,
+                                           volume_dir)
 from services.containers.record import Applied, Authority, Operation, Settled, TargetRead, TargetRecord, decode_record, encode_record
 from services.containers.rendering import deployment_hash
 from services.containers.targets import Containers
@@ -379,6 +380,17 @@ def worker_record(container) -> TargetRecord | None:
   return decode_record(path.read_text()) if path.exists() else None
 
 
+def worker_incident(container) -> str | None:
+  path = Path(incident_path(config.WORKER_HOME_DIR, container.id))
+  return path.read_text().strip() if path.exists() else None
+
+
+def place_incident(container, incident: str):
+  path = Path(incident_path(config.WORKER_HOME_DIR, container.id))
+  path.parent.mkdir(parents=True, exist_ok=True)
+  path.write_text(f"{incident}\n")
+
+
 def place(container, record: TargetRecord | str):
   path = Path(record_path(config.WORKER_HOME_DIR, container.id))
   path.parent.mkdir(parents=True, exist_ok=True)
@@ -700,11 +712,12 @@ class TestFullDisk:
     worker_host.run(container, "running d0")
     before = worker_record(container)
     worker_host.records_fail = True
-    with pytest.raises(TaskFailed, match="^it is stopped, but that could not be recorded"):
+    with pytest.raises(TaskFailed, match="^it is stopped, but recording that on its worker could not be finished"):
       await manager.stop_container(container.id)
     assert worker_host.runtime(container) is None and worker_record(container) == before
     [(level, text, _)] = notices()
-    assert level == "warning" and text.startswith("Demo / Web on w1 is stopped, but that could not be recorded on its worker.")
+    assert level == "warning" and text.startswith("Demo / Web on w1 is stopped, but recording that on its worker could not be finished.")
+    assert "acknowledged" not in text
     assert [(action, transition) for action, transition, _ in events(container)] == [("stop", "admitted"), ("stop", "failed")]
     worker_host.records_fail = False
     await manager.stop_container(container.id)
@@ -1884,10 +1897,11 @@ class TestStopTakeOver:
   async def test_a_stop_over_an_interrupted_restore_stops_it_and_keeps_the_incident(
           self, manager, worker_host, container, notices):
     place(container, TargetRecord(authority(container), settled=Settled("s0", "stopped", "succeeded", VERIFIED),
-                                  operation=Operation("r9", "restore_stopped", "executing"), restore_incident="r9"))
+                                  operation=Operation("r9", "restore_stopped", "executing")))
+    place_incident(container, "r9")
     await manager.stop_container(container.id)
     record = worker_record(container)
-    assert (record.settled.result, record.settled.reason, record.operation.outcome, record.restore_incident) == (
+    assert (record.settled.result, record.settled.reason, record.operation.outcome, worker_incident(container)) == (
         "succeeded", None, "succeeded", "r9")
     assert [(action, transition) for action, transition, _ in events(container)] == [
         ("restore_stopped", "interrupted"), ("stop", "admitted"), ("stop", "succeeded")]

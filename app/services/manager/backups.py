@@ -18,7 +18,7 @@ from services.backups.keys import VOLUME_ARCHIVE_SUFFIX, archive_name, archive_s
 from services.backups.metadata import validate_note, write_backup_metadata
 from services.containers.decisions import (RUNNING, emergency_by_intent, maintenance_admission, maintenance_refusal, outranked, restore_rule,
                                            runs_deployment, stopped_by_intent)
-from services.containers.placement import placement_dir, placement_scope, placement_unit, runtime_name
+from services.containers.placement import incident_path, placement_dir, placement_scope, placement_unit, runtime_name
 from services.containers.record import Authority, Settled
 from services.containers.targets import Containers
 from services.db.models import Application, Backup, Container, Instance, Project, Volume
@@ -345,14 +345,16 @@ class BackupsMixin:
     operation = record.operation
     run = await self._prepare_restore(container, record, session, backup, volume, "restore_stopped")
     try:
-      await self._apply_restore(container, run, backup, volume)
+      await self._apply_restore(container, run, backup, volume, operation.id)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
+      await Containers().clear_incident(container)
       now = utcnow()
       await Containers().write(container, replace(
-          record, restore_incident=None, settled=Settled(operation.id, "stopped", "succeeded", now),
+          record, settled=Settled(operation.id, "stopped", "succeeded", now),
           operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now, verified_on_worker_at=verified_at)))
     except Exception as error:
       await self._cleanup_run(container.worker_id, run, container.id)
+      await self._read_incident(container)
       await self.fail_lifecycle(container, record, error)
     record_container_event(container, "restore_stopped", "succeeded", operation,
                            reason={"volume": volume.name, "backup_of": backup.source_volume_name}, dedupe_key=f"{operation.id}:succeeded")
@@ -380,19 +382,21 @@ class BackupsMixin:
     operation = record.operation
     run = await self._prepare_restore(container, record, session, backup, volume, "restore_live")
     try:
-      await self._apply_restore(container, run, backup, volume)
+      await self._apply_restore(container, run, backup, volume, operation.id)
       reading, verified_at, _ = await self.inspect_runtime(container.worker_id, container.id)
       if record.settled is not None and record.settled.runtime_goal == "running":
         if reading.state != "running" or record.applied is None or not runs_deployment(reading, record.authority, record.applied.deployment_id):
           raise Exception(f"the container is {reading.state} after the restore")
       elif reading.state in RUNNING:
         raise Exception(f"the container is {reading.state} after the restore")
+      await Containers().clear_incident(container)
       now = utcnow()
       await Containers().write(container, replace(
-          record, restore_incident=None, operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
-                                                           verified_on_worker_at=verified_at)))
+          record, operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
+                                    verified_on_worker_at=verified_at)))
     except Exception as error:
       await self._cleanup_run(container.worker_id, run, container.id)
+      await self._read_incident(container)
       await self.fail_lifecycle(container, record, error)
     record_container_event(container, "restore_live", "succeeded", operation,
                            reason={"volume": volume.name, "backup_of": backup.source_volume_name}, dedupe_key=f"{operation.id}:succeeded")
@@ -474,14 +478,21 @@ class BackupsMixin:
     await Tailscale().exec_command(container.worker_id, script, timeout=config.BACKUP_TIMEOUT_SECONDS,
                                    unit=placement_unit(container.id))
 
-  async def _apply_restore(self, container: Container, run: str, backup: Backup, volume: Volume):
+  async def _read_incident(self, container: Container):
+    """Learns whether a restore that failed had begun to replace files, now or once its worker can be asked."""
+    if (await Containers().read(container)).kind == "unreachable":
+      self.request_record_read(container)
+
+  async def _apply_restore(self, container: Container, run: str, backup: Backup, volume: Volume, incident: str):
     """Replaces the container's copy of `volume` with the files staged in `run` using `restore_apply.sh`, then runs
-    the restore command `volume` has, as the task read it as it started, in the container."""
+    the restore command `volume` has, as the task read it as it started, in the container. The script leaves `incident`
+    beside the container's record before it removes the first file (`Containers.clear_incident`)."""
     script = f"{run}/restore_apply.sh"
     await Tailscale().sync_file(container.worker_id, config.TEMPLATES_DIR / "worker/application/restore_apply.sh", script, {
         "RUN_DIR": run, "PLACEMENT_DIR": placement_dir(config.WORKER_HOME_DIR, container.id),
         "ARCHIVED_VOLUME_ID": backup.source_volume_id, "VOLUME_ID": volume.id,
-        "RUNTIME_NAME": runtime_name(container.id),
+        "RUNTIME_NAME": runtime_name(container.id), "INCIDENT": incident,
+        "INCIDENT_PATH": incident_path(config.WORKER_HOME_DIR, container.id),
     }, mode=0o700,
         # After the keys are filled, so a placeholder in the command is never filled.
         formatter=lambda text: text.replace("${RESTORE_COMMAND}", volume.restore_command or ""))

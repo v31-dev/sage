@@ -38,7 +38,7 @@ SYNC_IO_ALLOWLIST = {
 # frozen snapshots belong in `inputs` so they are never recorded in task history or pushed in queue snapshots.
 TASK_PARAM_KEYS = {
     "application_id", "backup_id", "build", "cause", "container_id", "container_ids", "domain_id", "force",
-    "hostname", "incident", "key", "requested_at", "s3_path", "section", "slot", "storage_id", "volume_id",
+    "hostname", "acknowledge", "incident", "key", "requested_at", "s3_path", "section", "slot", "storage_id", "volume_id",
     "volume_ids", "worker", "workers",
 }
 # Dynamic `params` spreads that intentionally record non-secret operational summaries of what was tested.

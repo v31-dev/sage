@@ -5,10 +5,10 @@ from datetime import datetime
 import pytest
 
 from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING, ContainerFacts, ContainerView, Correction, Runtime, RuntimeReading,
-                                           acknowledgement_refusal, applied_build, available, container_refusal, correction, cpu_limit_refusal,
-                                           decide_container, deploy_details, emergency_by_intent, health_change, lifecycle_refusal,
-                                           maintenance_admission, maintenance_refusal, outranked, reconciliation, recovery_incident, restore_incident,
-                                           restore_rule, runs_deployment, stopped_by_intent, volume_deletion_refusal)
+                                           applied_build, available, container_refusal, correction, cpu_limit_refusal, decide_container,
+                                           deploy_details, emergency_by_intent, health_change, lifecycle_refusal, maintenance_admission,
+                                           maintenance_refusal, outranked, reconciliation, recovery_incident, restore_incident, restore_rule,
+                                           runs_deployment, stopped_by_intent, volume_deletion_refusal)
 from services.containers.record import CONTRACTS, PHASES, READS, Applied, Authority, Operation, Settled, TargetRead, TargetRecord
 
 AT = datetime(2026, 1, 1, 12)
@@ -22,8 +22,7 @@ RUNNING_BOOT = Settled("d1", "running", "succeeded", AT, boot_id="boot-1")
 STOPPED_OK = Settled("s1", "stopped", "succeeded", AT)
 FAILED = Settled("d2", "stopped", "failed", AT, "pull: timeout")
 PROGRESS = {"deploy": "deploying", "reboot_start": "starting", "stop": "stopping", "delete": "deleting", "force_delete": "deleting",
-            "backup": "backup", "backup_automatic": "backup", "restore": "restoring",
-            "acknowledge_restore": "checking"}
+            "backup": "backup", "backup_automatic": "backup", "restore": "restoring"}
 REASONS = {None, "authority", "restored", "invalid_record", "interrupted", "backup_interrupted", "failed", "restore_incomplete", "unreachable",
            "unexpected_running", "unexpected_exit", "unexpected_deployment", "unhealthy"}
 
@@ -32,8 +31,8 @@ def record(**fields):
   return TargetRecord(**{"authority": OURS, **fields})
 
 
-def present(**fields):
-  return TargetRead("present", record(**fields))
+def present(incident=None, **fields):
+  return TargetRead("present", record(**fields), incident)
 
 
 def known(state="running", deployment="d1", authority=OURS, **fields):
@@ -138,20 +137,22 @@ def test_a_known_runtime_needs_a_reading():
 
 
 def every_record():
-  operations = [(None, None)] + [(Operation("o1", contract, phase), None) for contract, phase in itertools.product(CONTRACTS, PHASES)]
-  operations += [(Operation("o1", "stop", phase), "r1") for phase in ("executing", "settled")]
-  for authority, applied, settled, (operation, incident) in itertools.product(
+  operations = [None] + [Operation("o1", contract, phase) for contract, phase in itertools.product(CONTRACTS, PHASES)]
+  for authority, applied, settled, operation in itertools.product(
           (OURS, RESTORED, FOREIGN), (None, APPLIED, EMERGENCY),
           (None, RUNNING_OK, RUNNING_BOOT, STOPPED_OK, FAILED, Settled("d2", "running", "failed", AT)), operations):
-    yield TargetRecord(authority, applied, settled, operation, incident)
+    yield TargetRecord(authority, applied, settled, operation)
 
 
 def every_target():
   for kind in ("unobserved", "absent", "invalid", "unreachable"):
     yield TargetRead(kind)
+    yield TargetRead(kind, None, "r1")
   for each in every_record():
     yield TargetRead("present", each)
     yield TargetRead("unreachable", each)
+    if each.operation is None or each.operation.contract == "stop":
+      yield TargetRead("present", each, "r1")
 
 
 def every_runtime():
@@ -204,7 +205,7 @@ def check_invariants(target, runtime, live, intent, queued) -> ContainerView:
     assert (view.headline, view.reason) == (PROGRESS[live], None), facts
   elif pending:
     assert (view.headline, view.reason) == ("deleting" if asked & {"delete", "force_delete"} else "stopping", None), facts
-  elif target.kind != "invalid" and not orphaned and record is not None and record.restore_incident is not None:
+  elif target.kind != "invalid" and not orphaned and target.incident is not None:
     assert (view.headline, view.reason) == ("error", "restore_incomplete"), facts
   elif target.kind != "invalid" and not orphaned and settled is not None and settled.result == "failed":
     assert (view.headline, view.reason) == ("error", "failed"), facts
@@ -224,7 +225,7 @@ def check_invariants(target, runtime, live, intent, queued) -> ContainerView:
   if view.headline == "inactive":
     assert runtime.knowledge == "known" and runtime.reading.state not in ("running", "paused", "restarting"), facts
     assert settled is None or settled == STOPPED_OK, facts
-  if view.headline == "checking" and view.reason is None and live != "acknowledge_restore":
+  if view.headline == "checking" and view.reason is None:
     assert runtime.knowledge in ("unobserved", "stale") or (record is None and target.kind != "absent"), facts
 
   assert view.config == expected_config(target, "h1"), facts
@@ -675,8 +676,8 @@ def test_a_container_is_meant_to_run_in_emergency_mode_only_by_its_own_current_r
 
 class TestIncompleteRestore:
   STOP = Operation("s1", "stop", "settled", finished_at=AT, outcome="succeeded", verified_on_worker_at=AT)
-  FIELDS = {"applied": APPLIED, "settled": STOPPED_OK, "operation": STOP, "restore_incident": "r1"}
-  TARGET = present(**FIELDS)
+  FIELDS = {"applied": APPLIED, "settled": STOPPED_OK, "operation": STOP}
+  TARGET = present("r1", **FIELDS)
   STOPPED = known("absent", None, None)
 
   @pytest.mark.parametrize("operation_id, reason, expected", [
@@ -686,15 +687,20 @@ class TestIncompleteRestore:
   ])
   def test_only_the_incidents_own_failure_explains_the_warning(self, operation_id, reason, expected):
     settled = Settled(operation_id, "stopped", "failed", AT, reason)
-    view = decide(present(settled=settled, restore_incident="r1"), self.STOPPED)
+    view = decide(present("r1", settled=settled), self.STOPPED)
     assert (view.reason, view.detail) == ("restore_incomplete", expected)
 
   def test_it_refuses_all_but_a_stop_and_a_delete_whatever_the_state_generation(self):
-    for target in (self.TARGET, TargetRead("present", TargetRecord(RESTORED, **self.FIELDS))):
+    for target in (self.TARGET, TargetRead("present", TargetRecord(RESTORED, **self.FIELDS), "r1"), TargetRead("absent", None, "r1")):
       assert restore_incident(target, OURS) == "r1"
       for contract in CONTRACTS:
         assert lifecycle_refusal(target, OURS, contract) == (None if contract in ("stop", "delete") else "restore_incomplete")
-    assert restore_incident(TargetRead("present", TargetRecord(FOREIGN, **self.FIELDS)), OURS) is None
+    assert restore_incident(TargetRead("present", TargetRecord(FOREIGN, **self.FIELDS), "r1"), OURS) is None
+
+  def test_it_outlasts_a_record_that_is_lost(self):
+    view = decide(TargetRead("absent", None, "r1"), self.STOPPED)
+    assert (view.headline, view.reason, view.config) == ("error", "restore_incomplete", "not_deployed")
+    assert restore_incident(TargetRead("invalid", None, "r1"), OURS) == "r1"
 
   @pytest.mark.parametrize("runtime", [STOPPED, known("running"), Runtime("stale"), Runtime("unreachable")])
   def test_it_is_shown_over_a_stop_that_succeeded_and_refuses_each_request(self, runtime):
@@ -704,25 +710,6 @@ class TestIncompleteRestore:
       assert maintenance_admission(contract, view, STOPPED_OK, APPLIED, runtime.reading, OURS) == "restore_incomplete"
     for name in ("deploy", "backup", "restore", "stop"):
       assert container_refusal(name, None, None, (), view, "r1") == (None if name == "stop" else "restore_incomplete")
-
-  @pytest.mark.parametrize("target, runtime, asked, refusal", [
-      (TARGET, STOPPED, {}, None),
-      (TARGET, known("exited"), {}, None),
-      (present(applied=APPLIED, settled=FAILED, operation=STOP), STOPPED, {}, "This container has no incomplete restore to acknowledge."),
-      (TARGET, STOPPED, {"intent": "deploy"}, "Another action on this container is running or waiting."),
-      (TARGET, STOPPED, {"live": "stop"}, "Another action on this container is running or waiting."),
-      (TARGET, STOPPED, {"queued": ("deploy",)}, "Another action on this container is running or waiting."),
-      (TargetRead("unreachable", TARGET.record), STOPPED, {}, "This container's worker can't be reached."),
-      (TARGET, Runtime("unreachable"), {}, "This container's worker can't be reached."),
-      (TargetRead("present", TargetRecord(RESTORED, **FIELDS)), STOPPED, {}, "Sage is still recovering this container."),
-      (present(**{**FIELDS, "operation": Operation("s2", "stop", "executing")}), STOPPED, {}, "Sage is still recovering this container."),
-      (TARGET, Runtime("stale", STOPPED.reading), {}, "Sage is still checking whether this container is stopped."),
-      (TARGET, known("exited", authority=FOREIGN), {}, "This container's runtime on its worker is not from this Sage's current state."),
-      (TARGET, known("running"), {}, "This container is still running."),
-      (TARGET, known("restarting"), {}, "This container is still running."),
-  ])
-  def test_it_is_acknowledged_only_settled_and_known_stopped_with_nothing_else_asked(self, target, runtime, asked, refusal):
-    assert acknowledgement_refusal(target, runtime, OURS, **asked) == refusal
 
 
 class TestContainerRefusal:
@@ -740,7 +727,6 @@ class TestContainerRefusal:
       ("stop", "delete", None, (), IDLE, "being_deleted"),
       ("stop", None, "deploy", (), RECOVERING, None),
       ("deploy", None, "deploy", (), IDLE, "busy"),
-      ("deploy", None, "acknowledge_restore", (), IDLE, "busy"),
       ("backup", None, "restore", (), IDLE, "busy"),
       ("backup", None, "deploy", (), IDLE, "busy"),
       ("restore", None, "backup", (), IDLE, "busy"),

@@ -6,10 +6,10 @@ from datetime import datetime, timedelta
 
 import config
 from services.containers.decisions import (BLOCKING, INTENTS, PRECEDENCE, RUNNING, TAKE_OVER, RuntimeReading, container_refusal, lifecycle_refusal,
-                                           restore_incident, runs_deployment)
+                                           runs_deployment)
 from services.containers.placement import (LABEL_CONTAINER, LABEL_DEPLOYMENT, LABEL_GENERATION, LABEL_INSTANCE, labels_authority, placement_scope,
                                            placement_unit, runtime_name)
-from services.containers.record import RESTORES, Authority, Operation, Settled, TargetRecord
+from services.containers.record import Authority, Operation, Settled, TargetRecord
 from services.containers.targets import Containers
 from services.db.models import Application, Container, Instance, Project
 from services.history import record_container_event
@@ -27,12 +27,11 @@ logger = logging.getLogger(__name__)
 
 # Each request's slot, the start of its key, and its admission: a Deploy, and a manual backup or volume restore, of
 # whichever kind its volumes are as its task starts, each in a slot of its own, where the latest waiting request wins
-# and none is taken while one runs; a Stop, a Delete and the acknowledgement of an incomplete restore, which one asked
+# and none is taken while one runs; a Stop and a Delete, which one asked
 # meanwhile joins. A forced Delete's key adds "force".
 REQUESTS = {"deploy": ("lifecycle", OnConflict.REVISE), "backup": ("maintenance", OnConflict.REVISE),
             "restore": ("maintenance", OnConflict.REVISE), "stop": ("stop", OnConflict.DEDUP),
-            "delete": ("delete", OnConflict.DEDUP), "force_delete": ("delete", OnConflict.DEDUP),
-            "acknowledge_restore": ("acknowledge_restore", OnConflict.DEDUP)}
+            "delete": ("delete", OnConflict.DEDUP), "force_delete": ("delete", OnConflict.DEDUP)}
 
 
 def precedence(name: str, container: Container) -> dict:
@@ -81,8 +80,7 @@ REFUSALS = {
 NAMES = {"deploy": "Deploy", "stop": "Stop", "delete": "Delete", "force_delete": "Delete", "backup": "Backup",
          "backup_stopped": "Backup", "backup_live": "Backup", "backup_automatic": "Automatic backup",
          "backup_preserve": "Automatic backup", "backup_live_automatic": "Automatic backup", "restore": "Restore",
-         "restore_stopped": "Restore", "restore_live": "Restore", "reset": "Reset", "reboot_start": "Start after reboot",
-         "acknowledge_restore": "Restore acknowledgement"}
+         "restore_stopped": "Restore", "restore_live": "Restore", "reset": "Reset", "reboot_start": "Start after reboot"}
 
 
 class Refused(Exception):
@@ -225,8 +223,7 @@ class LifecycleMixin:
     needs, raising `Refused`, and gives the operation's details, if any. A refusal is recorded and fails the task (`Rejected`), with the record untouched; one with a detail, what
     failed in `prepare`, sends a notice with it unless that was noticed already. A forced operation on a worker that can't be asked begins with no
     record. One that takes old work over (`TAKE_OVER`) records the operation it interrupts as interrupted; a refusal of
-    it sends a notice too, since it is asked again until it succeeds. The record keeps the volume restore that may be
-    incomplete (`restore_incident`), a restore being its own until it succeeds."""
+    it sends a notice too, since it is asked again until it succeeds."""
     container = Container.get_or_none(Container.id == container_id)
     if container is None:
       logger.info(f"Container {container_id} was deleted before its {contract}; nothing to do.")
@@ -270,8 +267,7 @@ class LifecycleMixin:
     operation = Operation(task_id.get(), contract, "executing", details=details)
     record_container_event(container, contract, "admitted", operation, dedupe_key=f"{operation.id}:admitted")
     logger.info(f"Begins operation {operation.id}.")
-    return container, TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation,
-                                   operation.id if contract in RESTORES else restore_incident(target, authority))
+    return container, TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation)
 
   async def begin_effects(self, container: Container, record: TargetRecord):
     """Writes the record that begins the operation, before its first effect. Raises when that isn't confirmed: nothing was

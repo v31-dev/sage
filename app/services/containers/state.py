@@ -1,8 +1,7 @@
 """A container's state as its pages show it, worked out from the facts its owners hold."""
 from dataclasses import asdict, dataclass
 
-from services.containers.decisions import (ContainerFacts, ContainerView, Runtime, acknowledgement_refusal, applied_build, available,
-                                           decide_container, restore_incident)
+from services.containers.decisions import ContainerFacts, ContainerView, Runtime, applied_build, available, decide_container, restore_incident
 from services.containers.placement import placement_scope, shell_command
 from services.containers.record import Authority, TargetRead
 from services.containers.runtime import runtime_of
@@ -26,7 +25,7 @@ class QueuedRequest:
 class ContainerState:
   """The decided view with the facts it was decided from: the record as last read, the runtime and the live
   operation's name; whether it serves what is routed to it; the requests queued on it, which leave the view as it
-  is; and the volume restore that may be incomplete, none while one runs, with why it may not be acknowledged now."""
+  is; and the volume restore that may be incomplete, none while one runs."""
   view: ContainerView
   target: TargetRead
   runtime: Runtime
@@ -35,7 +34,6 @@ class ContainerState:
   queued: tuple[QueuedRequest, ...] = ()
   applied_build: str | None = None
   restore_incident: str | None = None
-  restore_acknowledgement_refusal: str | None = None
 
 
 def container_state(container: Container, instance: Instance, live: str | None, queued: tuple[QueuedRequest, ...],
@@ -53,8 +51,7 @@ def container_state(container: Container, instance: Instance, live: str | None, 
   asked = tuple(request.operation for request in queued)
   facts = ContainerFacts(expected, target, runtime, live, desired_hash, container.intent, asked)
   return ContainerState(decide_container(facts), target, runtime, live, available(facts), queued,
-                        applied_build(target, expected), None if live == "restore" else restore_incident(target, expected),
-                        acknowledgement_refusal(target, runtime, expected, container.intent, live, asked))
+                        applied_build(target, expected), None if live == "restore" else restore_incident(target, expected))
 
 
 def container_reference(container: Container, state: ContainerState) -> dict:
@@ -76,7 +73,7 @@ def container_payload(container: Container, state: ContainerState, domains: list
                       build: dict | None = None) -> dict:
   """The container as its pages show it: its reference, the facts its state was decided from (its record as last read,
   its runtime, the operation running on it, whether it serves), the requests queued on it in
-  their turn, its incomplete volume restore with why it may not be acknowledged now, the payloads of its domains, the
+  their turn, its incomplete volume restore, the payloads of its domains, the
   command for a shell in it, and the build it runs."""
   return {
       **container_reference(container, state),
@@ -86,7 +83,6 @@ def container_payload(container: Container, state: ContainerState, domains: list
       "available": state.available,
       "queued": [asdict(request) for request in state.queued],
       "restore_incident": state.restore_incident,
-      "restore_acknowledgement_refusal": state.restore_acknowledgement_refusal,
       "domains": domains,
       "scope": placement_scope(container.worker_id, container.id),
       "shell_command": shell_command(container.worker_id, container.id),

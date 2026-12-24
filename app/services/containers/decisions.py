@@ -11,8 +11,7 @@ HEADLINES = ("active", "emergency", "inactive", "deploying", "starting", "stoppi
 CONFIG = ("current", "dirty", "not_deployed", "unknown")
 KNOWLEDGE = ("unobserved", "known", "stale", "unreachable")
 PROGRESS = {"deploy": "deploying", "reboot_start": "starting", "stop": "stopping", "delete": "deleting", "force_delete": "deleting",
-            "backup": "backup", "backup_automatic": "backup", "restore": "restoring",
-            "acknowledge_restore": "checking"}
+            "backup": "backup", "backup_automatic": "backup", "restore": "restoring"}
 RUNNING = ("running", "paused", "restarting")
 # The views of a container running its deployment, healthy or not, and of one stopped as its record says: what a
 # maintenance operation that needs it running or stopped takes.
@@ -77,7 +76,7 @@ INTENTS = {"deploy": "deploy", "stop": "stop", "delete": "delete", "force_delete
 BLOCKING = {"deploy": "being_deployed", "stop": "being_stopped", "delete": "being_deleted"}
 # The container's own operations, each in its slot: while one runs, every request but a Stop is refused (behind an
 # automatic backup a request waits its turn).
-BUSY = ("deploy", "backup", "restore", "acknowledge_restore")
+BUSY = ("deploy", "backup", "restore")
 
 
 @dataclass(frozen=True)
@@ -89,8 +88,7 @@ class Precedence:
 
 
 # Every task that works on the container, which a Stop takes over.
-_STOPPED = ("deploy", "backup", "restore", "backup_automatic", "recover", "reset", "reboot_start", "read_record",
-            "acknowledge_restore")
+_STOPPED = ("deploy", "backup", "restore", "backup_automatic", "recover", "reset", "reboot_start", "read_record")
 _OUTRANKED = Precedence(refused_by=("stop", "delete", "force_delete"))
 # By task name: a Stop or a Delete outranks every other request on the container, a Delete outranks a Stop, a forced
 # Delete a Delete, and a Deploy a start after reboot, which would start the deployment it replaces. A task named nowhere
@@ -101,7 +99,6 @@ PRECEDENCE = {
     "restore": _OUTRANKED,
     "backup_automatic": _OUTRANKED,
     "reboot_start": Precedence(refused_by=("deploy", *_OUTRANKED.refused_by)),
-    "acknowledge_restore": Precedence(refused_by=("deploy", *_OUTRANKED.refused_by)),
     "stop": Precedence(refused_by=("delete", "force_delete"), cancels=_STOPPED),
     "delete": Precedence(refused_by=("force_delete",), cancels=(*_STOPPED, "stop")),
     "force_delete": Precedence(cancels=(*_STOPPED, "stop", "delete")),
@@ -154,35 +151,12 @@ def lifecycle_refusal(target: TargetRead, expected: Authority, contract: str) ->
 
 
 def restore_incident(target: TargetRead, expected: Authority) -> str | None:
-  """The volume restore that may have left the container's data part replaced, until it is acknowledged: from this
-  Sage's record of the container, whatever its state generation, since a platform restore repairs no volume."""
-  record = target.record
-  if record is None or (record.authority.instance_id, record.authority.container_id) != (expected.instance_id, expected.container_id):
+  """The volume restore that may have left the container's data incomplete, until it is acknowledged: whatever became of
+  the record beside it, and whatever its state generation, since a platform restore repairs no volume. None on a
+  placement that another Sage's record owns."""
+  if target.record is not None and target.record.authority.instance_id != expected.instance_id:
     return None
-  return record.restore_incident
-
-
-def acknowledgement_refusal(target: TargetRead, runtime: Runtime, expected: Authority, intent: str | None = None,
-                            live: str | None = None, queued: tuple[str, ...] = ()) -> str | None:
-  """Why the container's incomplete restore may not be acknowledged now: only once nothing runs, waits or is still to
-  be resumed on it, its record is this Sage's current one with its operation settled, and its runtime is known to be
-  stopped."""
-  if restore_incident(target, expected) is None:
-    return "This container has no incomplete restore to acknowledge."
-  if live is not None or queued or intent is not None:
-    return "Another action on this container is running or waiting."
-  if target.kind == "unreachable" or runtime.knowledge == "unreachable":
-    return "This container's worker can't be reached."
-  record = target.record
-  if target.kind != "present" or record.authority != expected or record.operation is None or record.operation.phase != "settled":
-    return "Sage is still recovering this container."
-  if runtime.knowledge != "known":
-    return "Sage is still checking whether this container is stopped."
-  if runtime.reading.authority not in (None, expected):
-    return "This container's runtime on its worker is not from this Sage's current state."
-  if runtime.reading.state in RUNNING:
-    return "This container is still running."
-  return None
+  return target.incident
 
 
 def deploy_completed(target: TargetRead, expected: Authority, asked: str) -> bool:

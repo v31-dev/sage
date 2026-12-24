@@ -109,7 +109,6 @@ export type ContainerOperation =
   | 'backup'
   | 'backup_automatic'
   | 'restore'
-  | 'acknowledge_restore'
 
 // The kinds of backup and restore a container's history names, the reset of one Sage stopped, and its health turning
 // unhealthy and back.
@@ -133,7 +132,6 @@ export const OPERATION_LABELS: Record<ContainerOperation | HistoryAction, string
   backup: 'Backup',
   backup_automatic: 'Automatic backup',
   restore: 'Restore',
-  acknowledge_restore: 'Restore acknowledgement',
   backup_stopped: 'Backup',
   backup_live: 'Backup',
   backup_preserve: 'Automatic backup',
@@ -192,7 +190,6 @@ export interface Container extends ContainerReference {
   target: ContainerTarget
   runtime: Runtime
   restore_incident: string | null
-  restore_acknowledgement_refusal: string | null
   live: ContainerOperation | null
   queued: QueuedRequest[]
   domains: Domain[]
@@ -377,6 +374,7 @@ export const deployContainer = (project: string, application: string, id: string
 export const stopContainer = (project: string, application: string, id: string) =>
   request<{ task_id: string }>('POST', `${containerPath(project, application, id)}/stop`)
 
+// A Stop that also acknowledges the container's incomplete restore `incident`.
 export const acknowledgeRestore = (
   project: string,
   application: string,

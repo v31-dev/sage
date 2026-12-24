@@ -90,7 +90,6 @@ ONE_TIME = {
     "backup_platform_automatic": "Automatic platform backup",
     "restore": "Restore",
     "restore_platform": "Platform restore",
-    "acknowledge_restore": "Restore acknowledgement",
     "reboot_worker": "Worker restart",
     "delete_archive": "Deletion of a backup",
     "delete_volume_archives": "Deletion of a deleted volume's backups",

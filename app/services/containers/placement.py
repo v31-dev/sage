@@ -3,7 +3,7 @@ import re
 import shlex
 
 import config
-from services.containers.record import Authority, TargetRead, parse_record_listing
+from services.containers.record import INCIDENT_FILE, RECORD_FILE, Authority, TargetRead, parse_record_listing
 from services.workers.rendering import APPLICATION_BRIDGE_PREFIX, workload_scope
 from utils.common import OPAQUE_ID, enter_dir_or_absent
 
@@ -37,7 +37,11 @@ def placement_dir(home: str, container_id: str) -> str:
 
 
 def record_path(home: str, container_id: str) -> str:
-  return f"{placement_dir(home, container_id)}/record.json"
+  return f"{placement_dir(home, container_id)}/{RECORD_FILE}"
+
+
+def incident_path(home: str, container_id: str) -> str:
+  return f"{placement_dir(home, container_id)}/{INCIDENT_FILE}"
 
 
 def volume_dir(home: str, container_id: str, volume_id: str) -> str:
@@ -50,31 +54,26 @@ def file_path(file_id: str) -> str:
 
 
 def records_command(home: str, container_id: str = "*") -> str:
-  """Lists the container's record, or every record on the worker, for `record.parse_record_listing`."""
+  """Lists the container's record and incident, or those of every container on the worker, for
+  `record.parse_record_listing`."""
+  files = f"""for f in {RECORD_FILE} {INCIDENT_FILE}; do
+  if ! test -f "$d/$f"; then
+    entry=$(find "$d" -maxdepth 1 -name "$f" -print)
+    test -z "$entry" && continue
+    echo "Cannot read $d/$f" >&2
+    exit 1
+  fi
+  awk -v p="$p/$f" 'BEGIN {{ seen = 0 }} {{ seen = 1; print p ":" $0 }} END {{ if (!seen) print p ":" }}' "$d/$f"
+done"""
   if container_id == "*":
     return (f"(set -e\n{enter_dir_or_absent(placements_dir(home))}\n"
             'entries=$(find . -mindepth 1 -maxdepth 1 -print)\n'
             'printf \'%s\\n\' "$entries" | while IFS= read -r d; do\n'
             '  test -n "$d" && test -d "$d" || continue\n'
-            '  f="$d/record.json"\n'
-            '  if ! test -f "$f"; then\n'
-            '    entry=$(find "$d" -maxdepth 1 -name record.json -print)\n'
-            '    test -z "$entry" && continue\n'
-            '    echo "Cannot read $f" >&2\n'
-            '    exit 1\n'
-            '  fi\n'
-            '  awk \'BEGIN { seen = 0 } { seen = 1; print FILENAME ":" $0 } END { if (!seen) print FILENAME ":" }\' "$f"\n'
+            f'  p=$d\n{files}\n'
             'done)')
   directory = placement_dir(home, container_id)
-  quoted = shlex.quote(f"{directory}/record.json")
-  return (f"(set -e\n{enter_dir_or_absent(directory)}\n"
-          'if ! test -f record.json; then\n'
-          '  entry=$(find . -maxdepth 1 -name record.json -print)\n'
-          '  test -z "$entry" && exit 0\n'
-          '  echo "Cannot read record.json" >&2\n'
-          '  exit 1\n'
-          'fi\n'
-          f'awk -v p={quoted} \'BEGIN {{ seen = 0 }} {{ seen = 1; print p ":" $0 }} END {{ if (!seen) print p ":" }}\' record.json)')
+  return f"(set -e\n{enter_dir_or_absent(directory)}\nd=.\np={shlex.quote(directory)}\n{files})"
 
 
 # Between the directories and the records in a listing of placements.

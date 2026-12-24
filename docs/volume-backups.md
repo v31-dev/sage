@@ -36,8 +36,9 @@ Deployments, further volume restores and backups of this container are blocked, 
 Until you acknowledge the restore, you also cannot delete any volume of the application, even if every
 container is stopped. You can still stop or delete the affected container.
 
-Check the data and the restore's logs. When Sage has verified the container is stopped, choose **Acknowledge
-restore** on its card on the Application page. This leaves the container stopped and allows those actions again.
+Check the data and the restore's logs, then choose **Acknowledge restore** on its card on the Application page. This
+stops the container if it still runs, leaves it stopped, and allows those actions again. If Sage can't finish it, for
+example because the worker can't be reached, the warning stays: acknowledge it again.
 Acknowledgement does not repair the data. If you need to repeat the restore, consider disabling the volume's
 schedule first so a scheduled backup cannot capture incomplete data in the meantime.
 
