@@ -123,16 +123,16 @@ def authority(container):
   return Authority(instance.id, instance.state_generation, container.id)
 
 
-async def deployed(container, boot_id="boot-1"):
+async def deployed(container, docker_start="boot-1"):
   """The container's record of a deploy of its application's current inputs, as its Deploy writes it."""
   at = datetime(2026, 1, 1, 11, 59)
   config_hash = deployment_hash(capture_deploy_config(container.application_id))
   await Containers().write(container, TargetRecord(
-      authority(container), Applied("d1", config_hash, at, "nginx"), Settled("d1", "running", "succeeded", at, boot_id=boot_id),
+      authority(container), Applied("d1", config_hash, at, "nginx"), Settled("d1", "running", "succeeded", at, docker_start=docker_start),
       Operation("d1", "deploy", "settled", finished_at=at, outcome="succeeded", verified_on_worker_at=WORKER_CLOCK)))
 
 
-def report(container, state="running", deployment="d1", hostname=None, at=None, health=None, failing_streak=None, boot_id=None):
+def report(container, state="running", deployment="d1", hostname=None, at=None, health=None, failing_streak=None, docker_start=None):
   """A report from the container's worker, gathered after the deploy was verified, listing its runtime."""
   reading = ContainerReading(
       name=runtime_name(container.id), status=state, image="nginx",
@@ -140,7 +140,7 @@ def report(container, state="running", deployment="d1", hostname=None, at=None, 
       finished_at=None, health=health, cpu_percent=None, mem_bytes=None, net_rx_bytes=None, net_tx_bytes=None,
       failing_streak=failing_streak)
   snapshot = Snapshot(at=at or WORKER_CLOCK + timedelta(seconds=10), host=HostReading(*([None] * 13)),
-                      containers={reading.name: reading}, traefik_reachable=True, boot_id=boot_id)
+                      containers={reading.name: reading}, traefik_reachable=True, docker_start=docker_start)
   return WorkerReports().accept(hostname or container.worker_id, [snapshot])
 
 
@@ -603,10 +603,10 @@ class TestCorrections:
 
   async def test_a_deployed_container_exited_on_a_new_boot_is_started_and_a_crash_is_not(self, manager, containers):
     rebooted, crashed = containers
-    await deployed(rebooted, boot_id="boot-1")
-    await deployed(crashed, boot_id="boot-1")
-    report(rebooted, state="exited", boot_id="boot-2")
-    report(crashed, state="exited", boot_id="boot-1")
+    await deployed(rebooted, docker_start="boot-1")
+    await deployed(crashed, docker_start="boot-1")
+    report(rebooted, state="exited", docker_start="boot-2")
+    report(crashed, state="exited", docker_start="boot-1")
     await manager.observe_containers()
     assert requested(manager) == [("reboot_start", {"container_id": rebooted.id}, False)]
     assert scopes(manager, "reboot_start") == [[placement_scope("w1", rebooted.id)]]
@@ -615,21 +615,21 @@ class TestCorrections:
   async def test_a_pending_stop_or_delete_takes_precedence_over_a_reboot_start_and_a_deploy_follows_it(
           self, manager, containers, intent_value, expected_task):
     container = containers[0]
-    await deployed(container, boot_id="boot-1")
+    await deployed(container, docker_start="boot-1")
     await Containers().read(containers[1])
     intend(container, intent_value, asked_deploy(container) if intent_value == "deploy" else None)
-    report(container, state="exited", boot_id="boot-2")
+    report(container, state="exited", docker_start="boot-2")
     await manager.observe_containers()
     assert [name for name, _, _ in requested(manager)] == [expected_task]
 
   async def test_a_queued_deploy_or_stop_suppresses_a_reboot_start(self, manager, containers):
     first, second = containers
-    await deployed(first, boot_id="boot-1")
-    await deployed(second, boot_id="boot-1")
+    await deployed(first, docker_start="boot-1")
+    await deployed(second, docker_start="boot-1")
     manager.request_deploy(first.id)
     manager.request_stop(second.id)
-    report(first, state="exited", boot_id="boot-2")
-    report(second, state="exited", boot_id="boot-2")
+    report(first, state="exited", docker_start="boot-2")
+    report(second, state="exited", docker_start="boot-2")
     await manager.observe_containers()
     assert sorted(name for name, _, _ in requested(manager)) == ["deploy", "stop"]
 

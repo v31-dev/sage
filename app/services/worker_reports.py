@@ -55,12 +55,12 @@ class HostReading:
 @dataclass(frozen=True)
 class Snapshot:
   """Everything gathered in one interval. `at` is the worker's clock; `traefik_reachable` is
-  None when the report carried no check, and `boot_id` is None when the report carried none."""
+  None when the report carried no check, and `docker_start` (`name_docker_start`) is None when the report carried none."""
   at: datetime
   host: HostReading
   containers: dict[str, ContainerReading]
   traefik_reachable: bool | None
-  boot_id: str | None = None
+  docker_start: str | None = None
 
 
 @dataclass(frozen=True)
@@ -194,17 +194,29 @@ def parse_batch(batch) -> dict[int, list[dict]]:
   return buckets
 
 
+def name_docker_start(boot_id: str, docker_pid: str) -> str | None:
+  """What names the start of a worker's Docker: the worker's boot id with the process of its dockerd, or the boot id alone
+  where that isn't known; None without a boot id."""
+  if not boot_id:
+    return None
+  return f"{boot_id}:{docker_pid}" if docker_pid else boot_id
+
+
+def _text(metrics, name: str) -> str:
+  """The stripped text a metric of one value holds; empty without one."""
+  value = next((m["fields"].get("value") for m in metrics if m["name"] == name), None)
+  return value.strip() if isinstance(value, str) else ""
+
+
 def snapshot(metrics) -> Snapshot:
   """The snapshot of one gather's metrics."""
   check = next((m for m in metrics if m["name"] == "net_response"), None)
-  boot = next((m for m in metrics if m["name"] == "boot"), None)
-  boot_value = boot["fields"].get("value") if boot is not None else None
   return Snapshot(
       at=datetime.fromtimestamp(min(m["timestamp"] for m in metrics) / 1000, tz=timezone.utc).replace(tzinfo=None),
       host=_host(metrics),
       containers=_containers(metrics),
       traefik_reachable=None if check is None else check["fields"].get("result_code") == 0,
-      boot_id=boot_value.strip() if isinstance(boot_value, str) and boot_value.strip() else None,
+      docker_start=name_docker_start(_text(metrics, "boot"), _text(metrics, "docker_pid")),
   )
 
 

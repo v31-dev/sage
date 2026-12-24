@@ -76,7 +76,7 @@ const CONTAINER_REASONS: Record<string, { text: string; detail?: boolean }> = {
     text: 'An automatic backup was cut off; it is being started again as it was',
   },
   interrupted: { text: 'Its last action was cut off, so it is being stopped' },
-  failed: { text: 'The last operation failed', detail: true },
+  failed: { text: 'It failed', detail: true },
   unreachable: { text: "Its worker can't be reached" },
   unexpected_running: { text: 'It is running though it was stopped' },
   unexpected_exit: { text: 'It stopped unexpectedly' },

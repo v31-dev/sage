@@ -16,6 +16,7 @@ from services.history import record_container_event
 from services.logs import Logs
 from services.notification import Notifications
 from services.tailscale import Tailscale
+from services.worker_reports import name_docker_start
 from utils.common import utcnow
 from utils.errors import Conflict
 from utils.executor import LOGS_EXECUTOR, run_in_executor_with_context
@@ -81,7 +82,7 @@ REFUSALS = {
 NAMES = {"deploy": "Deploy", "stop": "Stop", "delete": "Delete", "force_delete": "Delete", "backup": "Backup",
          "backup_stopped": "Backup", "backup_live": "Backup", "backup_automatic": "Automatic backup",
          "backup_preserve": "Automatic backup", "backup_live_automatic": "Automatic backup", "restore": "Restore",
-         "restore_stopped": "Restore", "restore_live": "Restore", "reset": "Reset", "reboot_start": "Start after reboot"}
+         "restore_stopped": "Restore", "restore_live": "Restore", "reset": "Reset", "reboot_start": "Start after restart"}
 
 
 class Refused(Exception):
@@ -356,35 +357,38 @@ class LifecycleMixin:
     await Tailscale().stop_unit(container.worker_id, unit)
     await Tailscale().exec_command(container.worker_id, f"docker compose -p {runtime_name(container.id)} start",
                                    timeout=config.CONTAINER_DOWN_TIMEOUT_SECONDS, unit=unit)
-    reading, verified_at, boot_id = await self.inspect_runtime(container.worker_id, container.id)
+    reading, verified_at, docker_start = await self.inspect_runtime(container.worker_id, container.id)
     if reading.state != "running" or not runs_deployment(reading, record.authority, record.applied.deployment_id):
       raise Exception(f"it is {reading.state} with deployment {reading.deployment_id} after it was started again, "
                       f"not running {record.applied.deployment_id}")
     logger.info("Verified running, as before the backup.")
-    return replace(record, settled=replace(record.settled, boot_id=boot_id), operation=replace(
+    return replace(record, settled=replace(record.settled, docker_start=docker_start), operation=replace(
         record.operation, phase="settled", outcome=outcome, reason=reason, finished_at=utcnow(),
         verified_on_worker_at=verified_at))
 
   async def inspect_runtime(self, hostname: str, container_id: str) -> tuple[RuntimeReading, datetime, str]:
     """The runtime as Docker has it now (absent without one: its state, deployment and the authority its labels name),
     the worker's time just before it looked (rounded up to the second so a report gathered before the look never counts
-    as after it), and the worker's boot id."""
+    as after it), and the start of the worker's Docker (`name_docker_start`)."""
     labels = (LABEL_DEPLOYMENT, LABEL_INSTANCE, LABEL_GENERATION, LABEL_CONTAINER)
     name = runtime_name(container_id)
     fields = "|".join(["{{.Names}}", "{{.State}}", *(f'{{{{.Label "{label}"}}}}' for label in labels)])
     _, lines = await Tailscale().exec_command(
-        hostname, f"date -u +%s && cat /proc/sys/kernel/random/boot_id && docker ps -a --filter name={name} --format '{fields}'",
+        hostname, 'date -u +%s && cat /proc/sys/kernel/random/boot_id '
+        '&& pid=$(test ! -e /run/docker.pid || cat /run/docker.pid) && echo "docker:$pid" '
+        f"&& docker ps -a --filter name={name} --format '{fields}'",
         timeout=30, listing=True)
-    if len(lines) < 2 or not lines[0].strip().isdigit() or not lines[1].strip():
+    if len(lines) < 3 or not lines[0].strip().isdigit() or not lines[1].strip() or not lines[2].startswith("docker:"):
       raise Exception(f"Unexpected answer from the worker: {lines}")
-    verified_at, boot_id = datetime(1970, 1, 1) + timedelta(seconds=int(lines[0]) + 1), lines[1].strip()
+    verified_at, docker_start = datetime(1970, 1, 1) + timedelta(seconds=int(lines[0]) + 1), name_docker_start(
+        lines[1].strip(), lines[2].removeprefix("docker:").strip())
     # Docker's name filter also matches substrings. Only a successful listing can establish absence.
     reading = RuntimeReading("absent")
-    for line in lines[2:]:
+    for line in lines[3:]:
       parts = line.strip().split("|")
       if len(parts) != len(labels) + 2 or not parts[0] or not parts[1]:
         raise Exception(f"Unexpected answer from the worker: {lines}")
       if name in parts[0].split(","):
         values = dict(zip(labels, (value or None for value in parts[2:])))
         reading = RuntimeReading(parts[1], values[LABEL_DEPLOYMENT], authority=labels_authority(values))
-    return reading, verified_at, boot_id
+    return reading, verified_at, docker_start

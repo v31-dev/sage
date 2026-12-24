@@ -8,7 +8,7 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -228,6 +228,7 @@ class Worker:
     self.cancels_at = None
     self.cancels_shutdown = False
     self.boot_id = WORKER_BOOT_ID
+    self.docker_pid = None
 
   def flag(self, *names):
     for name in names:
@@ -288,6 +289,11 @@ class Worker:
       boot = self.state / "boot_id"
       boot.write_text(f"{self.boot_id}\n" if self.boot_id else "")
       command = command.replace("/proc/sys/kernel/random/boot_id", str(boot))
+      pid = self.state / "docker.pid"
+      pid.unlink(missing_ok=True)
+      if self.docker_pid:
+        pid.write_text(self.docker_pid)
+      command = command.replace("/run/docker.pid", str(pid))
     result = subprocess.run(["sh", "-c", command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=self.env)
     if result.returncode:
       raise CommandError(f"Error executing command on {hostname}: exit code {result.returncode}\n{result.stdout}",
@@ -406,10 +412,28 @@ def events(container):
           if event.subject_id == container.id]
 
 
-def deployed(container, at=VERIFIED, boot_id=WORKER_BOOT_ID):
+def deployed(container, at=VERIFIED, docker_start=WORKER_BOOT_ID):
   """A record of a deploy that succeeded."""
-  return TargetRecord(authority(container), Applied("d0", "a" * 64, at, "nginx"), Settled("d0", "running", "succeeded", at, boot_id=boot_id),
-                      Operation("d0", "deploy", "settled", finished_at=at, outcome="succeeded", verified_on_worker_at=at))
+  return TargetRecord(
+      authority(container),
+      Applied(
+          "d0",
+          "a" * 64,
+          at,
+          "nginx"),
+      Settled(
+          "d0",
+          "running",
+          "succeeded",
+          at,
+          docker_start=docker_start),
+      Operation(
+          "d0",
+          "deploy",
+          "settled",
+          finished_at=at,
+          outcome="succeeded",
+          verified_on_worker_at=at))
 
 
 async def deploy(manager, container):
@@ -438,7 +462,7 @@ class TestDeploy:
         authority(container), "deploy", "settled", "succeeded")
     assert record.applied.deployment_id == operation.id
     assert record.applied.config_hash == deployment_hash(capture_deploy_config(container.application_id))
-    assert (record.settled.operation_id, record.settled.runtime_goal, record.settled.result, record.settled.boot_id) == (
+    assert (record.settled.operation_id, record.settled.runtime_goal, record.settled.result, record.settled.docker_start) == (
         operation.id, "running", "succeeded", WORKER_BOOT_ID)
     assert operation.verified_on_worker_at == VERIFIED
     assert worker_host.runtime(container) == f"running {operation.id}"
@@ -607,7 +631,7 @@ class TestDeploy:
     record = worker_record(container)
     assert worker_host.runtime(container) is None
     assert record.applied == deployed(container).applied
-    assert record.settled.boot_id is None
+    assert record.settled.docker_start is None
     assert (record.settled.runtime_goal, record.settled.result) == ("stopped", "failed")
     assert "pull access denied" in record.settled.reason
     assert (record.operation.phase, record.operation.outcome, record.operation.verified_on_worker_at) == (
@@ -696,8 +720,8 @@ class TestDeploy:
     assert reading.state == "absent"
 
   async def test_inspect_runtime_reads_the_workers_boot_id_and_refuses_an_answer_without_one(self, manager, worker_host, container):
-    reading, verified_at, boot_id = await manager.inspect_runtime(container.worker_id, container.id)
-    assert (reading.state, verified_at, boot_id) == ("absent", VERIFIED, WORKER_BOOT_ID)
+    reading, verified_at, docker_start = await manager.inspect_runtime(container.worker_id, container.id)
+    assert (reading.state, verified_at, docker_start) == ("absent", VERIFIED, WORKER_BOOT_ID)
     worker_host.boot_id = ""
     with pytest.raises(Exception, match="Unexpected answer from the worker"):
       await manager.inspect_runtime(container.worker_id, container.id)
@@ -842,7 +866,7 @@ class TestStop:
     record = worker_record(container)
     assert worker_host.runtime(container) is None
     assert record.applied == deployed(container).applied
-    assert record.settled.boot_id is None
+    assert record.settled.docker_start is None
     assert (record.settled.runtime_goal, record.settled.result, record.settled.operation_id) == (
         "stopped", "succeeded", record.operation.id)
     assert (record.operation.contract, record.operation.phase, record.operation.verified_on_worker_at) == (
@@ -1460,7 +1484,7 @@ def report_runtime(worker_host, container):
         net_tx_bytes=None)
   WorkerReports().accept(container.worker_id, [Snapshot(
       at=VERIFIED + timedelta(seconds=next(REPORTED)), host=HostReading(*([None] * 13)), containers=readings,
-      traefik_reachable=True, boot_id=worker_host.boot_id)])
+      traefik_reachable=True, docker_start=worker_host.boot_id)])
 
 
 async def restart(worker_host, *containers):
@@ -2038,6 +2062,122 @@ class TestReset:
 NEW_BOOT_ID = "00000000-0000-0000-0000-000000000002"
 
 
+DOCKER_1, DOCKER_2 = f"{WORKER_BOOT_ID}:101", f"{WORKER_BOOT_ID}:202"
+
+
+class TestDockerRestart:
+  """A worker whose Docker restarts, by itself or with it, and applications that end by themselves."""
+
+  def report(self, worker_host, container, exited_for=None, exit_code=0, reported=None):
+    """The worker's report of the container's runtime now, exited for `exited_for` seconds."""
+    at = VERIFIED + timedelta(hours=1, seconds=next(REPORTED))
+    path = worker_host.state / f"runtime-{runtime_name(container.id)}"
+    status, deployment, *owner = path.read_text().strip().split("|")
+    name = runtime_name(container.id)
+    finished = None if exited_for is None else int((at.replace(tzinfo=timezone.utc).timestamp() - exited_for) * 1e9)
+    WorkerReports().accept(container.worker_id, [Snapshot(
+        at=at, host=HostReading(*([None] * 13)), traefik_reachable=True,
+        docker_start=reported or f"{worker_host.boot_id}:{worker_host.docker_pid}",
+        containers={name: ContainerReading(
+            name=name, status=status, image="nginx", labels=runtime_labels(Authority(*owner), deployment, "demo-web"),
+            exit_code=exit_code, oom_killed=False, started_at=1, finished_at=finished, health=None, cpu_percent=None,
+            mem_bytes=None, net_rx_bytes=None, net_tx_bytes=None)})])
+
+  @pytest.fixture
+  async def running(self, worker_host, container):
+    worker_host.docker_pid = "101"
+    record = deployed(container)
+    place(container, replace(record, settled=replace(record.settled, docker_start=DOCKER_1)))
+    worker_host.run(container, "running d0")
+    await Containers().read(container)
+
+  async def look(self, manager):
+    await manager.observe_containers()
+    while manager.task_queue.snapshot()["queued"]:
+      await manager.run()
+
+  async def test_what_docker_stopped_as_it_restarted_is_started_again(self, manager, worker_host, container, running, notices):
+    worker_host.run(container, "exited d0")
+    worker_host.docker_pid = "202"
+    self.report(worker_host, container, exited_for=600)
+    await self.look(manager)
+    assert worker_host.runtime(container) == "running d0" and worker_record(container).settled.docker_start == DOCKER_2
+    assert notices() == [] and worker_record(container).settled.result == "succeeded"
+
+  async def test_what_docker_kept_running_is_only_recorded(self, manager, worker_host, container, running):
+    worker_host.docker_pid = "202"
+    self.report(worker_host, container)
+    await self.look(manager)
+    assert worker_host.runtime(container) == "running d0" and worker_record(container).settled.docker_start == DOCKER_2
+
+  @pytest.mark.parametrize("later", ["docker restarts", "the worker reboots"])
+  @pytest.mark.parametrize("code", [0, 1, 143])
+  async def test_one_that_ended_by_itself_is_failed_and_stays_down_whatever_restarts(
+          self, manager, worker_host, container, running, notices, later, code):
+    worker_host.run(container, "exited d0")
+    self.report(worker_host, container, exited_for=config.CRASH_SETTLE_SECONDS + 1, exit_code=code)
+    await self.look(manager)
+    record, view = worker_record(container), manager.container_states([container])[container.id].view
+    assert (record.settled.runtime_goal, record.settled.result) == ("running", "failed") and record.applied is not None
+    assert (view.headline, view.reason, view.detail) == ("error", "failed", f"it exited with code {code}")
+    assert events(container) == [("health", "observed", {"health": "exited", "cause": f"it exited with code {code}"})]
+    assert notices() == [] and worker_host.runtime(container) == "exited d0"
+    if later == "docker restarts":
+      worker_host.docker_pid = "202"
+    else:
+      worker_host.boot_id, worker_host.docker_pid = NEW_BOOT_ID, "101"
+    self.report(worker_host, container, exited_for=600)
+    await self.look(manager)
+    assert worker_host.runtime(container) == "exited d0" and worker_record(container) == record
+
+  async def test_one_started_again_by_hand_runs_and_is_started_after_a_restart_again(
+          self, manager, worker_host, container, running, notices):
+    worker_host.run(container, "exited d0")
+    self.report(worker_host, container, exited_for=600)
+    await self.look(manager)
+    worker_host.run(container, "running d0")
+    self.report(worker_host, container)
+    await self.look(manager)
+    state = manager.container_states([container])[container.id]
+    assert (state.view.headline, state.available) == ("active", True) and worker_record(container).settled.result == "succeeded"
+    assert events(container)[-1] == ("health", "observed", {"health": "running"}) and notices() == []
+    worker_host.run(container, "exited d0")
+    worker_host.docker_pid = "202"
+    self.report(worker_host, container, exited_for=5)
+    await self.look(manager)
+    assert worker_host.runtime(container) == "running d0"
+
+  async def test_a_deploy_or_a_stop_clears_it(self, manager, worker_host, container, running):
+    worker_host.run(container, "exited d0")
+    self.report(worker_host, container, exited_for=600)
+    await self.look(manager)
+    manager.request_stop(container.id)
+    await manager.run()
+    assert manager.container_states([container])[container.id].view.headline == "inactive"
+    manager.request_deploy(container.id)
+    await manager.run()
+    assert worker_record(container).settled.result == "succeeded"
+
+  @pytest.mark.parametrize("change", ["just now", "docker went meanwhile", "runs again", "its process is not known"])
+  async def test_nothing_is_recorded_of_one_that_docker_may_have_stopped_or_that_runs(
+          self, manager, worker_host, container, running, change):
+    before = worker_record(container)
+    worker_host.run(container, "exited d0")
+    if change == "its process is not known":
+      before = replace(before, settled=replace(before.settled, docker_start=WORKER_BOOT_ID))
+      place(container, before)
+      await Containers().read(container)
+      worker_host.docker_pid = None
+    self.report(worker_host, container, exited_for=5 if change == "just now" else 600,
+                reported=WORKER_BOOT_ID if change == "its process is not known" else None)
+    if change == "docker went meanwhile":
+      worker_host.docker_pid = "202"
+    elif change == "runs again":
+      worker_host.run(container, "running d0")
+    await self.look(manager)
+    assert worker_record(container) == before and events(container) == []
+
+
 class TestRebootStart:
   async def test_starts_a_deployed_container_after_worker_reboot_and_preserves_applied(
           self, manager, worker_host, container, application, notices):
@@ -2054,14 +2194,14 @@ class TestRebootStart:
     assert worker_host.runtime(container) == "running d0"
     assert worker_host.units() == []
     assert record.applied == before.applied
-    assert (record.settled.operation_id, record.settled.runtime_goal, record.settled.result, record.settled.boot_id) == (
+    assert (record.settled.operation_id, record.settled.runtime_goal, record.settled.result, record.settled.docker_start) == (
         record.operation.id, "running", "succeeded", NEW_BOOT_ID)
     assert (record.operation.contract, record.operation.phase, record.operation.outcome, record.operation.verified_on_worker_at) == (
         "reboot_start", "settled", "succeeded", VERIFIED)
-    assert events(container) == [("reboot_start", "admitted", {"boot_id": NEW_BOOT_ID}),
-                                 ("reboot_start", "succeeded", {"boot_id": NEW_BOOT_ID})]
+    assert events(container) == [("reboot_start", "admitted", {"docker_start": NEW_BOOT_ID}),
+                                 ("reboot_start", "succeeded", {"docker_start": NEW_BOOT_ID})]
     assert [line["message"] for line in Logs().query_application_lines("demo-web")["lines"]] == [
-        "Started after worker reboot (task t1)"]
+        "Started after its worker or Docker restarted (task t1)"]
     assert manager.reconciled_workers == ["w1"]
     assert notices() == []
 
@@ -2076,11 +2216,11 @@ class TestRebootStart:
       await manager.reboot_start(container.id)
     assert (worker_host.runtime(container), worker_record(container)) == ("running d0", before)
     [(level, text, _)] = notices()
-    assert level == "warning" and text.startswith("Demo / Web on w1 runs after its worker's reboot, but that could not be recorded")
+    assert level == "warning" and text.startswith("Demo / Web on w1 runs again, but that could not be recorded")
     assert [transition for _, transition, _ in events(container)] == ["admitted", "failed"]
     worker_host.records_fail = False
     await restart(worker_host, container)
-    assert worker_host.runtime(container) == "running d0" and worker_record(container).settled.boot_id == NEW_BOOT_ID
+    assert worker_host.runtime(container) == "running d0" and worker_record(container).settled.docker_start == NEW_BOOT_ID
 
   async def test_one_that_runs_already_is_only_recorded(self, manager, worker_host, container, notices):
     place(container, deployed(container))
@@ -2094,7 +2234,7 @@ class TestRebootStart:
 
     worker_host.exec_command = exec_command
     await manager.reboot_start(container.id)
-    assert worker_record(container).settled.boot_id == NEW_BOOT_ID and notices() == []
+    assert worker_record(container).settled.docker_start == NEW_BOOT_ID and notices() == []
     assert not any(command.startswith("docker compose") for command in log)
 
   @pytest.mark.parametrize("cut", ["before it starts", "once it runs", "worker lost"])
@@ -2123,7 +2263,7 @@ class TestRebootStart:
     worker_host.breaks_at = worker_host.cancels_at = None
     worker_host.reachable = True
     await restart(worker_host, container)
-    assert worker_host.runtime(container) == "running d0" and worker_record(container).settled.boot_id == NEW_BOOT_ID
+    assert worker_host.runtime(container) == "running d0" and worker_record(container).settled.docker_start == NEW_BOOT_ID
     assert [level for level, _, _ in notices()] == (["error"] if cut == "worker lost" else [])
     worker_host.run(container, "exited d0")
     await restart(worker_host, container)
@@ -2139,7 +2279,7 @@ class TestRebootStart:
     await manager.reboot_start(container.id)
 
     record = worker_record(container)
-    assert record.applied.emergency_mode is True and record.settled.boot_id == NEW_BOOT_ID
+    assert record.applied.emergency_mode is True and record.settled.docker_start == NEW_BOOT_ID
     assert worker_host.runtime(container) == "running d0"
     state = manager.container_states([container])[container.id]
     assert (state.view.headline, state.available) == ("emergency", False)
@@ -2203,7 +2343,7 @@ class TestRebootStart:
         ("reboot_start", "admitted"), ("reboot_start", "failed")]
     assert len(notices()) == 1 and notices()[0][0] == "error" and detail in notices()[0][1]
     if flag == "start-fails":
-      assert (record.settled.runtime_goal, record.settled.result, record.settled.boot_id) == ("stopped", "failed", None)
+      assert (record.settled.runtime_goal, record.settled.result, record.settled.docker_start) == ("stopped", "failed", None)
       assert worker_host.runtime(container) is None
     else:
       assert record == deployed(container) and worker_host.runtime(container) == "exited d0"
@@ -2280,7 +2420,7 @@ def orphan_placement(worker_host, record=None, running=True, labelled=None):
 class TestOrphanCleanup:
   async def test_an_orphans_runtime_and_placement_are_removed(self, manager, worker_host, container, notices):
     directory = orphan_placement(worker_host, TargetRecord(authority(SimpleNamespace(id=ORPHAN)),
-                                                           settled=Settled("d1", "running", "succeeded", VERIFIED, boot_id=WORKER_BOOT_ID)))
+                                                           settled=Settled("d1", "running", "succeeded", VERIFIED, docker_start=WORKER_BOOT_ID)))
     await manager.cleanup_orphan("w1", ORPHAN)
     assert not directory.exists() and worker_host.runtime(SimpleNamespace(id=ORPHAN)) is None
     assert notices() == [("warning", "Removed a leftover container from worker w1.", f"{MANAGER}/workers/w1")]

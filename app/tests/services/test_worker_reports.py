@@ -78,9 +78,14 @@ class TestParseBatch:
     snapshot, = snapshots({"metrics": [metric("cpu", usage_idle=90)]})
     assert snapshot.traefik_reachable is None
 
+  @pytest.mark.parametrize("pid, expected", [("10232\n", "b1:10232"), ("", "b1"), (7, "b1")])
+  def test_dockers_process_joins_the_boot_id_when_it_is_known(self, pid, expected):
+    snapshot, = snapshots({"metrics": [metric("boot", value="b1\n"), metric("docker_pid", value=pid)]})
+    assert snapshot.docker_start == expected
+
   def test_the_boot_id_is_read_and_stripped(self):
     snapshot, = snapshots({"metrics": [metric("boot", value="8b4ed26a-3b8b-4d0d-8134-658e940f7648\n")]})
-    assert snapshot.boot_id == "8b4ed26a-3b8b-4d0d-8134-658e940f7648"
+    assert snapshot.docker_start == "8b4ed26a-3b8b-4d0d-8134-658e940f7648"
 
   @pytest.mark.parametrize("metrics", [
       [metric("cpu", usage_idle=90)],
@@ -90,7 +95,7 @@ class TestParseBatch:
   ], ids=["absent", "empty", "blank", "not a string"])
   def test_a_missing_or_invalid_boot_id_is_none(self, metrics):
     snapshot, = snapshots({"metrics": metrics})
-    assert snapshot.boot_id is None
+    assert snapshot.docker_start is None
 
   def test_network_counters_are_summed_over_interfaces_without_the_protocol_totals(self):
     batch = {"metrics": [

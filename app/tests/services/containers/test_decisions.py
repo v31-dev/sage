@@ -1,14 +1,14 @@
 import itertools
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 
 from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING, ContainerFacts, ContainerView, Correction, Runtime, RuntimeReading,
-                                           applied_build, available, container_refusal, correction, cpu_limit_refusal, decide_container,
-                                           deploy_details, emergency_by_intent, health_change, lifecycle_refusal, maintenance_admission,
-                                           maintenance_refusal, outranked, reconciliation, recovery_incident, restore_incident, restore_rule,
-                                           runs_deployment, stopped_by_intent, volume_deletion_refusal)
+                                           applied_build, available, container_refusal, correction, cpu_limit_refusal, crash, decide_container,
+                                           deploy_details, docker_restarted, emergency_by_intent, health_change, lifecycle_refusal,
+                                           maintenance_admission, maintenance_refusal, outranked, reconciliation, recovery_incident, restore_incident,
+                                           restore_rule, runs_deployment, stopped_by_intent, volume_deletion_refusal)
 from services.containers.record import CONTRACTS, PHASES, READS, Applied, Authority, Operation, Settled, TargetRead, TargetRecord
 
 AT = datetime(2026, 1, 1, 12)
@@ -18,7 +18,9 @@ FOREIGN = Authority("instance2", "generation1", "container1")
 APPLIED = Applied("d1", "h1", AT, "nginx")
 EMERGENCY = Applied("d1", "h1", AT, "nginx", emergency_mode=True)
 RUNNING_OK = Settled("d1", "running", "succeeded", AT)
-RUNNING_BOOT = Settled("d1", "running", "succeeded", AT, boot_id="boot-1")
+RUNNING_BOOT = Settled("d1", "running", "succeeded", AT, docker_start="boot-1")
+RUNNING_DOCKER = Settled("d1", "running", "succeeded", AT, docker_start="boot-1:1")
+EXITED_LONG_AGO = int((AT.replace(tzinfo=timezone.utc).timestamp() - 3600) * 1e9)
 STOPPED_OK = Settled("s1", "stopped", "succeeded", AT)
 FAILED = Settled("d2", "stopped", "failed", AT, "pull: timeout")
 PROGRESS = {"deploy": "deploying", "reboot_start": "starting", "stop": "stopping", "delete": "deleting", "force_delete": "deleting",
@@ -140,7 +142,7 @@ def every_record():
   operations = [None] + [Operation("o1", contract, phase) for contract, phase in itertools.product(CONTRACTS, PHASES)]
   for authority, applied, settled, operation in itertools.product(
           (OURS, RESTORED, FOREIGN), (None, APPLIED, EMERGENCY),
-          (None, RUNNING_OK, RUNNING_BOOT, STOPPED_OK, FAILED, Settled("d2", "running", "failed", AT)), operations):
+          (None, RUNNING_OK, RUNNING_BOOT, RUNNING_DOCKER, STOPPED_OK, FAILED, Settled("d2", "running", "failed", AT)), operations):
     yield TargetRecord(authority, applied, settled, operation)
 
 
@@ -161,6 +163,8 @@ def every_runtime():
     yield known(state, deployment, authority)
   yield known(health="unhealthy")
   yield known("exited", health="unhealthy")
+  for state, deployment, authority in itertools.product(("exited", "dead"), ("d1", "d0"), (OURS, FOREIGN)):
+    yield known(state, deployment, authority, exit_code=1, finished_at=EXITED_LONG_AGO)
   yield Runtime("stale", RuntimeReading("running", "d1"))
   yield Runtime("unreachable", RuntimeReading("running", "d1"))
   yield Runtime("unreachable")
@@ -211,7 +215,7 @@ def check_invariants(target, runtime, live, intent, queued) -> ContainerView:
   elif target.kind != "invalid" and not orphaned and runtime.knowledge == "unreachable":
     assert (view.headline, view.reason) == ("error", "unreachable"), facts
   if view.headline in ("active", "emergency"):
-    assert not others and live not in PROGRESS and not pending and not orphaned and settled in (RUNNING_OK, RUNNING_BOOT), facts
+    assert not others and live not in PROGRESS and not pending and not orphaned and settled in (RUNNING_OK, RUNNING_BOOT, RUNNING_DOCKER), facts
     assert runtime.knowledge == "known" and runtime.reading.state == "running", facts
     assert runtime.reading.authority == OURS and runtime.reading.deployment_id == record.applied.deployment_id, facts
     assert record.applied.emergency_mode is (view.headline == "emergency"), facts
@@ -406,14 +410,32 @@ def test_the_correction_table(target, runtime, reporting, expected):
   assert correction(target, runtime, None, OURS, reporting) == expected
 
 
+@pytest.mark.parametrize("settled, now, expected", [
+    ("b1:1", "b1:1", False), ("b1:1", "b1:2", True), ("b1:1", "b2:1", True), ("b1", "b1:1", False), ("b1:1", "b1", False),
+    ("b1", "b2", True), ("b1:1", "b2", True), ("b1:1", None, False)])
+def test_docker_restarted_when_its_worker_booted_or_its_process_is_another(settled, now, expected):
+  assert docker_restarted(settled, now) is expected
+
+
+@pytest.mark.parametrize("state, exited_for, settled, now, expected", [
+    ("exited", 60, "b1:1", "b1:1", "it exited with code 1, out of memory"), ("dead", 500, "b1:1", "b1:1", "it exited with code 1, out of memory"),
+    ("exited", 59, "b1:1", "b1:1", None), ("exited", 500, "b1:1", "b1:2", None), ("exited", 500, "b1", "b1", None),
+    ("exited", None, "b1:1", "b1:1", None), ("exited", 500, "b1:1", None, None), ("absent", 500, "b1:1", "b1:1", None),
+    ("restarting", 500, "b1:1", "b1:1", None)])
+def test_a_crash_is_an_exit_that_lasts_under_the_same_docker(state, exited_for, settled, now, expected):
+  finished = None if exited_for is None else int((AT.replace(tzinfo=timezone.utc).timestamp() - exited_for) * 1e9)
+  reading = RuntimeReading(state, "d1", exit_code=1, oom_killed=True, authority=OURS, finished_at=finished)
+  assert crash(Settled("d1", "running", "succeeded", AT, docker_start=settled), reading, now, AT) == expected
+
+
 DEPLOYED_BOOT = present(applied=APPLIED, settled=RUNNING_BOOT)
 REBOOT_CORRECTIONS = {
-    "exited after worker reboot": (DEPLOYED_BOOT, known("exited"), "boot-2", Correction("reboot_start", "worker_reboot")),
-    "absent after worker reboot": (DEPLOYED_BOOT, known("absent", None, None), "boot-2", Correction("reboot_start", "worker_reboot")),
+    "exited after worker reboot": (DEPLOYED_BOOT, known("exited"), "boot-2", Correction("reboot_start", "docker_restarted")),
+    "absent after worker reboot": (DEPLOYED_BOOT, known("absent", None, None), "boot-2", Correction("reboot_start", "docker_restarted")),
     "exited in Emergency mode after worker reboot": (present(applied=EMERGENCY, settled=RUNNING_BOOT), known("exited"), "boot-2",
-                                                     Correction("reboot_start", "worker_reboot")),
+                                                     Correction("reboot_start", "docker_restarted")),
     "exited on same boot (crash)": (DEPLOYED_BOOT, known("exited"), "boot-1", None),
-    "running on another boot": (DEPLOYED_BOOT, known("running"), "boot-2", Correction("reboot_start", "worker_reboot")),
+    "running on another boot": (DEPLOYED_BOOT, known("running"), "boot-2", Correction("reboot_start", "docker_restarted")),
     "running on the same boot": (DEPLOYED_BOOT, known("running"), "boot-1", None),
     "paused on another boot": (DEPLOYED_BOOT, known("paused"), "boot-2", None),
     "running without a reported boot id": (DEPLOYED_BOOT, known("running"), None, None),
@@ -427,13 +449,13 @@ REBOOT_CORRECTIONS = {
 }
 
 
-@pytest.mark.parametrize("target, runtime, boot_id, expected", REBOOT_CORRECTIONS.values(), ids=REBOOT_CORRECTIONS.keys())
-def test_the_reboot_correction_table(target, runtime, boot_id, expected):
-  assert correction(target, runtime, None, OURS, True, boot_id) == expected
+@pytest.mark.parametrize("target, runtime, docker_start, expected", REBOOT_CORRECTIONS.values(), ids=REBOOT_CORRECTIONS.keys())
+def test_the_reboot_correction_table(target, runtime, docker_start, expected):
+  assert correction(target, runtime, None, OURS, True, docker_start) == expected
 
 
 READ, RECOVER, RESET, REBOOT = (Correction("read"), Correction("recover", "interrupted"), Correction("reset", "restored"),
-                                Correction("reboot_start", "worker_reboot"))
+                                Correction("reboot_start", "docker_restarted"))
 
 
 @pytest.mark.parametrize("found, intent, reporting, expected", [
@@ -457,15 +479,16 @@ def test_the_reconciliation_table(found, intent, reporting, expected):
 
 def test_every_combination_of_facts_gets_the_correction_its_rules_give():
   seen = set()
-  for target, runtime, live, reporting, boot_id in itertools.product(
-          every_target(), every_runtime(), (None, *CONTRACTS), (True, False), (None, "boot-1", "boot-2")):
-    result = correction(target, runtime, live, OURS, reporting, boot_id)
+  for target, runtime, live, reporting, docker_start in itertools.product(
+          every_target(), every_runtime(), (None, *CONTRACTS), (True, False),
+          (None, "boot-1", "boot-2", "boot-1:1", "boot-1:2")):
+    result = correction(target, runtime, live, OURS, reporting, docker_start, AT)
     seen.add(result)
     record = target.record if target.kind == "present" else None
     reading = runtime.reading if runtime.knowledge == "known" else None
     labelled_ours = reading is not None and reading.authority is not None and reading.authority.instance_id == OURS.instance_id
     unsettled = record is not None and record.operation is not None and record.operation.phase != "settled"
-    facts = (target, runtime, live, reporting, boot_id)
+    facts = (target, runtime, live, reporting, docker_start)
 
     if live is not None:
       assert result is None, facts
@@ -485,20 +508,26 @@ def test_every_combination_of_facts_gets_the_correction_its_rules_give():
       rebooted = (record is not None and reading is not None and reading.state not in RUNNING
                   and reading.authority in (None, OURS) and record.settled is not None
                   and record.settled.runtime_goal == "running" and record.settled.result == "succeeded"
-                  and record.applied is not None and boot_id is not None
-                  and record.settled.boot_id != boot_id)
-      assert result == (Correction("reboot_start", "worker_reboot") if rebooted else None), facts
+                  and record.applied is not None and docker_start is not None
+                  and docker_restarted(record.settled.docker_start or "", docker_start))
+      crashed = (record is not None and reading is not None and reading.finished_at is not None and reading.authority == OURS
+                 and record.settled == RUNNING_DOCKER and record.applied is not None and docker_start == "boot-1:1"
+                 and reading.deployment_id == record.applied.deployment_id)
+      assert result == (Correction("record_crash", "it exited with code 1") if crashed else
+                        Correction("reboot_start", "docker_restarted") if rebooted else None), facts
     else:
       agrees = (record is not None and reading.authority == OURS and record.settled is not None
                 and record.settled.runtime_goal == "running" and record.applied is not None
                 and reading.deployment_id == record.applied.deployment_id)
       old_boot = (agrees and record.settled.result == "succeeded" and reading.state == "running"
-                  and boot_id is not None and record.settled.boot_id != boot_id)
+                  and docker_start is not None and docker_restarted(record.settled.docker_start or "", docker_start))
+      runs_again = agrees and record.settled.result == "failed" and reading.state == "running"
       if agrees:
-        assert result == (Correction("reboot_start", "worker_reboot") if old_boot else None), facts
+        assert result == (Correction("reboot_start", "runs_again") if runs_again else
+                          Correction("reboot_start", "docker_restarted") if old_boot else None), facts
       else:
         assert result.kind == "reset", facts
-  assert {result.kind for result in seen if result} == {"read", "recover", "reset", "reboot_start"}
+  assert {result.kind for result in seen if result} == {"read", "recover", "reset", "reboot_start", "record_crash"}
   assert {result.cause for result in seen if result and result.kind == "reset"} == {
       "restored", "unexpected_running", "unexpected_deployment", "no_record"}
 

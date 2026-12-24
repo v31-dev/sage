@@ -91,8 +91,8 @@ describe('indicators', () => {
   it.each([
     [{ reason: null, detail: null }, ''],
     [{ reason: 'unhealthy', detail: null }, 'Its health check is failing.'],
-    [{ reason: 'failed', detail: 'pull timed out' }, 'The last operation failed: pull timed out'],
-    [{ reason: 'failed', detail: null }, 'The last operation failed.'],
+    [{ reason: 'failed', detail: 'pull timed out' }, 'It failed: pull timed out'],
+    [{ reason: 'failed', detail: null }, 'It failed.'],
     [
       { reason: 'restore_incomplete', detail: 'disk full' },
       'A volume restore may be incomplete: disk full',

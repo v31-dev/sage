@@ -52,6 +52,7 @@ TASK_NAMES = {
         "apply_worker",
         "apply_dns",
         "cleanup_orphan",
+        "record_crash",
         "repair_worker_stack",
         "repair_registry",
         "clean_registry",

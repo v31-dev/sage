@@ -1143,8 +1143,8 @@ class TestApplicationBuilds:
         await manager.resume_runtime(container, record, "succeeded")
 
     async def stripped_inspect(host, cid):
-      reading, verified_at, boot_id = await real_inspect(host, cid)
-      return RuntimeReading(reading.state, reading.deployment_id, authority=None), verified_at, boot_id
+      reading, verified_at, docker_start = await real_inspect(host, cid)
+      return RuntimeReading(reading.state, reading.deployment_id, authority=None), verified_at, docker_start
 
     monkeypatch.setattr(manager, "inspect_runtime", stripped_inspect)
     manager.request_deploy(container.id)

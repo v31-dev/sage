@@ -2,7 +2,9 @@
 of its runtime and the operation running on it."""
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 
+import config
 from services.applications.rules import backs_up_live
 from services.containers.record import Applied, Authority, Settled, TargetRead
 
@@ -27,7 +29,7 @@ ADMITTED = {"backup_stopped": (STOPPED_VIEWS, "not_stopped"), "restore_stopped":
 @dataclass(frozen=True)
 class RuntimeReading:
   """Docker's state of the container (`absent` when the worker has none), the authority and deployment its labels
-  name, its health with the checks failed in a row, and how it last exited."""
+  name, its health with the checks failed in a row, and how it last exited, and when, in nanoseconds on the worker's clock."""
   state: str
   deployment_id: str | None = None
   health: str | None = None
@@ -35,6 +37,7 @@ class RuntimeReading:
   oom_killed: bool = False
   authority: Authority | None = None
   failing_streak: int | None = None
+  finished_at: int | None = None
 
 
 @dataclass(frozen=True)
@@ -88,7 +91,7 @@ class Precedence:
 
 
 # Every task that works on the container, which a Stop takes over.
-_STOPPED = ("deploy", "backup", "restore", "backup_automatic", "recover", "reset", "reboot_start", "read_record")
+_STOPPED = ("deploy", "backup", "restore", "backup_automatic", "recover", "reset", "reboot_start", "record_crash", "read_record")
 _OUTRANKED = Precedence(refused_by=("stop", "delete", "force_delete"))
 # By task name: a Stop or a Delete outranks every other request on the container, a Delete outranks a Stop, a forced
 # Delete a Delete, and a Deploy a start after reboot, which would start the deployment it replaces. A task named nowhere
@@ -274,7 +277,8 @@ def maintenance_admission(contract: str, view: ContainerView, settled: Settled |
 @dataclass(frozen=True)
 class Correction:
   """What reconciliation does about a container: `read` its record, `recover` from an operation that never settled,
-  `reset` a runtime that contradicts its record, `reboot_start` a deployed container after its worker rebooted, or
+  `reset` a runtime that contradicts its record, `reboot_start` a deployed container after its worker or its Docker
+  restarted, `record_crash` of one that ended by itself (its cause, how), or
   `resume` the request of its intent (`reconciliation`), with the cause: for `resume`, the intent."""
   kind: str
   cause: str | None = None
@@ -291,14 +295,37 @@ def recovery_incident(target: TargetRead, instance_id: str) -> str | None:
   return None
 
 
+def docker_restarted(settled: str, now: str | None) -> bool:
+  """Whether a worker's Docker started again, by itself or with the worker, between two of its starts (`name_docker_start`). One
+  whose process isn't known on either side tells only of the worker's boot."""
+  if now is None:
+    return False
+  (boot, _, pid), (boot_now, _, pid_now) = settled.partition(":"), now.partition(":")
+  return boot != boot_now or bool(pid and pid_now and pid != pid_now)
+
+
+def crash(settled: Settled, reading: RuntimeReading, docker_start: str | None, at: datetime | None) -> str | None:
+  """How a container that should run ended by itself, given when its worker reported it (`at`): it has been exited for
+  `CRASH_SETTLE_SECONDS` under the same Docker process it was left running on. None otherwise, also where that process
+  isn't known, since Docker may have stopped it."""
+  if (reading.state not in ("exited", "dead") or docker_start is None or ":" not in docker_start or settled.docker_start != docker_start
+          or at is None or reading.finished_at is None or reading.finished_at <= 0):
+    return None
+  if at.replace(tzinfo=timezone.utc).timestamp() - reading.finished_at / 1e9 < config.CRASH_SETTLE_SECONDS:
+    return None
+  return f"it exited with code {reading.exit_code}{', out of memory' if reading.oom_killed else ''}"
+
+
 def correction(target: TargetRead, runtime: Runtime, live: str | None, expected: Authority,
-               reporting: bool, boot_id: str | None = None) -> Correction | None:
+               reporting: bool, docker_start: str | None = None, at: datetime | None = None) -> Correction | None:
   """What to do about a container no operation is running on, from its record as last read, its runtime, whether its
-  worker reports and the worker's current boot id. A record never read is read; one whose read failed is read again
+  worker reports, and the current start of the worker's Docker (`name_docker_start`) with when it was reported. A record never
+  read is read; one whose read failed is read again
   while the worker reports, and only then is anything else done. Only a current runtime counts, and another Sage's
   record or runtime is left alone: a reset stops a runtime that contradicts its record, and a reboot start starts a
-  settled running deployment whose worker has rebooted since its settled boot id, or records the boot of one that runs
-  already: with the old one, a later crash would count as that reboot."""
+  settled running deployment whose worker or Docker has restarted since, or records the start of one that runs
+  already: with the old one, a later crash would count as that restart. One that ended by itself (`crash`) is recorded, so
+  that no later restart starts it, and one recorded so that runs again, started by hand, is recorded as running."""
   if live is not None:
     return None
   if target.kind == "unobserved":
@@ -320,11 +347,15 @@ def correction(target: TargetRead, runtime: Runtime, live: str | None, expected:
   if record.authority != expected:
     return Correction("reset", "restored")
   settled = record.settled
-  rebooted = (settled is not None and settled.runtime_goal == "running" and settled.result == "succeeded"
-              and record.applied is not None and boot_id is not None and settled.boot_id != boot_id)
+  deployed = (settled is not None and settled.runtime_goal == "running" and settled.result == "succeeded"
+              and record.applied is not None)
+  rebooted = deployed and docker_restarted(settled.docker_start or "", docker_start)
   if not (running and ours):
+    if (deployed and reading is not None and runs_deployment(reading, expected, record.applied.deployment_id)
+            and (cause := crash(settled, reading, docker_start, at)) is not None):
+      return Correction("record_crash", cause)
     if rebooted and reading is not None and not running and reading.authority in (None, expected):
-      return Correction("reboot_start", "worker_reboot")
+      return Correction("reboot_start", "docker_restarted")
     return None
   if reading.authority != expected:
     return Correction("reset", "restored")
@@ -332,7 +363,11 @@ def correction(target: TargetRead, runtime: Runtime, live: str | None, expected:
     return Correction("reset", "unexpected_running")
   if record.applied is None or not runs_deployment(reading, expected, record.applied.deployment_id):
     return Correction("reset", "unexpected_deployment")
-  return Correction("reboot_start", "worker_reboot") if rebooted and reading.state == "running" else None
+  if reading.state != "running":
+    return None
+  if settled.result == "failed":
+    return Correction("reboot_start", "runs_again")
+  return Correction("reboot_start", "docker_restarted") if rebooted else None
 
 
 def reconciliation(found: Correction | None, intent: str | None, reporting: bool) -> Correction | None:

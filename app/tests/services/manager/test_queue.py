@@ -235,7 +235,7 @@ class TestStores:
         store in TASK_NAMES.items() if store == Store.BEST_EFFORT} == {
         "apply_worker",
         "apply_dns",
-        "cleanup_orphan",
+        "record_crash", "cleanup_orphan",
         "repair_worker_stack",
         "repair_registry",
         "clean_registry",

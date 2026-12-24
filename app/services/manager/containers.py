@@ -235,7 +235,8 @@ class ContainersMixin:
         container.intent = container.intent_params = None
         logger.info(f"The Deploy of container {container.id} had reached its outcome when Sage restarted; not asked again.")
       found = reconciliation(correction(state.target, state.runtime, state.live, authority, received is not None,
-                                        received.snapshot.boot_id if received is not None else None),
+                                        received.snapshot.docker_start if received is not None else None,
+                                        received.snapshot.at if received is not None else None),
                              container.intent, received is not None)
       if found is None:
         continue
@@ -258,6 +259,8 @@ class ContainersMixin:
         self.request_reset(container, found.cause)
       elif found.kind == "reboot_start":
         self.request_reboot_start(container)
+      elif found.kind == "record_crash":
+        self.request_crash_record(container, found.cause)
       else:
         self.request_recovery(container, recovery_incident(state.target, instance.id))
 
@@ -285,11 +288,55 @@ class ContainersMixin:
                   params={"container_id": container.id, "cause": cause}, labels=self.container_labels(container))
 
   def request_reboot_start(self, container: Container):
-    """Queues the start of a container whose worker rebooted since its deployment ran."""
+    """Queues the start of a container whose worker or its Docker restarted since its deployment ran."""
     self.add_task(task=self.reboot_start, key=("reboot_start", container.id),
                   scopes={placement_scope(container.worker_id, container.id)}, executor="main",
                   params={"container_id": container.id}, labels=self.container_labels(container),
                   **precedence("reboot_start", container))
+
+  def request_crash_record(self, container: Container, cause: str):
+    """Queues the record of a container that ended by itself."""
+    self.add_task(task=self.record_crash, key=("record_crash", container.id),
+                  scopes={placement_scope(container.worker_id, container.id)}, executor="main",
+                  params={"container_id": container.id, "cause": cause}, labels=self.container_labels(container))
+
+  async def record_crash(self, container_id: str, cause: str):
+    """Settles a container that ended by itself failed with its `cause`, so that it stays down whatever restarts, until the
+    user deploys, stops or deletes it. It is still meant to run, so its scheduled backups fail and say so. Nothing when its record or its runtime, read again now, no
+    longer says so. The container itself is left as it is."""
+    container = Container.get_or_none(Container.id == container_id)
+    if container is None:
+      logger.info(f"Container {container_id} was deleted before its crash was recorded; nothing to do.")
+      return
+    instance = Instance.get()
+    authority = Authority(instance.id, instance.state_generation, container.id)
+    target = await Containers().read(container)
+    reading, _, docker_start = await self.inspect_runtime(container.worker_id, container.id)
+    record = target.record if target.kind == "present" else None
+    settled = record.settled if record is not None and record.authority == authority else None
+    if (
+        settled is None or (
+            settled.runtime_goal,
+            settled.result) != (
+            "running",
+            "succeeded") or settled.docker_start != docker_start or record.applied is None or recovery_incident(
+            target,
+            instance.id) is not None or reading.state not in (
+            "exited",
+            "dead") or not runs_deployment(
+            reading,
+            authority,
+            record.applied.deployment_id)):
+      logger.info(f"Container {container.id} is no longer as when it ended; nothing to record.")
+      return
+    try:
+      await Containers().write(container, replace(
+          record, settled=Settled(task_id.get(), "running", "failed", utcnow(), cause, docker_start)))
+    except Exception as error:
+      logger.error(f"That it ended could not be recorded on its worker: {error}")
+      raise TaskFailed()
+    record_container_event(container, "health", "observed", reason={"health": "exited", "cause": cause})
+    await mark(container, f"Ended by itself: {cause}. It stays down until it is deployed")
 
   async def recover_container(self, container_id: str, incident: str):
     """Recovers from an operation on the container that never settled, or from its unreadable record, once no task
@@ -394,32 +441,34 @@ class ContainersMixin:
     Notifications().notify(f"{name} was stopped: {RESETS[found.cause]}.", "warning", page, ("reset", container.id))
 
   async def reboot_start(self, container_id: str):
-    """Starts a container whose worker rebooted since its settled running outcome, keeping its applied deployment,
+    """Starts a container whose worker or its Docker restarted since its settled running outcome, keeping its applied deployment,
     once its record and runtime, read again now, still call for it. Its record is written only once it runs, since
     starting it again is harmless: one cut off leaves the record calling for it still, and one that runs by then is only
     recorded. A start that fails stops the container; one that can't be recorded leaves it running, and fails with a
     notice to be done again."""
     container = Container.get_or_none(Container.id == container_id)
     if container is None:
-      logger.info(f"Container {container_id} was deleted before its start after reboot; nothing to do.")
+      logger.info(f"Container {container_id} was deleted before its start after a restart; nothing to do.")
       return
     instance = Instance.get()
     authority = Authority(instance.id, instance.state_generation, container.id)
     target = await Containers().read(container)
     if target.kind != "present":
-      logger.info(f"Container {container.id}'s record is {target.kind}; nothing to start after reboot.")
+      logger.info(f"Container {container.id}'s record is {target.kind}; nothing to start.")
       return
-    reading, verified_at, boot_id = await self.inspect_runtime(container.worker_id, container.id)
-    found = correction(target, Runtime("known", reading), None, authority, True, boot_id)
+    reading, verified_at, docker_start = await self.inspect_runtime(container.worker_id, container.id)
+    found = correction(target, Runtime("known", reading), None, authority, True, docker_start)
     if found is None or found.kind != "reboot_start":
-      logger.info(f"Container {container.id} no longer needs a start after reboot; nothing to do.")
+      logger.info(f"Container {container.id} no longer needs a start after a restart; nothing to do.")
       return
     record = target.record
     operation = Operation(task_id.get(), "reboot_start", "executing")
-    record_container_event(container, "reboot_start", "admitted", operation, reason={"boot_id": boot_id},
-                           dedupe_key=f"{operation.id}:admitted")
-    logger.info(f"Worker rebooted ({record.settled.boot_id} -> {boot_id}); its deployment is {record.applied.deployment_id}.")
-    if reading.state != "running":
+    starts = reading.state != "running"
+    if starts:
+      record_container_event(container, "reboot_start", "admitted", operation, reason={"docker_start": docker_start},
+                             dedupe_key=f"{operation.id}:admitted")
+      logger.info(f"The worker or its Docker restarted ({record.settled.docker_start} -> {docker_start}); starting deployment "
+                  f"{record.applied.deployment_id}.")
       try:
         await Tailscale().stop_unit(container.worker_id, placement_unit(container.id))
       except Exception as error:
@@ -428,19 +477,19 @@ class ContainersMixin:
         await Tailscale().exec_command(
             container.worker_id, f"docker compose -p {runtime_name(container.id)} start",
             timeout=config.CONTAINER_DOWN_TIMEOUT_SECONDS, unit=placement_unit(container.id))
-        reading, verified_at, boot_id = await self.inspect_runtime(container.worker_id, container.id)
+        reading, verified_at, docker_start = await self.inspect_runtime(container.worker_id, container.id)
         if reading.state != "running":
           raise Exception(f"The container is {reading.state} after it was started.")
         if not runs_deployment(reading, authority, record.applied.deployment_id):
           raise Exception(f"The container runs deployment {reading.deployment_id}, not {record.applied.deployment_id}.")
       except Exception as error:
         await self.fail_lifecycle(container, replace(record, operation=operation), error)
-    logger.info(f"Running deployment {record.applied.deployment_id} on boot {boot_id}, verified.")
+    logger.info(f"Running deployment {record.applied.deployment_id} on Docker {docker_start}, verified.")
     self.request_worker_reconcile(container.worker_id)
     now = utcnow()
     try:
       await Containers().write(container, replace(
-          record, settled=Settled(operation.id, "running", "succeeded", now, boot_id=boot_id),
+          record, settled=Settled(operation.id, "running", "succeeded", now, docker_start=docker_start),
           operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
                             verified_on_worker_at=verified_at)))
     except Exception as error:
@@ -448,12 +497,16 @@ class ContainersMixin:
       record_container_event(container, "reboot_start", "failed", operation, reason={"error": reason},
                              dedupe_key=f"{operation.id}:failed")
       name, page = self.container_notice(container)
-      Notifications().notify(f"{name} runs after its worker's reboot, but that could not be recorded on its worker. Sage tries "
-                             f"again until it is: {error}", "warning", page, ("reboot_start", container.id))
+      Notifications().notify(f"{name} runs again, but that could not be recorded on its worker. "
+                             f"Sage tries again until it is: {error}", "warning", page, ("reboot_start", container.id))
       raise TaskFailed(reason)
-    record_container_event(container, "reboot_start", "succeeded", operation, reason={"boot_id": boot_id},
-                           dedupe_key=f"{operation.id}:succeeded")
-    await mark(container, "Started after worker reboot")
+    if starts:
+      record_container_event(container, "reboot_start", "succeeded", operation, reason={"docker_start": docker_start},
+                             dedupe_key=f"{operation.id}:succeeded")
+      await mark(container, "Started after its worker or Docker restarted")
+    else:
+      record_container_event(container, "health", "observed", reason={"health": "running"})
+      await mark(container, "Found running, and recorded so")
     self.check_container_state()
 
   def request_record_read(self, container: Container):
@@ -730,7 +783,7 @@ class ContainersMixin:
       await Tailscale().exec_command(
           host, f"docker compose -f {directory}/docker-compose.yml up -d --wait --remove-orphans",
           timeout=config.CONTAINER_UP_TIMEOUT_SECONDS, unit=unit)
-      reading, verified_at, boot_id = await self.inspect_runtime(container.worker_id, container.id)
+      reading, verified_at, docker_start = await self.inspect_runtime(container.worker_id, container.id)
       if reading.state != "running":
         raise Exception(f"The container is {reading.state} after the deploy.")
       if not runs_deployment(reading, record.authority, operation.id):
@@ -739,7 +792,7 @@ class ContainersMixin:
       now = utcnow()
       await Containers().write(container, replace(
           record, applied=Applied(operation.id, deployment_hash(deploy), now, image, deploy.emergency_mode, build),
-          settled=Settled(operation.id, "running", "succeeded", now, boot_id=boot_id),
+          settled=Settled(operation.id, "running", "succeeded", now, docker_start=docker_start),
           operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
                             verified_on_worker_at=verified_at)))
     except Exception as error:

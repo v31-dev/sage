@@ -125,7 +125,7 @@ type HistoryAction =
 // What people call each operation on a container and each action of its history.
 export const OPERATION_LABELS: Record<ContainerOperation | HistoryAction, string> = {
   deploy: 'Deploy',
-  reboot_start: 'Start after reboot',
+  reboot_start: 'Start after restart',
   stop: 'Stop',
   delete: 'Delete',
   force_delete: 'Delete',

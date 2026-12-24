@@ -41,14 +41,14 @@ class Applied:
 
 @dataclass(frozen=True)
 class Settled:
-  """The verified outcome of the last intentional action: the runtime it left, whether it succeeded, and the worker's
-  boot id when it left the container running."""
+  """The verified outcome of the last intentional action: the runtime it left, whether it succeeded, and the start of
+  the worker's Docker (`name_docker_start`) it left the container running on."""
   operation_id: str
   runtime_goal: str
   result: str
   committed_at: datetime
   reason: str | None = None
-  boot_id: str | None = None
+  docker_start: str | None = None
 
 
 @dataclass(frozen=True)
@@ -135,12 +135,12 @@ def decode_record(text: str) -> TargetRecord:
                    time(value["committed_at"]), text_of(value["image"]), value["emergency_mode"], text_of(value["build"], nullable=True))
 
   def settled(value):
-    value = fields(value, ("operation_id", "runtime_goal", "result", "committed_at", "reason", "boot_id"))
+    value = fields(value, ("operation_id", "runtime_goal", "result", "committed_at", "reason", "docker_start"))
     decoded = Settled(text_of(value["operation_id"]), choice(value["runtime_goal"], GOALS), choice(value["result"], RESULTS),
                       time(value["committed_at"]), text_of(value["reason"], nullable=True),
-                      text_of(value["boot_id"], nullable=True))
-    if (decoded.runtime_goal == "running") != (decoded.boot_id is not None):
-      raise ValueError("A running outcome, and only one, carries a boot id.")
+                      text_of(value["docker_start"], nullable=True))
+    if (decoded.runtime_goal == "running") != (decoded.docker_start is not None):
+      raise ValueError("A running outcome, and only one, carries the start of Docker it runs on.")
     return decoded
 
   def details(value):

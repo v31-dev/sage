@@ -71,8 +71,9 @@ class TestTelegrafConfig:
   def test_it_is_toml_with_the_inputs_the_manager_reads(self):
     assert set(telegraf_config()["inputs"]) == {"cpu", "mem", "system", "disk", "net", "docker", "net_response", "file"}
 
-  def test_it_reads_the_workers_boot_id(self):
-    (boot,) = telegraf_config()["inputs"]["file"]
+  def test_it_reads_the_workers_boot_id_and_dockers_process(self):
+    boot, docker = telegraf_config()["inputs"]["file"]
+    assert docker == {**boot, "files": ["/host/run/docker.pid"], "name_override": "docker_pid"}
     assert boot == {"files": ["/proc/sys/kernel/random/boot_id"], "data_format": "value", "data_type": "string",
                     "name_override": "boot"}
 

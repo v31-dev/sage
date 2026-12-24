@@ -656,6 +656,15 @@ class TestAutomaticLiveBackup:
     assert events(container) == [("backup_live_automatic", "rejected", {"refusal": "not_running"})]
     assert notices() == [("error", "Automatic backup of dump from Demo / Web on w1 failed: it is not running", PAGE)]
 
+  async def test_one_that_ended_by_itself_fails_it_with_a_notice_too(self, manager, worker_host, container, dump, notices):
+    running(container, worker_host)
+    worker_host.run(container, "exited d0")
+    await manager.record_crash(container.id, "it exited with code 1")
+    assert worker_record(container).settled.reason == "it exited with code 1"
+    with pytest.raises(TaskFailed):
+      await self.take(manager, container, dump)
+    assert notices() == [("error", f"Automatic backup of dump from Demo / Web on w1 failed: {REFUSALS['not_running']}", PAGE)]
+
   async def test_a_failed_command_is_told_and_leaves_the_container_running(
           self, manager, worker_host, container, dump, notices):
     running(container, worker_host)
@@ -928,7 +937,7 @@ class TestAutomaticBackup:
     running(container, worker_host)
     worker_host.boot_id = "00000000-0000-0000-0000-000000000002"
     await take(manager.backup_automatic, container, volumes[:1])
-    assert worker_record(container).settled == replace(deployed(container).settled, boot_id=worker_host.boot_id)
+    assert worker_record(container).settled == replace(deployed(container).settled, docker_start=worker_host.boot_id)
 
   async def test_a_failed_archive_is_the_tasks_failure_and_the_runtime_comes_back(
           self, manager, worker_host, container, volumes, notices):
@@ -1593,7 +1602,7 @@ class TestInterruptedAutomaticBackup:
     assert worker_host.units() == [] and notices() == []
     record = worker_record(container)
     assert (record.operation.phase, record.operation.outcome) == ("settled", "interrupted")
-    assert record.settled == replace(deployed(container).settled, boot_id=NEW_BOOT_ID)
+    assert record.settled == replace(deployed(container).settled, docker_start=NEW_BOOT_ID)
     assert worker_host.runtime(container) == "running d0"
     assert [transition for _, transition, _ in events(container)] == ["interrupted", "recovered"]
 

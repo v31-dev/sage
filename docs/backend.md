@@ -151,14 +151,14 @@ in every case, with ⚠️ and the pattern's number where Sage doesn't follow it
 3. **An interruption doesn't change what was asked.** Afterwards, Sage returns each resource to the state last asked of
    it, if it still knows exactly what that was. An interruption is Sage itself being cut off, a worker or its Docker
    restarting under applications that were running, whoever caused it, or Sage's own pause for a backup. A container that
-   ran before its worker rebooted is started again, one you stopped stays stopped, and a Deploy that a restart of Sage cut
+   ran before its worker or its worker's Docker restarted is started again, one you stopped stays stopped, and a Deploy that a restart of Sage cut
    off is asked again, unless its settings changed meanwhile, and so is the build it waits for. A backup or a restore is an
    action, not a state to return to, so it isn't repeated.
 4. **A failure is an answer.** Sage tries again only what is harmless to repeat. For the rest, the user decides. Work
    that Sage sees go wrong has failed, also when it loses its worker: the work may be what took the worker down, so a Deploy
    or a build isn't asked again. A Stop, a Delete or a DNS record is tried again until it is done. A container whose
-   Deploy failed stays down until you deploy it. One that crashed, or was stopped by hand on its worker, stays down and
-   shows it until you deploy it or its worker reboots. A schedule asks again at its next time.
+   Deploy failed stays down until you deploy it. One that ended by itself, whatever its exit code, or was stopped by hand on
+   its worker, stays down and shows it until you deploy it, also when its worker restarts. A schedule asks again at its next time.
 5. **Partial data is never treated as good.** A volume whose restore didn't finish can't be backed up or deployed until
    you acknowledge it.
 6. **What can't be trusted is stopped.** That is a container that contradicts its record, such as one running after a
@@ -171,9 +171,12 @@ in every case, with ⚠️ and the pattern's number where Sage doesn't follow it
 Work on a container begins once its record is written. When that fails, as on a full disk, the work fails with the
 container left as it was. A Stop, a Delete and a reset stop the container all the same: a
 Delete then goes on to remove its files, which may be what frees the disk, and a Stop is asked again until it is recorded.
-A start after a worker's reboot writes no record before it, since it is harmless to repeat: one that is cut off is done
+A start after a restart of the worker or its Docker writes no record before it, since it is harmless to repeat: one that is cut off is done
 again, or only recorded if the application runs by then. One that can't be recorded leaves the application running, sends
-a notice and is done again.
+a notice and is done again. The record holds the start of Docker the container was left running on, the worker's boot ID with
+dockerd's process ID (`docker_start`), and a report with another one tells of a restart. A container that has been exited for
+`CRASH_SETTLE_SECONDS` under the same Docker ended by itself, and is recorded as failed. Started again by hand, it is recorded as running. Where a worker has no
+`/run/docker.pid`, only its boots are known, and a crash isn't recorded.
 
 A backup writes its container's record only when it pauses the container: a scheduled one of a running container whose
 volume has no backup command. It tries once to bring the container back and never stops it for good. Recovery tries the same once more (`resume_runtime`).

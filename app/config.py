@@ -90,6 +90,9 @@ BACKUP_SLOT_BUFFER_SECONDS = 300
 # An error or warning notice the same as one sent this recently (seconds) is held back from every channel, its row
 # included, unless a success of its key was sent after it.
 NOTIFICATION_REPEAT_WINDOW_SECONDS = 900
+# How long a container has to have been exited, with the same Docker running, to have crashed: as Docker or the worker
+# shuts down, a last report can list what they stopped. Docker gives each container 10 seconds to end.
+CRASH_SETTLE_SECONDS = 60
 RENEWAL_THRESHOLD_DAYS = 7
 DNS_PROPAGATION_TIMEOUT = 180
 DNS_POLL_INTERVAL = 5
