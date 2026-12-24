@@ -9,6 +9,9 @@ It is a record of what the code did at the commit each category names, written b
 decided. Only the `scenario-catalog` skill updates these files, one category at a time, so later changes may be missing:
 where they differ, the code is right.
 
+Each entry has a number that stays the same, and a variant its entry's number with a letter, so "Builds 12a" names one. New
+entries get the next number, wherever they stand in the file.
+
 **What started it** (main entries; the variants under one inherit it)
 
 - 👤 you, done or refused at once
@@ -43,7 +46,7 @@ where they differ, the code is right.
 ### [Projects, applications and their configuration](scenarios/projects-applications-and-their-configuration.md)
 
 _Creating, editing, importing, exporting, cloning and deleting projects and applications, with their variables, files, volumes and response headers, and what a change means for what already runs. The backups that a deleted volume leaves are in Stored backups._
-_Last checked: never._
+_Last checked: `284e9e5`._
 
 ### [Deploying, stopping and deleting containers](scenarios/deploying-stopping-and-deleting-containers.md)
 
@@ -60,10 +63,10 @@ _Last checked: `f04a644`._
 _What happens to a container while nobody is acting on it: its application crashes, hangs or turns unhealthy, its worker reboots or goes silent, it is changed by hand, or its record or its runtime is missing, unreadable or left over; and opening a shell in it. A cut-off Deploy, Stop or Delete is in Deploying, stopping and deleting containers, a cut-off backup or restore in Volume backups or Volume restores._
 _Last checked: `f04a644`._
 
-### Domains and discovery
+### [Domains and discovery](scenarios/domains-and-discovery.md)
 
 _A Domain's creation, change and deletion, its DNS records and routes, the requests that reach an application through it, calls between applications, and the discovery files. Certificates, tunnels and the account behind them are in Certificates and Cloudflare._
-_Last checked: never._
+_Last checked: `284e9e5`._
 
 ## Backups
 
@@ -80,12 +83,12 @@ _Last checked: `401aea6`._
 ### [Stored backups](scenarios/stored-backups.md)
 
 _The backups already in S3, of volumes and of the platform: listing, finding, downloading, noting and deleting them, clearing the store, their retention, and what is changed in S3 by hand or by another Sage._
-_Last checked: never._
+_Last checked: `284e9e5`._
 
 ### [Platform backups and restores](scenarios/platform-backups-and-restores.md)
 
 _Backing up Sage's own configuration, by hand or by its schedule, and restoring it, also on a new Sage, with what a restore means for the workers, containers and Domains as they are by then. A platform backup's slot missed while Sage was down is here too._
-_Last checked: never._
+_Last checked: `284e9e5`._
 
 ## Workers
 
@@ -97,7 +100,7 @@ _Last checked: `929eeb8`._
 ### [Running workers](scenarios/running-workers.md)
 
 _A worker that is set up: its connection, reports and status, its reboot, its own services with their repair, its disk, memory and clock, and the daily cleanup on it. What its containers do meanwhile is in Running containers, its registry in Builds, its tunnel in Certificates and Cloudflare._
-_Last checked: never._
+_Last checked: `284e9e5`._
 
 ## Sage
 
@@ -111,17 +114,17 @@ _Last checked: `929eeb8`._
 _Saving, testing and checking the settings, S3 and the notification channels among them, the status each section shows, what saving another S3 means for the backups, the sending of notices and of the daily summary, and the overview on Home. What an unavailable service does to other work is with that work._
 _Last checked: `269a4ab`._
 
-### Metrics, logs and history
+### [Metrics, logs and history](scenarios/metrics-logs-and-history.md)
 
 _What is collected and kept to look at later: the graphs, the logs of applications, requests and tasks, the events and the history of tasks, with the gaps in them, their retention and the daily cleanup of what Sage keeps itself._
-_Last checked: never._
+_Last checked: `284e9e5`._
 
 ### [Sage itself](scenarios/sage-itself.md)
 
 _The manager's own life: its first start, a restart, stop, kill or pause, its queue and database, disk and tailnet connection, changed environment variables, a second Sage beside it, removing it, how its pages are reached, and their losing contact with it. What a first start or a changed variable does at Cloudflare and to the certificates is in Certificates and Cloudflare. What an interruption does to one piece of work is with that work. Upgrades are in Upgrading Sage._
-_Last checked: never._
+_Last checked: `284e9e5`._
 
 ### [Upgrading Sage](scenarios/upgrading-sage.md)
 
 _New releases and how Sage finds them, an upgrade with what it changes in Sage's data and leaves to do by hand, a start that refuses the data, and going back to an earlier version. The workers' setup after an upgrade is in Adding, changing and removing workers._
-_Last checked: never._
+_Last checked: `284e9e5`._
