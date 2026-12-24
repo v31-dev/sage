@@ -8,7 +8,7 @@ description: "Use only when the user explicitly invokes audit-codebase. Audit Sa
 Run only when the user explicitly invokes this skill. A general review or validation request does not qualify.
 
 Audit each module against the rules that describe its code, then turn what the audit learned into a catalog of
-mechanical checks (invariant tests, lint rules) that would keep it audited. Findings only: change no code, tests, docs
+mechanical checks (invariant tests, lint rules) that would keep it audited, and name the rules that no longer earn their place. Findings only: change no code, tests, docs
 or tracker.
 
 One pass over a whole module spreads its attention across every rule and misses violations a later run finds. So each
@@ -50,17 +50,21 @@ client has no subagents, run the same phases inline, one after another.
    - Suggest an `AGENTS.md` change alongside a finding only when a missing or unclear rule would let the same
      class of mistake recur and code or tests alone cannot adequately prevent it. Prefer tightening an existing
      rule in its owning file. Omit one-off lessons and duplicate guidance.
+   - Go through the catalogs' `Rules to remove or shorten` and keep only those you agree with after reading the rule and
+     its check.
    - Tracker cross-check, last: read `sage/todos/todo.md`, its open detail files and `sage/todos/BACKLOG.md` in the
      memory repo (see `AGENTS.md` › Agent Memory), and mark each finding and check candidate as already tracked (with
      the item), related, or new. Don't change a finding to fit the tracker.
    - Write `<run dir>/README.md`: subject (SHA, tree state, modules), a table of the verified `bug` and
      `structure` findings across modules (`# | Module | Class | Finding | Instances | Where | Tracker`), the top check
-     candidates (`# | Module | Check | Mechanism | Value | Tracker`), what each group report's Coverage section says
+     candidates (`# | Module | Check | Mechanism | Value | Tracker`), the rules to remove or shorten
+     (`# | Rule | Change | Why`), what each group report's Coverage section says
      was not read, and links to every report.
 
 ## Hand-off
 
-Reply with the README's path, the findings table, the top check candidates and the coverage gaps. Then ask which
-findings or candidates to promote to the tracker. A promoted item gets its full self-contained details copied into its
+Reply with the README's path, the findings table, the top check candidates, the rules to remove or shorten and the coverage
+gaps. Then ask which findings, candidates or rule changes to promote to the tracker. A promoted item gets its full self-contained details copied into its
 detail file, with no link back to the scratch reports, including each finding's **Sweep** line: its fix covers every
-hit of that search, and a check proposed for it must flag every one of those hits.
+hit of that search, and a check proposed for it must flag every one of those hits. A promoted `bug` also takes over the
+unit test the catalog proposes for it, or the reason why none is worth it.

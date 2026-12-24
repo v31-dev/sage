@@ -36,7 +36,7 @@ Sage is a single-manager + workers micro-PaaS using Tailscale for node connectiv
 
   They state principles. A new case goes under the one that covers it, never into the list.
 - **How much a failure deserves:**
-  1. **Never**, however rare: lose or corrupt data, treat partial data as good, touch another Sage's resources, wedge the Manager, or show something false as true. Scopes and restart recovery hold this strictly.
+  1. **Never**, however rare: lose or corrupt data, treat partial data as good, touch another Sage's resources, wedge the Manager, or show a false state or result as true. Scopes and restart recovery hold this strictly.
   2. **Recover alone:** a Manager restart, a worker reboot, or a brief connection drop. This means reaching a known, honest state through the general recovery path.
   3. **Fail visibly:** everything else, including two of these together. When Sage has a reason to act, stopping with a clear error and a notice is always acceptable.
 
@@ -61,7 +61,7 @@ Sage is a single-manager + workers micro-PaaS using Tailscale for node connectiv
 - **One owner per fact and logic:** services own facts; Manager derives from them and holds only its own bookkeeping. Model variants as data tables, not ad-hoc branches. UI components own their logic via props. Check whether an existing owner fits before adding a file, store, composable, or flag; split files by concept (not layer) when mixed — ownership beats fewer files.
 - **Stock tools over custom code:** render config for stock tools (Traefik, Telegraf, Vector) before writing custom agents. Keep workers minimal and manager code simple over micro-optimizing memory.
 - **Machinery must earn its place:** judge complexity as the global rules say. New saved state, a flag, a record field, a failure type or a special path needs level 1 or 2 of [how much a failure deserves](#core-context-to-preserve) to justify it.
-- **Weigh a finding before fixing it,** whoever reports it: (1) find its scenario in [docs/scenarios.md](docs/scenarios.md), and stop if it follows the patterns; (2) find its cause and what else shares it; (3) ask how much it deserves; (4) look for something to remove before adding; (5) propose to change the code or, seldom, the pattern.
+- **Weigh a finding before fixing it,** whoever reports it: (1) work out what happens from the code, and stop if it follows the [behaviour patterns](#core-context-to-preserve) and does no level 1 harm ([docs/scenarios.md](docs/scenarios.md) may describe it, but records what happens, not what is right); (2) find its cause and what else shares it; (3) ask how much it deserves; (4) look for something to remove before adding; (5) propose to change the code or, seldom, the pattern.
 - **Clean code beats a small gain:** skip minor cosmetic tweaks or fragile optimizations requiring awkward machinery (character-width math, measured-height offsets); explain why and offer a clean partial option if one exists.
 - **Clean user-facing artifacts:** keep internal dev history (sprints, trackers, "was X before") and manual upgrade steps out of docs, UI text, and release notes (only migration steps name the schema version they convert from; release notes follow `.agents/skills/release-notes/SKILL.md`).
 
@@ -83,7 +83,7 @@ Sage is a single-manager + workers micro-PaaS using Tailscale for node connectiv
 
 - Release notes: [.agents/skills/release-notes/SKILL.md](.agents/skills/release-notes/SKILL.md).
 - Engine soundness audits (user-invoked): [.agents/skills/sage-engine-review/SKILL.md](.agents/skills/sage-engine-review/SKILL.md).
-- What happens in every scenario, kept in [docs/scenarios.md](docs/scenarios.md) (user-invoked; other work needn't keep that file up to date): [.agents/skills/scenario-catalog/SKILL.md](.agents/skills/scenario-catalog/SKILL.md).
+- What happens in every scenario, kept in [docs/scenarios.md](docs/scenarios.md) and a file for each category (user-invoked; other work needn't keep them up to date): [.agents/skills/scenario-catalog/SKILL.md](.agents/skills/scenario-catalog/SKILL.md).
 - Code audit against the rules, with a checks catalog (user-invoked): [.agents/skills/audit-codebase/SKILL.md](.agents/skills/audit-codebase/SKILL.md).
 
 ## Agent Memory

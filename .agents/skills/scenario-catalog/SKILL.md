@@ -1,6 +1,6 @@
 ---
 name: scenario-catalog
-description: "Use only when the user explicitly invokes scenario-catalog. Work out the categories of docs/scenarios.md from the code, or bring one category up to date with every scenario Sage has in it, and suggest refinements to the categories and the behaviour patterns."
+description: "Use only when the user explicitly invokes scenario-catalog. Work out the categories of docs/scenarios.md from the code, or bring one category's file up to date with every scenario Sage has in it."
 ---
 
 # Scenario Catalog
@@ -10,15 +10,18 @@ qualify.
 
 [docs/scenarios.md](../../../docs/scenarios.md) says what happens **today** in every scenario of Sage: what users do, what Sage
 does by a schedule or by itself, and what happens outside it. Someone debugging Sage looks their situation up in it, however
-rare or ordinary it is. This skill is the only one that updates it: other work neither has to read it nor keep it in step.
+rare or ordinary it is. It holds the introduction, the legend and the categories, each with its scope and the commit it was last
+checked at; the entries are in a file for each category, `docs/scenarios/<category>.md`. This skill is the only one that updates
+them: other work neither has to read them nor keep them in step.
 
-This is not a bug hunt. An entry's text records what happens without judging it; its flag is the only judgement. Change no
-code, tests, rules or other docs.
+The result is a record of one commit, and evidence for a review that the user does afterwards in another session. That review
+works out causes, fixes and tests, so propose none here. This is not a bug hunt: an entry's text records what happens without
+judging it; its flag is the only judgement. Change no code, tests, rules or other docs.
 
 ## Modes
 
-The invocation names one. If it doesn't, or names several categories, list the categories with their number of entries and when
-each was last checked, and ask which one to run.
+The invocation names one. If it doesn't, or names several categories, list them with their number of entries and when
+each was last checked, as `check_catalog.py` prints them, and ask which one to run.
 
 - **Categories:** work out the categories from the code, then compare the catalogue's headings and entries with them. The entries are
   judged by their text, not verified in the code. No entry is written or reworded.
@@ -34,7 +37,7 @@ category after it.
 - **Stay independent.** The tracker stays closed for the whole run, its index too, so that known findings neither lead the run nor get
   left out as known. Don't open earlier versions of the catalogue, in git or elsewhere, or the folders of other runs.
 - **Read only the frame of the catalogue:** its introduction and legend (`sed '/^## /q' docs/scenarios.md`), and its headings with their
-  scopes (`grep -E '^(##|_)' docs/scenarios.md`). The entries stay closed until the step that opens them, and in a
+  scopes (`grep -E '^(##|_)' docs/scenarios.md`). The files in `docs/scenarios/` stay closed until the step that opens them, and in a
   categories run the headings too, until step 4.
 - **Run directory:** `<session scratchpad>/scenarios-<short-sha>-<YYYYMMDD>/`, always a new one: append the next free number if it
   exists.
@@ -51,9 +54,9 @@ might look for in it that is in another category. It names no finding or expecte
    split what is too big, and join small ones that share most of theirs.
 3. Write `<run dir>/plan.md`: each category with its scope and the ids of its starts, each start in one category. Check it with
    `list_starts.py --missing <run dir>/plan.md`.
-4. **Without headings in the catalogue,** write yours into it, in the order a user would look for them: `###` headings as below, under `##`
+4. **Without headings in the catalogue,** write yours into `docs/scenarios.md`, in the order a user would look for them: `###` headings as below, under `##`
    headings where that helps to scan them. The run ends here.
-5. **With headings,** read the whole catalogue and compare it with your plan. Judge the entries by their text, and open the code behind one only
+5. **With headings,** read the whole catalogue, each category's file included, and compare it with your plan. Judge the entries by their text, and open the code behind one only
    where that leaves a doubt: what it happens to, or whether two that look like doubles differ. Whether entries are true or complete is for
    the runs on their category.
    - **Headings:** look for a category or part of one that only your plan has, one that is too big or too small, two that overlap, a scope that
@@ -61,13 +64,26 @@ might look for in it that is in another category. It names no finding or expecte
      serves as well stays, and one that was never checked isn't too small for having no entries.
    - **Entries:** look for one that another category's scope fits better, and for the same scenario in two categories.
 6. Hand off one list of proposed changes: headings and scopes to change, entries to move (from, to and why), and doubles to merge (which stays, and
-   what it takes over from the other). Change the file only after the user agrees, moving entries as they are. No change is a valid result.
+   what it takes over from the other). Change the files only after the user agrees, moving entries as they are. No change is a valid result.
 
 ```
 ### <Category>
 
 _<Scope in one line.>_
 _Last checked: never._
+```
+
+### A category's file
+
+A category gets its file with its first entry, named after the title in lower case with hyphens. Its heading then links it,
+`### [<Category>](scenarios/<category>.md)`. A renamed category renames its file.
+
+```
+# <Category>
+
+The marks, and what this category covers, are explained in [Scenarios](../scenarios.md).
+
+<entries>
 ```
 
 ## One category
@@ -82,11 +98,11 @@ _Last checked: never._
    - Go through the starts, one after another, and cross each with [what can go wrong](#what-can-go-wrong). Then go through
      [what counts as a scenario](#what-counts-as-a-scenario) for what no start covers.
    - Search the category's code for each notice, refusal, status word, timeout, limit and retry: a scenario has to lead to it.
-   - Number every scenario, a variant under its scenario, with its `file:line` evidence on a line below it.
+   - Number every scenario, a variant under its scenario, with its evidence as `path:function` on a line below it.
 4. **Check the coverage** in `<run dir>/coverage.md`: a table of the starts, by their ids, by the lines of [what can go wrong](#what-can-go-wrong),
    each cell with the entries' numbers or why there is none ("same as 12", "can't happen: …"). Fill the gaps. Then
    `list_starts.py --missing <run dir>/plan.md <run dir>/coverage.md` has to find none.
-5. **Reconcile.** Only now open the category's entries, and those of the others only where a scope borders on this one.
+5. **Reconcile.** Only now open the category's file, and those of the others only where a scope borders on this one or the search below leads.
    - Write into `<run dir>/merge.md` what became of each of your entries: added, in the catalogue already (which entry), another category's, or
      wrong. None is dropped as minor.
    - Read the code again behind every entry that gets a flag or that corrects or contradicts another, and a sample of the rest. If one of a
@@ -95,16 +111,16 @@ _Last checked: never._
      that: check it in the code. `git diff` from the category's "Last checked" commit shows what changed since.
    - What can't be settled by reading stays, with "(not verified)".
    - An entry that belongs to another category goes there only if it is missing there.
+   - Search the other categories' files for the `path:function` that each of your entries ends with. Where one describes the same
+     behaviour, both get the same flags: read the code again and correct the wrong one, there too. Where it is the same scenario, leave
+     it there and name the double in the hand-off.
    - **No change is a valid result** of this step, when all your entries are in the catalogue already. Rewording one that is already true
      is not a change.
-6. **Mark and flag** each entry as the legend says, and set the category's "Last checked" to the subject's short SHA. Then
+6. **Mark and flag** each entry as the legend says, create [the category's file](#a-categorys-file) if it has none, and set the category's "Last checked" in `docs/scenarios.md` to the subject's short SHA. Then
    `python3 -I .agents/skills/scenario-catalog/scripts/check_catalog.py` has to report no problems.
-7. **Step back.** Report as suggestions only, and leave out when there are none:
-   - **Patterns:** group the category's ⚠️ entries by cause. For each cause suggest one of two: change the code, which is the usual answer, or change
-     the pattern. The patterns state principles, not cases: suggest a change only when a principle is wrong, unclear or contradicts
-     another, never to list another case.
-   - **This category:** a scope or heading that didn't fit, a category too big to read and enumerate well in one run or too small for one of its
-     own, entries that would be found better elsewhere, or a marker when several entries fit none.
+7. **Step back.** Report as suggestions only, and leave out when there are none: a scope or heading that didn't fit, a category too big
+   to read and enumerate well in one run or too small for one of its own, entries that would be found better elsewhere, or a marker
+   when several entries fit none.
 
 ## What counts as a scenario
 
@@ -164,14 +180,14 @@ where you inferred it.
 The catalogue describes behaviour; the [patterns](../../../docs/backend.md#recovery) say what behaviour is wanted, and ⚠️ with a
 pattern's number marks where the two differ. ⚠️0 marks harm that must never happen (level 1 of "How much a failure deserves" in
 [AGENTS.md](../../../AGENTS.md#core-context-to-preserve)) and that no pattern names. Judge every entry by both, also one that
-works as designed. Any other flag that can't name a pattern is wrong, or a pattern is missing: say which in step 7 and don't
-add the flag. A flag stays until the code or the pattern changes: no difference is marked as accepted.
+works as designed. A false state or result is one the user would act on wrongly, such as a container shown as running that isn't
+or a failed action shown as done; an imprecise reason or label is none. Any other flag that can't name a pattern is wrong: leave
+it out, and name the entry in the hand-off if its outcome still seems wrong. A flag stays until the code or the pattern changes: no difference is marked as accepted.
 
 Judge the ending (✅ ⏳ ❌) of the operation itself, not only of the application. The user reviews the result before committing it.
 
 ## Hand-off
 
-Reply with what changed (added, corrected, removed, or no change) with the number of entries before and after, the entries most
-worth knowing, what was covered least, and any suggestions. For a categories run, reply with the categories, their scopes and number of
-starts, and the closest calls. Then ask which suggestions to take up. A suggestion about code goes to the tracker only when the user
-says so, with its details copied in full.
+Reply with what changed (added, corrected, removed, or no change) with the number of entries before and after, the flagged entries
+and others most worth knowing, doubles in other categories, what was covered least, and any suggestions about the categories. For a categories run, reply with the
+categories, their scopes and number of starts, and the closest calls. Then ask which suggestions to take up.
