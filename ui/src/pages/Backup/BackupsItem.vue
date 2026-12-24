@@ -123,7 +123,7 @@ async function onConfirmRestore() {
     v-model:open="restoreOpen"
     :title="`Restore backup ${formatDate(props.backup.created_at)}`"
     description="Restore platform backup"
-    body="The configuration is replaced by this backup's and the history (events, notifications, tasks) starts empty; the S3 settings stay as they are. Containers are stopped and show an error until they are deployed again, and containers that aren't in the backup are removed from their workers with their volumes' data. This can't be undone."
+    body="The configuration is replaced by this backup's and the history (events, notifications, tasks) starts empty; the S3 settings stay as they are. Containers are stopped and show an error until they are deployed again, and containers that aren't in the backup are removed from their workers with their volumes' data. The data of a volume that isn't in the backup is deleted when its container is next deployed. Workers that aren't in the backup are no longer managed; adding one again deletes the containers on it with their volumes' data. This can't be undone."
     confirm-text="Restore"
     :refusal="restoreRefusal"
     destructive

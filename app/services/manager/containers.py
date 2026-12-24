@@ -888,7 +888,8 @@ class ContainersMixin:
     else:
       self.request_worker_reconcile(container.worker_id)
     if record is None:
-      Notifications().notify(f"{name} deleted from Sage; the worker could not be reached, so its files stay there.",
+      Notifications().notify(f"{name} deleted from Sage. Its worker could not be reached: the container and its volumes' "
+                             "data are deleted there once it is back online.",
                              "warning", page, ("delete", container.id))
     else:
       Notifications().notify(f"{name} deleted.", "success", page, ("delete", container.id))

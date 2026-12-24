@@ -204,9 +204,8 @@ def migrate(db: SqliteDatabase, baseline: str, steps: list, latest: str, disposa
               copy = copy_beside(Path(db.database), f"migration-{version}")
             except (sqlite3.Error, OSError) as e:
               raise SchemaRefused(db.database, f"its copy from before the migration could not be written ({e}).") from e
-            logger.info(f"Copied [{db.database}] to [{copy}] before migrating it: put it back to return to version "
-                        f"[{version}] with the release that wrote it. It is kept [{config.MIGRATION_COPY_RETENTION_DAYS}] "
-                        "days.")
+            logger.info(f"Copied [{db.database}] to [{copy}] before migrating it, for safety only: going back to an "
+                        f"earlier version is not supported. It is kept [{config.MIGRATION_COPY_RETENTION_DAYS}] days.")
           actions = []
           for number, step in pending:
             try:

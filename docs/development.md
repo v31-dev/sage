@@ -269,12 +269,11 @@ migrates what the older version left. The rules are in [app/AGENTS.md](../app/AG
 **Database.** `PRAGMA user_version` is the number of the last step applied, and the steps are one ordered list in
 `app/services/db/migrations/`, a module each beside the baseline's, run by the runner every SQLite file shares (`app/services/db/migrator.py`). A database at version 0 is the baseline, 0.1.3, and must have exactly its schema; an
 older one is refused, and running 0.1.3 on it once brings it to the baseline. A database at a version above the
-latest is refused too, so going back to an earlier release after an upgrade means restoring the backup taken before
-it, or putting back the copy below. At boot every pending step runs in order, then the schema is checked against the
+latest is refused too: going back to an earlier release is not supported. At boot every pending step runs in order, then the schema is checked against the
 models, all in one transaction: a failure anywhere leaves the database as it was, at its old version. Before a boot
 runs a step, the runner copies the database beside it as `data.db.migration-<its version>` (0 is the baseline),
-replacing a copy of that name, and the run's log names it; a copy that can't be written stops the boot. Put back as
-`data.db`, a copy is the database as the release that wrote it left it. Several migrations leave several copies, and
+replacing a copy of that name, and the run's log names it; a copy that can't be written stops the boot. A copy is
+only a safety net for a failed upgrade, with no supported way to put it back. Several migrations leave several copies, and
 the daily cleanup removes those older than `config.MIGRATION_COPY_RETENTION_DAYS` (90). A platform restore migrates
 the backup in a file of its own before it touches the database, so it takes no such copy, but
 [one of the whole database](architecture.md#platform-backup-and-restore).

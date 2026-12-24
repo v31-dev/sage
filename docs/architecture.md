@@ -585,21 +585,20 @@ A restore puts a backup's configuration in place of the current one:
   checked and migrated in a file of its own and then copied in at once, so a failure or a kill leaves the old database or
   the restored one, never one in between. A restore that fails before that still runs the startup checks to reconcile any
   follow-ups refused while waiting.
-- The database from before stays beside it as `data.db.restore-<time>` for 14 days, a way back from a restore that was a
-  mistake: stop Sage, delete `data.db-wal` and `data.db-shm`, and put the copy in place of `data.db`. It brings back only
-  Sage's own data, not the containers the restore stopped, nor the volume data of those it removed, so it helps most
-  when used quickly.
+- The database from before stays beside it as `data.db.restore-<time>` for 14 days, for safety only. There is no supported way to
+  put it back: a restore can't be undone.
 - Each container with a record on its worker from before the restore, running or not, is stopped once its worker
   reports, and shows an error until it is deployed again. This includes recovering onto a new volume while the workers
   kept serving. The applications are down until they are deployed. A platform restore leaves the worker's volume
   data in place, so an [incomplete volume restore](volume-backups.md#if-a-restore-does-not-finish) still needs
   acknowledgement before deployment.
 - A container that isn't in the restored configuration is removed from its worker with its volumes' data, once an
-  operation it was in the middle of has had its time to end. A Domain that isn't in it has its route and DNS records
-  removed.
+  operation it was in the middle of has had its time to end. The data of a volume that isn't in it is deleted when its
+  container is next deployed. A Domain that isn't in it has its route and DNS records removed.
 - Workers in the restored configuration keep their stack; each is set up again only where its stamps differ.
 - A worker that isn't in the restored configuration is left as it is: unmanaged, with its stack and containers still
-  running, until it is cleaned up by hand.
+  running, until it is cleaned up by hand. Added again, it is managed again, and the containers on it that aren't in the
+  configuration are removed with their volumes' data.
 
 ## Project And Application Export, Import And Clone
 

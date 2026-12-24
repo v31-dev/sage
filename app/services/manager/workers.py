@@ -11,7 +11,7 @@ from peewee import JOIN
 import config
 from services.certs import TEMPLATE_DIGEST, Certs
 from services.cloudflare import Cloudflare
-from services.containers.placement import networks_command, runtime_owner
+from services.containers.placement import networks_command, remove_runtimes_command, runtime_owner
 from services.db.models import Application, Container, Domain, Instance, Project, Worker
 from services.domains.callers import called_names, caller_aliases
 from services.domains.updates import domain_changed
@@ -650,8 +650,8 @@ class WorkersMixin:
                          executor="main", params={"hostname": hostname}, labels={"Worker": hostname}).task_id
 
   async def remove_worker(self, hostname: str):
-    """Removes the worker marked for removal: when it answers and is this Sage's, its stack, its firewall and Sage's
-    files on it; then its DNS records and its tunnel; then its row and what the sources hold of it. One that does not
+    """Removes the worker marked for removal: when it answers and is this Sage's, the containers still on it, as a forced
+    Delete leaves, its stack, its firewall and Sage's files on it; then its DNS records and its tunnel; then its row and what the sources hold of it. One that does not
     answer is removed from Sage only, and the VM has to be cleaned up by hand. A Cloudflare failure keeps it marked,
     and only the first of a run of them is noticed."""
     worker = Worker.get_or_none(Worker.hostname == hostname)
@@ -666,7 +666,8 @@ class WorkersMixin:
         if owner is not None and owner[0] == Instance.get().id:
           await Tailscale().stop_worker_units(hostname)
           await Tailscale().exec_command(
-              hostname, f"docker compose -f {home}/docker-compose.yml down --remove-orphans && {remove_edge_network_command()} "
+              hostname, f"{remove_runtimes_command(owner[0])} "
+              f"&& docker compose -f {home}/docker-compose.yml down --remove-orphans && {remove_edge_network_command()} "
               f"&& (! test -e {FIREWALL_UNIT_PATH} || systemctl disable --now --quiet {FIREWALL_UNIT}) "
               f"&& rm -f {FIREWALL_UNIT_PATH} && systemctl daemon-reload && rm -rf {home} "
               f"&& systemctl revert {config.APPLICATIONS_SLICE} && tailscale set --snat-subnet-routes=true", timeout=120,

@@ -241,9 +241,12 @@ certificate. Workers share a separate certificate for internal discovery. Certif
 status and applied expiry separately; Settings → Cloudflare shows the full inventory and any issuance or
 retirement errors. See [Certificate Lifecycle](docs/architecture.md#certificate-lifecycle) for cleanup and rate limits.
 Deleting a worker stops
-Sage's services on it and removes Sage's files from it. A worker with containers can't be deleted: delete its
+Sage's services on it and removes Sage's files from it, with any container a Force Delete left there. A worker with containers can't be deleted: delete its
 containers first, which deletes their domains, even when it is offline. A worker that is
-offline is removed from Sage only; its VM has to be cleaned up by hand.
+offline is removed from Sage only; its VM has to be cleaned up by hand. A container deleted while its worker is
+offline (**Force Delete**) is deleted from the worker too, with its volumes' data, once the worker is back online.
+Adding a worker again that this Sage managed before deletes the containers still on it that Sage no longer has, with
+their volumes' data.
 
 A worker records which Sage manages it. Several Sages can share a tailnet when each has its own
 domain, S3 path and workers: a machine that another Sage manages is refused, and has to be
@@ -292,7 +295,8 @@ backups are listed once their application is back. A platform restore replaces t
 with the backup's, keeps the S3 settings in use and starts the history empty. Containers are then
 stopped and show an error until they are deployed again, also when the workers kept serving while
 the manager was being recovered, and a container that isn't in the backup is removed from its worker
-with its volumes' data; see [Platform Backup And Restore](docs/architecture.md#platform-backup-and-restore).
+with its volumes' data. The data of a volume that isn't in the backup is deleted when its
+container is next deployed, and a worker that isn't in it is no longer managed; see [Platform Backup And Restore](docs/architecture.md#platform-backup-and-restore).
 Each backup can also be downloaded
 from the Backups page (platform) or a volume's Restore dialog (volume): a link that works
 for a minute, straight from S3. The files are encrypted; Settings → S3 shows how to open one.
@@ -315,9 +319,13 @@ comes first because a paused Sage refuses changes and starts no tasks.
 
 The newer version migrates the data when it starts, from 0.1.3 or any later release; an older
 install runs 0.1.3 once first. If the migration fails, Sage stops and leaves the data as it was,
-so the previous version still runs on it, and the Upgrade page's Migration Logs show why. Once migrated, the data no longer opens in an earlier
-version: going back means restoring the backup, or putting back the copy of the database Sage
-took before migrating, `data.db.migration-<version>` in the data folder, kept 90 days.
+so the previous version still runs on it, and the Upgrade page's Migration Logs show why.
+
+**Downgrading is not supported.** Once migrated, the data no longer opens in an earlier version. Sage keeps a copy
+of the database from before the migration (`data.db.migration-<version>` in the data folder, for 90 days) only as a
+safety net for an upgrade that went wrong, and there is no supported way to put it back. Never run Sage on an older
+copy of its data, such as a snapshot of its machine: it deletes the containers and volumes that the copy doesn't
+know from their workers, with their data.
 
 To take Sage out of a landscape, follow [Removing Sage](docs/removing-sage.md): what to delete in Sage, and in what
 order, and what is left in Cloudflare, the tailnet and S3 for you to delete.

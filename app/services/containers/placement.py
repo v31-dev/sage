@@ -119,6 +119,13 @@ def networks_command() -> str:
           f"docker network inspect -f '{fields}' $ids")
 
 
+def remove_runtimes_command(instance_id: str) -> str:
+  """Removes every application container of the Sage `instance_id` on the worker, running or not, with the volumes Docker
+  made for it; fails when they can't be listed or one can't be removed."""
+  return (f"ids=$(docker ps -aq --filter label={LABEL_INSTANCE}={instance_id}) && "
+          "{ [ -z \"$ids\" ] || docker rm -f -v $ids >/dev/null; }")
+
+
 def bridge_name(container_id: str) -> str:
   """The interface of the placement's network: the applications' prefix and as much of the id as Linux's 15
   characters for an interface name leave."""

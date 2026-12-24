@@ -6,7 +6,7 @@ import pytest
 
 from services.containers.placement import (LABEL_APPLICATION, LABEL_CONTAINER, LABEL_DEPLOYMENT, LABEL_GENERATION, LABEL_INSTANCE, LABELS,
                                            bridge_name, labels_authority, parse_placements, placement_dir, placement_scope, placements_command,
-                                           record_path, runtime_name, runtime_owner, shell_command, volume_dir)
+                                           record_path, remove_runtimes_command, runtime_name, runtime_owner, shell_command, volume_dir)
 from services.containers.record import Authority, TargetRead
 from services.workers.rendering import APPLICATION_BRIDGE_PREFIX, build_scope, control_scope, worker_scope, workload_scope
 from utils.common import new_id
@@ -119,3 +119,22 @@ def test_a_shell_command_reaches_its_worker_as_root_and_opens_bash_in_the_runnin
   assert docker == ["exec", "-it", "-e", "TMOUT=900", runtime_name(container_id), "sh", "-c",
                     "command -v bash >/dev/null && exec bash || exec sh"]
   assert result.stdout == "bash\n"
+
+
+@pytest.mark.parametrize("trouble, removed, ok", [
+    (None, "rm -f -v c1 c2", True), ("none there", "", True), ("ps fails", "", False), ("rm fails", "rm -f -v c1 c2", False)])
+def test_the_runtimes_of_one_sage_are_removed_and_a_failure_is_one(tmp_path, trouble, removed, ok):
+  docker, log = tmp_path / "docker", tmp_path / "removed"
+  docker.write_text(f"""#!/bin/sh
+if [ "$1" = ps ]; then
+  [ "$*" = "ps -aq --filter label={LABEL_INSTANCE}={AUTHORITY.instance_id}" ] || exit 9
+  {"exit 1" if trouble == "ps fails" else ":" if trouble == "none there" else "echo c1; echo c2"}
+else
+  echo "$*" > {log}
+  {"exit 1" if trouble == "rm fails" else ":"}
+fi
+""")
+  docker.chmod(0o755)
+  result = subprocess.run(["sh", "-c", remove_runtimes_command(AUTHORITY.instance_id)],
+                          env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"})
+  assert (result.returncode == 0, log.read_text().strip() if log.exists() else "") == (ok, removed)

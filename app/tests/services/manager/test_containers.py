@@ -951,7 +951,8 @@ class TestDelete:
     worker_host.run(container, "running d0")
     worker_host.reachable = False
     await manager.delete_container(container.id, force=True)
-    assert notices() == [("warning", "Demo / Web on w1 deleted from Sage; the worker could not be reached, so its files stay there.",
+    assert notices() == [("warning", "Demo / Web on w1 deleted from Sage. Its worker could not be reached: the container and its "
+                          "volumes' data are deleted there once it is back online.",
                           PAGE)]
     assert Container.get_or_none(Container.id == container.id) is None
     assert (worker_record(container), worker_host.runtime(container)) == (deployed(container), "running d0")

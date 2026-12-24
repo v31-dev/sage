@@ -11,7 +11,7 @@ import pytest
 import config
 from services.certs import Certs
 from services.cloudflare import Cloudflare
-from services.containers.placement import UNIT_PREFIX, placement_scope
+from services.containers.placement import UNIT_PREFIX, placement_scope, remove_runtimes_command
 from services.db.models import Application, Container, Domain, DomainCaller, Instance, Worker, WorkerEvent
 from services.domains.config import routes_command
 from services.manager.domains import DomainsMixin
@@ -1283,7 +1283,7 @@ class TestRemove:
     await manager.remove_worker("w1")
     assert Worker.get_or_none(Worker.hostname == "w1") is None
     assert "Stopped its stack and removed Sage's files." in caplog.messages
-    assert any(command.endswith(
+    assert any(command.startswith(f"{remove_runtimes_command(Instance.get().id)} && ") and command.endswith(
         f"down --remove-orphans && {remove_edge_network_command()} && (! test -e /etc/systemd/system/sage-firewall.service "
         "|| systemctl disable --now --quiet sage-firewall.service) && rm -f /etc/systemd/system/sage-firewall.service "
         f"&& systemctl daemon-reload && rm -rf {HOME} && systemctl revert sage-apps.slice "
