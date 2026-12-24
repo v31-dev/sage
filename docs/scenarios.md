@@ -89,10 +89,10 @@ _Last checked: never._
 
 ## Workers
 
-### Adding, changing and removing workers
+### [Adding, changing and removing workers](scenarios/adding-changing-and-removing-workers.md)
 
 _A worker's setup: adding it, changing its subdomain or its builds, setting it up again by itself or by a resync, a worker of another Sage, and removing it, also when it can't be reached._
-_Last checked: never._
+_Last checked: `929eeb8`._
 
 ### Running workers
 
@@ -101,10 +101,10 @@ _Last checked: never._
 
 ## Sage
 
-### Certificates and Cloudflare
+### [Certificates and Cloudflare](scenarios/certificates-and-cloudflare.md)
 
 _The certificates of Sage and of the workers, from their issue to their renewal and retirement, the Cloudflare account, zone and token, and the tunnels, also when they are changed by hand. A Domain's own records and routes are in Domains and discovery._
-_Last checked: never._
+_Last checked: `929eeb8`._
 
 ### [Settings and notifications](scenarios/settings-and-notifications.md)
 

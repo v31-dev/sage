@@ -105,18 +105,21 @@ The marks, and what this category covers, are explained in [Scenarios](../scenar
 5. **Reconcile.** Only now open the category's file, and those of the others only where a scope borders on this one or the search below leads.
    - Write into `<run dir>/merge.md` what became of each of your entries: added, in the catalogue already (which entry), another category's, or
      wrong. None is dropped as minor.
-   - Read the code again behind every entry that gets a flag or that corrects or contradicts another, and a sample of the rest. If one of a
-     sample is wrong, check them all.
+   - Read the code again behind every entry that gets a flag or that corrects or contradicts another, and behind every claim that
+     something isn't told, noticed, shown or tried again.
    - Correct entries that no longer hold, and remove those whose situation can't happen any more. One that you didn't find isn't wrong for
      that: check it in the code. `git diff` from the category's "Last checked" commit shows what changed since.
    - What can't be settled by reading stays, with "(not verified)".
-   - An entry that belongs to another category goes there only if it is missing there.
-   - Search the other categories' files for the `path:function` that each of your entries ends with. Where one describes the same
-     behaviour, both get the same flags: read the code again and correct the wrong one, there too. Where it is the same scenario, leave
-     it there and name the double in the hand-off.
+   - Search the other categories' files for the `path:function` that each of your entries ends with, and for its situation.
+   - **A scenario stands once,** in the category whose scope fits it best. If that is another category, add yours there only if it is
+     missing. If it is this one, move the other's entry here, with what only it says. Two entries on one event both stay only where they
+     tell of different things, such as the worker and its certificate.
+   - Where two entries that stay describe the same behaviour, compare their text as well as their flags. Settle a difference from the code
+     and correct the wrong one, there too.
    - **No change is a valid result** of this step, when all your entries are in the catalogue already. Rewording one that is already true
      is not a change.
-6. **Mark and flag** each entry as the legend says, create [the category's file](#a-categorys-file) if it has none, and set the category's "Last checked" in `docs/scenarios.md` to the subject's short SHA. Then
+6. **Mark and flag** each entry as the legend says. Then compare the flagged entries with the unflagged ones that end the same way, such as
+   a page that goes on showing "ready" or a failure that only the Tasks page shows: the same outcome gets the same flag. Create [the category's file](#a-categorys-file) if it has none, and set the category's "Last checked" in `docs/scenarios.md` to the subject's short SHA. Then
    `python3 -I .agents/skills/scenario-catalog/scripts/check_catalog.py` has to report no problems.
 7. **Step back.** Report as suggestions only, and leave out when there are none: a scope or heading that didn't fit, a category too big
    to read and enumerate well in one run or too small for one of its own, entries that would be found better elsewhere, or a marker
@@ -189,5 +192,5 @@ Judge the ending (✅ ⏳ ❌) of the operation itself, not only of the applicat
 ## Hand-off
 
 Reply with what changed (added, corrected, removed, or no change) with the number of entries before and after, the flagged entries
-and others most worth knowing, doubles in other categories, what was covered least, and any suggestions about the categories. For a categories run, reply with the
+and others most worth knowing, what was moved or corrected in other categories, what was covered least, and any suggestions about the categories. For a categories run, reply with the
 categories, their scopes and number of starts, and the closest calls. Then ask which suggestions to take up.
