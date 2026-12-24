@@ -50,6 +50,7 @@ REFUSALS = {
     "invalid_record": "its state on its worker can't be read",
     "authority": "another Sage manages it",
     "interrupted": "its last action was cut off and it is being stopped",
+    "backup_interrupted": "its automatic backup was cut off and it is being started again",
     "restore_incomplete": "its last volume restore may be incomplete and was not acknowledged",
     "store_changed": "the backup storage has changed",
     "not_deployed": "it was never deployed",

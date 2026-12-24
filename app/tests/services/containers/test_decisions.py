@@ -63,7 +63,7 @@ SCENARIOS = {
                                                        "not_deployed", None),
     "an automatic backup cut off by a restart": (
         present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("b1", "backup_preserve", "executing")), known("exited"), None,
-        "h1", "checking", "current", "backup_interrupted"),
+        "h1", "recovering", "current", "backup_interrupted"),
     "a deploy cut off by a restart": (present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("d3", "deploy", "executing")),
                                       known(), None, "h1", "recovering", "current", "interrupted"),
     "a live operation that owns its unfinished record": (
@@ -195,9 +195,8 @@ def check_invariants(target, runtime, live, intent, queued) -> ContainerView:
   unknown = unoccupied.headline == "checking" or unoccupied.reason == "unreachable"
   assert available(ContainerFacts(OURS, target, runtime, live, "h1", intent, queued)) is (
       None if unknown else unoccupied.headline == "active"), facts
-  assert (view.reason is not None) == (view.headline in ("error", "recovering")) or view.reason == "backup_interrupted", facts
-  recovers = not others and live not in PROGRESS and not pending and (
-      target.kind == "invalid" or (orphaned and record.operation.contract != "backup_preserve"))
+  assert (view.reason is not None) == (view.headline in ("error", "recovering")), facts
+  recovers = not others and live not in PROGRESS and not pending and (target.kind == "invalid" or orphaned)
   assert (view.headline == "recovering") == recovers, facts
   if others:
     assert (view.headline, view.reason) == ("error", "authority" if FOREIGN in others else "restored"), facts
@@ -291,6 +290,8 @@ def test_every_occupancy_keeps_the_invariants():
     (DEPLOYED, known(), None, True),
     (DEPLOYED, known(), "deploy", True),
     (present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("d3", "deploy", "executing")), known(), "deploy", False),
+    (present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("b1", "backup_preserve", "executing")), known("exited"),
+     "backup_automatic", False),
     (present(applied=APPLIED, settled=STOPPED_OK), known("exited"), None, False),
     (present(applied=APPLIED, settled=FAILED), known("exited"), None, False),
     (DEPLOYED, known("exited"), None, False),
@@ -299,7 +300,7 @@ def test_every_occupancy_keeps_the_invariants():
     (TargetRead("unobserved"), Runtime("unobserved"), None, None),
     (DEPLOYED, known(health="unhealthy"), None, False),
     (IN_EMERGENCY, known(), None, False),
-], ids=["active", "a deploy before it records that it began", "a deploy that began", "stopped", "failed", "exited",
+], ids=["active", "a deploy before it records that it began", "a deploy that began", "paused for a backup", "stopped", "failed", "exited",
         "its worker unreachable", "its report stale", "never read", "unhealthy", "in emergency mode"])
 @pytest.mark.parametrize("intent, queued", [(None, ()), ("stop", ()), ("delete", ()), (None, ("stop",)), (None, ("force_delete",))])
 def test_a_container_serves_by_its_record_and_runtime_whatever_is_asked_of_it(target, runtime, live, expected, intent, queued):

@@ -124,7 +124,7 @@ describe('indicators', () => {
     ['error', 'restore_incomplete', 'error', 'restore incomplete'],
     ['error', 'unexpected_running', 'error', 'running when stopped'],
     ['recovering', 'interrupted', 'busy', 'recovering'],
-    ['checking', 'backup_interrupted', 'busy', 'resuming'],
+    ['recovering', 'backup_interrupted', 'busy', 'resuming'],
     ['error', 'something_new', 'error', 'error'],
   ] as const)('containerIndicator: %s for %s reads %s %s', (headline, reason, state, label) => {
     expect(containerIndicator(headline, reason)).toEqual({ state, label })

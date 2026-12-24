@@ -1597,6 +1597,21 @@ class TestInterruptedAutomaticBackup:
     assert worker_host.runtime(container) == "running d0"
     assert [transition for _, transition, _ in events(container)] == ["interrupted", "recovered"]
 
+  async def test_each_request_but_a_stop_is_refused_until_it_is_back(self, manager, worker_host, container, volumes):
+    self.interrupted(container, worker_host)
+    await Containers().read(container)
+    state = manager.container_states([container])[container.id]
+    assert (state.view.headline, state.view.reason, state.available) == ("recovering", "backup_interrupted", False)
+    for request in (lambda: manager.request_deploy(container.id), lambda: manager.request_deploy_all(container.application_id),
+                    lambda: manager.request_backup(container.application_id, ids(volumes))):
+      with pytest.raises(Conflict, match="its automatic backup was cut off and it is being started again"):
+        request()
+    assert manager.task_queue.snapshot()["queued"] == []
+    await reconcile(manager, container)
+    assert worker_host.runtime(container) == "running d0"
+    manager.request_deploy(container.id)
+    assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["deploy"]
+
   async def test_one_neither_brought_back_nor_stopped_is_recovered_at_a_later_pass(self, manager, worker_host, container, notices):
     self.interrupted(container, worker_host)
     before = worker_record(container)

@@ -385,7 +385,7 @@ def decide_container(facts: ContainerFacts) -> ContainerView:
     return view("recovering", "invalid_record")
   operation = record.operation if record else None
   if operation is not None and operation.phase != "settled" and facts.live is None:
-    return view("checking", "backup_interrupted") if operation.contract == "backup_preserve" else view("recovering", "interrupted")
+    return view("recovering", "backup_interrupted" if operation.contract == "backup_preserve" else "interrupted")
   settled = record.settled if record else None
   if (incident := restore_incident(facts.target, facts.expected)) is not None:
     detail = settled.reason if settled is not None and settled.operation_id == incident else None
