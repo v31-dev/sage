@@ -48,6 +48,8 @@ Sage archives the volume's folder on the worker, so the image needs nothing. The
 archive is made: the Backup button needs it stopped, and a scheduled backup of a running container stops it, archives
 and uploads the volume, then starts the same container again, running the deployment it ran before. The downtime
 lasts as long as the archive and the upload; a stopped container is archived as it is and stays stopped.
+A volume added since the last Deploy isn't on the worker yet: its scheduled backups fail with a notice, without stopping
+the container, until you deploy it.
 
 If Sage cannot confirm that the container is back, it notifies you, says whether the volume was backed up, and tries
 once more within a few minutes, or once it reaches the worker again. The container shows as **resuming** until then. If

@@ -93,7 +93,7 @@ class TestTelegrafConfig:
 
   def test_it_measures_the_filesystem_of_the_directory_it_has_mounted(self):
     (disk,) = telegraf_config()["inputs"]["disk"]
-    mounts = [v.split(":")[1] for v in telegraf_service()["volumes"] if v.endswith("/telegraf:/etc/telegraf:ro")]
+    mounts = [v.split(":")[1] for v in telegraf_service()["volumes"] if isinstance(v, str) and v.endswith("/telegraf:/etc/telegraf:ro")]
     assert disk["mount_points"] == ["/etc/telegraf"] and mounts == ["/etc/telegraf"]
 
   def test_every_label_of_a_placement_comes_through_as_a_tag_the_reports_keep(self):
@@ -143,7 +143,11 @@ class TestTelegrafService:
   def test_the_socket_and_the_configuration_are_read_only(self):
     volumes = telegraf_service()["volumes"]
     assert "/var/run/docker.sock:/var/run/docker.sock:ro" in volumes
-    assert all(v.endswith(":ro") for v in volumes)
+    assert all(v["read_only"] if isinstance(v, dict) else v.endswith(":ro") for v in volumes)
+
+  def test_it_sees_dockers_process_and_nothing_mounted_beside_it(self):
+    (run,) = [v for v in telegraf_service()["volumes"] if isinstance(v, dict)]
+    assert run == {"type": "bind", "source": "/run", "target": "/host/run", "read_only": True, "bind": {"recursive": "disabled"}}
 
   def test_it_runs_as_a_user_in_the_sockets_group_on_the_host_network(self):
     service = telegraf_service()

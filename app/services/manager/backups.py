@@ -4,6 +4,7 @@ the restore of a backup into a stopped container's volume, or in place into a vo
 the requests that queue them. Tasks name volumes by their names in their labels: their ids mean nothing to people, and a
 backup can be restored into another volume, on another container and worker."""
 import logging
+import shlex
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -18,7 +19,7 @@ from services.backups.keys import VOLUME_ARCHIVE_SUFFIX, archive_name, archive_s
 from services.backups.metadata import validate_note, write_backup_metadata
 from services.containers.decisions import (RUNNING, emergency_by_intent, maintenance_admission, maintenance_refusal, outranked, restore_rule,
                                            runs_deployment, stopped_by_intent)
-from services.containers.placement import incident_path, placement_dir, placement_scope, placement_unit, runtime_name
+from services.containers.placement import incident_path, placement_dir, placement_scope, placement_unit, runtime_name, volume_dir
 from services.containers.record import Authority, Settled
 from services.containers.targets import Containers
 from services.db.models import Application, Backup, Container, Instance, Project, Volume
@@ -259,19 +260,28 @@ class BackupsMixin:
   async def backup_container_preserving(self, container: Container, volume: Volume, slot: str, storage_id: str):
     """Archives a running container's volume for its `slot` into the store it was requested for, recording its backup
     first, and keeps its runtime: it is stopped as it is, and brought back once after the archive, whatever that did
-    (`resume_runtime`). A failed archive with the runtime back fails the task and keeps the container's last outcome. When the pause, which Docker may still be finishing, or the return
-    is not confirmed, the task fails with the operation unsettled, for `recover_container`.
+    (`resume_runtime`). A failed archive with the runtime back fails the task and keeps the container's last outcome.
+    When the pause, which Docker may still be finishing, or the return is not confirmed, the task fails with the operation unsettled, for `recover_container`.
     Refused, failing the task with a notice, when its last action failed, its runtime disagrees with it, its worker
-    can't be reached or the configured store is another. Its backup is cancelled when the container is deleted
-    before it begins. What earlier work left running in it is stopped first."""
+    can't be reached, the configured store is another or the volume isn't on its worker yet. Its backup is
+    cancelled when the container is deleted before it begins. What earlier work left running in it is stopped first."""
     session, now = configured_session(storage_id), utcnow()
     keys = [session.get_full_path(volume_archive_key(volume.id, container.id, archive_name(now)))] if session is not None else []
     backup_ids = add_backups(storage_id, datetime.fromisoformat(slot), True, keys, [volume], container) if keys else []
     plan = list(zip(backup_ids, [volume], keys))
+    check = self._backup_check("backup_live", session, [volume])
+
+    async def prepare(container: Container, kept):
+      await check(container, kept)
+      # A volume added since the last Deploy has no folder yet, so there is nothing to pause the container for.
+      folder = shlex.quote(volume_dir(config.WORKER_HOME_DIR, container.id, volume.id))
+      _, found = await Tailscale().exec_command(container.worker_id, f"if test -d {folder}; then echo found; fi", timeout=30, listing=True)
+      if not found:
+        raise Refused("volume_not_deployed")
+
     with failing(backup_ids):
       try:
-        begun = await self.begin_lifecycle(container.id, "backup_preserve", prepare=self._backup_check(
-            "backup_live", session, [volume]))
+        begun = await self.begin_lifecycle(container.id, "backup_preserve", prepare=prepare)
       except Rejected as rejected:
         name, page = self.container_notice(container)
         Notifications().notify(f"Automatic backup of {volume.name} from {name} failed: {rejected}", "error", page,

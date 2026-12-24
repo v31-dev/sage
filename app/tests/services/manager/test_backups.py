@@ -1008,6 +1008,31 @@ class TestAutomaticBackup:
     [(_, status, reason)] = outcomes()
     assert status == "failed" and "nothing was changed" in reason
 
+  async def test_one_of_a_volume_not_deployed_yet_is_refused_without_pausing_the_container(
+          self, manager, worker_host, container, volumes, notices):
+    running(container, worker_host)
+    folder = Path(volume_dir(config.WORKER_HOME_DIR, container.id, volumes[0].id))
+    folder.rename(folder.with_name("elsewhere"))
+    before, log = worker_record(container), commands_with_lost(worker_host)
+    with pytest.raises(Rejected):
+      await take(manager.backup_automatic, container, volumes[:1])
+    assert not any(is_step(step)(command) for step in ("stop", "start", "down") for command in log)
+    assert worker_host.runtime(container) == "running d0" and worker_record(container) == before
+    reason = "the volume is not on its worker until the container is deployed again"
+    assert notices() == [("error", f"Automatic backup of data from Demo / Web on w1 failed: {reason}", PAGE)]
+    assert outcomes() == [("data", "failed", reason)]
+    await take(manager.backup_automatic, container, volumes[1:])
+    assert [name for _, _, name, _ in rows()] == ["logs"]
+
+  async def test_a_backup_by_hand_still_saves_the_volumes_beside_one_not_deployed_yet(
+          self, manager, worker_host, container, volumes):
+    place(container, stopped(container))
+    folder = Path(volume_dir(config.WORKER_HOME_DIR, container.id, volumes[0].id))
+    folder.rename(folder.with_name("elsewhere"))
+    with pytest.raises(TaskFailed):
+      await take(manager.backup_volumes, container, volumes)
+    assert [(name, status) for name, status, _ in outcomes()] == [("data", "failed"), ("logs", "succeeded")]
+
   async def test_a_shutdown_during_the_pause_leaves_the_start_to_recovery(self, manager, worker_host, container, volumes, notices):
     running(container, worker_host)
     log = commands_with_lost(worker_host)
