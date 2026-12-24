@@ -285,7 +285,8 @@ watch(isOpen, open => {
         <DialogTitle>Restore {{ props.volume.name }}</DialogTitle>
         <DialogDescription>
           Choose a volume to list its backups, newest first. A restore replaces the files of the
-          chosen volume with the backup, then runs its restore command if it has one.
+          chosen volume with the backup, then runs its restore command if it has one. Backups are
+          deleted after 60 days.
         </DialogDescription>
       </DialogHeader>
 

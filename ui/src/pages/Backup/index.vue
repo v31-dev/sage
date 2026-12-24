@@ -51,6 +51,8 @@ const { data: status } = useWatchedState<BackupStatus>({
         <BackupsMenu :status="status" />
       </div>
 
+      <p class="text-sm text-muted-foreground">Backups are deleted after 60 days.</p>
+
       <PageState
         v-if="backups.length === 0"
         kind="empty"

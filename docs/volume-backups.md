@@ -7,6 +7,9 @@ runs from the volume's **Backup** button (with an optional note stored beside ea
 its backups — or any other configured volume's, through the Project / Application / Volume picker at the top — and puts
 one into a container and volume of this application.
 
+A backup is deleted from S3 after 60 days, also when it is the volume's last one. Download a backup you want to keep
+longer.
+
 A volume is backed up in one of two ways, decided by whether it has a **backup command**.
 
 | | Without a backup command | With a backup command |

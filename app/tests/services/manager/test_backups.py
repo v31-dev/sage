@@ -1610,7 +1610,7 @@ class TestRestore:
     place(container, stopped(container))
     await Containers().read(container)
     before = worker_record(container)
-    taken = utcnow() - timedelta(days=config.RETENTION_DAYS + 1)
+    taken = utcnow() - timedelta(days=config.BACKUP_RETENTION_DAYS + 1)
     [selected_id] = add_backups(store.identity, taken, False, [store.get_full_path(volume_archive_key(
         volumes[0].id, container.id, archive_name(taken)))], [volumes[0]], container)
     Backup.update(status="succeeded").where(Backup.id == selected_id).execute()

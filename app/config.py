@@ -35,9 +35,11 @@ DEV_API_PORT = 9000
 # that the process runs.
 HEALTHCHECK_PORT = int(os.getenv("HEALTHCHECK_PORT") or 8080)
 
-# How long history is kept: logs, metrics, events, notifications, task history, restore
-# safety copies, and S3 platform and volume backups (the daily cleanup).
+# How long what Sage keeps on its host and the workers is kept: logs, metrics, events, notifications, task history,
+# restore safety copies and unused images (the daily cleanup).
 RETENTION_DAYS = 14
+# How long the platform and volume backups in S3 are kept; the UI, the README and the docs name it.
+BACKUP_RETENTION_DAYS = 60
 # How long the copy of `data.db` a boot takes before migrating it (`data.db.migration-<version>`) is kept.
 MIGRATION_COPY_RETENTION_DAYS = 90
 

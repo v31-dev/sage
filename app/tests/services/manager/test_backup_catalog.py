@@ -769,10 +769,10 @@ class TestRetention:
     await manager.run()
 
   async def test_backups_past_the_retention_period_go_with_their_rows(self, manager, stores, volume):
-    old = [row(stores.a, key, volume if "applications" in key else None)
-           for key in (archive_key(volume, config.RETENTION_DAYS + 1), f"backups/platform/{named(config.RETENTION_DAYS + 2)}_0.2.0_1.db.enc")]
-    recent = row(stores.a, archive_key(volume, config.RETENTION_DAYS - 1), volume)
-    elsewhere = row(stores.b, archive_key(volume, config.RETENTION_DAYS + 1), volume)
+    old = [row(stores.a, archive_key(volume, config.BACKUP_RETENTION_DAYS + 1), volume),
+           row(stores.a, f"backups/platform/{named(config.BACKUP_RETENTION_DAYS + 2)}_0.2.0_1.db.enc")]
+    recent = row(stores.a, archive_key(volume, config.BACKUP_RETENTION_DAYS - 1), volume)
+    elsewhere = row(stores.b, archive_key(volume, config.BACKUP_RETENTION_DAYS + 1), volume)
     for backup in (*old, recent):
       stores.a.put(backup.s3_path, full=True)
     stores.b.put(elsewhere.s3_path, full=True)
@@ -780,9 +780,17 @@ class TestRetention:
     assert stores.a.keys() == {recent.s3_path} and stores.b.keys() == {elsewhere.s3_path}
     assert catalog() == sorted([("sa", recent.s3_path, "application", "data"), ("sb", elsewhere.s3_path, "application", "data")])
 
+  async def test_backups_outlast_the_retention_of_sages_own_data(self, manager, stores, volume):
+    kept = {stores.a.put(key) for key in (archive_key(volume, config.RETENTION_DAYS + 1),
+                                          f"backups/platform/{named(config.RETENTION_DAYS + 1)}_0.2.0_1.db.enc")}
+    failed = row(stores.a, archive_key(volume), volume, status="failed", created_at=NOW - timedelta(days=config.RETENTION_DAYS + 1))
+    await manager.prune_backups("sa")
+    assert stores.a.keys() == kept
+    assert Backup.get_or_none(Backup.id == failed.id) is not None
+
   async def test_discovery_retention_and_volume_cleanup_leave_copies_outside_archive_folders_alone(self, manager, stores, volume):
-    old_platform = f"backups/platform/{named(config.RETENTION_DAYS + 2)}_0.2.0_1.db.enc"
-    old_volume = archive_key(volume, config.RETENTION_DAYS + 2)
+    old_platform = f"backups/platform/{named(config.BACKUP_RETENTION_DAYS + 2)}_0.2.0_1.db.enc"
+    old_volume = archive_key(volume, config.BACKUP_RETENTION_DAYS + 2)
     copies = [
         old_platform.replace("/platform/", "/platform-copy/"),
         old_platform.replace("/platform/", "/platform/copy/"),
@@ -811,7 +819,7 @@ class TestRetention:
     assert stores.a.keys() == kept
 
   async def test_rows_of_that_age_holding_no_backup_go_and_the_others_stay(self, manager, stores, volume):
-    old, recent = NOW - timedelta(days=config.RETENTION_DAYS + 1), NOW - timedelta(days=config.RETENTION_DAYS - 1)
+    old, recent = NOW - timedelta(days=config.BACKUP_RETENTION_DAYS + 1), NOW - timedelta(days=config.BACKUP_RETENTION_DAYS - 1)
     gone = [row(stores.a, archive_key(volume), volume, status="failed", created_at=old),
             row(stores.a, archive_key(volume), volume, created_at=old, deleted_at=old)]
     kept = [row(stores.a, archive_key(volume), volume, status="failed", created_at=recent),
@@ -825,8 +833,8 @@ class TestRetention:
 
   @pytest.mark.parametrize("failing", ["backups/platform", "backups/applications"])
   async def test_a_prefix_that_fails_still_lets_the_other_go_and_fails_the_task(self, manager, stores, volume, failing, notices):
-    platform = row(stores.a, f"backups/platform/{named(config.RETENTION_DAYS + 1)}_0.2.0_1.db.enc")
-    archive = row(stores.a, archive_key(volume, config.RETENTION_DAYS + 1), volume)
+    platform = row(stores.a, f"backups/platform/{named(config.BACKUP_RETENTION_DAYS + 1)}_0.2.0_1.db.enc")
+    archive = row(stores.a, archive_key(volume, config.BACKUP_RETENTION_DAYS + 1), volume)
     for backup in (platform, archive):
       stores.a.put(backup.s3_path, full=True)
     stores.a.fails = failing
@@ -839,7 +847,7 @@ class TestRetention:
 
   async def test_the_rows_of_what_a_failed_folder_deleted_before_its_failure_go_too(self, manager, stores, volume, notices):
     from services.s3 import DeletionFailed
-    gone, left = (row(stores.a, archive_key(volume, config.RETENTION_DAYS + days), volume) for days in (1, 2))
+    gone, left = (row(stores.a, archive_key(volume, config.BACKUP_RETENTION_DAYS + days), volume) for days in (1, 2))
     for backup in (gone, left):
       stores.a.put(backup.s3_path, full=True)
 
@@ -854,7 +862,7 @@ class TestRetention:
     assert catalog() == [("sa", left.s3_path, "application", "data")]
 
   async def test_nothing_is_done_once_the_store_changed(self, manager, stores, volume):
-    old = row(stores.a, archive_key(volume, config.RETENTION_DAYS + 1), volume)
+    old = row(stores.a, archive_key(volume, config.BACKUP_RETENTION_DAYS + 1), volume)
     stores.a.put(old.s3_path, full=True)
     stores.b.put(old.s3_path, full=True)
     stores.configured = stores.b
@@ -972,9 +980,9 @@ class TestMetadataAndNotes:
     assert Backup.get_by_id(backup.id).deleted_at is not None
 
   async def test_prune_backups_removes_expired_sidecars_including_orphans_and_keeps_fresh(self, manager, stores, volume):
-    expired_plat = stores.a.put(f"backups/platform/{named(config.RETENTION_DAYS + 1)}_0.2.0_1.db.enc")
+    expired_plat = stores.a.put(f"backups/platform/{named(config.BACKUP_RETENTION_DAYS + 1)}_0.2.0_1.db.enc")
     stores.a.put(metadata_key(expired_plat), full=True, content='{"note": "Old"}')
-    orphan_meta = stores.a.put(metadata_key(f"base/backups/platform/{named(config.RETENTION_DAYS + 2)}_0.2.0_1.db.enc"),
+    orphan_meta = stores.a.put(metadata_key(f"base/backups/platform/{named(config.BACKUP_RETENTION_DAYS + 2)}_0.2.0_1.db.enc"),
                                full=True, content='{"note": "Orphan"}')
     fresh_vol = stores.a.put(archive_key(volume, 1))
     fresh_meta = stores.a.put(metadata_key(fresh_vol), full=True, content='{"note": "Fresh"}')

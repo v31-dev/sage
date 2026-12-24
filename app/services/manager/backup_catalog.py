@@ -345,14 +345,14 @@ class BackupCatalogMixin:
                   executor="main", params={"storage_id": session.identity})
 
   async def prune_backups(self, storage_id: str):
-    """Deletes from the store the platform backups and volume archives older than `config.RETENTION_DAYS`, then the rows
+    """Deletes from the store the platform backups and volume archives older than `config.BACKUP_RETENTION_DAYS`, then the rows
     of those it deleted, those of a prefix that failed included, and the store's rows of that age that are not a
     completed backup or were deleted by the user. Nothing when the configured store is another by now."""
     session = configured_session(storage_id)
     if session is None:
       logger.info("The configured store is not the one this retention was asked for; nothing to do.")
       return
-    cutoff, deleted, failure = utcnow() - timedelta(days=config.RETENTION_DAYS), [], None
+    cutoff, deleted, failure = utcnow() - timedelta(days=config.BACKUP_RETENTION_DAYS), [], None
     for prefix in (PLATFORM_PREFIX, APPLICATIONS_PREFIX):
       try:
         deleted += await session.delete_key(prefix, filter=partial(is_expired_backup_key, base_path=session.target.path, cutoff=cutoff))
@@ -365,4 +365,4 @@ class BackupCatalogMixin:
     if failure is not None:
       Notifications().notify(f"Old backups could not all be removed from S3: {failure}", "error", "/backups", ("prune_backups",))
       raise TaskFailed()
-    logger.info(f"Removed {len(deleted)} backup(s) older than {config.RETENTION_DAYS} days from the store.")
+    logger.info(f"Removed {len(deleted)} backup(s) older than {config.BACKUP_RETENTION_DAYS} days from the store.")

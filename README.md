@@ -276,7 +276,9 @@ each application sends strict [security headers](docs/architecture.md#response-h
 The [client guide](docs/discovery.md) shows how to discover a backend service, probe its replicas and choose one.
 
 Sage lists the backups already in the S3 bucket and path when you save the S3 settings,
-at startup and from Discover backups on the Backups page.
+at startup and from Discover backups on the Backups page. Backups, of the platform and of
+volumes, are deleted from S3 after 60 days, also when no newer one exists: download one to
+keep it longer.
 
 **Only restore a platform backup to recover the same Sage instance.** The restore brings
 back the instance ID and worker registrations. Two managers with that ID can both stop
