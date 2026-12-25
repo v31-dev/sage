@@ -50,8 +50,33 @@ def test_a_deployments_hash_follows_its_inputs_and_the_compose_template(monkeypa
 def test_a_docker_deployment_is_its_env_file_and_its_compose_file():
   files = render(DOCKER)
   assert list(files) == [".env", "docker-compose.yml"]
-  assert files[".env"] == ("DB=postgres://db\nHOST=${SAGE_WORKER_HOSTNAME}\nKEEP=${UNKNOWN}", 0o600)
+  assert files[".env"] == ("DB=postgres://db\nHOST=$${SAGE_WORKER_HOSTNAME}\nKEEP=$${UNKNOWN}", 0o600)
   assert files["docker-compose.yml"] == ((RENDERED / "docker.yml").read_text(), 0o644)
+
+
+@pytest.mark.parametrize("env, written", [
+    ("A=pa$word", "A=pa$$word"),
+    ("A=$2y$10$abc", "A=$$2y$$10$$abc"),
+    ("A=pa$$word", "A=pa$$$$word"),
+    ("A=${B:-c}=$d", "A=$${B:-c}=$$d"),
+    (r"A=pa\$word", r"A=pa\$$word"),
+    ('A="pa$word"', 'A="pa$$word"'),
+    (r'A="pa\$word"', 'A="pa$$word"'),
+    (r'A="a\\$b\n"', r'A="a\\$$b\n"'),
+    ("A='pa$word'", "A='pa$word'"),
+    ("A=1\n\nB=$c\n", "A=1\n\nB=$$c\n"),
+])
+def test_compose_fills_in_no_dollar_of_the_env(env, written):
+  assert render(dataclasses.replace(DOCKER, env=env))[".env"][0] == written
+
+
+def test_compose_fills_in_no_dollar_of_the_command_or_a_mount_path():
+  files = render(dataclasses.replace(DOCKER, command="sh -c 'echo $PORT'", volumes=(("3333333333333333", "/data$a"),),
+                                     files=(("5555555555555555", "/etc/$b", "$kept"),)))
+  [service] = yaml.safe_load(files["docker-compose.yml"][0])["services"].values()
+  assert service["command"] == ["sh", "-c", "echo $$PORT"]
+  assert [volume.partition(":")[2] for volume in service["volumes"]] == ["/data$$a", "/etc/$$b:ro"]
+  assert files["files/5555555555555555"][0] == "$kept"
 
 
 def test_a_git_deployment_runs_its_built_image_and_keeps_no_build_secret():

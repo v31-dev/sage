@@ -510,8 +510,9 @@ Relationships are centered on:
 
 An application's env, build args, build secrets, command and [files](#application-files) can refer to env values by level: `${global.KEY}` (the
 global env, set from the Applications page), `${project.KEY}` (its project's env) and `${app.KEY}` (the application's
-own env). The level's name is read in any case (`${APP.KEY}`), the key as written. Any other `${…}` is plain text, so
-shell, Compose and config syntaxes pass through (`values/references.py`).
+own env). The level's name is read in any case (`${APP.KEY}`), the key as written. Any other `$` is plain text, so
+shell, Compose and config syntaxes pass through (`values/references.py`), and Sage escapes it in what Compose reads
+(`services/containers/rendering.py`). In a double-quoted value, `\$` is a `$` too.
 
 Each level's lines are read top to bottom, a line able to refer to the levels above its own and to its own lines above
 it:

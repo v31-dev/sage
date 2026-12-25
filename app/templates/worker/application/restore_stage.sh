@@ -90,7 +90,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 \
   -pass file:"$PASSPHRASE_PATH"
 
 mkdir -m 700 "$RUN_DIR/unpacked"
-tar -C "$RUN_DIR/unpacked" -xzf "$ARCHIVE_PATH"
+tar -C "$RUN_DIR/unpacked" --numeric-owner -xzf "$ARCHIVE_PATH"
 if [ ! -d "$RUN_DIR/unpacked/$ARCHIVED_VOLUME_ID" ]; then
   echo "Backup archive does not hold the volume it was taken of" >&2
   exit 1
