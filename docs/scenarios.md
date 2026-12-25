@@ -46,7 +46,7 @@ entries get the next number, wherever they stand in the file.
 ### [Projects, applications and their configuration](scenarios/projects-applications-and-their-configuration.md)
 
 _Creating, editing, importing, exporting, cloning and deleting projects and applications, with their variables, files, volumes and response headers, and what a change means for what already runs. The backups that a deleted volume leaves are in Stored backups._
-_Last checked: `284e9e5` (2026-12-24)._
+_Last checked: `c8a2adb7` (2026-12-25)._
 
 ### [Deploying, stopping and deleting containers](scenarios/deploying-stopping-and-deleting-containers.md)
 
@@ -78,7 +78,7 @@ _Last checked: `c3b64af` (2026-12-24)._
 ### [Volume restores](scenarios/volume-restores.md)
 
 _Putting a backup into a container's volume, its own or another's, with and without commands, and the acknowledgement of a restore that didn't finish._
-_Last checked: `c3b64af` (2026-12-24)._
+_Last checked: `c8a2adb7` (2026-12-25)._
 
 ### [Stored backups](scenarios/stored-backups.md)
 
