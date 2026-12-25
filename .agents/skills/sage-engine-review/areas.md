@@ -16,7 +16,7 @@ _Last reviewed: never._
 
 _What a user asks of a container and its application's containers together: Deploy, Stop, Delete and the acknowledgement of a restore, from the request and its stored intent to the runtime, files and record on the worker. Work that Sage starts by itself is in "Container recovery", backups and restores are in "Volume backups and restores", and the image's build is in "Builds and registries"._
 _Files: `app/services/manager/containers.py`, `app/services/manager/lifecycle.py`, `app/services/containers/`, `app/services/applications/deploy_input.py`, `app/routes/containers.py`, `app/templates/worker/application/compose.yml`._
-_Last reviewed: never._
+_Last reviewed: `cfd82bd1` (2026-12-25)._
 
 ### Container recovery
 
