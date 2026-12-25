@@ -51,7 +51,7 @@ _Last checked: `284e9e5`._
 ### [Deploying, stopping and deleting containers](scenarios/deploying-stopping-and-deleting-containers.md)
 
 _Adding a container to a worker, and its Deploy, Stop and Delete, for one or for all, from the request to its end, also when it waits, fails or is cut off. Building an image is in Builds, and a container nobody is acting on in Running containers._
-_Last checked: `2107b36`._
+_Last checked: `c3b64af`._
 
 ### [Builds](scenarios/builds.md)
 
@@ -61,7 +61,7 @@ _Last checked: `f04a644`._
 ### [Running containers](scenarios/running-containers.md)
 
 _What happens to a container while nobody is acting on it: its application crashes, hangs or turns unhealthy, its worker reboots or goes silent, it is changed by hand, or its record or its runtime is missing, unreadable or left over; and opening a shell in it. A cut-off Deploy, Stop or Delete is in Deploying, stopping and deleting containers, a cut-off backup or restore in Volume backups or Volume restores._
-_Last checked: `f04a644`._
+_Last checked: `c3b64af`._
 
 ### [Domains and discovery](scenarios/domains-and-discovery.md)
 
@@ -73,22 +73,22 @@ _Last checked: `284e9e5`._
 ### [Volume backups](scenarios/volume-backups.md)
 
 _Backing up a container's volumes, by hand, by a schedule or for a slot missed while Sage was down, with the application stopped, paused or running, and what becomes of the container. Its file in S3 afterwards is in Stored backups._
-_Last checked: `401aea6`._
+_Last checked: `c3b64af`._
 
 ### [Volume restores](scenarios/volume-restores.md)
 
 _Putting a backup into a container's volume, its own or another's, with and without commands, and the acknowledgement of a restore that didn't finish._
-_Last checked: `401aea6`._
+_Last checked: `c3b64af`._
 
 ### [Stored backups](scenarios/stored-backups.md)
 
 _The backups already in S3, of volumes and of the platform: listing, finding, downloading, noting and deleting them, clearing the store, their retention, and what is changed in S3 by hand or by another Sage._
-_Last checked: `284e9e5`._
+_Last checked: `c3b64af`._
 
 ### [Platform backups and restores](scenarios/platform-backups-and-restores.md)
 
 _Backing up Sage's own configuration, by hand or by its schedule, and restoring it, also on a new Sage, with what a restore means for the workers, containers and Domains as they are by then. A platform backup's slot missed while Sage was down is here too._
-_Last checked: `284e9e5`._
+_Last checked: `c3b64af`._
 
 ## Workers
 
@@ -122,7 +122,7 @@ _Last checked: `284e9e5`._
 ### [Sage itself](scenarios/sage-itself.md)
 
 _The manager's own life: its first start, a restart, stop, kill or pause, its queue and database, disk and tailnet connection, changed environment variables, a second Sage beside it, removing it, how its pages are reached, and their losing contact with it. What a first start or a changed variable does at Cloudflare and to the certificates is in Certificates and Cloudflare. What an interruption does to one piece of work is with that work. Upgrades are in Upgrading Sage._
-_Last checked: `284e9e5`._
+_Last checked: `c3b64af`._
 
 ### [Upgrading Sage](scenarios/upgrading-sage.md)
 
