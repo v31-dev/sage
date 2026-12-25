@@ -41,6 +41,8 @@ category after it.
 - **Read only the frame of the catalogue:** its introduction and legend (`sed '/^## /q' docs/scenarios.md`), and its headings with their
   scopes (`grep -E '^(##|_)' docs/scenarios.md`). The files in `docs/scenarios/` stay closed until the step that opens them, and in a
   categories run the headings too, until step 4.
+- **Work on the code only,** or on scratch copies in the run directory. Never open the live dev database (`data-gitignore/`), not even to read
+  it, and never contact a live service.
 - **Don't change this skill or its scripts during a run.** If an instruction is out of date or a script is wrong, say so in the hand-off, with
   what you saw and the smallest fix, for a separate session. If a script fails, do its check by hand and say that you did.
 - **Run directory:** `<session scratchpad>/scenarios-<short-sha>-<YYYYMMDD>/`, always a new one: append the next free number if it
@@ -105,7 +107,8 @@ left by a removed one isn't filled again. Write new entries where they belong an
    belong to it, from `list_starts.py`, and of no others. One that sets off work in several categories, such as a daily job, belongs to
    each of them for its part.
 2. **Read** `AGENTS.md`, `app/AGENTS.md` and the parts of `docs/` on the category for orientation, then its code in full, with what it calls:
-   `app/`, and `ui/src` for what is offered, disabled and shown. Where docs and code differ, the code is what happens.
+   `app/`, and `ui/src` for what is offered, disabled and shown. Where docs and code differ, the code is what happens. Batch it: use the file
+   reading tool, many files in one turn, since each further turn reads the whole context again and long shell output is cut off.
 3. **Enumerate** into `<run dir>/entries.md`. The list has to be complete: don't leave a scenario out because it seems unimportant or
    works as designed.
    - Go through the starts, one after another, and cross each with [what can go wrong](#what-can-go-wrong). Then go through

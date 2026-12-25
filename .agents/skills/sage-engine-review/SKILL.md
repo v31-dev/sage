@@ -39,7 +39,8 @@ A whole-engine review is a run for each area, each in its own session.
 - **Memory:** initialize it via [AGENTS.md](../../../AGENTS.md#agent-memory) (global rules and memory index only).
 - **Subject:** the working tree at the current commit. Record the full SHA and `git status --short` (a dirty tree is normal here; review it as it is). Read older versions with `git show <rev>:<path>`.
 - **Run directory:** `<session scratchpad>/engine-review-<short-sha>-<YYYYMMDD>/` (append `-2` on same-day reruns). In the repos, write nothing but `areas.md`, as the modes below say.
-- **Stay independent:** base everything on current source and evidence. Until the findings are final, don't open prior reviews, probes, todos or the backlog, except to prepare a tracker item below. Work in the current session whatever was discussed in it before, and say in the report if that included this focus.
+- **Work on the code only,** or on scratch copies in the run directory. Never open the live dev database (`data-gitignore/`), not even to read it.
+- **Stay independent:** base everything on current source and evidence. Until the findings are final, don't open or search prior reviews, probes, todos, the backlog, or the scenario catalogue (`docs/scenarios.md` and `docs/scenarios/`), whose flags are an earlier run's findings. The one exception is preparing a tracker item below. Work in the current session whatever was discussed in it before, and say in the report if that included this focus.
 - **Don't change this skill or its scripts during a run.** If an instruction is out of date or a script is wrong, say so in the hand-off, with what you saw and the smallest fix, for a separate session. If a script fails, do its check by hand and say that you did.
 - **Inventory:** the call graph (`enqueues`, `effects`, `writers`), once `<run dir>/evidence/` exists:
   ```bash
@@ -79,7 +80,7 @@ A scope names resources and operations, never scope strings, task names, finding
      ```bash
      (cd app && PYTHONDONTWRITEBYTECODE=1 .venv/bin/pytest --no-cov -p no:cacheprovider tests/test_engine_invariants.py)
      ```
-2. **Read before analysing.** Read the reference docs above, then the focus's files whole, then every other writer of its resources that the inventory shows, with the callers, shared locks, admission, settlement and recovery they depend on. Batch it: many files in one call, in as few calls as show them uncut, since each further call reads the whole context again.
+2. **Read before analysing.** Read the reference docs above, then the focus's files whole, then every other writer of its resources that the inventory shows, with the callers, shared locks, admission, settlement and recovery they depend on. Batch it: use the file reading tool, many files in one turn, since each further turn reads the whole context again and long shell output is cut off.
 3. **Investigate Q1, Q2 and Q3** in turn. After each, write its candidates, verified paths, gaps and probes under `<run dir>/evidence/q<number>/`, so that they outlast a context compaction.
    - Read the source behind every inventory line you rely on (name resolution can over-approximate), and check what AST matching misses: explicit `.acquire()`/`.release()`, shared connection/pool error handling across sibling tasks, dynamic callbacks, and `asyncio.Lock` contention across awaits.
 4. **Verify and merge.** Read the source behind every candidate again, now trying to disprove it: the guard, caller or recovery that makes it unreachable or harmless. Then follow what the questions share, including how work that outlives a scope affects later writers and recovery, and how blocked work affects settlement. Merge common causes, assign final grades and priorities, and carry unresolved gaps into `Not verified`.
@@ -110,11 +111,11 @@ Treat each as an **adversarial failure-mode investigation**: actively try to con
 - **Clean pass is valid:** zero findings is a valid, expected outcome, and stretching low-probability interleavings to avoid an empty report is a review failure. It isn't proof of a sound engine either, since one run doesn't find everything: say what was covered.
 - **No synthetic rule-gap hunting:** judge against real engine soundness — never manufacture findings solely to append new prose to `AGENTS.md` or `docs/`.
 - **Real paths only:** a race needs a reachable interleaving through real entry points and guards (calling an internal writer directly shows mechanism only, not reproduction). A deadlock needs the complete wait cycle. Cite `file:line` for every finding and every specific invariant claim asserted.
-- **Verify doubts in scratch space:** when source proof is uncertain, run probes against the real `TaskQueue`, `Fact`, or `next_to_start` with mocked task bodies in scratch space. Never contact live providers or write to the live DB. Run tests without polluting the tree:
+- **Verify doubts in scratch space:** when source proof is uncertain, run probes against the real `TaskQueue`, `Fact`, or `next_to_start` with mocked task bodies in scratch space. Never contact live providers or workers. Run tests without polluting the tree:
   ```bash
   PYTHONDONTWRITEBYTECODE=1 .venv/bin/pytest --no-cov -p no:cacheprovider
   ```
-- **Implementation grades:** `source-proven`, `reproduced` (via real entry points/guards), or `live-verified`.
+- **Implementation grades:** `source-proven` or `reproduced` (via real entry points/guards).
 - **Planned designs:** Review the proposal against current source on a best-effort basis. Apply implementation grades to existing defects. Grade hazards requiring proposed behaviour `design-inferred`, citing the proposal and relevant source. Assess reachability and priority assuming implementation as described. Put risks dependent on unresolved decisions in `Not verified`.
 - **Priority** (independent of grade; group variants of one issue under its worst priority) follows [how much a failure deserves](../../../AGENTS.md#core-context-to-preserve) and what it takes to get there:
 
