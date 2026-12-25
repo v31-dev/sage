@@ -52,8 +52,9 @@ written and placed, not whether its interleavings are safe.
 1. **Rules.** Read all of the root and the module's `AGENTS.md`, and the docs that the group's rules link to. List the group's rules as
    `R1…Rn`, each distinct demand its own, and leave out those that say nothing about this module's code or
    tell an agent how to work, such as how to open the live database. Mark each:
-   - `enforced`: a check already fails CI on it. For `app` see `app/tests/test_engine_invariants.py` and the ruff, isort and autopep8
-     settings; for `ui` see `ui/eslint.config.js`, the scanning tests in `ui/tests/`, and the TypeScript and Prettier settings. Name the check.
+   - `enforced`: a check already fails CI on it. For `app` see `app/tests/test_engine_invariants.py`, `app/tests/conftest.py` and the ruff,
+     isort and autopep8 settings; for `ui` see `ui/eslint.config.js`, the scanning tests in `ui/tests/`, and the TypeScript and Prettier
+     settings. Name the check.
    - `open`: everything else.
 2. **Read** in full the files where these rules matter most, before searching: the owners the rules name, and the code they are mostly
    about. Batch it: use the file reading tool, many files in one turn, since each further turn reads the whole context
@@ -75,7 +76,8 @@ written and placed, not whether its interleavings are safe.
     points.
   - `structure`: a deviation with a real maintenance cost, such as the wrong owner for a fact or logic, duplicated logic, the wrong layer,
     or user-facing text that breaks the rules for it.
-  - `blind spot`: an `enforced` rule that is violated where its check doesn't see it.
+  - `blind spot`: an `enforced` rule that is violated where its check doesn't see it, or a check that misses existing code that could break
+    it (say whether anything is violated today).
   - `rule`: the rule itself is at fault. It describes code that is gone, contradicts or repeats another, is too unclear to audit, or
     makes the code worse where it is followed. A rule without violations isn't at fault for that, since it may be what prevents them.
   - `style`: a minor deviation; one line each in a list.

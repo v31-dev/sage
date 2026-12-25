@@ -478,7 +478,7 @@ def main():
       rows.append(f"{site}  {function.name}  key={text(function, keywords, 'key', '—')}"
                   f"{'  name=' + text(function, keywords, 'name') if 'name' in keywords else ''}  scopes={scopes}"
                   f"  {policy.replace('OnConflict.', '')}  lane={text(function, keywords, 'executor')}"
-                  f"  quiet={text(function, keywords, 'quiet', 'False')}  task={text(function, keywords, 'task')}"
+                  f"  task={text(function, keywords, 'task')}"
                   f"  params={text(function, keywords, 'params', '—')}  inputs={text(function, keywords, 'inputs', '—')}"
                   f"{('  ' + '  '.join(extras)) if extras else ''}")
       if any(k in keywords for k in ("refused_by", "cancels")) or spread:
@@ -540,7 +540,7 @@ def main():
     return found, roots
 
   if "enqueues" in wanted:
-    print(f"## enqueues ({len(rows)}): site, request function, key, name, scopes, policy, lane, quiet, task")
+    print(f"## enqueues ({len(rows)}): site, request function, key, name, scopes, policy, lane, task")
     print("\n".join(sorted(rows)), end="\n\n")
     print(f"### admission precedence / cancels ({len(admission_rows)})")
     print("\n".join(sorted(admission_rows)), end="\n\n")

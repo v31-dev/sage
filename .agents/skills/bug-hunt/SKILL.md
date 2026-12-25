@@ -30,8 +30,9 @@ subagents.
 
 A run's prompt is the skill's command with that one name, exactly as written there, and nothing else.
 
-Runs of different skills can overlap: none reads what another writes. Two of the same skill can't, since a scenario run may also change
-another category's file.
+Runs of different skills can overlap: none reads what another writes. `audit-codebase` runs can overlap with each other too, since they
+write only to their own run directory. Two `scenario-catalog` runs can't (a run may also change another category's file), and two
+`sage-engine-review` runs can't (each updates `areas.md`).
 
 ### Earlier runs
 
@@ -80,8 +81,9 @@ Each agent has its own cycle: a run, the gap, the next run. It never has two run
    - `run`: go on.
    - `wait <time>`: schedule its turn for a minute after that time.
    - `out <reason>`: log it and tell the user. The others go on.
-2. **Take a run:** the first in the list that isn't done and whose skill has no run in progress. If there is none now, the agent takes its turn
-   when a run in progress ends.
+2. **Take a run:** the first in the list that isn't done and can run alongside what is already in progress (`audit-codebase` always can;
+   `scenario-catalog` and `sage-engine-review` need no other run of the same skill in progress). If there is none now, the agent takes its
+   turn when a run in progress ends.
 3. **Launch** the thread, log it with the current short SHA and the agent's limits that the script printed, and end the turn.
 4. **When it ends,** read only the start of its last message, enough to tell whether it finished. Its closing question, about what to promote or
    take up, is part of finishing: leave it unanswered.

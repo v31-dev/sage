@@ -52,28 +52,28 @@ _Last reviewed: `c29f7d81` (2026-12-25)._
 
 _What Traefik serves on each worker: its networks and their aliases, the Domains' routing files, the discovery files, the copies of the certificates, and what is observed of each. DNS records, tunnels and the issue of certificates are in "Cloudflare and certificates", and Traefik's own configuration is in "Worker setup and removal"._
 _Files: `app/services/manager/domains.py`, `app/services/manager/discovery.py`, `app/services/manager/certificates.py`, `app/services/manager/workers.py`, `app/services/workers/state.py`, `app/services/workers/decisions.py`, `app/services/domains/`, `app/templates/worker/traefik/`._
-_Last reviewed: never._
+_Last reviewed: `89b736c0` (2026-12-25)._
 
 ### Cloudflare and certificates
 
 _The Cloudflare zone and account, whoever writes to them: DNS records of Domains, workers, discovery and certificate challenges, tunnels and their health, and the connection; and the certificates on the Manager, from their names to their issue, renewal and retirement. Their copies on workers are in "Worker routing"._
 _Files: `app/services/cloudflare.py`, `app/services/certs.py`, `app/services/manager/certificates.py`, `app/services/manager/domains.py`, `app/services/manager/workers.py`, `app/services/domains/config.py`, `app/services/domains/state.py`._
-_Last reviewed: never._
+_Last reviewed: `89b736c0` (2026-12-25)._
 
 ### Platform database and settings
 
 _The Manager's database as a whole: its backup, its restore with everything in memory that has to follow, its migrations, copies and shared write rules; and the settings sections, their saves, checks and tests. Edits of single resources are in "Configuration edits", and the queue's side of a restore is in "Queue, updates and process"._
 _Files: `app/services/manager/platform.py`, `app/services/manager/settings.py`, `app/services/settings.py`, `app/services/db/`, `app/services/backups/decisions.py`, `app/utils/archive.py`, `app/utils/db.py`, `app/routes/backups.py`, `app/routes/settings.py`._
-_Last reviewed: never._
+_Last reviewed: `89b736c0` (2026-12-25)._
 
 ### Configuration edits
 
 _Direct edits by the user that commit in the request: projects, applications, volumes, files, the global env, Domains and a container's row, with their import, export and clone, what they check first and what they wake after. A worker's edit is in "Worker setup and removal", settings are in "Platform database and settings", and the work that follows an edit is in the area of what it changes._
 _Files: `app/services/applications/`, `app/services/domains/commands.py`, `app/services/domains/updates.py`, `app/services/manager/backup_catalog.py`, `app/services/db/writes.py`, `app/services/db/models.py`, `app/values/`, `app/routes/projects.py`, `app/routes/applications.py`, `app/routes/volumes.py`, `app/routes/files.py`, `app/routes/env.py`, `app/routes/domains.py`, `app/routes/containers.py`._
-_Last reviewed: never._
+_Last reviewed: `89b736c0` (2026-12-25)._
 
 ### Logs, metrics and notices
 
 _The stores beside the database and what is only told: application, request and task logs, metrics and their files, event history, notices and their channels, the daily summary, the release check, and the daily cleanup of these. Which tasks are stored, and how, is in "Queue, updates and process", and what the workers' reports say of their state is in "Worker connections and reports"._
 _Files: `app/services/logs/`, `app/services/metrics/`, `app/services/notification.py`, `app/services/releases.py`, `app/services/history.py`, `app/services/manager/summary.py`, `app/services/manager/platform.py`, `app/routes/vector.py`, `app/routes/requests.py`, `app/routes/notifications.py`, `app/templates/worker/vector/`._
-_Last reviewed: never._
+_Last reviewed: `89b736c0` (2026-12-25)._
