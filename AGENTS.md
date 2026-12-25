@@ -82,6 +82,8 @@ Sage is a single-manager + workers micro-PaaS using Tailscale for node connectiv
 
 ## Skills
 
+The engine review and the scenario catalog read the code through scripts that know some names and paths. When a change adds an outside service, a folder directly under `app/` or a new way to start work, or renames or moves the queue, the scheduler or the task names, check their `Refine this skill` sections and propose the update.
+
 - Release notes: [.agents/skills/release-notes/SKILL.md](.agents/skills/release-notes/SKILL.md).
 - Engine soundness audits (user-invoked): [.agents/skills/sage-engine-review/SKILL.md](.agents/skills/sage-engine-review/SKILL.md).
 - What happens in every scenario, kept in [docs/scenarios.md](docs/scenarios.md) and a file for each category (user-invoked; other work needn't keep them up to date): [.agents/skills/scenario-catalog/SKILL.md](.agents/skills/scenario-catalog/SKILL.md).

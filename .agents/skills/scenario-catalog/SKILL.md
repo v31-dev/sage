@@ -212,3 +212,18 @@ Judge the ending (✅ ⏳ ❌) of the operation itself, not only of the applicat
 Reply with what changed (added, corrected, removed, or no change) with the number of entries before and after, the flagged entries
 and others most worth knowing, by their numbers, what was moved or corrected in other categories, what was covered least, and any suggestions about the categories. For a categories run, reply with the
 categories, their scopes and number of starts, and the closest calls. Then ask which suggestions to take up.
+
+## Refine this skill
+
+In a session of its own, never during a run.
+
+New routes, jobs, tasks and files need no edit here: the scripts read them from the code, and a categories run places them. These do:
+
+- **A new way to start work,** other than a changing route in `app/routes/` or `app/api*.py`, the scheduler's `_JOBS` and `_AT_STARTUP`,
+  `REQUESTS` or `TASK_NAMES`: `list_starts.py`. Without it, `--missing` can't tell that a start was left out. It stops with an error when one
+  of these four lists is gone from its file.
+- **An outside service:** [What counts as a scenario](#what-counts-as-a-scenario) and [What can go wrong](#what-can-go-wrong), which name them.
+- **Code that queues work outside `app/services/manager/`:** `check_catalog.py`, which looks only there for files that no entry names.
+- **A changed mark in the legend,** or a moved list of behaviour patterns: `check_catalog.py`, which checks the entries and the legend by them.
+
+Validate the frontmatter, the links and both scripts after any edit.

@@ -143,4 +143,13 @@ Save the run in its run directory. Change no runtime code, tests, or docs during
 
 ## Refine this skill
 
-In a session of its own, never during a run. When a review reveals a recurring deterministic invariant gap, prefer adding a static check to [test_engine_invariants.py](../../../app/tests/test_engine_invariants.py) over growing `engine_inventory.py` or appending prose to `AGENTS.md`. A run proposes the smallest reusable skill or test fix under `## Skill changes`. Never hard-code task names, scope roots, counts, or past findings. Validate frontmatter, links, `test_engine_invariants.py`, `engine_inventory.py` and `areas.py` after any skill edit.
+In a session of its own, never during a run.
+
+New files, tasks and scopes need no edit here: the scripts read them from the code, and an `areas` run places them. These do:
+
+- **An outside service that Sage writes to:** its class in `PROVIDERS`, the variables that hold it in `PROVIDER_VARIABLES` and its client library in `CLIENT_LIBS`, all in `engine_inventory.py`. Without them its calls are missing from `effects`.
+- **A renamed or new way to queue or offload work:** `ENQUEUES`, `RESTORES` and `OFFLOADS` in `engine_inventory.py`.
+- **A folder directly under `app/` whose code writes state or reaches a worker:** `OWNED` in `areas.py`. Without it, files there that the inventory doesn't list go unreported.
+- **An engine file moved or added:** the paths under [Scope](#scope).
+
+When a review reveals a recurring deterministic invariant gap, prefer adding a static check to [test_engine_invariants.py](../../../app/tests/test_engine_invariants.py) over growing `engine_inventory.py` or appending prose to `AGENTS.md`. A run proposes the smallest reusable skill or test fix under `## Skill changes`. Never hard-code task names, scope roots, counts, or past findings. Validate frontmatter, links, `test_engine_invariants.py`, `engine_inventory.py` and `areas.py` after any skill edit.
