@@ -20,8 +20,10 @@ judging it; its flag is the only judgement. Change no code, tests, rules or othe
 
 ## Modes
 
-The invocation names one. If it doesn't, or names several categories, list them with their number of entries and when
-each was last checked, as `check_catalog.py` prints them, and ask which one to run.
+The invocation names one. If it doesn't, or names several categories, run neither: show what `check_catalog.py` prints of each category
+(its number of entries, when it was last checked, and what changed since in the files its entries name) and any files that no entry
+names, which are a reason for a categories run. Then ask which to run: one of the categories, or the categories mode. While there are no
+categories, offer only that mode.
 
 - **Categories:** work out the categories from the code, then compare the catalogue's headings and entries with them. The entries are
   judged by their text, not verified in the code. No entry is written or reworded.
@@ -39,6 +41,8 @@ category after it.
 - **Read only the frame of the catalogue:** its introduction and legend (`sed '/^## /q' docs/scenarios.md`), and its headings with their
   scopes (`grep -E '^(##|_)' docs/scenarios.md`). The files in `docs/scenarios/` stay closed until the step that opens them, and in a
   categories run the headings too, until step 4.
+- **Don't change this skill or its scripts during a run.** If an instruction is out of date or a script is wrong, say so in the hand-off, with
+  what you saw and the smallest fix, for a separate session. If a script fails, do its check by hand and say that you did.
 - **Run directory:** `<session scratchpad>/scenarios-<short-sha>-<YYYYMMDD>/`, always a new one: append the next free number if it
   exists.
 
@@ -120,7 +124,8 @@ left by a removed one isn't filled again. Write new entries where they belong an
      something isn't told, noticed, shown or tried again. List each of them in `merge.md` with the line that proves it, copied from the
      code as `path:line`.
    - Correct entries that no longer hold, and remove those whose situation can't happen any more. One that you didn't find isn't wrong for
-     that: check it in the code. `git diff` from the category's "Last checked" commit shows what changed since.
+     that: check it in the code. `git diff` from the category's "Last checked" commit shows what changed since, or, if this clone doesn't have it,
+     from the last commit before its date.
    - What can't be settled by reading stays, with "(not verified)".
    - Search the other categories' files for the `path:function` that each of your entries ends with, and for its situation.
    - **A scenario stands once,** in the category whose scope fits it best. If that is another category, add yours there only if it is
@@ -131,7 +136,7 @@ left by a removed one isn't filled again. Write new entries where they belong an
    - **No change is a valid result** of this step, when all your entries are in the catalogue already. Rewording one that is already true
      is not a change.
 6. **Mark and flag** each entry as the legend says. Then compare the flagged entries with the unflagged ones that end the same way, such as
-   a page that goes on showing "ready" or a failure that only the Tasks page shows: the same outcome gets the same flag. Create [the category's file](#a-categorys-file) if it has none, and set the category's "Last checked" in `docs/scenarios.md` to the subject's short SHA. Then
+   a page that goes on showing "ready" or a failure that only the Tasks page shows: the same outcome gets the same flag. Create [the category's file](#a-categorys-file) if it has none, and set the category's "Last checked" in `docs/scenarios.md` to the subject's short SHA and today's date, as ``_Last checked: `<short sha>` (<YYYY-MM-DD>)._`` Then
    `python3 -I .agents/skills/scenario-catalog/scripts/check_catalog.py --number` [numbers](#numbers) the new entries and has to report no problems.
 7. **Step back.** Report as suggestions only, and leave out when there are none: a scope or heading that didn't fit, a category too big
    to read and enumerate well in one run or too small for one of its own, entries that would be found better elsewhere, or a marker

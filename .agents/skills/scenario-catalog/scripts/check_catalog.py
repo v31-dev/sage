@@ -3,14 +3,18 @@ markers, that the files and functions it names still exist, and that the legend 
 docs/backend.md do.
 
 Usage, from the repo root: python3 -I .agents/skills/scenario-catalog/scripts/check_catalog.py [--number] [index]
-Prints each category's entries and when it was last checked, the counts and each problem; exits 1 when there is one. With --number,
-first numbers the entries that have none, each after the highest in its file, or a variant after the last letter of its entry."""
+Prints each category's entries, when it was last checked and what changed since in the app and UI files they name, the counts, the
+Manager files that no entry names, and each problem; exits 1 when there is one. With --number, first
+numbers the entries that have none, each after the highest in its file, or a variant after the last letter of its entry."""
 import ast
 import re
 import sys
 from collections import Counter
 from pathlib import Path
 from string import ascii_lowercase
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "shared"))
+from changed_since import changed  # noqa: E402
 
 ENTRY = re.compile(r"(?P<indent>\s*)- (?:\*\*(?P<id>\d+[a-z]?)\*\* )?(?:(?P<start>👤|🚀|⏰|🔧|⚡) )?(?P<end>✅|⏳|❌)(?P<flags>(?: (?:🔻|🗑️|⚠️[0-9]))*) (?!🔻|🗑|⚠)\S")
 REFERENCE = re.compile(r"`((?:app|ui|docs)/[\w./-]+|README\.md)(?::(\w+))?`")
@@ -104,7 +108,7 @@ def check_entries(path: Path, title: str, problems: list[str], defined: dict, se
 def main():
   arguments = [argument for argument in sys.argv[1:] if argument != "--number"]
   index = Path(arguments[0] if arguments else "docs/scenarios.md")
-  problems, total, defined, seen, linked = [], Counter(), {}, {}, set()
+  problems, total, defined, seen, linked, cited = [], Counter(), {}, {}, set(), set()
   lines = index.read_text().splitlines()
   first = next((number for number, line in enumerate(lines) if line.startswith("## ")), len(lines))
   for number, line in enumerate(lines[first:], first + 1):
@@ -114,7 +118,7 @@ def main():
       continue
     heading = re.fullmatch(r"### (?:\[(?P<linked>.+)\]\((?P<file>.+)\)|(?P<plain>.+))", line)
     title = heading["linked"] or heading["plain"]
-    block = re.fullmatch(r"\n_.+_\n_Last checked: (never|`[0-9a-f]{7,40}`)\._", "\n".join(lines[number:number + 3]))
+    block = re.fullmatch(r"\n_.+_\n_Last checked: (never|`([0-9a-f]{7,40})` \((\d{4}-\d\d-\d\d)\))\._", "\n".join(lines[number:number + 3]))
     if block is None:
       problems.append(f"{index}:{number}: {title} needs its scope and when it was last checked, each a line in _italics_")
     if heading["file"] is None:
@@ -131,13 +135,18 @@ def main():
       number_entries(path)
     counts = check_entries(path, title, problems, defined, seen)
     total.update(counts)
-    print(f"{title}: {entries(counts)} entries, last checked {block[1] if block else '?'}")
+    files = {source for source, _ in REFERENCE.findall(path.read_text()) if source.startswith(("app/", "ui/"))}
+    cited |= files
+    since = f": {changed(sorted(files), block[2], block[3])}" if block and block[2] and files else ""
+    print(f"{title}: {entries(counts)} entries, last checked {block[1] if block else '?'}{since}")
   problems += [f"{path}: no category links it" for path in sorted(index.with_suffix("").glob("*.md")) if path not in linked]
   legend = patterns(index.read_text(), "**Flags**", r"^  - ⚠️(\d) (.+)$")
   for path, start in (("AGENTS.md", "**Behaviour patterns**"), ("docs/backend.md", "## Recovery")):
     if patterns(Path(path).read_text(), start, r"^ *(\d)\. \*\*(.+?)\*\*") != legend:
       problems.append(f"legend: its patterns differ from {path}")
   print(entries(total), "entries:", ", ".join(f"{marker} {count}" for marker, count in total.most_common()))
+  if cited and (uncited := [str(path) for path in sorted(Path("app/services/manager").glob("*.py")) if str(path) not in cited]):
+    print("No entry names", ", ".join(uncited))
   print("\n".join(problems) or "No problems.")
   sys.exit(bool(problems))
 

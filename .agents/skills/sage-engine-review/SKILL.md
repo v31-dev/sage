@@ -1,6 +1,6 @@
 ---
 name: sage-engine-review
-description: "Use only when the user explicitly invokes sage-engine-review. Independently check Sage's core operation engine and its callers for deadlocks, races and consistency gaps over time (within Sage's convergence lag allowance), focused on a tracker item, engine area, change or planned design, or across the whole engine when asked."
+description: "Use only when the user explicitly invokes sage-engine-review. Independently check Sage's core operation engine and its callers for deadlocks, races and consistency gaps over time (within Sage's convergence lag allowance), one area, tracker item, change or planned design at a time, or work out the areas from the code."
 ---
 
 # Sage Engine Review
@@ -22,53 +22,68 @@ Reference contract (verify against source and `engine_inventory.py`, never treat
 - **In:** the engine (`utils/queue.py`, `utils/executor.py`, `services/manager/queue.py`, `scheduler.py`, `Fact` in `services/updates.py`) and its boundary: enqueues, remote writes, shared memory writers, locks/offloads, decision tables and consumers, and what task bodies freeze, re-read, and settle.
 - **Out:** speculative ideas, extra hardening without an integrity/liveness hazard, UI/payloads, doc/prose drift, resource lifecycle rules beyond locks/consistency, state placement and one-way data flow (`audit-codebase` covers them), and task wait times. Log out-of-scope observations in one line under `## Out of scope` without investigating.
 - **Engineering posture:** follow [Core Context To Preserve](../../../AGENTS.md#core-context-to-preserve) — ~1-minute normal convergence and its three levels of how much a failure deserves: never (level 1), recover alone to a known, honest state (level 2), fail visibly (level 3). Judge machinery that serves only level 3 as a cost.
-- **Settled non-goals** (out of scope when a finding rests only on one of these):
-  - A container left stopped with a clear error and a notice, work that must be asked again, repeated work, or brief downtime, when no level 1 harm follows.
-  - Normal convergence lag within [Core Context](../../../AGENTS.md#core-context-to-preserve) (~1 minute) where existing periodic passes converge without corrupting committed state.
-  - Unstarted queued user requests dropped on restart ([State & Resource Lifecycle](../../../app/AGENTS.md#state--resource-lifecycle)); started work is still checked.
-  - Best-effort housekeeping, notifications, and telemetry lost, delayed, or repeated without corruption ([Core Context](../../../AGENTS.md#core-context-to-preserve)).
-  - Single-call provider retries after a lost reply ([Database & Commands](../../../app/AGENTS.md#database--commands)); multi-step/batch retries losing completed steps are still checked.
-  - Stacked coincidences (two or more independent faults or improbable timings together) unless they cause a Manager deadlock or irreversible loss or corruption of data or committed state.
-  - Missing or outdated prose narration of code internals in `docs/`.
 
-## Inputs
+## Modes
 
-Resolve execution and focus independently. Both modes cover Q1–Q3 with the same evidence, verification and reporting requirements.
+The invocation names one mode. Each run is one mode in this session: **use no subagents,** and don't go on to another area after it.
 
-- **Execution:** explicitly invoking this skill requests subagents by default. Run all three investigations sequentially in this session if the user says “inline”, “without subagents” or equivalent, or if the client lacks subagents.
-- **Session context:** classify the parent session at invocation as fresh, existing or unknown using available conversation history. Briefly name relevant earlier topics or state that none were discussed if known. If history is insufficient, use unknown without asking for confirmation.
-- **Subject:** the working tree at the current commit. Record the full SHA and `git status --short` (a dirty tree is normal here; review it as it is).
-- **Focus:** default to the change since `main`, uncommitted work included; if there is none, ask. Review the whole engine and its boundary only when the user asks for it, which is worth it at most once per milestone. If the user names a tracker item, an engine area, a change against a baseline revision or a planned design, review only that focus and its dependencies. Follow relevant callers, competing writers, shared locks, admission, settlement and recovery across file boundaries. Leave open design choices open.
-- **Run directory:** `<session scratchpad>/engine-review-<short-sha>-<YYYYMMDD>/` (append `-2` on same-day reruns). Never write in the code or memory repo.
+- **`areas`:** work out the areas from the code and compare them with [areas.md](areas.md). No hazards are looked for.
+- **An area** of `areas.md`: review it with Q1–Q3.
+- **Another focus:** a tracker item, a change against a baseline revision or a planned design, reviewed the same way. If it is too big to read in full in one run, name the areas it touches and ask which to run instead.
+- **Nothing named, or several areas:** review nothing. Show what `python3 -I .agents/skills/sage-engine-review/scripts/areas.py` prints (each area, when it was last reviewed, what changed in its files since, and files that no area names, which are a reason to run `areas`) and ask which to run: one of the areas, or `areas`. While there is no `areas.md`, offer only `areas`.
 
-## Phases
+A whole-engine review is a run for each area, each in its own session.
 
-1. **Prepare** (this session): record the subject, session context, execution mode and focus. Initialize memory and run the parent checks in Ground it. Save a conversation-only design to `<run dir>/design.md`.
-   - For a tracker item, only the parent may look up the requested item in `sage/todos/todo.md` and read its detail file. For a backlog item or if the index has no match, the parent may consult `sage/todos/BACKLOG.md`. If the item is ambiguous or missing, ask for clarification before investigating.
-   - For an engine area, ask for clarification only if its boundaries are ambiguous.
-   - For a tracker item or engine area, write a neutral `<run dir>/focus.md` naming the behaviour, affected resources and entry points. Default to current behaviour and exclude proposed fixes. If the user requests a proposed or planned design, label the brief as a planned design and include the supplied proposal, distinguishing implemented behaviour, remaining proposed behaviour and open questions. Exclude prior findings and suspected causes outside the proposal. Use this brief as the scope in either mode.
-   - Before investigating, tell the user the session context, actual execution mode, resolved focus and working tree revision. Proceed without waiting for confirmation.
-2. **Investigate** (one investigation per question, Q1–Q3): in subagent mode, launch one general-purpose agent per question in parallel up to client capacity, starting remaining agents as slots free up. Each agent must be able to run shell commands and write files in its own evidence directory. Follow the global rules for model and effort. Give each agent a fresh context with only the filled-in prompt below. Inline, perform the same assignments in order. Save cross-question analysis for verification. Write each question's notes and probes under `<run dir>/evidence/q<number>/`, including during inline fallback. If delegation fails or an investigation returns incomplete coverage, complete the outstanding investigation inline and disclose the fallback in the report.
-   > Follow `.agents/skills/sage-engine-review/SKILL.md` as the investigator for Q<number> at commit `<full sha>`, focus
-   > `<whole engine | tracker item or engine area in <run dir>/focus.md | change from <rev> | planned design in <run dir>/focus.md or <run dir>/design.md>`. The parent ran the suite and inventory into
-   > `<run dir>/evidence/`. Apply Scope, Ground it and Judge with evidence to your question only. Write only under
-   > `<run dir>/evidence/q<number>/`, including any probes. Reply with the path to your notes covering candidate
-   > findings with cited evidence and limits, verified paths, coverage gaps and leads for other questions. Do not
-   > delegate, read other investigations, consult the tracker or write the final report.
-3. **Verify and merge** (this session, after all three investigations): re-read the source behind every candidate and test its reachability and impact. Keep investigation, verification and reporting within the selected focus. Follow cross-question leads only where they affect that focus, including how work that outlives a scope affects later writers and recovery, and how blocked work affects settlement. Merge common causes, assign final grades and priorities, and carry unresolved gaps into `Not verified`. Then Record and hand off, including the final tracker cross-check.
+## Before either
 
-## Ground it
-
-- Initialize memory via [AGENTS.md](../../../AGENTS.md#agent-memory) (global rules and memory index only).
-- **Independence is best-effort.** Base findings on current source and evidence. Until findings are final, do not consult prior reviews, probes, todos or backlog except for the parent's tracker-item preparation above. Investigators use the neutral brief and never consult the tracker directly. The user accepts that prior conversation and tracker preparation may introduce bias, especially in inline reviews. Proceed in the current session without requiring a fresh session or confirmation.
-- Read the reference docs above. For whole-engine reviews read the engine files in full. For focused reviews, start from `<run dir>/focus.md`, the diff against the baseline or the supplied design. Use the inventory to trace dependencies and read only the relevant paths. Inspect the working tree without modifying it (read older versions with `git show <rev>:<path>`).
-- **Parent only, every focus:** run the full structural invariant suite and write the full call-graph inventory (`enqueues`, `effects`, `writers`) to the run directory. These checks do not expand a focused investigation:
+- **Memory:** initialize it via [AGENTS.md](../../../AGENTS.md#agent-memory) (global rules and memory index only).
+- **Subject:** the working tree at the current commit. Record the full SHA and `git status --short` (a dirty tree is normal here; review it as it is). Read older versions with `git show <rev>:<path>`.
+- **Run directory:** `<session scratchpad>/engine-review-<short-sha>-<YYYYMMDD>/` (append `-2` on same-day reruns). In the repos, write nothing but `areas.md`, as the modes below say.
+- **Stay independent:** base everything on current source and evidence. Until the findings are final, don't open prior reviews, probes, todos or the backlog, except to prepare a tracker item below. Work in the current session whatever was discussed in it before, and say in the report if that included this focus.
+- **Don't change this skill or its scripts during a run.** If an instruction is out of date or a script is wrong, say so in the hand-off, with what you saw and the smallest fix, for a separate session. If a script fails, do its check by hand and say that you did.
+- **Inventory:** the call graph (`enqueues`, `effects`, `writers`), once `<run dir>/evidence/` exists:
   ```bash
-  (cd app && PYTHONDONTWRITEBYTECODE=1 .venv/bin/pytest --no-cov -p no:cacheprovider tests/test_engine_invariants.py)
   python3 -I .agents/skills/sage-engine-review/scripts/engine_inventory.py app > <run dir>/evidence/inventory.txt
   ```
-  For a change focus, also extract the baseline (`git archive <rev> app | tar -x -C <run dir>/baseline`) and write its inventory to `<run dir>/evidence/inventory-baseline.txt` for comparison.
-- Read the source behind every cited line (name resolution can over-approximate), and manually check what AST matching misses: explicit `.acquire()`/`.release()`, shared connection/pool error handling across sibling tasks, dynamic callbacks, and `asyncio.Lock` contention across awaits.
+
+## Areas
+
+An area is what is written, with everything that writes it: Q1 can only be answered by who sees every writer of a resource.
+
+1. Work the areas out from the inventory and the code, before opening `areas.md`. Group the work by the resource it changes. The engine itself (queue, lanes, scheduler, locks, `Fact`s, starting, pausing and stopping) is an area too. Work without a scope, such as an observation, goes with the state it updates.
+2. Size each area so that one run can read all of its code: split what is too big, and join small ones that share most of theirs. Where a resource has too many writers for one area, split it by operation; each part still checks its writes against the others'.
+3. Write `<run dir>/plan.md`: a `## <Area>` heading for each, with its scope, its files and the ids (`path:function`) of its inventory entries, each in one area. Check it with `areas.py --missing <run dir>/plan.md`.
+4. **Without `areas.md`,** write it as below. **With it,** compare the two: work that only your plan has, an area that is too big or too small, two that overlap, a scope or file list that no longer fits. One that differs from yours but serves as well stays. Run `areas.py` on the existing file too: what it reports has to be among the changes. Propose the changes, each with its reason, and make them only after the user agrees. No change is a valid result.
+5. Run `areas.py`, which has to report no problems, and reply with the areas, their scopes and the closest calls.
+
+```
+# Engine areas
+
+### <Area>
+
+_<Scope in one line: what it covers, and what a reader might look for in it that is in another area.>_
+_Files: `app/<file>.py`, `app/<directory>/`._
+_Last reviewed: never._
+```
+
+A scope names resources and operations, never scope strings, task names, findings or suspicions. The files are the area's own, those a change to which calls for another review; a file can be in two areas, and a directory stands for all in it. Together the areas name every file in `app/services/`, `app/routes/` and `app/templates/`, and any other in the inventory, each where a change to it matters; `areas.py` reports those that none names. A new heading starts at `never`, and an existing one keeps what it has.
+
+## Review
+
+1. **Prepare.** Tell the user the focus and the revision, and proceed without waiting.
+   - **Area:** its scope decides what is in it.
+   - **Tracker item:** look up only that item in `sage/todos/todo.md`, or else in `BACKLOG.md`, and read its detail file. Write a neutral `<run dir>/focus.md` naming the behaviour, affected resources and entry points, without prior findings, suspected causes or proposed fixes, and work from it. If the item is ambiguous or missing, ask.
+   - **Planned design:** save it to `<run dir>/design.md`, distinguishing implemented behaviour, proposed behaviour and open questions. Leave open design choices open.
+   - **Change:** extract the baseline (`git archive <rev> app | tar -x -C <run dir>/baseline`) and write its inventory to `<run dir>/evidence/inventory-baseline.txt` for comparison.
+   - **Every focus:** run the full structural invariant suite. This doesn't widen the focus:
+     ```bash
+     (cd app && PYTHONDONTWRITEBYTECODE=1 .venv/bin/pytest --no-cov -p no:cacheprovider tests/test_engine_invariants.py)
+     ```
+2. **Read before analysing.** Read the reference docs above, then the focus's files whole, then every other writer of its resources that the inventory shows, with the callers, shared locks, admission, settlement and recovery they depend on. Batch it: many files in one call, in as few calls as show them uncut, since each further call reads the whole context again.
+3. **Investigate Q1, Q2 and Q3** in turn. After each, write its candidates, verified paths, gaps and probes under `<run dir>/evidence/q<number>/`, so that they outlast a context compaction.
+   - Read the source behind every inventory line you rely on (name resolution can over-approximate), and check what AST matching misses: explicit `.acquire()`/`.release()`, shared connection/pool error handling across sibling tasks, dynamic callbacks, and `asyncio.Lock` contention across awaits.
+4. **Verify and merge.** Read the source behind every candidate again, now trying to disprove it: the guard, caller or recovery that makes it unreachable or harmless. Then follow what the questions share, including how work that outlives a scope affects later writers and recovery, and how blocked work affects settlement. Merge common causes, assign final grades and priorities, and carry unresolved gaps into `Not verified`.
+5. **Record and hand off** as below. After an area's run that covered Q1–Q3, set its "Last reviewed" in `areas.md` to the subject's short SHA and today's date, as ``_Last reviewed: `<short sha>` (<YYYY-MM-DD>)._`` A run on another focus leaves it alone.
 
 ## Review Questions
 
@@ -117,15 +132,15 @@ Treat each as an **adversarial failure-mode investigation**: actively try to con
 
 Save the run in its run directory. Change no runtime code, tests, or docs during the review.
 
-- **Default to a single compact `README.md`** (beside `evidence/`) for focused or small reviews (0–2 findings). Split into `findings/NN-<slug>.md` only for larger whole-engine audits (3+ findings).
-- **`README.md`:** `# Engine review — <short-commit> (<YYYY-MM-DD>)`, subject paragraph (subject, full SHA, branch/tree state, session context, actual execution mode, focus, paths covered, invariant/probe results), `## Findings` table (`# | Priority | Question | Finding | Grade`), brief `## 1.`–`## 3.` summaries (citing findings and key verified areas with `file:line`), `## Not verified`, `## Out of scope` (one line each), `## Tracker fit`, and `## Skill changes`.
+- **Default to a single compact `README.md`** (beside `evidence/`) for up to 2 findings. With more, split them into `findings/NN-<slug>.md`.
+- **`README.md`:** `# Engine review — <short-commit> (<YYYY-MM-DD>)`, subject paragraph (subject, full SHA, branch/tree state, focus, whether this session had discussed it before, paths covered, invariant/probe results), `## Findings` table (`# | Priority | Question | Finding | Grade`), brief `## 1.`–`## 3.` summaries (citing findings and key verified areas with `file:line`), `## Not verified`, `## Out of scope` (one line each), `## Other areas` (leads that belong to another area, areas that a change in shared code makes worth running again, and what didn't fit the areas; leave out when there are none), `## Tracker fit`, and `## Skill changes`.
 - **Each finding (inline or in `findings/NN-<slug>.md`):** `# NN — <one-line claim>`, metadata (`Priority`, `Question`, `Grade`), then `## Locations`, `## Interleaving` (or `## Wait cycle`), `## Why the protection doesn't hold`, `## Impact`, `## Direction`, `## Test`, and `## Evidence and limits`.
   - **`## Impact`:** open with **Trigger:** (class and each independent required condition), **Damage:** (what is lost or contradicted, and whether downstream work can commit bad state during the window), and **Recovery:** (automatic mechanism with `file:line` and expected recovery time, or state whether recovery is manual, impossible, or unverified).
   - **`## Direction`:** treat as a **starting hypothesis**, not a binding spec — name the violated invariant and first what could be removed so the hazard disappears, list any new moving parts a patch would add (flags, locks, timers, markers, retries, states, static checks), and weigh three stances before recommending one: **patch** (cleanest structural fix), **simplify-upstream** (remove a concurrency path, cancellation point, or over-specified invariant so the hazard disappears), or **accept-risk** (the cure adds disproportionate machinery for a rare fault where visible failure + operator recovery is preferable). When 2+ findings cluster in the same mechanism, flag the cluster as a simplification signal rather than proposing separate defensive patches.
   - **`## Test`:** the regression test that would fail today and keep the hazard from coming back: a static invariant, a test with the real engine classes and a simulated worker, or a live test where Docker, systemd or the network decides. Say what it sets up and asserts, or why none is worth it.
 - **Tracker cross-check (last, after findings are final):** read `sage/todos/todo.md`, its listed detail files, and `sage/todos/BACKLOG.md` in the memory repo. Fill `## Tracker fit` without altering any finding or writing to the tracker.
-- **Hand-off:** reply with the README's path and its findings table, then ask which findings to promote. A promoted finding gets its full self-contained details, its `## Test` included, copied into its todo/backlog item, with no links back to the ephemeral report.
+- **Hand-off:** reply with the README's path, its findings table and `## Other areas`, then ask which findings to promote. A promoted finding gets its full self-contained details, its `## Test` included, copied into its todo/backlog item, with no links back to the ephemeral report. For a rejected one, propose what in the rules, docs or code has to show why ([a rejection leaves no exception behind](../../../AGENTS.md#design-and-ownership)).
 
 ## Refine this skill
 
-When a review reveals a recurring deterministic invariant gap, prefer adding a static check to [test_engine_invariants.py](../../../app/tests/test_engine_invariants.py) over growing `engine_inventory.py` or appending prose to `AGENTS.md`. Propose the smallest reusable skill or test fix under `## Skill changes` (applied only after user approval). Never hard-code task names, scope roots, counts, or past findings. Validate frontmatter, links, `test_engine_invariants.py`, and `engine_inventory.py` after any skill edit.
+In a session of its own, never during a run. When a review reveals a recurring deterministic invariant gap, prefer adding a static check to [test_engine_invariants.py](../../../app/tests/test_engine_invariants.py) over growing `engine_inventory.py` or appending prose to `AGENTS.md`. A run proposes the smallest reusable skill or test fix under `## Skill changes`. Never hard-code task names, scope roots, counts, or past findings. Validate frontmatter, links, `test_engine_invariants.py`, `engine_inventory.py` and `areas.py` after any skill edit.
