@@ -3,7 +3,7 @@
 ### Queue, updates and process
 
 _The operation queue with its lanes, scheduler, locks, cancellation and stored tasks, the values derived from it and pushed to pages, and how Sage starts, pauses, resumes and stops. SSH commands are in "Worker connections and reports", and the platform restore that runs alone is in "Platform database and settings"._
-_Files: `app/utils/`, `app/scheduler.py`, `app/main.py`, `app/api.py`, `app/api_health.py`, `app/services/manager/queue.py`, `app/services/manager/__init__.py`, `app/services/updates.py`, `app/services/base.py`, `app/services/history.py`, `app/routes/updates.py`, `app/routes/tasks.py`, `app/routes/info.py`._
+_Files: `app/utils/`, `app/scheduler.py`, `app/main.py`, `app/api.py`, `app/api_health.py`, `app/services/manager/queue.py`, `app/services/manager/__init__.py`, `app/services/manager/platform.py`, `app/services/updates.py`, `app/services/base.py`, `app/services/history.py`, `app/routes/updates.py`, `app/routes/tasks.py`, `app/routes/info.py`, `app/routes/settings.py`._
 _Last reviewed: never._
 
 ### Worker connections and reports
@@ -39,7 +39,7 @@ _Last reviewed: never._
 ### Builds and registries
 
 _The builds of Git applications and the images in the build workers' registries: choosing a worker, building and pushing, cancelling, settling a build's row, asking again for one that was cut off, finding images gone and cleaning the registry. Pulling an image is in "Container operations"; repairing the registry's service and pruning a worker's unused images are in "Worker setup and removal"._
-_Files: `app/services/manager/builds.py`, `app/services/builds/`, `app/templates/worker/application/build.sh`._
+_Files: `app/services/manager/builds.py`, `app/services/builds/`, `app/services/containers/commands.py`, `app/templates/worker/application/build.sh`._
 _Last reviewed: never._
 
 ### Worker setup and removal
@@ -51,13 +51,13 @@ _Last reviewed: never._
 ### Worker routing
 
 _What Traefik serves on each worker: its networks and their aliases, the Domains' routing files, the discovery files, the copies of the certificates, and what is observed of each. DNS records, tunnels and the issue of certificates are in "Cloudflare and certificates", and Traefik's own configuration is in "Worker setup and removal"._
-_Files: `app/services/manager/domains.py`, `app/services/manager/discovery.py`, `app/services/manager/certificates.py`, `app/services/manager/workers.py`, `app/services/domains/`, `app/templates/worker/traefik/`._
+_Files: `app/services/manager/domains.py`, `app/services/manager/discovery.py`, `app/services/manager/certificates.py`, `app/services/manager/workers.py`, `app/services/workers/state.py`, `app/services/workers/decisions.py`, `app/services/domains/`, `app/templates/worker/traefik/`._
 _Last reviewed: never._
 
 ### Cloudflare and certificates
 
 _The Cloudflare zone and account, whoever writes to them: DNS records of Domains, workers, discovery and certificate challenges, tunnels and their health, and the connection; and the certificates on the Manager, from their names to their issue, renewal and retirement. Their copies on workers are in "Worker routing"._
-_Files: `app/services/cloudflare.py`, `app/services/certs.py`, `app/services/manager/certificates.py`, `app/services/manager/domains.py`, `app/services/domains/config.py`, `app/services/domains/state.py`._
+_Files: `app/services/cloudflare.py`, `app/services/certs.py`, `app/services/manager/certificates.py`, `app/services/manager/domains.py`, `app/services/manager/workers.py`, `app/services/domains/config.py`, `app/services/domains/state.py`._
 _Last reviewed: never._
 
 ### Platform database and settings
@@ -69,11 +69,11 @@ _Last reviewed: never._
 ### Configuration edits
 
 _Direct edits by the user that commit in the request: projects, applications, volumes, files, the global env, Domains and a container's row, with their import, export and clone, what they check first and what they wake after. A worker's edit is in "Worker setup and removal", settings are in "Platform database and settings", and the work that follows an edit is in the area of what it changes._
-_Files: `app/services/applications/`, `app/services/domains/commands.py`, `app/services/domains/updates.py`, `app/services/containers/commands.py`, `app/services/db/writes.py`, `app/services/db/models.py`, `app/values/`, `app/routes/projects.py`, `app/routes/applications.py`, `app/routes/volumes.py`, `app/routes/files.py`, `app/routes/env.py`, `app/routes/domains.py`, `app/routes/containers.py`._
+_Files: `app/services/applications/`, `app/services/domains/commands.py`, `app/services/domains/updates.py`, `app/services/manager/backup_catalog.py`, `app/services/db/writes.py`, `app/services/db/models.py`, `app/values/`, `app/routes/projects.py`, `app/routes/applications.py`, `app/routes/volumes.py`, `app/routes/files.py`, `app/routes/env.py`, `app/routes/domains.py`, `app/routes/containers.py`._
 _Last reviewed: never._
 
 ### Logs, metrics and notices
 
 _The stores beside the database and what is only told: application, request and task logs, metrics and their files, event history, notices and their channels, the daily summary, the release check, and the daily cleanup of these. Which tasks are stored, and how, is in "Queue, updates and process", and what the workers' reports say of their state is in "Worker connections and reports"._
-_Files: `app/services/logs/`, `app/services/metrics/`, `app/services/notification.py`, `app/services/releases.py`, `app/services/history.py`, `app/services/manager/summary.py`, `app/routes/vector.py`, `app/routes/requests.py`, `app/routes/notifications.py`, `app/templates/worker/vector/`._
+_Files: `app/services/logs/`, `app/services/metrics/`, `app/services/notification.py`, `app/services/releases.py`, `app/services/history.py`, `app/services/manager/summary.py`, `app/services/manager/platform.py`, `app/routes/vector.py`, `app/routes/requests.py`, `app/routes/notifications.py`, `app/templates/worker/vector/`._
 _Last reviewed: never._
