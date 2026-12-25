@@ -88,6 +88,7 @@ The engine review and the scenario catalog read the code through scripts that kn
 - Engine soundness audits (user-invoked): [.agents/skills/sage-engine-review/SKILL.md](.agents/skills/sage-engine-review/SKILL.md).
 - What happens in every scenario, kept in [docs/scenarios.md](docs/scenarios.md) and a file for each category (user-invoked; other work needn't keep them up to date): [.agents/skills/scenario-catalog/SKILL.md](.agents/skills/scenario-catalog/SKILL.md).
 - Code audit against the rules, one heading of them at a time (user-invoked): [.agents/skills/audit-codebase/SKILL.md](.agents/skills/audit-codebase/SKILL.md).
+- Bug hunt, which runs the three above over all of Sage in threads of their own (user-invoked): [.agents/skills/bug-hunt/SKILL.md](.agents/skills/bug-hunt/SKILL.md).
 
 ## Agent Memory
 

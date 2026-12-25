@@ -4,49 +4,49 @@
 
 _The operation queue with its lanes, scheduler, locks, cancellation and stored tasks, the values derived from it and pushed to pages, and how Sage starts, pauses, resumes and stops. SSH commands are in "Worker connections and reports", and the platform restore that runs alone is in "Platform database and settings"._
 _Files: `app/utils/`, `app/scheduler.py`, `app/main.py`, `app/api.py`, `app/api_health.py`, `app/services/manager/queue.py`, `app/services/manager/__init__.py`, `app/services/manager/platform.py`, `app/services/updates.py`, `app/services/base.py`, `app/services/history.py`, `app/routes/updates.py`, `app/routes/tasks.py`, `app/routes/info.py`, `app/routes/settings.py`._
-_Last reviewed: never._
+_Last reviewed: `c29f7d81` (2026-12-25)._
 
 ### Worker connections and reports
 
 _The pooled SSH connections, the commands, file copies and units run over them and how each ends, and what Sage observes of each worker: whether it answers, its address, its path and its reports. What a worker's setup writes is in "Worker setup and removal", and what its containers' state leads to is in "Container recovery"._
 _Files: `app/services/tailscale.py`, `app/services/worker_reports.py`, `app/services/workers/state.py`, `app/services/workers/decisions.py`, `app/services/manager/workers.py`, `app/utils/cancel.py`, `app/utils/common.py`, `app/api_ingest.py`, `app/routes/telegraf.py`, `app/templates/worker/file`, `app/templates/worker/telegraf/`._
-_Last reviewed: never._
+_Last reviewed: `c29f7d81` (2026-12-25)._
 
 ### Container operations
 
 _What a user asks of a container and its application's containers together: Deploy, Stop, Delete and the acknowledgement of a restore, from the request and its stored intent to the runtime, files and record on the worker. Work that Sage starts by itself is in "Container recovery", backups and restores are in "Volume backups and restores", and the image's build is in "Builds and registries"._
 _Files: `app/services/manager/containers.py`, `app/services/manager/lifecycle.py`, `app/services/containers/`, `app/services/applications/deploy_input.py`, `app/routes/containers.py`, `app/templates/worker/application/compose.yml`._
-_Last reviewed: `cfd82bd1` (2026-12-25)._
+_Last reviewed: `c29f7d81` (2026-12-25)._
 
 ### Container recovery
 
 _What Sage does about a container by itself: observing its state, reading and listing records, recovering an operation that was cut off, resetting one that contradicts its record, starting it after its worker or Docker restarted, recording a crash, asking again for what was asked, and removing orphans. The operations asked again are in "Container operations", and the pause of a scheduled backup is in "Volume backups and restores"._
 _Files: `app/services/manager/containers.py`, `app/services/manager/lifecycle.py`, `app/services/containers/`._
-_Last reviewed: never._
+_Last reviewed: `c29f7d81` (2026-12-25)._
 
 ### Volume backups and restores
 
 _Manual and scheduled backups of a container's volumes and restores into them: the pause and return of the container, the scripts on the worker, the restore's incident, schedule slots and each backup's status. What happens to an archive once it is written is in "Backup store", and the recovery of a backup or restore that was cut off is in "Container recovery"._
 _Files: `app/services/manager/backups.py`, `app/services/manager/lifecycle.py`, `app/services/backups/commands.py`, `app/services/backups/decisions.py`, `app/services/backups/keys.py`, `app/services/backups/metadata.py`, `app/routes/volumes.py`, `app/templates/worker/application/backup.sh`, `app/templates/worker/application/restore_stage.sh`, `app/templates/worker/application/restore_apply.sh`._
-_Last reviewed: never._
+_Last reviewed: `c29f7d81` (2026-12-25)._
 
 ### Backup store
 
 _The objects in the S3 store and the rows that mirror them: notes, downloads, discovery, retention, deletion of one archive, of a deleted volume's or of all, and the sessions that reach the store. Writing a volume's archive is in "Volume backups and restores", and the platform's backup is in "Platform database and settings"._
 _Files: `app/services/manager/backup_catalog.py`, `app/services/backups/`, `app/services/s3.py`, `app/routes/backups.py`._
-_Last reviewed: never._
+_Last reviewed: `c29f7d81` (2026-12-25)._
 
 ### Builds and registries
 
 _The builds of Git applications and the images in the build workers' registries: choosing a worker, building and pushing, cancelling, settling a build's row, asking again for one that was cut off, finding images gone and cleaning the registry. Pulling an image is in "Container operations"; repairing the registry's service and pruning a worker's unused images are in "Worker setup and removal"._
 _Files: `app/services/manager/builds.py`, `app/services/builds/`, `app/services/containers/commands.py`, `app/templates/worker/application/build.sh`._
-_Last reviewed: never._
+_Last reviewed: `c29f7d81` (2026-12-25)._
 
 ### Worker setup and removal
 
 _Everything that changes a worker as a whole: adding, setting up, editing, restarting and removing it, repairs of its stack and registry service, its firewall, stamps, temp folder and unused images. The networks, routes, certificates and discovery files that follow its setup are in "Worker routing", its registry's images are in "Builds and registries", and how Sage learns that it answers is in "Worker connections and reports"._
 _Files: `app/services/manager/workers.py`, `app/services/workers/`, `app/routes/workers.py`, `app/templates/worker/docker-compose.yml`, `app/templates/worker/worker.env`, `app/templates/worker/firewall/`, `app/templates/worker/registry/`, `app/templates/worker/telegraf/`, `app/templates/worker/vector/`, `app/templates/worker/traefik/traefik.yml`, `app/templates/worker/traefik/config.yml`, `app/templates/worker/traefik/registry.yml`._
-_Last reviewed: never._
+_Last reviewed: `c29f7d81` (2026-12-25)._
 
 ### Worker routing
 
