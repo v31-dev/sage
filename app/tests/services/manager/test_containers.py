@@ -30,10 +30,12 @@ from services.containers.targets import Containers
 from services.db.models import Application, BaseModel, Container, ContainerEvent, Domain, File, Instance, Task, Volume
 from services.history import interrupt_tasks
 from services.logs import Logs
+from services.manager import lifecycle as lifecycle_module
 from services.manager.builds import BuildsMixin
 from services.manager.containers import ContainersMixin
 from services.manager.lifecycle import NAMES, LifecycleMixin, mark
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
+from services.notification import Notifications
 from services.tailscale import EX_TEMPFAIL, CommandError, Tailscale
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from services.workers.rendering import BUILD_UNIT, PRUNE_UNIT, WORKER_UNIT, workload_scope
@@ -855,6 +857,33 @@ class TestImageRefusals:
     assert not (worker_host.state / "pulled").exists()
     assert events(container)[0][2]["refusal"] == "leftovers"
     assert [level for level, _, _ in notices()] == ["error"]
+
+  async def test_a_deploy_refused_without_detail_notifies_before_recording_its_event(
+          self, manager, worker_host, container, application, notices, running, monkeypatch):
+    Application.update(cpu_limit=8).where(Application.id == application.id).execute()
+    WorkerReports().accept(container.worker_id, [Snapshot(
+        at=VERIFIED, host=replace(HostReading(*([None] * 13)), cores=2), containers={}, traefik_reachable=True)])
+    order = []
+    real_record = lifecycle_module.record_container_event
+    real_notify = Notifications.notify
+
+    def spy_notify(self, *args, **kwargs):
+      order.append("notify")
+      return real_notify(self, *args, **kwargs)
+
+    def spy_record(*args, **kwargs):
+      order.append("event")
+      return real_record(*args, **kwargs)
+
+    monkeypatch.setattr(Notifications, "notify", spy_notify)
+    monkeypatch.setattr(lifecycle_module, "record_container_event", spy_record)
+    with pytest.raises(TaskFailed, match="its CPU limit is more than its worker has"):
+      await deploy(manager, container)
+    assert order == ["notify", "event"]
+    assert notices() == [(
+        "error",
+        "Deploy of Demo / Web on w1 was refused, so it was left as it was: its CPU limit is more than its worker has.",
+        PAGE)]
 
 
 class TestUnitCleanup:

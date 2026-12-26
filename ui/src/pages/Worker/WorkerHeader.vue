@@ -26,6 +26,7 @@ import { mbToGb, workerMetricSummary } from '@/lib/metrics'
 import {
   deleteWorker,
   fetchWorkerEvents,
+  isWorkerAddressable,
   rebootWorker,
   resyncWorker,
   type Worker,
@@ -56,6 +57,13 @@ const busyReason = computed(() =>
   status.value === 'adding' || status.value === 'removing' ? NOT_NOW[status.value]! : ''
 )
 const deleteReason = computed(() => busyReason.value || props.worker.removal_refusal || '')
+const resyncReason = computed(
+  () =>
+    busyReason.value ||
+    (isWorkerAddressable(props.worker)
+      ? ''
+      : (NOT_NOW[status.value] ?? "This worker can't be reached."))
+)
 const restartReason = computed(() => NOT_NOW[status.value] ?? '')
 const deleteBody = computed(() =>
   status.value === 'offline'
@@ -246,8 +254,8 @@ async function onConfirmResync() {
           body="Sets this worker up again. Its applications may be briefly unreachable."
           :description="props.worker.hostname"
           :icon="RefreshCw"
-          :disabled="!!busyReason"
-          :disabledReason="busyReason"
+          :disabled="!!resyncReason"
+          :disabledReason="resyncReason"
           triggerClass="flex-1 md:flex-initial"
           :onConfirm="onConfirmResync"
         />

@@ -159,3 +159,7 @@ export const cleanWorkerRegistry = (hostname: string) =>
 // SSH reachable, setup succeeded, and not being removed.
 export const isWorkerWorkable = (worker: Pick<WorkerListItem, 'ssh' | 'setup' | 'view'>): boolean =>
   worker.ssh === 'reachable' && worker.setup === 'succeeded' && worker.view.status !== 'removing'
+
+// Whether the worker answers at an address in the tailnet (matches `addressable` in `app/services/workers/decisions.py`).
+export const isWorkerAddressable = (worker: Pick<WorkerListItem, 'ssh' | 'address'>): boolean =>
+  worker.ssh === 'reachable' && worker.address !== null

@@ -96,7 +96,7 @@ class TestDescribeCheckError:
 class TestIsApplying:
   @pytest.mark.parametrize("name, key, params, sections", [
       ("check_tailscale", ["check_tailscale"], {}, {"tailscale"}),
-      ("converge_worker", ["converge_worker", "w1", "force"], {"hostname": "w1", "force": True}, set()),
+      ("resync_worker", ["resync_worker", "w1"], {"hostname": "w1"}, set()),
       ("check_cloudflare", ["check_cloudflare"], {}, {"cloudflare"}),
       ("renew_certificates", ["renew_certificates"], {}, {"cloudflare"}),
       ("check_s3", ["check_s3"], {}, {"s3"}),

@@ -28,6 +28,7 @@ from services.workers.state import Workers, is_workable
 from tests.services.manager.test_containers import Worker as ShellWorker
 from utils.cancel import CancelToken, TaskCancelled, cancel_token, check_cancelled
 from utils.common import stop_unit_command
+from utils.errors import Conflict
 from utils.executor import active_executor
 from utils.logging import TaskFailed
 from utils.queue import TaskQueue, _scope_conflict
@@ -425,11 +426,41 @@ class TestConvergence:
     assert {"Its stack is out of date (forced): writing its files and restarting it.", "Firewall installed (forced)."} <= set(caplog.messages)
     assert [transition for _, transition in events()] == ["admitted", "succeeded"] * 2
 
-  def test_the_resync_request_forces_its_convergence_and_an_unknown_worker_is_refused(self, manager, worker):
+  def test_the_resync_request_queues_resync_worker_and_refuses_unknown_removing_or_unaddressable(self, manager, hosts, worker):
     manager.request_resync("w1")
-    assert [(name, key) for name, key, *_ in requested(manager)] == [("converge_worker", ["converge_worker", "w1", "force"])]
+    assert [(name, key) for name, key, *_ in requested(manager)] == [("resync_worker", ["resync_worker", "w1"])]
     with pytest.raises(LookupError, match="Worker not found."):
       manager.request_resync("w2")
+    hosts.found["w1"] = "unreachable"
+    with pytest.raises(Conflict, match="can't be reached"):
+      manager.request_resync("w1")
+    hosts.found["w1"] = "reachable"
+    # A worker refused as another Sage's is still addressable so Resync can retry once its stamp is removed.
+    Workers().record_setup("w1", "refused", hosts.addresses["w1"])
+    assert manager.request_resync("w1")
+    commands.mark_removal("w1")
+    with pytest.raises(Conflict, match="being removed"):
+      manager.request_resync("w1")
+
+  async def test_a_resync_fails_with_a_notice_when_unreachable_or_foreign(self, manager, hosts, worker, notices):
+    hosts.found["w1"] = "unreachable"
+    with pytest.raises(TaskFailed, match="can't be reached"):
+      await manager.resync_worker("w1")
+    assert notices() == [("error", "Worker w1 could not be resynced: it can't be reached.", WORKER_PAGE)]
+
+    hosts.found["w1"] = "reachable"
+    hosts.files[f"w1:{HOME}/revisions/owner"] = ("other-instance other.example.com", 0o644)
+    with pytest.raises(TaskFailed, match="another Sage"):
+      await manager.resync_worker("w1")
+    assert notices()[-1] == ("error", "Worker w1 could not be resynced: it is managed by another Sage (other.example.com).", WORKER_PAGE)
+
+  @pytest.mark.parametrize("deleted", [False, True])
+  async def test_a_resync_of_a_worker_removed_meanwhile_returns_quietly(self, manager, hosts, worker, notices, deleted):
+    commands.mark_removal("w1")
+    if deleted:
+      commands.remove_worker("w1")
+    await manager.resync_worker("w1")
+    assert notices() == []
 
   async def test_a_resync_reconciles_control_plane_inline_with_force(
           self, manager, hosts, worker, application):
@@ -1196,11 +1227,11 @@ class TestRequests:
     await manager.observe_workers()
     assert requested(manager) == []
 
-  def test_a_forced_convergence_is_a_task_of_its_own_whose_id_is_answered(self, manager, worker):
+  def test_a_resync_is_a_task_of_its_own_whose_id_is_answered(self, manager, worker):
     manager.request_convergence("w1")
-    task_id = manager.request_convergence("w1", force=True)
-    assert [(task["key"], task["quiet"], task["task_id"] == task_id) for task in manager.task_queue.snapshot()["queued"]] == [
-        (["converge_worker", "w1"], False, False), (["converge_worker", "w1", "force"], False, True)]
+    task_id = manager.request_resync("w1")
+    assert [(task["name"], task["key"], task["quiet"], task["task_id"] == task_id) for task in manager.task_queue.snapshot()["queued"]] == [
+        ("converge_worker", ["converge_worker", "w1"], False, False), ("resync_worker", ["resync_worker", "w1"], False, True)]
 
 
 class TestAdd:
@@ -1256,12 +1287,16 @@ class TestAdd:
 
   @pytest.mark.parametrize("trouble, notice", [
       ("setup fails", "Worker w1 could not be set up: Error executing command on w1: exit code 1"),
-      ("does not answer", "Worker w1 is added but not set up: it does not answer.")])
+      ("does not answer", "Worker w1 is added but not set up: it can't be reached."),
+      ("foreign", "Worker w1 is added but not set up: it is managed by another Sage (other.example.com).")])
   async def test_a_worker_whose_first_setup_did_not_happen_is_kept_and_says_why_once(
           self, manager, hosts, worker, trouble, notice, notices):
     if trouble == "setup fails":
       hosts.answering.add("w1")
       hosts.fails = "up -d --wait"
+    elif trouble == "foreign":
+      hosts.answering.add("w1")
+      hosts.files[f"w1:{HOME}/revisions/owner"] = ("other-instance other.example.com", 0o644)
     else:
       hosts.found["w1"] = "unobserved"
     with pytest.raises(TaskFailed):

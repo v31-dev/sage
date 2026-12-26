@@ -32,7 +32,7 @@ from utils.common import get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed
 
-from .lifecycle import NAMES, REFUSALS, Refused, Rejected, mark, precedence
+from .lifecycle import NAMES, REFUSALS, Refused, mark, precedence
 
 logger = logging.getLogger(__name__)
 
@@ -218,14 +218,8 @@ class BackupsMixin:
                              container, note=cleaned) if keys else []
     plan = list(zip(backup_ids, volumes, keys))
     with failing(backup_ids):
-      try:
-        begun = await self.begin_lifecycle(container.id, contract, prepare=self._backup_check(rule, session, volumes))
-      except Rejected as rejected:
-        if slot is not None:
-          name, page = self.container_notice(container)
-          Notifications().notify(f"{NAMES[contract]} of {names} from {name} failed: {rejected}", "error", page,
-                                 (contract, container.id, *(volume.id for volume in volumes)))
-        raise
+      begun = await self.begin_lifecycle(container.id, contract, prepare=self._backup_check(rule, session, volumes),
+                                         subject=f"{names} from")
       if begun is None:
         settle_backups(backup_ids, "cancelled", "its container was deleted")
         return
@@ -280,13 +274,7 @@ class BackupsMixin:
         raise Refused("volume_not_deployed")
 
     with failing(backup_ids):
-      try:
-        begun = await self.begin_lifecycle(container.id, "backup_preserve", prepare=prepare)
-      except Rejected as rejected:
-        name, page = self.container_notice(container)
-        Notifications().notify(f"Automatic backup of {volume.name} from {name} failed: {rejected}", "error", page,
-                               ("backup_preserve", container.id, volume.id))
-        raise
+      begun = await self.begin_lifecycle(container.id, "backup_preserve", prepare=prepare, subject=f"{volume.name} from")
       if begun is None:
         settle_backups(backup_ids, "cancelled", "its container was deleted")
         return
@@ -348,7 +336,8 @@ class BackupsMixin:
     session = configured_session(storage_id)
     backup = Backup.get_or_none((Backup.id == backup_id) & Backup.deleted_at.is_null() & (Backup.status == "succeeded"))
     begun = await self.begin_lifecycle(container_id, "restore_stopped",
-                                       prepare=self._restore_check("restore_stopped", session, backup, volume))
+                                       prepare=self._restore_check("restore_stopped", session, backup, volume),
+                                       subject=f"volume {volume.name} of" if volume is not None else None)
     if begun is None:
       return
     container, record = begun
@@ -385,7 +374,8 @@ class BackupsMixin:
     session = configured_session(storage_id)
     backup = Backup.get_or_none((Backup.id == backup_id) & Backup.deleted_at.is_null() & (Backup.status == "succeeded"))
     begun = await self.begin_lifecycle(container_id, "restore_live",
-                                       prepare=self._restore_check("restore_live", session, backup, volume))
+                                       prepare=self._restore_check("restore_live", session, backup, volume),
+                                       subject=f"volume {volume.name} of")
     if begun is None:
       return
     container, record = begun

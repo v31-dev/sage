@@ -376,7 +376,7 @@ class TestPrepare:
     await drain(manager)
     return build_of("b1")
 
-  async def test_a_build_gone_or_of_other_inputs_refuses_it_untouched_without_a_notice(
+  async def test_a_build_gone_or_of_other_inputs_refuses_it_untouched_with_a_notice(
           self, manager, worker_host, container, git, builder, running, notices):
     await self.built(manager, container, git)
     Application.update(args="CHANGED=1").where(Application.id == git.id).execute()
@@ -384,8 +384,22 @@ class TestPrepare:
       await self.deploy(manager, container, "b1")
     with pytest.raises(TaskFailed, match="no image of its inputs was built for it"):
       await self.deploy(manager, container, "gone")
-    assert (worker_record(container), worker_host.runtime(container), notices()) == (deployed(container), running, [])
+    assert (worker_record(container), worker_host.runtime(container)) == (deployed(container), running)
+    assert notices() == [(
+        "error",
+        "Deploy of Demo / Web on w1 was refused, so it was left as it was: no image of its inputs was built for it.",
+        f"{MANAGER}/projects/demo/web")]
     assert not (worker_host.state / "pulled").exists()
+
+  async def test_a_build_that_failed_before_recording_its_row_sends_no_second_notice_from_its_deploy(
+          self, manager, worker_host, container, git, builder, running, notices):
+    manager.request_deploy(container.id)
+    build_id = manager.task_queue.snapshot()["queued"][0]["task_id"]
+    worker_commands.update_worker("w1", {"builds": False})
+    await drain(manager)
+    assert build_of(build_id) is None
+    assert events(container)[-1] == ("deploy", "rejected", {"refusal": "build_failed"})
+    assert len(notices()) == 1 and "could not be built" in notices()[0][1]
 
   async def test_an_edit_outside_the_build_inputs_still_runs_the_build(self, manager, worker_host, container, git, builder):
     await self.built(manager, container, git)
@@ -462,7 +476,7 @@ class TestRequests:
     assert sorted(build.status for build in Build.select()) == ["cancelled", "succeeded"]
     assert build_of(first).status == "cancelled"
     assert events(container)[-1][2] == {"refusal": "build_failed", "detail": "it was cancelled"}
-    assert events(other)[-1][2] == {"refusal": "build_missing"}
+    assert events(other)[-1][2] == {"refusal": "build_failed", "detail": "it was cancelled"}
     assert worker_record(third).applied.build not in (None, first)
 
   def test_a_build_queued_or_running_shows_on_the_application_and_its_deploy_waits_for_it(self, manager, container, git, builder):
@@ -897,14 +911,16 @@ class TestCancel:
     assert not (worker_host.state / "build-arguments").exists()
     assert not any(Path(config.WORKER_TMP_DIR).glob("build-*"))
 
-  async def test_a_queued_build_is_removed_and_its_deploy_refused(self, manager, worker_host, container, git, builder, running):
+  async def test_a_queued_build_is_removed_and_its_deploy_refused(
+          self, manager, worker_host, container, git, builder, running, notices):
     manager.request_deploy(container.id)
     build_id = manager.task_queue.snapshot()["queued"][0]["task_id"]
     assert manager.cancel_build(git.id, build_id) == Cancelled.REMOVED
     assert [name for name, *_ in queued(manager)] == ["deploy"]
     await drain(manager)
     assert build_of(build_id) is None
-    assert events(container)[-1] == ("deploy", "rejected", {"refusal": "build_missing"})
+    assert events(container)[-1] == ("deploy", "rejected", {"refusal": "build_failed", "detail": "it was cancelled"})
+    assert notices() == []
 
   async def test_cancelling_a_build_leaves_a_newer_one_of_its_application_alone(
           self, manager, worker_host, container, git, builder, monkeypatch):

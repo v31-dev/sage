@@ -229,23 +229,38 @@ class WorkersMixin:
     await Tailscale().retain(configured)
 
   def request_resync(self, hostname: str) -> str:
-    """Queues the worker's resync (`request_convergence` with `force`); a LookupError when it is not configured. The
-    task's id."""
-    if Worker.get_or_none(Worker.hostname == hostname) is None:
+    """Queues the worker's resync, which writes again everything Sage keeps on it; a LookupError when it is not
+    configured, and a Conflict while it is being removed or can't be reached. The task's id."""
+    worker = Worker.get_or_none(Worker.hostname == hostname)
+    if worker is None:
       raise LookupError("Worker not found.")
-    return self.request_convergence(hostname, force=True)
+    if worker.removing:
+      raise Conflict("A worker being removed can't be resynced.")
+    if not is_addressable(hostname):
+      raise Conflict("This worker can't be reached.")
+    return self.add_task(task=self.resync_worker, key=("resync_worker", hostname), scopes={worker_scope(hostname)},
+                         executor="main", params={"hostname": hostname}, labels={"Worker": hostname}).task_id
 
-  def request_convergence(self, hostname: str, force: bool = False, changed: bool = False) -> str | None:
-    """Queues the convergence of the worker's stack with Sage; with `force` (the worker's resync), as a visible task
-    of its own, its files are written and its stack restarted whatever its infra stamp says, and everything else Sage
-    keeps on it is written again: its certificates, its Domains' routes and its discovery files. With `changed` (the
-    worker's configuration changed), it runs after a convergence already running, which read the configuration before.
-    The task's id, or None when refused."""
-    return self.add_task(task=self.converge_worker, key=("converge_worker", hostname, *(("force",) if force else ())),
-                         scopes={worker_scope(hostname)}, executor="main", params={"hostname": hostname, "force": force},
+  async def resync_worker(self, hostname: str):
+    """Forced convergence of the worker: writes its files and restarts its stack whatever its stamps say, and writes
+    again its certificates, routes and discovery files. Returns quietly once its removal was asked for; notifies
+    and fails when it can't be reached or belongs to another Sage."""
+    refusal = await self.converge_worker(hostname, force=True)
+    if refusal is None or refusal == "removed":
+      return
+    Notifications().notify(f"Worker {hostname} could not be resynced: {refusal}.", "error", f"/workers/{hostname}",
+                           ("resync_worker", hostname))
+    raise TaskFailed(refusal)
+
+  def request_convergence(self, hostname: str, changed: bool = False) -> str | None:
+    """Queues the convergence of the worker's stack with Sage. With `changed` (the worker's configuration changed), it
+    runs after a convergence already running, which read the configuration before. The task's id, or None when
+    refused."""
+    return self.add_task(task=self.converge_worker, key=("converge_worker", hostname),
+                         scopes={worker_scope(hostname)}, executor="main", params={"hostname": hostname},
                          labels={"Worker": hostname}, on_conflict=OnConflict.REPLACE if changed else OnConflict.DEDUP).task_id
 
-  async def converge_worker(self, hostname: str, force: bool = False):
+  async def converge_worker(self, hostname: str, force: bool = False) -> str | None:
     """Brings the worker's stack in line with Sage: claims it once what earlier stack starts, placements' runtime
     commands and builds left running there is stopped, makes its tunnel and its `*.<subdomain>.int` record, and writes
     the stack's files and starts it when its infra stamp differs (or on force), else starts what is stopped; a service
@@ -256,12 +271,16 @@ class WorkersMixin:
     certificates, domain routes and discovery files; forced on resync so every file is written again whatever its stamp
     says), wakes other workable workers when its address changed, and requests global DNS reconciliation. Without
     builds, a former registry's storage is removed, best effort; with builds, once set up, the discovery of its builds
-    is asked for. Another Sage's worker is refused and left alone."""
+    is asked for. Another Sage's worker is refused and left alone. Returns why it did nothing
+    (`removed` once its removal was asked for), or None when it ran."""
     worker = Worker.get_or_none(Worker.hostname == hostname)
+    if worker is None or worker.removing:
+      logger.info(f"Worker {hostname} is removed or being removed; nothing to do.")
+      return "removed"
     address = Tailscale().address(hostname)
-    if worker is None or worker.removing or not addressable(Tailscale().ssh(hostname), address):
-      logger.info(f"Worker {hostname} is not there to set up, or is being removed; nothing to do.")
-      return
+    if not addressable(Tailscale().ssh(hostname), address):
+      logger.info(f"Worker {hostname} can't be reached; nothing to do.")
+      return "it can't be reached"
     home, cloudflare, platform_tunnel = config.WORKER_HOME_DIR, Cloudflare(), None
     try:
       revisions = await Workers().read_revisions(hostname)
@@ -274,7 +293,7 @@ class WorkersMixin:
         Workers().record_setup(hostname, "refused", address, cloudflare.get_tunnel_id(required=False),
                                subdomain=worker.subdomain, builds=worker.builds)
         self.setup_failures[hostname] = monotonic()
-        return
+        return refusal
       await Tailscale().stop_worker_units(hostname)
       if revisions.get("owner") != f"{instance_id} {cloudflare.domain}":
         await Workers().write_revision(hostname, "owner", f"{instance_id} {cloudflare.domain}")
@@ -624,16 +643,17 @@ class WorkersMixin:
     record_worker_event(hostname, "add", "admitted")
     await Tailscale().observe_worker(hostname)
     try:
-      await self.converge_worker(hostname)
+      refusal = await self.converge_worker(hostname)
     except TaskFailed:
       record_worker_event(hostname, "add", "failed", reason={"setup": "failed"})
       raise
-    if Workers().setup(hostname) != "succeeded":
+    if refusal == "removed":
+      return
+    if refusal is not None:
       record_worker_event(hostname, "add", "failed", reason={"setup": Workers().setup(hostname) or "not reached"})
-      Notifications().notify(f"Worker {hostname} is added but not set up: "
-                             f"{'it belongs to another Sage' if Workers().setup(hostname) == 'refused' else 'it does not answer'}.",
+      Notifications().notify(f"Worker {hostname} is added but not set up: {refusal}.",
                              "error", f"/workers/{hostname}", ("add_worker", hostname))
-      raise TaskFailed()
+      raise TaskFailed(refusal)
     record_worker_event(hostname, "add", "succeeded")
     Notifications().notify(f"Worker {hostname} added.", "success", f"/workers/{hostname}", ("add_worker", hostname))
 

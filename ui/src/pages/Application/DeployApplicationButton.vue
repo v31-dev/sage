@@ -88,7 +88,7 @@ async function onClickDeploy() {
     v-if="isBuildActive(props.application.latest_build)"
     :triggerText="label"
     title="Deploy again"
-    body="Its image is being built for an earlier Deploy. Deploying again cancels the current build."
+    body="Its image is being built for an earlier Deploy. Deploying again cancels the current build; any other container waiting for it keeps what it runs."
     triggerVariant="success"
     triggerClass="flex-1 md:flex-initial"
     :icon="Play"

@@ -13,7 +13,7 @@ from services.applications.lookup import find_application
 from services.applications.payload import application_payload, application_summary, project_payload
 from services.applications.updates import container_changed
 from services.backups.commands import cancel_unfinished_backups
-from services.builds.commands import INTERRUPTED
+from services.builds.commands import CANCELLED, INTERRUPTED
 from services.builds.decisions import build_hash, build_outcome, build_tag
 from services.builds.payload import active_builds, deployed_build
 from services.containers.commands import settle_intent
@@ -736,11 +736,19 @@ class ContainersMixin:
       received = WorkerReports().current(container.worker_id)
       if refusal := cpu_limit_refusal(deploy.cpu_limit, received.snapshot.host.cores if received is not None else None):
         raise Refused(refusal)
-      built = Build.get_or_none(Build.task_id == build) if deploy.type == "git" and build else None
-      if deploy.type == "git" and (built is None or (built.status == "succeeded" and built.build_hash != build_hash(deploy))):
-        raise Refused("build_missing")
-      if built is not None and built.status != "succeeded":
-        raise Refused("build_failed", built.reason or INTERRUPTED, notify=False)
+      built = None
+      if deploy.type == "git":
+        built = Build.get_or_none(Build.task_id == build) if build else None
+        task = Task.get_or_none(Task.task_id == build) if build else None
+        outcome = build_outcome(built.status if built is not None else None, task.status if task is not None else None)
+        if outcome == "failed":
+          raise Refused("build_failed", built.reason if built is not None else None, notify=False)
+        if outcome == "cancelled":
+          raise Refused("build_failed", (built.reason if built is not None else None) or CANCELLED, notify=False)
+        if outcome == "interrupted":
+          raise Refused("build_failed", (built.reason if built is not None else None) or INTERRUPTED)
+        if outcome != "succeeded" or built is None or built.build_hash != build_hash(deploy):
+          raise Refused("build_missing")
       image = await (self.pull_build(container, built) if built is not None else self.pull_image(container, deploy))
       return (deploy_details(image, deploy.image, build, built.ref, built.sha, emergency_mode=deploy.emergency_mode)
               if built is not None else deploy_details(image, deploy.image, emergency_mode=deploy.emergency_mode))

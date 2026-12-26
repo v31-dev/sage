@@ -235,28 +235,44 @@ describe('the worker', () => {
   })
 
   it.each([
-    ['online', '', '', ''],
-    ['not ready', '', '', ''],
-    ['offline', '', '', 'This worker is offline.'],
-    ['checking', '', '', 'This worker is being checked.'],
-    ['rebooting', '', '', 'This worker is restarting.'],
+    ['online', {}, '', '', ''],
+    ['not ready', {}, '', '', ''],
+    ['not ready', { ssh: 'unreachable' as const }, '', "This worker can't be reached.", ''],
+    [
+      'offline',
+      { ssh: 'unreachable' as const },
+      '',
+      'This worker is offline.',
+      'This worker is offline.',
+    ],
+    [
+      'checking',
+      { ssh: 'unobserved' as const },
+      '',
+      'This worker is being checked.',
+      'This worker is being checked.',
+    ],
+    ['checking', {}, '', '', 'This worker is being checked.'],
+    ['rebooting', {}, '', '', 'This worker is restarting.'],
     [
       'adding',
+      {},
       'This worker is being added.',
       'This worker is being added.',
       'This worker is being added.',
     ],
     [
       'removing',
+      {},
       'This worker is being removed.',
       'This worker is being removed.',
       'This worker is being removed.',
     ],
   ] as const)(
     '%s, says why Delete, Resync and Restart are disabled',
-    (status, del, resync, restart) => {
+    (status, overrides, del, resync, restart) => {
       const { wrapper } = mountHeader(
-        worker('eu1', { view: { status, reason: null, detail: null, ready: false } })
+        worker('eu1', { view: { status, reason: null, detail: null, ready: false }, ...overrides })
       )
       const reason = (action: string) => {
         const button = wrapper.get(`[data-action="${action}"]`)

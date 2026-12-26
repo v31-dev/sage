@@ -166,7 +166,9 @@ describe('Deploy', () => {
     })
     const trigger = wrapper.get('button')
 
-    expect(trigger.attributes('data-body')).toContain('Deploying again cancels the current build.')
+    expect(trigger.attributes('data-body')).toContain(
+      'Deploying again cancels the current build; any other container waiting for it keeps what it runs.'
+    )
     await trigger.trigger('click')
     await flushPromises()
 

@@ -654,7 +654,10 @@ class TestAutomaticLiveBackup:
       await self.take(manager, container, dump)
     assert outcomes() == [("dump", "failed", REFUSALS["not_running"])]
     assert events(container) == [("backup_live_automatic", "rejected", {"refusal": "not_running"})]
-    assert notices() == [("error", "Automatic backup of dump from Demo / Web on w1 failed: it is not running", PAGE)]
+    assert notices() == [(
+        "error",
+        f"Automatic backup of dump from Demo / Web on w1 was refused, so it was left as it was: {REFUSALS['not_running']}.",
+        PAGE)]
 
   async def test_one_that_ended_by_itself_fails_it_with_a_notice_too(self, manager, worker_host, container, dump, notices):
     running(container, worker_host)
@@ -663,7 +666,10 @@ class TestAutomaticLiveBackup:
     assert worker_record(container).settled.reason == "it exited with code 1"
     with pytest.raises(TaskFailed):
       await self.take(manager, container, dump)
-    assert notices() == [("error", f"Automatic backup of dump from Demo / Web on w1 failed: {REFUSALS['not_running']}", PAGE)]
+    assert notices() == [(
+        "error",
+        f"Automatic backup of dump from Demo / Web on w1 was refused, so it was left as it was: {REFUSALS['not_running']}.",
+        PAGE)]
 
   async def test_a_failed_command_is_told_and_leaves_the_container_running(
           self, manager, worker_host, container, dump, notices):
@@ -1019,7 +1025,10 @@ class TestAutomaticBackup:
     assert not any(is_step(step)(command) for step in ("stop", "start", "down") for command in log)
     assert worker_host.runtime(container) == "running d0" and worker_record(container) == before
     reason = "the volume is not on its worker until the container is deployed again"
-    assert notices() == [("error", f"Automatic backup of data from Demo / Web on w1 failed: {reason}", PAGE)]
+    assert notices() == [(
+        "error",
+        f"Automatic backup of data from Demo / Web on w1 was refused, so it was left as it was: {reason}.",
+        PAGE)]
     assert outcomes() == [("data", "failed", reason)]
     await take(manager.backup_automatic, container, volumes[1:])
     assert [name for _, _, name, _ in rows()] == ["logs"]
@@ -1096,7 +1105,51 @@ class TestAutomaticBackup:
     expected = set() if setup == "another store" else {("failed", REFUSALS[refusal])}
     assert {(status, reason) for _, status, reason in outcomes()} == expected
     assert events(container) == [("backup_preserve", "rejected", {"refusal": refusal})]
-    assert notices() == [("error", f"Automatic backup of data from Demo / Web on w1 failed: {REFUSALS[refusal]}", PAGE)]
+    assert notices() == [(
+        "error",
+        f"Automatic backup of data from Demo / Web on w1 was refused, so it was left as it was: {REFUSALS[refusal]}.",
+        PAGE)]
+
+  async def test_leftovers_refusal_sends_one_notice_for_each_volume(self, manager, worker_host, container, volumes, notices):
+    running(container, worker_host)
+    worker_host.leave_unit(container.id)
+    worker_host.flag("units-stay")
+    for volume in volumes:
+      with pytest.raises(Rejected):
+        await take(manager.backup_automatic, container, [volume])
+    assert [content.split(" was refused")[0] for _, content, _ in notices()] == [
+        f"Automatic backup of {name} from Demo / Web on w1" for name in ("data", "logs")]
+    assert events(container)[-1][2]["refusal"] == "leftovers"
+
+  async def test_unexpected_prepare_error_records_and_notifies(
+          self, manager, worker_host, container, volumes, notices, monkeypatch, caplog):
+    running(container, worker_host)
+
+    async def broken_inspect(*args, **kwargs):
+      raise RuntimeError("docker silent")
+    monkeypatch.setattr(manager, "inspect_runtime", broken_inspect)
+    with pytest.raises(Rejected):
+      await take(manager.backup_automatic, container, volumes[1:])
+    assert len(notices()) == 1
+    assert "it could not be checked: docker silent" in notices()[0][1]
+    assert any(record.exc_info and str(record.exc_info[1]) == "docker silent" for record in caplog.records)
+    assert events(container)[-1] == ("backup_preserve", "rejected", {"refusal": "check_failed", "detail": "docker silent"})
+
+  async def test_manual_backup_and_restore_refused_without_detail_send_a_notice(
+          self, manager, worker_host, container, volumes, notices):
+    running(container, worker_host)
+    with pytest.raises(Rejected):
+      await take(manager.backup_volumes, container, volumes[:1])
+    assert notices() == [(
+        "error",
+        f"Backup of data from Demo / Web on w1 was refused, so it was left as it was: {REFUSALS['running']}.",
+        PAGE)]
+    with pytest.raises(Rejected):
+      await manager.restore_volume(container.id, "missing", volumes[0].id, "s1")
+    assert notices()[-1] == (
+        "error",
+        f"Restore of volume data of Demo / Web on w1 was refused, so it was left as it was: {REFUSALS['no_backup']}.",
+        PAGE)
 
 
 class TestNoRetry:
