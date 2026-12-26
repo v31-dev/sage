@@ -5,10 +5,12 @@ from itertools import islice
 import pytest
 from croniter import croniter
 
-from services.applications.rules import (MAX_RESPONSE_HEADERS, apply_type, backup_schedule_cron, check_mounts, validate_backup_schedule,
-                                         validate_cpu_limit, validate_file_content, validate_file_path, validate_health_check, validate_image,
-                                         validate_memory_limit, validate_repo, validate_response_headers, validate_volume_path)
+from services.applications.rules import (MAX_RESPONSE_HEADERS, apply_type, backup_schedule_cron, validate_backup_schedule, validate_cpu_limit,
+                                         validate_dockerfile_path, validate_health_check, validate_image, validate_memory_limit, validate_repo,
+                                         validate_response_headers)
+from values.commands import validate_command
 from values.headers import APPLICATION_OWN_HEADERS, SECURITY_HEADERS, response_headers
+from values.mounts import check_mounts, validate_file_content, validate_file_path, validate_volume_path
 
 
 @pytest.mark.parametrize("image", ["nginx", "nginx:1.27", "ghcr.io/org/app:v1.2", "registry.test:5000/app@sha256:abc123", "a_b-c.d", None, ""])
@@ -16,7 +18,8 @@ def test_an_image_reference_is_accepted(image):
   assert validate_image(image) == image
 
 
-@pytest.mark.parametrize("image", ["-nginx", "nginx latest", "nginx;rm -rf /", "$(whoami)", "nginx\nlatest", "image`id`", "nginx'", 123, [], {}])
+@pytest.mark.parametrize("image", ["-nginx", "nginx latest", "nginx;rm -rf /", "$(whoami)", "nginx\nlatest", "image`id`", "nginx'",
+                                   "nginxé", "café:1", 123, [], {}])
 def test_an_image_reference_with_odd_characters_is_refused(image):
   with pytest.raises(ValueError, match="Invalid image reference"):
     validate_image(image)
@@ -46,6 +49,7 @@ def test_a_repository_url_in_the_documented_format_is_accepted(repo):
     "https://github.com/user/repo.git\n--evil",
     "https://github.com/user/repo.git\n",
     "https://github.com/user/repo.git#main\n",
+    "https://github.com/user/repö.git",
     123,
     [],
     {},
@@ -53,6 +57,35 @@ def test_a_repository_url_in_the_documented_format_is_accepted(repo):
 def test_any_other_repository_url_is_refused(repo):
   with pytest.raises(ValueError, match="Invalid Git repository URL"):
     validate_repo(repo)
+
+
+@pytest.mark.parametrize("path", ["Dockerfile", "docker/Dockerfile.prod", "sub/dir/my file", None])
+def test_a_dockerfile_path_without_control_characters_is_accepted(path):
+  assert validate_dockerfile_path(path) == path
+
+
+@pytest.mark.parametrize("path", ["Docker\nfile", "Docker\rfile", "Docker\x00file", "Docker\tfile", "Docker\x7ffile", 123])
+def test_a_dockerfile_path_with_control_characters_is_refused(path):
+  with pytest.raises(ValueError, match="Invalid Dockerfile path"):
+    validate_dockerfile_path(path)
+
+
+@pytest.mark.parametrize("command", [None, "", "   ", "echo hi", 'sh -c "echo ${app.MSG}"', "echo café ❤", 'sh -c "line1\nline2"'])
+def test_a_valid_command_is_accepted(command):
+  assert validate_command(command) == command
+
+
+@pytest.mark.parametrize("command, message", [
+    ('sh -c "echo hi', "Invalid command: No closing quotation"),
+    ("sh -c 'echo hi", "Invalid command: No closing quotation"),
+    ("echo \\", "Invalid command: No escaped character"),
+    ("echo a\x00b", "NUL character"),
+    ("echo 🚀", "Command can't contain an emoji: '🚀'"),
+    (123, "Command must be text"),
+])
+def test_a_command_that_cant_be_deployed_is_refused(command, message):
+  with pytest.raises(ValueError, match=message):
+    validate_command(command)
 
 
 def test_a_docker_application_builds_nothing():
@@ -71,24 +104,33 @@ def test_a_git_application_pulls_no_image_and_keeps_its_build_inputs():
                     "args": "A=1", "build_secrets": "S=1"}
 
 
-@pytest.mark.parametrize("path", ["/data", "/var/lib/my app", "/", "/a/b/c.d", "/data/"])
-def test_an_absolute_path_is_accepted(path):
-  assert validate_volume_path(path) == path
+@pytest.mark.parametrize("path, expected", [
+    ("/data", "/data"), ("/var/lib/my_app-1", "/var/lib/my_app-1"), ("/a/.b/c..d", "/a/.b/c..d"), ("/data/", "/data"),
+])
+def test_an_absolute_path_is_accepted(path, expected):
+  assert validate_volume_path(path) == expected
 
 
-@pytest.mark.parametrize("path", ["data", "./data", "", None, "/data:ro", "/data:/other", '/da"ta', "/da\nta", "/da\rta"])
-def test_a_relative_path_or_one_with_a_colon_quote_or_line_break_is_refused(path):
+@pytest.mark.parametrize("path", [
+    "data", "./data", "", None, "/", "///", "/data//sub", "//data", "/data/./sub", "/data/../sub", "/x/..",
+    "/data:ro", "/data:/other", '/da"ta', "/da\nta", "/da\rta", "/da\x00ta", "/da\tta", "/da\x7fta",
+    "/data//", "/my data", "/da$ta", "/da'ta", "/café", "/data/🚀",
+])
+def test_any_other_volume_path_is_refused(path):
   with pytest.raises(ValueError, match="Invalid volume path"):
     validate_volume_path(path)
 
 
-@pytest.mark.parametrize("path", ["/app.conf", "/etc/nginx/nginx.conf", "/var/lib/my app/.env", "/a/b..c"])
+@pytest.mark.parametrize("path", ["/app.conf", "/etc/nginx/nginx.conf", "/var/lib/my_app-1/.env", "/a/b..c"])
 def test_an_absolute_path_to_a_file_is_accepted(path):
   assert validate_file_path(path) == path
 
 
-@pytest.mark.parametrize("path", ["app.conf", "", None, "/", "/etc/", "/etc//app.conf", "//app.conf", "/etc/./app.conf",
-                                  "/etc/../app.conf", "/etc/..", "/app.conf:ro", '/a"b', "/a\nb"])
+@pytest.mark.parametrize("path", [
+    "app.conf", "", None, "/", "/etc/", "/etc//app.conf", "//app.conf", "/etc/./app.conf",
+    "/etc/../app.conf", "/etc/..", "/app.conf:ro", '/a"b', "/a\nb", "/a\x00b", "/a\tb", "/a\x7fb",
+    "/my app.conf", "/a$b", "/café.conf", "/etc/🚀.conf",
+])
 def test_a_file_path_that_isnt_absolute_or_as_it_resolves_is_refused(path):
   with pytest.raises(ValueError, match="Invalid file path"):
     validate_file_path(path)
@@ -110,7 +152,7 @@ def test_other_content_is_refused(content, message):
 
 @pytest.mark.parametrize("volumes, files", [
     (["/data"], [("/data/app.conf", "")]),
-    (["/data", "/"], [("/etc/app.conf", ""), ("/etc/app.conf.d", "")]),
+    (["/data", "/var/cache"], [("/etc/app.conf", ""), ("/etc/app.conf.d", "")]),
     ([], [("/a", "x" * 512 * 1024), ("/b", "x" * 512 * 1024)]),
 ])
 def test_files_beside_or_under_volumes_within_1_mib_can_all_be_mounted(volumes, files):
@@ -118,8 +160,10 @@ def test_files_beside_or_under_volumes_within_1_mib_can_all_be_mounted(volumes, 
 
 
 @pytest.mark.parametrize("volumes, files, message", [
+    (["/data", "/data"], [], "Two volumes can't both be mounted at /data."),
+    (["/data", "/data/"], [], "Two volumes can't both be mounted at /data."),
     (["/etc/app.conf"], [("/etc/app.conf", "")], "A file and a volume can't both be mounted at /etc/app.conf."),
-    (["/etc/app.conf/"], [("/etc/app.conf", "")], "Nothing can be mounted under the file /etc/app.conf."),
+    (["/etc/app.conf/"], [("/etc/app.conf", "")], "A file and a volume can't both be mounted at /etc/app.conf."),
     (["/etc/app.conf/x"], [("/etc/app.conf", "")], "Nothing can be mounted under the file /etc/app.conf."),
     ([], [("/etc/app.conf", ""), ("/etc/app.conf/x", "")], "Nothing can be mounted under the file /etc/app.conf."),
     ([], [("/a", "x" * 512 * 1024), ("/b", "x" * 512 * 1024 + "x")], "at most 1 MiB together"),

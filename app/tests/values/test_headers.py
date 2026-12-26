@@ -30,7 +30,7 @@ def test_a_response_header_with_a_reference_not_set_or_blank_says_why():
   assert "${app.NONE} in header X-A" in refusal and "X-Frame-Options" in refusal
 
 
-@pytest.mark.parametrize("value", ["a\x00b", "a\x1bb", "{{nonce}}", "caf\u00e9", "hi \U0001f600"])
+@pytest.mark.parametrize("value", ["a\x1bb", "{{nonce}}", "caf\u00e9", "hi \U0001f600"])
 def test_a_response_header_filled_with_characters_that_cannot_be_sent_is_refused(value):
   _, refusal = resolve_response_headers({"X-V": "${app.V}"}, env=f"V={value}")
   assert refusal is not None and "can't be sent" in refusal and "X-V" in refusal

@@ -12,6 +12,7 @@ import config
 from services.applications.deploy_input import DeployConfig, parse_docker_auth_config
 from services.containers.placement import bridge_name, file_path, placement_dir, runtime_name, volume_dir
 from services.containers.record import Authority
+from values.key_values import Pairs
 
 COMPOSE_TEMPLATE = config.TEMPLATES_DIR / "worker/application/compose.yml"
 # The Compose template's digest, part of every deployment's hash: it ships in the image, so it is worked out once.
@@ -65,18 +66,12 @@ def literal(text: str) -> str:
   return text.replace("$", "$$")
 
 
-def literal_env(env: str) -> str:
-  """The env file with no `$` left for Compose to fill in: in a double-quoted value `\\$` is a `$` too, and a
-  single-quoted one is literal already."""
-  def value(text: str) -> str:
-    if text.startswith("'"):
-      return text
-    if text.startswith('"'):
-      return re.sub(r"(\\[^$])|\\?\$", lambda match: match[1] or "$$", text)
-    return literal(text)
-
-  lines = (line.partition("=") for line in env.split("\n"))
-  return "\n".join(f"{key}{separator}{value(text)}" for key, separator, text in lines)
+def env_file(env: Pairs) -> str:
+  """The env file from which Compose reads each value as it is: in double quotes, with what they give a meaning escaped."""
+  def quoted(value: str) -> str:
+    escaped = re.sub(r'[\\"$]', r"\\\g<0>", value)
+    return '"' + escaped.replace("\n", "\\n").replace("\r", "\\r") + '"'
+  return "\n".join(f"{key}={quoted(value)}" for key, value in env)
 
 
 def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: str, home: str, image: str) -> tuple[PlacementFile, ...]:
@@ -124,5 +119,5 @@ def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: 
   # Parsed only to refuse a malformed file: dumping it again would drop the template's quotes, and Compose reads YAML
   # 1.2, where an unquoted id such as 5555555555555e55 is a number.
   yaml.safe_load(compose)
-  return (PlacementFile(".env", literal_env(deploy.env), 0o600), PlacementFile("docker-compose.yml", compose, 0o644),
+  return (PlacementFile(".env", env_file(deploy.env), 0o600), PlacementFile("docker-compose.yml", compose, 0o644),
           *(PlacementFile(file_path(file_id), content, 0o444) for file_id, _, content in deploy.files))

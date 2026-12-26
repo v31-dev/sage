@@ -1,4 +1,5 @@
 import logging
+import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -57,8 +58,11 @@ def validate_section(key: str, values: dict):
   if unknown := set(values) - set(SETTING_DEFINITIONS[key]):
     raise ValueError(f"Unknown fields: {', '.join(sorted(unknown))}.")
   for field in SETTING_DEFINITIONS[key]:
-    if values.get(field) is not None and not isinstance(values[field], str):
-      raise ValueError(f"{field} must be text.")
+    if values.get(field) is not None:
+      if not isinstance(values[field], str):
+        raise ValueError(f"{field} must be text.")
+      if re.search(r"[\x00-\x1f\x7f]", values[field]):
+        raise ValueError(f"{field} must be on one line without control characters.")
   provided = [values.get(field) for field in SETTING_DEFINITIONS[key]]
   if key not in INDEPENDENT_FIELD_SECTIONS and any(provided) and not all(provided):
     raise ValueError("Fill in every field, or leave them all empty.")

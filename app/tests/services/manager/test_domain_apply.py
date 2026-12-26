@@ -440,7 +440,7 @@ class TestWorkerReconcile:
     assert Domains().route_error(bad.id, "w1", fingerprint(bad)) is None
 
   @pytest.mark.parametrize("env, said", [
-      ("", "${app.V} in header X-V"), ("V=", "blank"), ("V=a\x00b", "can't be sent"),
+      ("", "${app.V} in header X-V"), ("V=", "blank"), ("V=a\x07b", "can't be sent"),
       ("V={{nonce}}", "can't be sent"), ("V=caf\u00e9", "can't be sent"),
   ])
   async def test_a_header_whose_reference_gives_nothing_to_send_keeps_the_last_file(

@@ -20,13 +20,13 @@ IMAGES = {"docker": f"nginx:1.27@{DIGEST}", "git": "sage-2222222222222222:t1"}
 
 DOCKER = DeployConfig(
     qualified_name="shop-web", type="docker", image="nginx:1.27", repo=None, path="Dockerfile",
-    env="DB=postgres://db\nHOST=${SAGE_WORKER_HOSTNAME}\nKEEP=${UNKNOWN}", args="", build_secrets="",
+    env=(("DB", "postgres://db"), ("HOST", "${SAGE_WORKER_HOSTNAME}"), ("KEEP", "${UNKNOWN}")), args=(), build_secrets=(),
     command='python -m app --name "a b" 8080',
     volumes=(("3333333333333333", "/data"), ("4444444444444444", "/var/cache")))
 GIT = DeployConfig(
     qualified_name="shop-api", type="git", image=None, repo="https://github.com/user/api.git#main",
-    path="docker/Dockerfile", env="TOKEN=abc", args='VERSION=1.2\nQUOTED="x y"',
-    build_secrets="NPM_TOKEN=abc\nOTHER='s3cr3t'", command="", volumes=())
+    path="docker/Dockerfile", env=(("TOKEN", "abc"),), args=(("VERSION", "1.2"), ("QUOTED", "x y")),
+    build_secrets=(("NPM_TOKEN", "abc"), ("OTHER", "s3cr3t")), command="", volumes=())
 
 
 def render(deploy):
@@ -50,24 +50,22 @@ def test_a_deployments_hash_follows_its_inputs_and_the_compose_template(monkeypa
 def test_a_docker_deployment_is_its_env_file_and_its_compose_file():
   files = render(DOCKER)
   assert list(files) == [".env", "docker-compose.yml"]
-  assert files[".env"] == ("DB=postgres://db\nHOST=$${SAGE_WORKER_HOSTNAME}\nKEEP=$${UNKNOWN}", 0o600)
+  assert files[".env"] == ('DB="postgres://db"\nHOST="\\${SAGE_WORKER_HOSTNAME}"\nKEEP="\\${UNKNOWN}"', 0o600)
   assert files["docker-compose.yml"] == ((RENDERED / "docker.yml").read_text(), 0o644)
 
 
-@pytest.mark.parametrize("env, written", [
-    ("A=pa$word", "A=pa$$word"),
-    ("A=$2y$10$abc", "A=$$2y$$10$$abc"),
-    ("A=pa$$word", "A=pa$$$$word"),
-    ("A=${B:-c}=$d", "A=$${B:-c}=$$d"),
-    (r"A=pa\$word", r"A=pa\$$word"),
-    ('A="pa$word"', 'A="pa$$word"'),
-    (r'A="pa\$word"', 'A="pa$$word"'),
-    (r'A="a\\$b\n"', r'A="a\\$$b\n"'),
-    ("A='pa$word'", "A='pa$word'"),
-    ("A=1\n\nB=$c\n", "A=1\n\nB=$$c\n"),
+@pytest.mark.parametrize("value, written", [
+    ("", '""'),
+    ("pa$word", r'"pa\$word"'),
+    ("${B:-c} $$", r'"\${B:-c} \$\$"'),
+    ("abc #def", '"abc #def"'),
+    ("""a"b'c""", '"a\\"b\'c"'),
+    (r"a\nb", r'"a\\nb"'),
+    ("a\nb\r", r'"a\nb\r"'),
+    ("🚀 é", '"🚀 é"'),
 ])
-def test_compose_fills_in_no_dollar_of_the_env(env, written):
-  assert render(dataclasses.replace(DOCKER, env=env))[".env"][0] == written
+def test_the_env_file_holds_each_value_in_double_quotes_with_what_they_give_a_meaning_escaped(value, written):
+  assert render(dataclasses.replace(DOCKER, env=(("A", value), ("B", "1"))))[".env"][0] == f'A={written}\nB="1"'
 
 
 def test_compose_fills_in_no_dollar_of_the_command_or_a_mount_path():
@@ -79,10 +77,19 @@ def test_compose_fills_in_no_dollar_of_the_command_or_a_mount_path():
   assert files["files/5555555555555555"][0] == "$kept"
 
 
+def test_unusual_characters_reach_a_command_and_a_health_check_unchanged():
+  text = "a  \x7f \x85 \x9f \u2028  \ufffe café b"
+  check = (("mode", "custom"), ("command", text), ("interval", 10), ("timeout", 5), ("retries", 2), ("start_period", 0))
+  files = render(dataclasses.replace(DOCKER, command=f"echo '{text}'", health_check=check))
+  [service] = yaml.safe_load(files["docker-compose.yml"][0])["services"].values()
+  assert service["command"] == ["echo", text]
+  assert service["healthcheck"]["test"] == ["CMD-SHELL", text]
+
+
 def test_a_git_deployment_runs_its_built_image_and_keeps_no_build_secret():
   files = render(GIT)
   assert list(files) == [".env", "docker-compose.yml"]
-  assert files[".env"] == ("TOKEN=abc", 0o600)
+  assert files[".env"] == ('TOKEN="abc"', 0o600)
   assert files["docker-compose.yml"] == ((RENDERED / "git.yml").read_text(), 0o644)
 
 

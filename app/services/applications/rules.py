@@ -1,15 +1,13 @@
 import math
-import posixpath
 import re
 
 from services.builds.decisions import REPO
+from values.commands import refuse_emoji
 from values.headers import APPLICATION_OWN_HEADERS, SECURITY_HEADERS
 from values.routing import unreadable
 
 MAX_RESPONSE_HEADERS = 50
 MAX_HEADER_VALUE_LENGTH = 4096
-MAX_FILE_BYTES = 256 * 1024
-MAX_APPLICATION_FILE_BYTES = 1024 * 1024
 HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 
@@ -27,7 +25,7 @@ BACKUP_SCHEDULES = {
 
 
 def validate_image(image: str | None) -> str | None:
-  if image is not None and (not isinstance(image, str) or (image and not re.fullmatch(r"[A-Za-z0-9][\w.\-/:@]*", image))):
+  if image is not None and (not isinstance(image, str) or (image and not re.fullmatch(r"[A-Za-z0-9][\w.\-/:@]*", image, re.ASCII))):
     raise ValueError(f"Invalid image reference: {image!r}. Allowed characters: letters, digits, and . _ - / : @")
   return image
 
@@ -39,6 +37,12 @@ def validate_repo(repo: str | None) -> str | None:
   return repo
 
 
+def validate_dockerfile_path(path: str | None) -> str | None:
+  if path is not None and (not isinstance(path, str) or re.search(r"[\x00-\x1f\x7f]", path)):
+    raise ValueError(f"Invalid Dockerfile path: {path!r}. Must be on one line without control characters.")
+  return path
+
+
 def apply_type(config: dict):
   """Clears in `config` what the other type uses: a Docker application builds nothing, a Git one pulls no image."""
   if config["type"] == "docker":
@@ -47,54 +51,19 @@ def apply_type(config: dict):
     config["image"] = None
 
 
-def validate_volume_path(path: str | None) -> str:
-  # The container-side mount target: ':' and quotes would break the Compose volume entry.
-  if not isinstance(path, str) or not re.fullmatch(r"/[^\n\r:\"]*", path):
-    raise ValueError(f"Invalid volume path: {path!r}. Must be an absolute path without ':' or quotes.")
-  return path
-
-
-def validate_file_path(path: str | None) -> str:
-  """A file's mount target, written as it resolves: no `.` or `..` part, doubled `/` or trailing `/`."""
-  if (not isinstance(path, str) or not re.fullmatch(r"/[^\n\r:\"]*[^/\n\r:\"]", path) or "//" in path
-          or posixpath.normpath(path) != path):
-    raise ValueError(f"Invalid file path: {path!r}. Must be an absolute path to a file, without ':', quotes, "
-                     "'.' or '..' parts, or a trailing '/'.")
-  return path
-
-
-def validate_file_content(content) -> str:
-  if not isinstance(content, str):
-    raise ValueError("A file's content must be text.")
-  try:
-    size = len(content.encode())
-  except UnicodeEncodeError:
-    raise ValueError("A file's content must be UTF-8 text.") from None
-  if size > MAX_FILE_BYTES:
-    raise ValueError(f"A file can hold at most {MAX_FILE_BYTES // 1024} KiB.")
-  return content
-
-
-def check_mounts(volume_paths: list[str], files: list[tuple[str, str]]):
-  """A ValueError unless an application's volumes and files can all be mounted: no file at a volume's path, nothing
-  under a file's path, and its files' content within `MAX_APPLICATION_FILE_BYTES` together. A file under a volume's
-  path is mounted over it."""
-  file_paths = [path for path, _ in files]
-  for path in [*volume_paths, *file_paths]:
-    if under := next((file for file in file_paths if path.startswith(f"{file}/")), None):
-      raise ValueError(f"Nothing can be mounted under the file {under}.")
-  if clash := sorted(set(file_paths) & {path.rstrip("/") for path in volume_paths}):
-    raise ValueError(f"A file and a volume can't both be mounted at {clash[0]}.")
-  if sum(len(content.encode()) for _, content in files) > MAX_APPLICATION_FILE_BYTES:
-    raise ValueError(f"An application's files can hold at most {MAX_APPLICATION_FILE_BYTES // 1024 // 1024} MiB together.")
-
-
 def backs_up_live(backup_command: str | None) -> bool:
   """Whether a volume with this backup command is backed up while its container runs, by the command."""
   return bool(backup_command)
 
 
 def validate_volume_commands(backup_command: str | None, restore_command: str | None):
+  for label, command in (("Backup command", backup_command), ("Restore command", restore_command)):
+    if command is None:
+      continue
+    if not isinstance(command, str):
+      raise ValueError(f"{label} must be text.")
+    if "\x00" in command:
+      raise ValueError(f"{label} can't contain a NUL character.")
   if restore_command and not backs_up_live(backup_command):
     raise ValueError("A restore command needs a backup command.")
 
@@ -149,6 +118,7 @@ def validate_health_check(value) -> dict | None:
   command = value.get("command")
   if not isinstance(command, str) or not command.strip() or CONTROL_CHARACTERS.search(command):
     raise ValueError("A custom health check needs its command, on one line.")
+  refuse_emoji(command, "A health check's command")
   for name, (least, refusal) in HEALTH_CHECK_NUMBERS.items():
     if type(value.get(name)) is not int or value[name] < least:
       raise ValueError(refusal)

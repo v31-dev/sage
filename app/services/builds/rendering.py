@@ -7,7 +7,6 @@ import config
 from services.applications.deploy_input import DeployConfig
 from services.containers.rendering import PlacementFile, docker_config
 from services.workers.rendering import LOCAL_REGISTRY, REGISTRY_GC_CONTAINER
-from values.key_values import parse_multiline_kv
 
 # Every kind of manifest a build's image can have: an index (an image with attestations) or a manifest, OCI or Docker.
 MANIFEST_TYPES = ("application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json",
@@ -28,18 +27,12 @@ def slice_path(name: str) -> str:
   return "".join(f"/{'-'.join(parts[:end])}.slice" for end in range(1, len(parts) + 1))
 
 
-def build_secrets(deploy: DeployConfig) -> list[tuple[str, str]]:
-  """The application's build secrets."""
-  return parse_multiline_kv(deploy.build_secrets, lambda key, value: (key, value), strip_quotes=True)
-
-
 def render_run_files(deploy: DeployConfig) -> tuple[PlacementFile, ...]:
   """The private files of a build's folder: each build secret's, with a `GIT_AUTH_TOKEN` among them the env of its
   ref's resolution, sourced by its shell, which sends the token as BuildKit does (Basic, user `x-access-token`)
   without it on a command line, and with a `DOCKER_AUTH_CONFIG` the `config.json` its build reads it from."""
-  secrets = build_secrets(deploy)
-  files = [PlacementFile(f"secrets/{name}", value, 0o600) for name, value in secrets]
-  token = dict(secrets).get("GIT_AUTH_TOKEN")
+  files = [PlacementFile(f"secrets/{name}", value, 0o600) for name, value in deploy.build_secrets]
+  token = dict(deploy.build_secrets).get("GIT_AUTH_TOKEN")
   if token:
     header = "Authorization: basic " + base64.b64encode(f"x-access-token:{token}".encode()).decode()
     files.append(PlacementFile(GIT_ENV, f"GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=http.extraHeader\n"
@@ -88,9 +81,9 @@ def render_build(deploy: DeployConfig, context: str, image: str, run: str) -> st
   `DOCKER_AUTH_CONFIG`, it pulls its base images with it, Buildx's state staying in the worker's own folder."""
   command = ["docker", "buildx", "build", "--progress", "plain", "--cgroup-parent", slice_path(config.APPLICATIONS_SLICE),
              "--file", deploy.path, "--tag", image, "--push", "--metadata-file", f"{run}/metadata.json"]
-  for argument in parse_multiline_kv(deploy.args, lambda key, value: f"{key}={value}", strip_quotes=True):
-    command += ["--build-arg", argument]
-  for name, _ in build_secrets(deploy):
+  for name, value in deploy.args:
+    command += ["--build-arg", f"{name}={value}"]
+  for name, _ in deploy.build_secrets:
     command += ["--secret", f"id={name},src={run}/secrets/{name}"]
   auth = (f"DOCKER_CONFIG={run}/{DOCKER_DIR} BUILDX_CONFIG={WORKER_DOCKER_DIR}/buildx "
           if deploy.docker_auth_config is not None else "")

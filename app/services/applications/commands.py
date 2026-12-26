@@ -1,6 +1,6 @@
-from services.applications.rules import (apply_type, check_mounts, validate_backup_schedule, validate_cpu_limit, validate_emergency_mode,
-                                         validate_file_content, validate_file_path, validate_health_check, validate_image, validate_memory_limit,
-                                         validate_repo, validate_response_headers, validate_volume_commands, validate_volume_path)
+from services.applications.rules import (apply_type, validate_backup_schedule, validate_cpu_limit, validate_dockerfile_path, validate_emergency_mode,
+                                         validate_health_check, validate_image, validate_memory_limit, validate_repo, validate_response_headers,
+                                         validate_volume_commands)
 from services.applications.transfer import application_export, project_export, read_file
 from services.applications.updates import application_changed, build_hosts, container_changed, hosts_changed
 from services.backups.catalog import UNFINISHED
@@ -9,6 +9,8 @@ from services.db.writes import get, merged, save_changes, trim, write
 from services.domains.callers import allowing
 from services.domains.updates import callers_changed
 from utils.errors import Conflict
+from values.commands import validate_command
+from values.mounts import check_mounts, validate_file_content, validate_file_path, validate_volume_path
 from values.names import derive_name
 
 PROJECT_FIELDS = ("label", "description", "env")
@@ -41,10 +43,11 @@ def _count_containers(application_id: int):
 
 
 def _checked_type(config: dict):
-  """Clears in `config` what the other type uses and checks the image or repository left."""
+  """Clears in `config` what the other type uses and checks the image or repository and Dockerfile path left."""
   apply_type(config)
   validate_image(config["image"])
   validate_repo(config["repo"])
+  validate_dockerfile_path(config["path"])
 
 
 def _volume_values(name: str | None, path: str | None, backup_schedule: dict | None = None,
@@ -135,6 +138,8 @@ def patch_application(application_id: int, fields: dict) -> set[str]:
     config = merged(application, fields, APPLICATION_FIELDS)
     if TYPE_FIELDS & set(fields):
       _checked_type(config)
+    if "command" in fields:
+      config["command"] = validate_command(config["command"])
     if "response_headers" in fields:
       config["response_headers"] = validate_response_headers(config["response_headers"])
     if "health_check" in fields:
@@ -187,7 +192,7 @@ def patch_volume(volume_id: str, fields: dict) -> Volume:
   with write():
     volume = get(Volume, Volume.id == volume_id)
     config = merged(volume, fields, VOLUME_FIELDS)
-    validate_volume_path(config["path"])
+    config["path"] = validate_volume_path(config["path"])
     config["backup_schedule"] = validate_backup_schedule(config["backup_schedule"])
     validate_volume_commands(config["backup_command"], config["restore_command"])
     if config["name"] != volume.name and Volume.select().where(
@@ -258,6 +263,7 @@ def _import_application(project: Project, name: str, label: str | None, descript
       raise ValueError("label is required.")
     config = {field: trim(content[field]) for field in IMPORTED_FIELDS}
     _checked_type(config)
+    validate_command(config["command"])
     application = Application.create(project=project, name=name, label=label, description=description,
                                      response_headers=validate_response_headers(content["response_headers"]),
                                      health_check=validate_health_check(content["health_check"]),

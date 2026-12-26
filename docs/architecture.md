@@ -517,21 +517,34 @@ Relationships are centered on:
 
 ### Env References
 
-An application's env, build args, build secrets, command, [files](#application-files) and [response headers](#response-headers) can refer to env values by level: `${global.KEY}` (the
+An application's env, build args, build secrets, command, health check command, [files](#application-files) and [response headers](#response-headers) can refer to env values by level: `${global.KEY}` (the
 global env, set from the Applications page), `${project.KEY}` (its project's env) and `${app.KEY}` (the application's
 own env). The level's name is read in any case (`${APP.KEY}`), the key as written. Any other `$` is plain text, so
 shell, Compose and config syntaxes pass through (`values/references.py`), and Sage escapes it in what Compose reads
-(`services/containers/rendering.py`). In a double-quoted value, `\$` is a `$` too.
+(`services/containers/rendering.py`).
 
-Each level's lines are read top to bottom, a line able to refer to the levels above its own and to its own lines above
-it:
+An env, build args and build secrets are read as `python-dotenv` reads a `.env` file (`values/key_values.py`), and text
+it can't read, such as an open quote, is refused when it is saved:
+
+| Written | Value |
+| --- | --- |
+| `A=abc #def` | `abc`: a `#` after a space starts a comment |
+| `A=abc#def`, `A="abc #def"`, `A='abc #def'` | the `#` is kept |
+| `A="a\nb"`, `A="a\"b"` | a line break, a `"`: double quotes resolve these escapes, single quotes only `\'` and `\\` |
+| a quoted value over several lines | all its lines |
+
+The text is read before its references are filled in, so what a reference gives is never read as a quote, a comment or
+another line of it.
+
+Each level is read top to bottom, a value able to refer to the levels above its own and to the keys above it in its
+own:
 
 | Text | Refers to |
 | --- | --- |
 | The global env | its lines above |
 | A project's env | the global env, its lines above |
 | An application's env | the global and project envs, its lines above |
-| Build args, build secrets, command, files, response headers | all three |
+| Build args, build secrets, command, health check command, files, response headers | all three |
 
 A value is used without its surrounding quotes. A reference that isn't set (a key its level lacks, a line below, a
 level the text can't refer to) refuses the Deploy, naming it, while a missing reference inside the global or project
@@ -571,10 +584,10 @@ They stay read-only because a single-file mount can't serve an application that 
 application saves by writing a new file and renaming it over the old one, which fails over a mounted file. It keeps
 that config in a volume instead.
 
-A file's path is absolute and written as it resolves (no `.` or `..` part, doubled or trailing `/`), one file to a
-path. A file can't share a volume's path and nothing can be mounted under a file's path, while a file under a
+A file's or a volume's path is absolute and made of letters, digits, `.`, `_` and `-` between single `/`, without a `.`
+or `..` part, and each path is used once in an application. A file can't share a volume's path and nothing can be mounted under a file's path, while a file under a
 volume's path is mounted over it (leaving an empty file of that name in the volume). A file holds at most 256 KiB of
-UTF-8 text and an application's files 1 MiB together (`services/applications/rules.py`).
+UTF-8 text and an application's files 1 MiB together (`values/mounts.py`).
 
 ## Platform Backup And Restore
 

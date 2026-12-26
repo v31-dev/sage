@@ -12,8 +12,8 @@ from services.workers.rendering import LOCAL_REGISTRY
 
 GIT = DeployConfig(
     qualified_name="shop-api", type="git", image=None, repo="https://github.com/user/api.git#main",
-    path="docker/Dockerfile", env="TOKEN=abc", args='VERSION=1.2\nQUOTED="x y"',
-    build_secrets="NPM_TOKEN=abc\nOTHER='s3cr3t'", command="", volumes=())
+    path="docker/Dockerfile", env=(("TOKEN", "abc"),), args=(("VERSION", "1.2"), ("QUOTED", "x y")),
+    build_secrets=(("NPM_TOKEN", "abc"), ("OTHER", "s3cr3t")), command="", volumes=())
 IMAGE = "127.0.0.1:5000/7:" + "a" * 40 + "-" + "f" * 64
 
 
@@ -32,7 +32,7 @@ def test_a_build_has_a_private_file_for_each_build_secret_and_builds_and_pushes_
 
 
 def test_a_build_without_args_or_secrets_has_neither_and_its_inputs_stay_one_argument_each():
-  deploy = dataclasses.replace(GIT, args="", build_secrets="", path="my dir/Dockerfile; rm -rf /")
+  deploy = dataclasses.replace(GIT, args=(), build_secrets=(), path="my dir/Dockerfile; rm -rf /")
   assert render_run_files(deploy) == ()
   command = render_build(deploy, "ctx", IMAGE, "/run")
   assert "--build-arg" not in command and "--secret" not in command
@@ -40,7 +40,7 @@ def test_a_build_without_args_or_secrets_has_neither_and_its_inputs_stay_one_arg
 
 
 def test_a_git_token_reaches_the_refs_resolution_as_buildkit_sends_it_in_a_private_env_file():
-  deploy = dataclasses.replace(GIT, build_secrets="GIT_AUTH_TOKEN=abc")
+  deploy = dataclasses.replace(GIT, build_secrets=(("GIT_AUTH_TOKEN", "abc"),))
   [secret, env] = render_run_files(deploy)
   assert (secret.path, secret.content, env.path, env.mode) == ("secrets/GIT_AUTH_TOKEN", "abc", "git.env", 0o600)
   assert env.content.splitlines()[:2] == ["GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader"]

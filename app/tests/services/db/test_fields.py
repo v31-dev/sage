@@ -148,10 +148,18 @@ class TestJSONField:
 
 
 @pytest.mark.parametrize("field_type", [JSONField, EncryptedJSONField])
-@pytest.mark.parametrize("value", ["", "{broken", "[1,]", "plain text", 12, True])
+@pytest.mark.parametrize("value", ["", "{broken", "[1,]", "plain text", 12, True, {"a": "\ud800"}, ["\udfff"],
+                                   '{"a": "\\ud800"}'])
 def test_json_fields_refuse_values_their_reader_cannot_decode(field_type, value):
   with pytest.raises(ValueError):
     field_type().db_value(value)
+
+
+@pytest.mark.parametrize("field_type", [JSONField, EncryptedJSONField])
+def test_json_fields_preserve_utf8_and_emojis(field_type):
+  field = field_type()
+  value = {"emoji": "🚀", "text": "café"}
+  assert field.python_value(field.db_value(value)) == value
 
 
 @pytest.fixture
@@ -212,7 +220,7 @@ def test_key_value_writes_preserve_text(rows, writer):
 
 
 @pytest.mark.parametrize("writer", ["save", "update", "insert_many"])
-@pytest.mark.parametrize("value", ["A=1\nnot a pair", "A= leading space", 5, False])
+@pytest.mark.parametrize("value", ["A=1\nnot a pair", 'A="open', 5, False])
 def test_key_value_writes_refuse_invalid_text(rows, writer, value):
   row = rows.create(config="A=original")
   with pytest.raises(ValueError, match="^Value must "):

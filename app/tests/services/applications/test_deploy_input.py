@@ -8,12 +8,12 @@ from services.applications.commands import (create_file, create_volume, delete_f
 from services.applications.deploy_input import DeployConfig, ResolvedFields, capture_deploy_config, resolve_fields
 
 DEPLOY_CONFIG = DeployConfig(
-    qualified_name="demo-web", type="docker", image="nginx:1.27", repo=None, path="Dockerfile", env="A=1", args="",
-    build_secrets="", command="", volumes=(("0123456789abcdef", "/data"),))
+    qualified_name="demo-web", type="docker", image="nginx:1.27", repo=None, path="Dockerfile", env=(("A", "1"),), args=(),
+    build_secrets=(), command="", volumes=(("0123456789abcdef", "/data"),))
 
 
 def test_the_hash_is_pinned_because_a_change_marks_every_deployed_application_as_changed():
-  assert DEPLOY_CONFIG.content_hash == "60daea7d51e2c8b1417944c2da61cc22e003887cc380c5e057a3375d87d6a66d"
+  assert DEPLOY_CONFIG.content_hash == "4888b4c7b2abede41912b3b41eaf53742b22c5e33dfa5cd06084785503dec140"
 
 
 def test_the_name_is_not_part_of_it():
@@ -53,8 +53,8 @@ def test_a_reference_reads_the_levels_above_and_its_own_lines_above_in_any_case_
       global_env="ROOT=/opt\nBASE=${global.ROOT}/sage", project_env="DATA=${GLOBAL.BASE}/data",
       env="PREFIX='/srv app'  # quoted\nPATH_A=${app.PREFIX}/a\nPATH_B=${App.PREFIX}/${project.DATA}\n# ${app.NONE}\n",
       args="V=${app.PATH_A}", build_secrets="S=${global.BASE}", command="serve ${APP.PATH_B}") == ResolvedFields(
-      env="PREFIX='/srv app'  # quoted\nPATH_A=/srv app/a\nPATH_B=/srv app//opt/sage/data\n# ${app.NONE}\n",
-      args="V=/srv app/a", build_secrets="S=/opt/sage", command="serve /srv app//opt/sage/data", missing=())
+      env=(("PREFIX", "/srv app"), ("PATH_A", "/srv app/a"), ("PATH_B", "/srv app//opt/sage/data")),
+      args=(("V", "/srv app/a"),), build_secrets=(("S", "/opt/sage"),), command="serve /srv app//opt/sage/data", missing=())
 
 
 def test_a_files_content_reads_every_level_and_keeps_the_rest_as_it_is():
@@ -68,12 +68,13 @@ def test_a_files_content_reads_every_level_and_keeps_the_rest_as_it_is():
 
 def test_a_file_reads_the_application_env_before_its_credentials_are_taken_out():
   resolved = resolve(env="A=1\nDOCKER_AUTH_CONFIG={}", files=(("f1", "/auth.json", "${app.DOCKER_AUTH_CONFIG}"),))
-  assert (resolved.env, resolved.files[0][2]) == ("A=1", "{}")
+  assert (resolved.env, resolved.files[0][2]) == ((("A", "1"),), "{}")
 
 
 def test_any_other_dollar_brace_is_plain_text():
   env, command = "A=${HOME}\nB=${P}\nC=${other.P}", "sh -c 'echo ${PATH}'"
-  assert resolve(env=env, command=command, project_env="P=1") == ResolvedFields(env, "", "", command, ())
+  assert resolve(env=env, command=command, project_env="P=1") == ResolvedFields(
+      (("A", "${HOME}"), ("B", "${P}"), ("C", "${other.P}")), (), (), command, ())
 
 
 @pytest.mark.parametrize("fields, missing", [
@@ -101,7 +102,7 @@ def test_a_missing_reference_in_the_project_or_global_env_counts_only_where_its_
 def test_credentials_are_taken_out_of_the_env_and_the_docker_auth_config_is_kept_filled_in_and_unquoted():
   resolved = resolve(env="A=1\nGIT_AUTH_TOKEN=t0ken\nDOCKER_AUTH_CONFIG='${global.AUTH}'  # registry\nB=2",
                      global_env='AUTH={"auths":{}}')
-  assert (resolved.env, resolved.docker_auth_config) == ("A=1\nB=2", '{"auths":{}}')
+  assert (resolved.env, resolved.docker_auth_config) == ((("A", "1"), ("B", "2")), '{"auths":{}}')
   assert resolve(env="DOCKER_AUTH_CONFIG=").docker_auth_config is None
 
 
@@ -149,8 +150,8 @@ def test_it_holds_the_current_deploy_inputs_with_references_filled_and_unset_tex
   first = create_volume(application.id, "alpha", "/a")
 
   assert capture_deploy_config(application.id) == DeployConfig(
-      qualified_name="demo-web", type="docker", image="nginx", repo=None, path="Dockerfile", env="A=1", args="",
-      build_secrets="", command="serve 1 2",
+      qualified_name="demo-web", type="docker", image="nginx", repo=None, path="Dockerfile", env=(("A", "1"),), args=(),
+      build_secrets=(), command="serve 1 2",
       volumes=tuple(sorted([(first.id, "/a"), (second.id, "/z")])), health_check=(("mode", "none"),), memory_limit_mb=512,
       cpu_limit=0.5, emergency_mode=True)
 
@@ -190,7 +191,7 @@ def test_a_snapshot_keeps_its_inputs_after_a_later_edit(application):
 
   patch_application(application.id, {"image": "nginx:1.28", "env": "A=2"})
 
-  assert (snapshot.image, snapshot.env) == ("nginx", "")
+  assert (snapshot.image, snapshot.env) == ("nginx", ())
   assert capture_deploy_config(application.id).image == "nginx:1.28"
 
 
@@ -205,4 +206,60 @@ def test_check_deployable_accepts_null_and_rejects_invalid_plugin_folders(applic
 
   patch_application(application.id, {"env": 'DOCKER_AUTH_CONFIG={"auths":{},"cliPluginsExtraDirs":"/opt/plugins"}'})
   with pytest.raises(ValueError, match="cliPluginsExtraDirs"):
+    capture_deploy_config(application.id).check_deployable()
+
+
+def test_check_deployable_rejects_a_command_a_reference_broke(application):
+  patch_project("demo", {"env": "BAD_CMD='unclosed \"quote'"})
+  patch_application(application.id, {"command": "echo ${project.BAD_CMD}"})
+  with pytest.raises(ValueError, match="Invalid command: No closing quotation"):
+    capture_deploy_config(application.id).check_deployable()
+
+
+@pytest.mark.parametrize("line, value", [
+    ('P="abc #def"', "abc #def"), ("P=abc #def", "abc"), ("P=\"'x'\"", "'x'"), ("P='a\"b'", 'a"b'), (r'P="1\nB=2"', "1\nB=2"),
+])
+def test_a_filled_value_is_never_read_as_syntax(line, value):
+  resolved = resolve(global_env=line, env="A=${global.P}\nQ=\"${global.P}\" # note\nR='${app.A}'", args="V=${global.P}",
+                     files=(("f1", "/f", "${global.P}"),))
+  assert resolved.env == (("A", value), ("Q", value), ("R", value))
+  assert (resolved.args, resolved.files) == ((("V", value),), (("f1", "/f", value),))
+
+
+def test_lines_saved_before_that_cant_be_read_refuse_the_deploy_naming_them():
+  resolved = resolve(env='A=1\nB="open', args="V=1\nnot a pair", project_env='P="open')
+  assert resolved.unreadable == ("line 2 of Environment variables", "line 2 of Build arguments")
+  with pytest.raises(ValueError, match="line 2 of Environment variables, line 2 of Build arguments"):
+    dataclasses.replace(DEPLOY_CONFIG, unreadable=resolved.unreadable).check_deployable()
+
+
+@pytest.mark.parametrize("volumes, message", [
+    ((("1111111111111111", "/data"), ("2222222222222222", "/data")), "Two volumes can't both be mounted at /data"),
+    ((("1111111111111111", "/data"), ("2222222222222222", "/data/")), "Two volumes can't both be mounted at /data"),
+    ((("1111111111111111", "/"),), "Invalid volume path"),
+])
+def test_check_deployable_rejects_invalid_or_duplicate_volumes_already_saved(volumes, message):
+  with pytest.raises(ValueError, match=message):
+    dataclasses.replace(DEPLOY_CONFIG, volumes=volumes).check_deployable()
+
+
+@pytest.mark.parametrize("fields, message", [
+    ({"command": "echo 🚀"}, "Command can't contain an emoji"),
+    ({"health_check": (("mode", "custom"), ("command", "echo 🚀"))}, "A health check's command can't contain an emoji"),
+    ({"files": (("1111111111111111", "/my app.conf", ""),)}, "Invalid file path"),
+])
+def test_check_deployable_rejects_an_emoji_or_a_file_path_already_saved(fields, message):
+  with pytest.raises(ValueError, match=message):
+    dataclasses.replace(DEPLOY_CONFIG, **fields).check_deployable()
+
+
+def test_a_health_checks_command_has_its_references_filled(application):
+  check = {"mode": "custom", "command": "curl -f localhost:${app.PORT}/$P", "interval": 30, "timeout": 5, "retries": 3, "start_period": 0}
+  patch_application(application.id, {"health_check": check, "env": "PORT=8080"})
+  deploy = capture_deploy_config(application.id)
+  deploy.check_deployable()
+  assert dict(deploy.health_check) == {**check, "command": "curl -f localhost:8080/$P"}
+
+  patch_application(application.id, {"env": ""})
+  with pytest.raises(ValueError, match=re.escape("${app.PORT} in Health check")):
     capture_deploy_config(application.id).check_deployable()

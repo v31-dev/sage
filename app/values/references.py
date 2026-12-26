@@ -4,8 +4,9 @@ Any other `${…}` is plain text, so shell, Compose and config syntaxes pass thr
 A level's values map each key to its value and the references in it that weren't set, which count only where the key
 is used."""
 import re
+from typing import NamedTuple
 
-from values.key_values import KEY, strip_env_comment
+from values.key_values import KEY, parse_env
 
 LEVELS = ("global", "project", "app")
 REFERENCE = re.compile(rf"\$\{{((?i:{'|'.join(LEVELS)}))\.({KEY})\}}")
@@ -28,34 +29,34 @@ def fill(text: str, levels: dict[str, Values], where: str) -> tuple[str, tuple[s
   return REFERENCE.sub(value, text), tuple(dict.fromkeys(missing))
 
 
-def fill_lines(text: str, levels: dict[str, Values], where: str,
-               own: str | None = None) -> tuple[str, Values, tuple[str, ...]]:
-  """`text`, KEY=VALUE lines, with the references in each value filled (comments left as they are), its values by key
-  (unquoted), and the references that weren't filled. With `own`, a level's name, a line may refer to the lines above
-  it as that level, so a reference to the same or a later line is missing."""
+class FilledEnv(NamedTuple):
+  """The values by key, the references in them that weren't filled, and the lines that can't be read, both named with
+  the text they are in."""
+  values: Values
+  missing: tuple[str, ...]
+  unreadable: tuple[str, ...]
+
+
+def fill_env(text: str, levels: dict[str, Values], where: str, own: str | None = None) -> FilledEnv:
+  """KEY=VALUE text with the references in each value filled. The text is parsed first, so what a reference gives is
+  never read as syntax. With `own`, a level's name, a value may refer to the keys above it as that level, so a reference
+  to the same or a later key is missing."""
+  pairs, unreadable = parse_env(text)
   values: Values = {}
-  lines, missing = [], []
-  for line in text.splitlines():
-    kept = strip_env_comment(line)
-    key, separator, value = kept.partition("=")
-    if not separator:
-      lines.append(line)
-      continue
+  missing: list[str] = []
+  for key, value in pairs:
     value, unset = fill(value, {**levels, own: values} if own else levels, where)
-    lines.append(f"{key}={value}{line[len(kept):]}")
+    values[key] = (value, unset)
     missing.extend(unset)
-    value = value.strip()
-    values[key.strip()] = (value[1:-1] if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"" else value,
-                           unset)
-  return "\n".join(lines) + ("\n" if text.endswith("\n") else ""), values, tuple(dict.fromkeys(missing))
+  return FilledEnv(values, tuple(dict.fromkeys(missing)), tuple(f"line {line} of {where}" for line in unreadable))
 
 
-def env_levels(env: str, project_env: str, global_env: str) -> tuple[str, dict[str, Values], tuple[str, ...]]:
-  """The application's env with its references filled, the values of every level by its name, and the references in the
-  application's env that weren't filled: the global env's lines are filled from those above them, the project's env's
-  from the global env and its own lines above, and the application's env's from both and its own lines above."""
-  _, global_values, _ = fill_lines(global_env, {}, "the global environment", own="global")
-  _, project_values, _ = fill_lines(project_env, {"global": global_values}, "the project's environment", own="project")
+def env_levels(env: str, project_env: str, global_env: str) -> tuple[dict[str, Values], FilledEnv]:
+  """The values of every level by its name, and the application's env: the global env's values are filled from those
+  above them, the project's env's from the global env and its own above, and the application's env's from both and its
+  own above."""
+  global_values = fill_env(global_env, {}, "the global environment", own="global").values
+  project_values = fill_env(project_env, {"global": global_values}, "the project's environment", own="project").values
   levels = {"global": global_values, "project": project_values}
-  env, app_values, missing = fill_lines(env, levels, "Environment variables", own="app")
-  return env, {**levels, "app": app_values}, missing
+  application = fill_env(env, levels, "Environment variables", own="app")
+  return {**levels, "app": application.values}, application

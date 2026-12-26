@@ -41,7 +41,7 @@ def resolve_response_headers(changes: dict | None, env: str = "", project_env: s
   headers = response_headers(changes)
   if not refers_to_env(changes):
     return headers, None
-  _, levels, _ = env_levels(env, project_env, global_env)
+  levels, _ = env_levels(env, project_env, global_env)
   filled = {name: fill(value, levels, f"header {name}") for name, value in headers.items()}
   problems = []
   if missing := dict.fromkeys(reference for _, unset in filled.values() for reference in unset):

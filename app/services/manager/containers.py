@@ -754,15 +754,15 @@ class ContainersMixin:
     unit = placement_unit(container.id)
     if deploy.emergency_mode:
       logger.info("Deploys in Emergency mode: `sleep` runs in place of the application, with no health check.")
-    finish_on_stop()
     try:
+      files = render_placement(deploy, record.authority, operation.id, home, image)
+      finish_on_stop()
       await self.begin_effects(container, record)
     except Exception as error:
       await self.fail_lifecycle(container, record, error, write_record=False)
     try:
       await self.stop_runtime(container.worker_id, container.id)
 
-      files = render_placement(deploy, record.authority, operation.id, home, image)
       await Tailscale().exec_command(host, f"rm -rf {directory}/secrets {directory}/files", timeout=30, unit=unit)
       for file in files:
         await Tailscale().sync_file(host, config.TEMPLATES_DIR / "worker/file", f"{directory}/{file.path}",

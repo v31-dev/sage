@@ -24,6 +24,10 @@ def validate_note(value) -> str | None:
   cleaned = value.strip()
   if not cleaned:
     return None
+  try:
+    cleaned.encode("utf-8")
+  except UnicodeEncodeError:
+    raise ValueError("Note must be UTF-8 text.") from None
   if any(ord(char) < 32 or ord(char) == 127 for char in cleaned):
     raise ValueError("Note must be a single line.")
   if len(cleaned) > NOTE_MAX_LENGTH:

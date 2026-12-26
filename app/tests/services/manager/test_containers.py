@@ -475,7 +475,7 @@ class TestDeploy:
     Application.update(env="GREETING=hi").where(Application.id == application.id).execute()
     await deploy(manager, container)
     env = placement_file(container, ".env")
-    assert (env.read_text(), stat.S_IMODE(env.stat().st_mode)) == ("GREETING=hi", 0o600)
+    assert (env.read_text(), stat.S_IMODE(env.stat().st_mode)) == ('GREETING="hi"', 0o600)
     assert f'sage.deployment: "{worker_record(container).operation.id}"' in placement_file(container, "docker-compose.yml").read_text()
 
   async def test_a_deploy_keeps_the_folder_of_a_volume_configured_since_its_request_and_prunes_a_deleted_ones(
@@ -598,7 +598,7 @@ class TestDeploy:
     content, mode = (worker_host.state / "pull-config").read_text().splitlines()
     assert (json.loads(content), mode) == (json.loads(auth), "600")
     assert not any(Path(config.WORKER_TMP_DIR).glob("pull-*"))
-    assert placement_file(container, ".env").read_text() == "A=1"
+    assert placement_file(container, ".env").read_text() == 'A="1"'
 
   async def test_a_pull_without_a_docker_auth_config_uses_the_workers_own_login(self, manager, worker_host, container):
     await deploy(manager, container)
@@ -702,6 +702,19 @@ class TestDeploy:
     [(level, text, _)] = notices()
     assert level == "error" and text.startswith("Deploy of Demo / Web on w1 failed: nothing was changed, since its record")
     assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["read_record"]
+    assert [(action, transition) for action, transition, _ in events(container)] == [("deploy", "admitted"), ("deploy", "failed")]
+
+  async def test_a_deploy_whose_rendering_fails_leaves_the_old_version_running(
+          self, manager, worker_host, container, notices):
+    place(container, deployed(container))
+    worker_host.run(container, "running d0")
+    before = worker_record(container)
+    bad = replace(capture_deploy_config(container.application_id), command='sh -c "unclosed')
+    with pytest.raises(TaskFailed):
+      await run_deploy(manager, container, bad)
+    assert worker_host.runtime(container) == "running d0" and worker_record(container) == before
+    [(level, text, _)] = notices()
+    assert level == "error" and "No closing quotation" in text
     assert [(action, transition) for action, transition, _ in events(container)] == [("deploy", "admitted"), ("deploy", "failed")]
 
   async def test_a_deploy_marks_the_application_logs(self, manager, worker_host, container, application):

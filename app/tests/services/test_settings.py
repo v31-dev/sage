@@ -300,6 +300,18 @@ class TestValidateSection:
     with pytest.raises(ValueError, match="bucket must be text."):
       validate_section("s3", {**S3_VALUES, "bucket": 5})
 
+  @pytest.mark.parametrize("section, values", [
+      ("s3", {**S3_VALUES, "access_key": "AK\nSECOND"}),
+      ("s3", {**S3_VALUES, "secret_key": "SK\x00"}),
+      ("s3", {**S3_VALUES, "bucket": "my\tbucket"}),
+      ("s3", {**S3_VALUES, "path": "backups\r\nmore"}),
+      ("notifications", {"discord_webhook": "https://discord.test/hook\n"}),
+      ("notifications", {"discord_webhook": "https://discord.test/hook\x7f"}),
+  ])
+  def test_a_field_with_control_characters_is_refused(self, section, values):
+    with pytest.raises(ValueError, match="one line without control characters"):
+      validate_section(section, values)
+
   def test_an_unknown_section_is_refused(self):
     with pytest.raises(KeyError):
       validate_section("tailscale", {})
