@@ -25,8 +25,13 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {})
 
-const showForceDelete = computed(() => props.worker.view.status === 'offline')
-// A forced Delete already running or waiting takes the container away; a non-forced Delete on an offline worker still
+// Sage does nothing on such a worker's machine: it can't reach it, or it isn't this worker's.
+const showForceDelete = computed(
+  () =>
+    ['offline', 'broken'].includes(props.worker.view.status) ||
+    ['owned_elsewhere', 'other_worker'].includes(props.worker.view.reason ?? '')
+)
+// A forced Delete already running or waiting takes the container away; a non-forced Delete on such a worker still
 // needs Force Delete to take it over.
 const forceDeleting = computed(
   () =>
@@ -64,7 +69,7 @@ async function onConfirmForceDelete() {
           triggerText="Force Delete"
           title="Delete Container"
           body="The container is removed from Sage now. When its worker is back online, Sage deletes the container and its volumes' data there too. This can't be undone."
-          :description="`Delete ${props.container.application.label} from offline worker ${props.worker.hostname}`"
+          :description="`Delete ${props.container.application.label} from ${props.worker.view.status} worker ${props.worker.hostname}`"
           :icon="Trash"
           icon-only
           destructive

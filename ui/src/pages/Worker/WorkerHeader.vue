@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import { Activity, Hammer, RefreshCw, RotateCw, Trash } from '@lucide/vue'
+import { Activity, Hammer, RefreshCw, RotateCw, Trash, Wrench } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -28,6 +28,7 @@ import {
   fetchWorkerEvents,
   isWorkerAddressable,
   rebootWorker,
+  repairWorker,
   resyncWorker,
   type Worker,
   type WorkerStatus,
@@ -44,17 +45,19 @@ const router = useRouter()
 const loadEvents = (afterId?: number) => fetchWorkerEvents(props.worker.hostname, afterId)
 
 const status = computed(() => props.worker.view.status)
-// Why the worker can't take an action in its status: being added or removed refuses every action, and a restart
+// Why the worker can't take an action in its status: being added, repaired or removed refuses every action, and a restart
 // needs it online or not ready.
 const NOT_NOW: Partial<Record<WorkerStatus, string>> = {
   offline: 'This worker is offline.',
+  broken: 'This worker is broken.',
   checking: 'This worker is being checked.',
   adding: 'This worker is being added.',
+  repairing: 'This worker is being repaired.',
   rebooting: 'This worker is restarting.',
   removing: 'This worker is being removed.',
 }
 const busyReason = computed(() =>
-  status.value === 'adding' || status.value === 'removing' ? NOT_NOW[status.value]! : ''
+  ['adding', 'repairing', 'removing'].includes(status.value) ? NOT_NOW[status.value]! : ''
 )
 const deleteReason = computed(() => busyReason.value || props.worker.removal_refusal || '')
 const resyncReason = computed(
@@ -65,10 +68,27 @@ const resyncReason = computed(
       : (NOT_NOW[status.value] ?? "This worker can't be reached."))
 )
 const restartReason = computed(() => NOT_NOW[status.value] ?? '')
+const repairReason = computed(() => {
+  if (busyReason.value || props.worker.view.reason === 'replaced') return busyReason.value
+  return status.value === 'broken'
+    ? `Give a machine the name ${props.worker.hostname} in Tailscale first.`
+    : "This worker doesn't need a repair."
+})
+const repairBody = computed(
+  () =>
+    "Sage uses the machine that has this worker's name in Tailscale now, in place of the one it had. A new machine starts empty: restore the volumes from their backups, then deploy. Turn the old machine off, as its applications run on there." +
+    (props.worker.containers.some(container =>
+      container.queued.some(request => request.operation === 'deploy')
+    )
+      ? ' A Deploy still waiting on this worker then runs by itself, on empty volumes if the machine is new.'
+      : '')
+)
 const deleteBody = computed(() =>
-  status.value === 'offline'
-    ? 'This worker is offline, so Sage cannot clean it up: it is removed from Sage only, and its VM has to be cleaned up by hand.'
-    : 'Are you sure you want to delete this worker? Sage stops its services and removes its files from the VM; the VM itself is not deleted.'
+  status.value === 'offline' || status.value === 'broken'
+    ? `This worker is ${status.value}, so Sage cannot clean it up: it is removed from Sage only, and its VM has to be cleaned up by hand.`
+    : ['owned_elsewhere', 'other_worker'].includes(props.worker.view.reason ?? '')
+      ? "This worker's machine belongs to another worker or another Sage, so Sage leaves it alone: it is removed from Sage only."
+      : 'Are you sure you want to delete this worker? Sage stops its services and removes its files from the VM; the VM itself is not deleted.'
 )
 
 const metrics = computed(() => workerMetricSummary(props.worker.metrics))
@@ -82,6 +102,12 @@ async function onConfirmDelete() {
 async function onConfirmRestart() {
   await rebootWorker(props.worker.hostname)
   toast.success(`Restarting worker ${props.worker.hostname}`)
+  await props.loadWorkerStatus()
+}
+
+async function onConfirmRepair() {
+  await repairWorker(props.worker.hostname)
+  toast.success(`Repairing worker ${props.worker.hostname}`)
   await props.loadWorkerStatus()
 }
 
@@ -258,6 +284,17 @@ async function onConfirmResync() {
           :disabledReason="resyncReason"
           triggerClass="flex-1 md:flex-initial"
           :onConfirm="onConfirmResync"
+        />
+        <ConfirmationButton
+          triggerText="Repair"
+          title="Repair Worker"
+          :body="repairBody"
+          :description="props.worker.hostname"
+          :icon="Wrench"
+          :disabled="!!repairReason"
+          :disabledReason="repairReason"
+          triggerClass="flex-1 md:flex-initial"
+          :onConfirm="onConfirmRepair"
         />
         <ConfirmationButton
           triggerText="Restart"

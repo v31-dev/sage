@@ -99,6 +99,7 @@ const COVERED_MUTATIONS: Record<string, string[]> = {
     'pages/Worker/WorkerContainerCard.vue:deleteContainer',
     'pages/Worker/WorkerHeader.vue:deleteWorker',
     'pages/Worker/WorkerHeader.vue:rebootWorker',
+    'pages/Worker/WorkerHeader.vue:repairWorker',
     'pages/Worker/WorkerHeader.vue:resyncWorker',
     'pages/Worker/WorkerRegistryCard.vue:cleanWorkerRegistry',
   ],

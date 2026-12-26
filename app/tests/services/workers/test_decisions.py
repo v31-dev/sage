@@ -5,26 +5,29 @@ from datetime import datetime, timedelta
 import pytest
 
 import config
+from services.tailscale import Mismatch
 from services.worker_reports import ContainerReading, Received, Snapshot
-from services.workers.decisions import (REPAIRED, SETUPS, SSH, STATUSES, TUNNELS, WorkerFacts, WorkerReport, addressable, alias_changes,
+from services.workers.decisions import (REPAIRED, SETUPS, SSH, STATUSES, TUNNELS, WorkerFacts, WorkerOwner, WorkerReport, addressable, alias_changes,
                                         cloudflare_drift, connectivity, correction, decide_worker, discovery_member, dns_exceptions, edge_subnets,
-                                        parse_aliases, parse_networks, reboot_outcome, repair_targets, report_of, stack_services, status_change,
-                                        stray_traefik_files, traefik_network_changes, workable, worker_claim_refusal, worker_owner)
-from services.workers.rendering import traefik_files_command
+                                        may_clean, parse_aliases, parse_networks, reboot_outcome, repair_targets, report_of, stack_services,
+                                        status_change, stray_traefik_files, traefik_network_changes, workable, worker_claim_refusal, worker_owner)
+from services.workers.rendering import NOT_OWNED, NOT_OWNED_STATUS, claim_command, owner_check_command, traefik_files_command
 
 GOOD = WorkerReport("known", True)
 LATE = config.REPORT_STARTUP_GRACE_SECONDS + 1
-REASONS = {None, "unreachable", "ssh_unreachable", "tailnet_unreachable", "manager_offline", "unobserved", "owned_elsewhere",
-           "setup_failed", "not_reporting", "stack_down", "traefik_down", "traefik_unchecked"}
+REASONS = {None, "renamed", "replaced", "unreachable", "ssh_unreachable", "tailnet_unreachable", "manager_offline", "unobserved", "owned_elsewhere",
+           "other_worker", "setup_failed", "not_reporting", "stack_down", "traefik_down", "traefik_unchecked"}
 
 
-def facts(ssh="reachable", setup="succeeded", report=GOOD, tasks=(), since=LATE, tunnel=None):
-  return WorkerFacts(ssh, setup, report, frozenset(tasks), since, tunnel)
+def facts(ssh="reachable", setup="succeeded", report=GOOD, tasks=(), since=LATE, tunnel=None, set_up_as=None,
+          mismatch=None):
+  return WorkerFacts(ssh, setup, report, frozenset(tasks), since, tunnel, set_up_as=set_up_as, mismatch=mismatch)
 
 
 SCENARIOS = {
     "a removal under way": (facts(tasks=["remove_worker", "add_worker"]), "removing", None),
     "an addition under way": (facts(ssh="unreachable", tasks=["add_worker", "reboot_worker"]), "adding", None),
+    "a repair under way": (facts(ssh="unreachable", tasks=["repair_worker"], mismatch=Mismatch("replaced")), "repairing", None),
     "a reboot under way": (facts(ssh="unreachable", tasks=["reboot_worker"]), "rebooting", None),
     "its SSH server does not answer and its tunnel is not known": (facts(ssh="unreachable"), "offline", "ssh_unreachable"),
     "neither its SSH server nor its tunnel answers": (facts(ssh="unreachable", setup=None, tunnel="down"), "offline", "unreachable"),
@@ -36,10 +39,16 @@ SCENARIOS = {
     "the Manager is cut off and the worker's tunnel is up": (facts(ssh="unknown", tunnel="healthy"), "checking", "manager_offline"),
     "the Manager is cut off and the worker's tunnel is down": (facts(ssh="unknown", tunnel="down"), "offline", "unreachable"),
     "a reboot under way while its tunnel is down": (facts(ssh="unknown", tunnel="down", tasks=["reboot_worker"]), "rebooting", None),
+    "its machine renamed while its tunnel is up": (facts(ssh="unreachable", setup=None, tunnel="healthy", mismatch=Mismatch("renamed", "w9")),
+                                                   "broken", "renamed"),
+    "its name another machine's": (facts(ssh="unreachable", mismatch=Mismatch("replaced")), "broken", "replaced"),
+    "a mismatch while the Manager is cut off": (facts(ssh="unknown", mismatch=Mismatch("replaced")), "checking", "manager_offline"),
+    "a removal of a broken worker": (facts(ssh="unreachable", tasks=["remove_worker"], mismatch=Mismatch("replaced")), "removing", None),
     "nothing looked at yet": (facts(ssh="unobserved", setup=None, report=WorkerReport("unobserved"), since=0), "checking",
                               "unobserved"),
     "answering but not set up yet": (facts(setup=None), "checking", "unobserved"),
     "another Sage's worker": (facts(setup="refused"), "not ready", "owned_elsewhere"),
+    "a machine set up as another worker": (facts(setup="refused", set_up_as="w9"), "not ready", "other_worker"),
     "a setup that failed while SSH answers": (facts(setup="failed"), "not ready", "setup_failed"),
     "no report yet, just after the Manager started": (facts(report=WorkerReport("unobserved"), since=5), "checking", "unobserved"),
     "no report after the startup grace": (facts(report=WorkerReport("unobserved")), "not ready", "not_reporting"),
@@ -92,22 +101,29 @@ def every_report():
 
 def test_every_combination_of_facts_keeps_the_invariants():
   seen_statuses, seen_reasons = set(), set()
-  task_sets = [frozenset(tasks) for size in range(4) for tasks in itertools.combinations(("remove_worker", "add_worker", "reboot_worker"), size)]
-  for ssh, tunnel, setup, report, tasks, since, removing in itertools.product(SSH, TUNNELS, SETUPS, every_report(), task_sets,
-                                                                              (0, LATE), (False, True)):
-    given = WorkerFacts(ssh, setup, report, tasks, since, tunnel, removing)
+  task_sets = [frozenset(tasks) for size in range(4) for tasks in itertools.combinations(
+      ("remove_worker", "add_worker", "repair_worker", "reboot_worker"), size)]
+  setups = [*((setup, None) for setup in SETUPS), ("refused", "w9")]
+  # Only an unreachable worker has a mismatch, or one the Manager no longer sees.
+  answers = [*((ssh, None) for ssh in SSH), *((ssh, mismatch) for ssh in ("unreachable", "unknown")
+                                              for mismatch in (Mismatch("renamed", "w9"), Mismatch("replaced")))]
+  for (ssh, mismatch), tunnel, (setup, set_up_as), report, tasks, since, removing in itertools.product(
+          answers, TUNNELS, setups, every_report(), task_sets, (0, LATE), (False, True)):
+    given = WorkerFacts(ssh, setup, report, tasks, since, tunnel, removing, set_up_as, mismatch)
     view = decide_worker(given)
     seen_statuses.add(view.status)
     seen_reasons.add(view.reason)
 
     assert view.status in STATUSES and view.reason in REASONS, given
-    assert (view.reason is None) == (view.status in ("removing", "adding", "rebooting", "online")), given
+    assert (view.reason is None) == (view.status in ("removing", "adding", "repairing", "rebooting", "online")), given
     if removing:
       assert view.status == "removing", given
     elif tasks:
-      expected = next(status for name, status in (("remove_worker", "removing"), ("add_worker", "adding"),
+      expected = next(status for name, status in (("remove_worker", "removing"), ("add_worker", "adding"), ("repair_worker", "repairing"),
                                                   ("reboot_worker", "rebooting")) if name in tasks)
       assert view.status == expected, given
+    elif ssh == "unreachable" and mismatch is not None:
+      assert (view.status, view.reason) == ("broken", mismatch.reason), given
     elif ssh == "unreachable":
       assert view.status in ("offline", "not ready") and view.reason in ("unreachable", "ssh_unreachable", "tailnet_unreachable"), given
     if view.status == "online":
@@ -445,31 +461,75 @@ class TestDnsExceptions:
 
 
 class TestWorkerOwner:
-  def test_the_stamp_holds_the_instance_and_its_domain(self):
-    assert worker_owner({"owner": "abc123 example.test"}) == ("abc123", "example.test")
+  def test_the_stamp_is_read_as_it_was_written(self):
+    owner = WorkerOwner("abc123", "example.test", "w1", "n1")
+    assert (owner.stamp(), worker_owner({"owner": owner.stamp()})) == ("abc123 example.test w1 n1", owner)
 
-  def test_a_stamp_without_a_domain_still_names_the_instance(self):
-    assert worker_owner({"owner": "abc123"}) == ("abc123", "")
+  @pytest.mark.parametrize("stamp, owner", [("abc123 example.test", WorkerOwner("abc123", "example.test", "", "")),
+                                            ("abc123 example.test w1", WorkerOwner("abc123", "example.test", "w1", "")),
+                                            ("abc123", WorkerOwner("abc123", "", "", ""))])
+  def test_a_shorter_stamp_still_names_the_instance(self, stamp, owner):
+    assert worker_owner({"owner": stamp}) == owner
 
   @pytest.mark.parametrize("revisions", [{}, {"infra": "x"}, {"owner": ""}])
   def test_a_worker_without_a_stamp_has_no_owner(self, revisions):
     assert worker_owner(revisions) is None
 
 
-class TestWorkerClaimRefusal:
-  MINE = {"owner": "me example.test"}
+@pytest.mark.parametrize("stamp, refusal, cleaned", [
+    (None, None, False),
+    ("me example.test w2", None, True),
+    ("me example.test w2 n1", None, True),
+    ("me old.test w2", None, True),
+    ("me example.test", None, True),
+    ("me example.test w1", ("it is set up as worker w1", "w1"), False),
+    ("me example.test w1 n1", ("it is set up as worker w1", "w1"), False),
+    ("me example.test gone", None, False),
+    ("other other.test w2", ("it is managed by another Sage (other.test)", None), False),
+    ("other", ("it is managed by another Sage (unknown domain)", None), False),
+], ids=["nobody's", "its own", "its own with a machine", "its own under another domain", "names no worker", "a configured worker's", "a configured worker's with a machine", "a removed worker's",
+        "another Sage's", "another Sage's without a domain"])
+def test_whose_machine_may_be_set_up_and_cleaned_as_w2(tmp_path, stamp, refusal, cleaned):
+  revisions = {} if stamp is None else {"owner": stamp}
+  found = worker_claim_refusal(revisions, "me", "w2", {"w1", "w2"})
+  assert (found and (found.reason, found.set_up_as)) == refusal
+  assert may_clean(revisions, "me", "w2") is cleaned
+  # The check every command starts with, on the machine itself, says the same.
+  (tmp_path / "revisions").mkdir()
+  if stamp is not None:
+    (tmp_path / "revisions" / "owner").write_text(stamp)
+  for shell in ("sh", "bash"):
+    ran = subprocess.run([shell, "-c", f"{owner_check_command(str(tmp_path), 'me', 'w2', None)}; echo ran"], capture_output=True, text=True)
+    assert (ran.returncode, ran.stdout) == ((0, "ran\n") if cleaned else (NOT_OWNED_STATUS, f"{NOT_OWNED}\n"))
+    assert bool(ran.stderr) is (stamp is None)
 
-  def test_a_worker_nobody_owns_may_be_set_up(self):
-    assert worker_claim_refusal({}, "me") is None
 
-  def test_a_worker_of_this_sage_may_be_set_up_whatever_its_domain_says(self):
-    assert worker_claim_refusal({"owner": "me old.test"}, "me") is None
+@pytest.mark.parametrize("stamp, recorded, passes", [
+    ("me example.test w2 n1", "n1", True), ("me example.test w2 n1", "n2", False), ("me example.test w2 n1", None, True),
+    ("me example.test w2", "n1", True)], ids=["its machine", "another machine", "none recorded", "none in the stamp"])
+def test_the_check_on_the_machine_asks_for_the_recorded_one_too(tmp_path, stamp, recorded, passes):
+  (tmp_path / "revisions").mkdir()
+  (tmp_path / "revisions" / "owner").write_text(stamp)
+  for shell in ("sh", "bash"):
+    ran = subprocess.run([shell, "-c", f"{owner_check_command(str(tmp_path), 'me', 'w2', recorded)}; echo ran"], capture_output=True, text=True)
+    assert (ran.returncode, ran.stdout) == ((0, "ran\n") if passes else (NOT_OWNED_STATUS, f"{NOT_OWNED}\n"))
 
-  def test_a_worker_of_another_sage_is_refused_with_its_domain(self):
-    assert worker_claim_refusal({"owner": "other other.test"}, "me") == "it is managed by another Sage (other.test)"
 
-  def test_a_worker_of_another_sage_with_no_domain_is_still_refused(self):
-    assert "unknown domain" in worker_claim_refusal({"owner": "other"}, "me")
+@pytest.mark.parametrize("read, found, claimed", [
+    ("", None, True), ("me x w2", "me x w2", True), ("", "other x w9 n9", False), ("me x w2", "other x w9 n9", False),
+    ("me x w2", None, False)], ids=["nobody's", "as read", "claimed since", "taken over since", "gone since"])
+def test_a_claim_writes_only_over_the_stamp_that_was_read(tmp_path, read, found, claimed):
+  owner = tmp_path / "home" / "revisions" / "owner"
+  if found is not None:
+    owner.parent.mkdir(parents=True)
+    owner.write_text(found)
+  ran = subprocess.run(["sh", "-c", claim_command(str(tmp_path / "home"), str(tmp_path / "home" / "tmp"), read, "me x w2 n1")],
+                       capture_output=True, text=True)
+  assert (ran.returncode == 0) is claimed
+  assert (owner.read_text() if owner.exists() else None) == ("me x w2 n1" if claimed else found)
+  assert list((tmp_path / "home" / "tmp").iterdir()) == []
+  if claimed:
+    assert oct(owner.stat().st_mode)[-3:] == "644"
 
 
 def test_what_an_older_version_left_in_traefiks_folders_is_stray_and_nothing_this_version_writes(tmp_path):
@@ -540,7 +600,14 @@ class TestCloudflareDrift:
     ("offline", "online", "reachable", "reachable", ("connectivity", None, "online")),
     ("offline", "checking", "reachable", None, (None, None, "offline")),
     ("online", "rebooting", "unreachable", "reachable", (None, None, "online")),
+    ("online", "broken", "unreachable", "reachable", ("connectivity", "broken", "broken")),
+    (None, "broken", "unreachable", None, (None, "broken", "broken")),
+    ("broken", "broken", "unreachable", "unreachable", (None, None, "broken")),
+    ("offline", "broken", "unreachable", "unreachable", ("connectivity", "broken", "broken")),
+    ("broken", "offline", "unreachable", "unreachable", ("connectivity", "offline", "offline")),
+    ("broken", "checking", "reachable", "unreachable", (None, "back", "broken")),
 ], ids=["first seen", "unchanged", "not ready", "ready again", "offline", "answers again while checking", "back online",
-        "online after a reachable state", "no state before", "a task's status"])
+        "online after a reachable state", "no state before", "a task's status", "broken", "found broken", "still broken",
+        "offline, then broken", "broken, then offline", "no longer broken"])
 def test_a_status_change_is_recorded_and_noticed_as_its_rules_say(seen, status, ssh, prior_ssh, expected):
   assert status_change(seen, status, ssh, prior_ssh) == expected

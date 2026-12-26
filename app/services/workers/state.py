@@ -9,7 +9,7 @@ from services.certs import TEMPLATE_DIGEST, Certs
 from services.cloudflare import Cloudflare
 from services.db.models import Worker
 from services.domains.updates import callers_observed
-from services.tailscale import Tailscale
+from services.tailscale import Tailscale, unclaimed
 from services.worker_reports import WorkerReports
 from services.workers.decisions import WorkerFacts, WorkerReport, WorkerView, addressable, decide_worker, report_of, workable
 from services.workers.rendering import applications_memory_mb
@@ -25,13 +25,14 @@ class SetupRecord:
   subdomain: str | None = None
   builds: bool | None = None
   edge_subnets: tuple[str, ...] | None = None
+  set_up_as: str | None = None
 
 
 class Workers(Base):
-  """Each worker's setup outcome since the Manager started: succeeded, failed or refused (another Sage owns it); None
-  until a setup has run, and again once its SSH server stops answering, since it is set up again when it returns. And
-  the stamps on the worker: one line each under `revisions/`, its owner (`<instance id> <domain>`) and the fingerprint
-  of the infrastructure applied. And the proofs of the certificates it applied, by role, from its `certs` stamp at its
+  """Each worker's setup outcome since the Manager started: succeeded, failed or refused (its machine is another Sage's
+  or another worker's); None until a setup has run, and again once its SSH server stops answering, since it is set up
+  again when it returns. And the stamps on the worker: one line each under `revisions/`, its owner
+  (`<instance id> <domain> <hostname> <node id>`) and the fingerprint of the infrastructure applied. And the proofs of the certificates it applied, by role, from its `certs` stamp at its
   setup and from each distribution; none until one of them. And its applications' networks as its newest listing
   found them; none until one. And its edge network's subnets as its newest setup or repair saw them; none until one."""
 
@@ -54,7 +55,8 @@ class Workers(Base):
                '  value=$(cat "$stamp")\n'
                '  printf \'%s:%s\\n\' "$stamp" "$value"\n'
                'done')
-    _, lines = await Tailscale().exec_command(hostname, command, timeout=30, listing=True)
+    with unclaimed():
+      _, lines = await Tailscale().exec_command(hostname, command, timeout=30, listing=True)
     revisions = {}
     for line in lines:
       path, separator, value = line.partition(":")
@@ -101,15 +103,20 @@ class Workers(Base):
     with self.lock:
       return record.edge_subnets if (record := self._setups.get(hostname)) is not None else None
 
+  def set_up_as(self, hostname: str) -> str | None:
+    """The worker its machine is set up as, when its last setup was refused for that."""
+    with self.lock:
+      return record.set_up_as if (record := self._setups.get(hostname)) is not None else None
+
   def record_setup(self, hostname: str, outcome: str | None, address: str | None = None,
                    platform_tunnel: str | None = None, subdomain: str | None = None,
-                   builds: bool | None = None, edge_subnets: tuple[str, ...] | None = None):
+                   builds: bool | None = None, edge_subnets: tuple[str, ...] | None = None, set_up_as: str | None = None):
     with self.lock:
       if outcome is None:
         self._setups.pop(hostname, None)
       else:
         self._setups[hostname] = SetupRecord(outcome, address, platform_tunnel, subdomain, builds,
-                                             None if edge_subnets is None else tuple(edge_subnets))
+                                             None if edge_subnets is None else tuple(edge_subnets), set_up_as)
 
   def edge_subnets(self, hostname: str) -> tuple[str, ...] | None:
     """The edge network's subnets as its newest setup or repair saw them; None until one."""
@@ -120,10 +127,11 @@ class Workers(Base):
     with self.lock:
       self._edge_subnets[hostname] = tuple(subnets)
 
-  def ssh_observed(self, hostname: str, ssh: str):
+  def ssh_observed(self, hostname: str, ssh: str, owned: bool = True):
     """Drops the worker's setup outcome once its SSH server stops answering (`unreachable`), since it is set up again
-    when it returns; any other answer keeps it."""
-    if ssh == "unreachable":
+    when it returns, and a success once its machine isn't its own any more (`owned`), since its setup finds out why; any
+    other answer keeps it."""
+    if ssh == "unreachable" or (not owned and self.setup(hostname) == "succeeded"):
       self.record_setup(hostname, None)
 
   def certificates(self, hostname: str) -> dict[str, str] | None:
@@ -202,12 +210,23 @@ class WorkerState:
     return addressable(self.ssh, self.address)
 
 
-def is_configured(hostname: str) -> bool:
-  """Whether `hostname` names a configured worker; a name no worker can have names none."""
+def sent_by_worker(hostname: str, node_id: str) -> bool | None:
+  """Whether what arrived with that name and machine ID, as each setup has the worker's Telegraf and Vector send them, is
+  from a configured worker's own machine. None while a worker's can't be told: it sends no ID, or none is recorded, until
+  its next setup."""
   try:
-    return Worker.get_or_none(Worker.hostname == hostname) is not None
-  except ValueError:
+    worker = Worker.get_or_none(Worker.hostname == hostname)
+  except ValueError:  # a name no worker can have
     return False
+  if worker is None:
+    return False
+  return worker.node_id == node_id if node_id and worker.node_id is not None else None
+
+
+def may_report(hostname: str, node_id: str) -> bool:
+  """Whether the worker's report counts: from its own machine, and not while it is broken, since what a report says is
+  acted on."""
+  return sent_by_worker(hostname, node_id) is True and Tailscale().mismatch(hostname) is None
 
 
 def is_workable(hostname: str) -> bool:
@@ -229,7 +248,7 @@ def worker_state(hostname: str, subdomain: str, builds: bool, tasks: frozenset[s
   tunnel = Cloudflare().tunnel(Cloudflare().worker_tunnel_name(hostname))
   report = report_of(WorkerReports().latest(hostname), now, builds)
   view = decide_worker(WorkerFacts(ssh, setup, report, tasks, (now - WorkerReports().started).total_seconds(), tunnel,
-                                   removing))
+                                   removing, Workers().set_up_as(hostname), Tailscale().mismatch(hostname)))
   address = Tailscale().address(hostname)
   return WorkerState(view, ssh, setup, report, tasks, address, Tailscale().path(address) if address else None,
                      Certs().worker_state(hostname, subdomain, Workers().certificates(hostname), TEMPLATE_DIGEST),

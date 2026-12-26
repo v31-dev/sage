@@ -242,7 +242,7 @@ class LifecycleMixin:
       record_container_event(container, contract, "admitted", reason={"worker": "unreachable"})
       return container, None
     kept = target.record if target.record is not None and target.record.authority == authority else None
-    details, detail, notify = None, None, True
+    details, detail, notify = None, Tailscale().withheld(container.worker_id) if refusal == "unreachable" else None, True
     if refusal is None:
       try:
         await Tailscale().stop_unit(container.worker_id, placement_unit(container.id))

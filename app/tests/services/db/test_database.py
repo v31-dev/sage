@@ -396,6 +396,13 @@ class TestPlatformCopies:
       assert copy.execute("SELECT intent, intent_params FROM container").fetchall() == [(None, None)]
     assert (Container.get_by_id(live.id).intent, Container.get_by_id(live.id).intent_params) == ("deploy", {"build": "b1"})
 
+  def test_a_snapshot_asks_for_no_workers_removal(self, live, tmp_path):
+    Worker.update(removing=True).execute()
+    Database().snapshot(tmp_path / "copy.db")
+    with contextlib.closing(sqlite3.connect(tmp_path / "copy.db")) as copy:
+      assert {removing for removing, in copy.execute("SELECT removing FROM worker")} == {0}
+    assert all(worker.removing for worker in Worker.select())
+
   def test_a_snapshot_is_compacted_with_no_room_left_by_what_it_left_out(self, live, tmp_path):
     from services.db.models import Notification
     Notification.insert_many([{"content": "x" * 500}] * 500).execute()

@@ -21,7 +21,7 @@ from utils.queue import _scope_conflict
 
 INPUTS = InfraInputs(hostname="w1", address="100.64.0.2", manager_address="100.64.0.1", domain="example.test",
                      platform_tunnel="tunnel-platform", worker_tunnel="tunnel-w1", version="1.2.3", report_interval=10,
-                     edge_subnets=("172.22.0.0/16", "fd00:22::/64"), subdomain="red", builds=False)
+                     edge_subnets=("172.22.0.0/16", "fd00:22::/64"), subdomain="red", builds=False, node_id="node-w1")
 
 
 def render(builds=False):
@@ -54,7 +54,8 @@ class TestRendering:
     telegraf = files["telegraf/telegraf.conf"].content
     assert 'url = "http://100.64.0.1:9001/api/telegraf/report"' in telegraf
     assert 'address = "100.64.0.2:443"' in telegraf and 'interval = "10s"' in telegraf
-    assert 'X-Node-Name = "w1"' in telegraf
+    assert 'X-Node-Name = "w1"' in telegraf and 'X-Node-ID = "node-w1"' in telegraf
+    assert 'X-Node-ID: "node-w1"' in files["vector/config/vector.yml"].content
 
   def test_the_collectors_send_to_the_port_the_manager_listens_on(self, monkeypatch):
     monkeypatch.setattr(config, "INGEST_PORT", 9101)

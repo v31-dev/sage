@@ -11,19 +11,22 @@ import config
 from services.containers.placement import runtime_name
 from services.domains import discovery
 from services.domains.config import domain_artifact_owner
+from services.tailscale import Mismatch
 from services.worker_reports import Received, is_current
 from services.workers.rendering import PRIVATE_RANGES, REGISTRY_ROUTE, TRAEFIK_CONTAINER, TRAEFIK_FOLDERS
 from utils.common import OPAQUE_ID
 
-STATUSES = ("removing", "adding", "rebooting", "checking", "offline", "not ready", "online")
+STATUSES = ("removing", "adding", "repairing", "rebooting", "checking", "broken", "offline", "not ready", "online")
 SSH = ("unobserved", "reachable", "unreachable", "unknown")
 # Cloudflare's tunnel statuses, with None while it is not known.
 TUNNELS = (None, "healthy", "degraded", "down", "inactive")
 SETUPS = (None, "succeeded", "failed", "refused")
-TASKS = {"remove_worker": "removing", "add_worker": "adding", "reboot_worker": "rebooting"}
+TASKS = {"remove_worker": "removing", "add_worker": "adding", "repair_worker": "repairing", "reboot_worker": "rebooting"}
 # The statuses between which a worker's observed changes are recorded in its history: what its tasks show is theirs,
 # and checking says nothing is known yet.
-OBSERVED = ("offline", "not ready", "online")
+OBSERVED = ("broken", "offline", "not ready", "online")
+# Those in which Sage has no contact with the worker, each with a notice.
+LOST = ("broken", "offline")
 
 
 @dataclass(frozen=True)
@@ -41,8 +44,10 @@ class WorkerReport:
 @dataclass(frozen=True)
 class WorkerFacts:
   """`ssh` is unknown while the Manager itself is cut off from the tailnet; `setup` is None until a setup has run
-  since the Manager started, and refused when another Sage owns the worker; `tunnel` is its tunnel's status, None while
-  it is not known; `removing` is its row's removal mark."""
+  since the Manager started, and refused when its machine is another Sage's or another worker's; `tunnel` is its
+  tunnel's status, None while it is not known; `removing` is its row's removal mark; `set_up_as` is the worker its
+  machine is set up as, when its setup was refused for that; `mismatch`
+  is why its machine isn't in the tailnet under its name."""
   ssh: str
   setup: str | None
   report: WorkerReport
@@ -50,6 +55,8 @@ class WorkerFacts:
   seconds_since_start: float = 0
   tunnel: str | None = None
   removing: bool = False
+  set_up_as: str | None = None
+  mismatch: Mismatch | None = None
 
 
 @dataclass(frozen=True)
@@ -100,7 +107,8 @@ def connectivity(ssh: str, tunnel: str | None) -> str:
 
 
 def decide_worker(facts: WorkerFacts) -> WorkerView:
-  """The status, in precedence order: its removal, a task under way, how it answers (`connectivity`), how its setup
+  """The status, in precedence order: its removal, a task under way, whether its machine is there under its name
+  (broken when not, unless the Manager is cut off from the tailnet), how it answers (`connectivity`), how its setup
   went, then what its reports say, where only an essential service of its stack being down makes it not ready. A worker
   that has not reported yet is checking during REPORT_STARTUP_GRACE_SECONDS after the Manager starts and not ready after
   it: the grace never makes it ready."""
@@ -109,6 +117,8 @@ def decide_worker(facts: WorkerFacts) -> WorkerView:
   task = next((TASKS[name] for name in TASKS if name in facts.tasks), None)
   if task is not None:
     return WorkerView(task)
+  if facts.mismatch is not None and facts.ssh != "unknown":
+    return WorkerView("broken", facts.mismatch.reason, facts.mismatch.name)
   answers = connectivity(facts.ssh, facts.tunnel)
   if answers == "offline":
     return WorkerView("offline", "ssh_unreachable" if facts.tunnel is None else "unreachable")
@@ -119,7 +129,7 @@ def decide_worker(facts: WorkerFacts) -> WorkerView:
   if answers == "unobserved" or facts.setup is None:
     return WorkerView("checking", "unobserved")
   if facts.setup == "refused":
-    return WorkerView("not ready", "owned_elsewhere")
+    return WorkerView("not ready", "owned_elsewhere" if facts.set_up_as is None else "other_worker", facts.set_up_as)
   if facts.setup == "failed":
     return WorkerView("not ready", "setup_failed")
   report = facts.report
@@ -352,34 +362,69 @@ def dns_exceptions(resolv_conf: list[str]) -> tuple[str, ...]:
   raise ValueError("Docker recorded no resolvers in the container's resolv.conf.")
 
 
-def worker_owner(revisions: dict) -> tuple[str, str] | None:
-  """The Sage the worker belongs to, (instance id, domain) from its owner stamp; None when it has none."""
-  instance_id, _, domain = revisions.get("owner", "").partition(" ")
-  return (instance_id, domain) if instance_id else None
+@dataclass(frozen=True)
+class WorkerOwner:
+  """Whose a machine is, as its owner stamp says: the Sage that set it up, by its instance id and domain, which of its
+  workers it is, and the ID in Tailscale it was set up under (each of the last two empty in a stamp without it)."""
+  instance_id: str
+  domain: str
+  hostname: str
+  node_id: str
+
+  def stamp(self) -> str:
+    return f"{self.instance_id} {self.domain} {self.hostname} {self.node_id}"
 
 
-def worker_claim_refusal(revisions: dict, instance_id: str) -> str | None:
-  """Why this Sage may not set the worker up: its owner stamp names another instance. None when it is unowned or this
-  Sage's."""
+def worker_owner(revisions: dict) -> WorkerOwner | None:
+  """Whose the machine is, from its owner stamp; None when it has none."""
+  instance_id, domain, hostname, node_id = (*revisions.get("owner", "").split(" "), "", "", "")[:4]
+  return WorkerOwner(instance_id, domain, hostname, node_id) if instance_id else None
+
+
+@dataclass(frozen=True)
+class ClaimRefusal:
+  """Why a machine may not be set up as a worker, and the worker it is set up as when that is why."""
+  reason: str
+  set_up_as: str | None = None
+
+
+def worker_claim_refusal(revisions: dict, instance_id: str, hostname: str, configured: set[str]) -> ClaimRefusal | None:
+  """Why this Sage may not set the machine up as the worker `hostname`: its owner stamp names another instance, or
+  another of the `configured` workers, whose data it holds. None when it is unowned, this worker's or a worker's that is
+  no longer configured, or when its stamp names no worker."""
   owner = worker_owner(revisions)
-  if owner and owner[0] != instance_id:
-    return f"it is managed by another Sage ({owner[1] or 'unknown domain'})"
+  if owner is None:
+    return None
+  if owner.instance_id != instance_id:
+    return ClaimRefusal(f"it is managed by another Sage ({owner.domain or 'unknown domain'})")
+  if owner.hostname != hostname and owner.hostname in configured:
+    return ClaimRefusal(f"it is set up as worker {owner.hostname}", owner.hostname)
   return None
+
+
+def may_clean(revisions: dict, instance_id: str, hostname: str) -> bool:
+  """Whether removing the worker `hostname` may clean its machine: its owner stamp names this Sage, and this worker or
+  none."""
+  owner = worker_owner(revisions)
+  return owner is not None and owner.instance_id == instance_id and owner.hostname in ("", hostname)
 
 
 def status_change(seen: str | None, status: str, ssh: str, prior_ssh: str | None) -> tuple[str | None, str | None, str | None]:
   """What the worker's history and notices say of its status, given the status it was last observed in (`seen`), its
   status now, and what its SSH server was found to be now and at its state before (None when it had none); with the
-  status observed now. The history records `connectivity` when it goes offline or answers again from offline, and
-  `readiness` between not ready and online; a status that is not observed (`OBSERVED`) records nothing and keeps what
-  was seen. The notice is `offline` when it goes offline, and `back` when one last observed offline is reachable again
-  after a state that was not."""
+  status observed now. The history records `connectivity` when contact is lost (`LOST`), changes from one such
+  status to another or is back, and `readiness` between not ready and online; a status that is not observed
+  (`OBSERVED`) records nothing and keeps what was seen. The notice is `offline` when it goes offline, `broken` when it
+  breaks, also as the first status seen, since it may have while Sage was down, and `back` when one last observed
+  without contact is reachable again after a state that was not."""
   event = None
   if status in OBSERVED and seen is not None and seen != status:
-    event = "connectivity" if "offline" in (seen, status) else "readiness"
+    event = "connectivity" if seen in LOST or status in LOST else "readiness"
   if event is not None and status == "offline":
     notice = "offline"
-  elif seen == "offline" and ssh == "reachable" and prior_ssh is not None and prior_ssh != "reachable":
+  elif status == "broken" and seen != "broken":
+    notice = "broken"
+  elif seen in LOST and ssh == "reachable" and prior_ssh is not None and prior_ssh != "reachable":
     notice = "back"
   else:
     notice = None

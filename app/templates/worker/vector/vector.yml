@@ -41,3 +41,4 @@ sinks:
       retry_max_duration_secs: 60
       headers:
         X-Node-Name: "${HOSTNAME}"
+        X-Node-ID: "${NODE_ID}"

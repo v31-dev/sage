@@ -19,7 +19,7 @@ from services.containers.targets import Containers
 from services.db import migrations
 from services.db.database import Database
 from services.db.migration_log import MigrationRuns
-from services.db.models import Backup, Worker
+from services.db.models import Backup
 from services.domains.state import Domains
 from services.history import purge_history
 from services.logs import Logs
@@ -30,6 +30,7 @@ from services.s3 import S3
 from services.settings import Settings
 from services.tailscale import Tailscale
 from services.updates import Fact, UpdateSource
+from services.worker_reports import WorkerReports
 from services.workers.state import Workers
 from utils.archive import decrypt_file, encrypt_file
 from utils.common import get_env, utcnow
@@ -234,11 +235,12 @@ class PlatformMixin:
       for consumer, key in ((S3(), "s3"), (Notifications(), "notifications")):
         saved = Settings().snapshot(key)
         consumer.install(saved.values, saved.revision)
-      for owner in (Containers(), Workers(), Domains()):
+      for owner in (Containers(), Workers(), WorkerReports(), Domains()):
         owner.clear()
       # Before the queue reopens: no build survives a restore either.
       interrupt_builds()
-      await Tailscale().retain([worker.hostname for worker in Worker.select(Worker.hostname)])
+      # A worker may have another machine by the backup: neither the connection nor what was observed of it counts.
+      await Tailscale().clear()
       for held in (self.setup_failures, self.stack_repairs, self.removal_failures, self.cert_failures):
         held.clear()
       self._expired_holds = (frozenset(), frozenset())

@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -7,11 +8,11 @@ import config
 from services.certs import TEMPLATE_DIGEST, Certs
 from services.cloudflare import Cloudflare
 from services.db.models import Application, Container, Domain, DomainCaller, Worker
-from services.tailscale import Tailscale
+from services.tailscale import Mismatch, Tailscale
 from services.updates import UpdateSource
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from services.workers.decisions import WorkerReport, WorkerView
-from services.workers.state import Workers, WorkerState, is_configured, worker_payload, worker_state
+from services.workers.state import Workers, WorkerState, may_report, sent_by_worker, worker_payload, worker_state
 from tests.services.test_cloudflare import ACCOUNT, TUNNELS, Api, ok
 
 
@@ -23,6 +24,9 @@ class Observed:
 
   def ssh(self, hostname):
     return self.ssh_of.get(hostname, "unobserved")
+
+  def mismatch(self, hostname):
+    return None
 
   def address(self, hostname):
     return self.addresses.get(hostname)
@@ -215,7 +219,12 @@ def test_a_workers_memory_is_its_total_split_between_the_reserve_and_the_applica
   assert worker_payload(worker, state, "sage-example.test-w1", metrics)["memory"] == memory
 
 
-def test_a_configured_worker_is_one_with_a_row_and_a_name_no_worker_can_have_is_none(worker):
-  assert is_configured("w1") is True
-  assert is_configured("w9") is False
-  assert is_configured("Not A Name!") is False
+@pytest.mark.parametrize("name, sent, recorded, own", [
+    ("w1", "n1", "n1", True), ("w1", "n2", "n1", False), ("w1", "", "n1", None), ("w1", "n1", None, None),
+    ("w9", "n1", "n1", False), ("Not A Name!", "n1", "n1", False), ("", "", "n1", False)])
+def test_what_arrives_is_a_workers_when_its_name_and_machine_are(db, register, name, sent, recorded, own):
+  tailnet = register(Tailscale, SimpleNamespace(mismatch=lambda hostname: None))
+  Worker.create(hostname="w1", subdomain="red", node_id=recorded)
+  assert (sent_by_worker(name, sent), may_report(name, sent)) == (own, own is True)
+  tailnet.mismatch = lambda hostname: Mismatch("replaced")
+  assert (sent_by_worker(name, sent), may_report(name, sent)) == (own, False)

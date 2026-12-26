@@ -17,7 +17,7 @@ from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.manager.workers import WorkersMixin
 from services.metrics import Metrics
 from services.notification import Notifications
-from services.tailscale import Tailscale
+from services.tailscale import Mismatch, Tailscale
 from services.updates import UpdateSource
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from services.workers.decisions import WorkerView
@@ -30,11 +30,12 @@ from utils.queue import TaskQueue
 
 class Tailnet:
   """The workers' observation: `answers` is what each worker's SSH server will be found to be at the next observation,
-  `addresses` each worker's address; the paths asked for are kept. With `failure`, the observation finds the answers
+  `addresses` each worker's address, `mismatches` why its machine isn't there, `not_owned` those whose machine's stamp isn't theirs; the paths asked for are kept. With `failure`, the observation finds the answers
   and then raises it; `during` runs while it looks."""
 
   def __init__(self):
     self.answers, self.addresses, self.found, self.pinged, self.failure, self.during = {}, {}, {}, [], None, None
+    self.mismatches, self.not_owned = {}, set()
 
   async def observe_workers(self, hostnames):
     self.found = {hostname: self.answers.get(hostname, "unobserved") for hostname in hostnames}
@@ -53,6 +54,12 @@ class Tailnet:
 
   def address(self, hostname):
     return self.addresses.get(hostname)
+
+  def mismatch(self, hostname):
+    return self.mismatches.get(hostname)
+
+  def owned(self, hostname):
+    return hostname not in self.not_owned
 
   def ip(self):
     return "100.64.0.1"
@@ -529,6 +536,26 @@ class TestEvents:
     ready("w1")
     await manager.observe_workers()
     assert events() == [] and notices() == []
+
+  @pytest.mark.parametrize("mismatch, reason, why", [
+      (Mismatch("renamed", "w9"), "renamed",
+       "its machine is now called w9 in Tailscale. Sage does nothing on it. Give the machine its name back."),
+      (Mismatch("replaced"), "replaced",
+       "another machine now has its name in Tailscale. Sage does nothing on it. Repair it to use that machine, or give its own the name back.")])
+  async def test_a_worker_that_breaks_and_one_that_is_right_again_are_told_once(self, manager, tailnet, workers, notices, mismatch, reason, why):
+    tailnet.answers = {"w1": "reachable"}
+    ready("w1")
+    await manager.observe_workers()
+    tailnet.answers, tailnet.mismatches = {"w1": "unreachable"}, {"w1": mismatch}
+    await manager.observe_workers()
+    await manager.observe_workers()
+    assert manager.worker_states(["w1"])["w1"].view == WorkerView("broken", reason, mismatch.name)
+    assert events() == [("w1", "connectivity", "observed", {"status": "broken", "reason": reason})]
+    [(level, text, _)] = notices()
+    assert (level, text) == ("error", f"Worker w1 is broken: {why}")
+    tailnet.answers, tailnet.mismatches = {"w1": "reachable"}, {}
+    await manager.observe_workers()
+    assert [text for _, text, _ in notices()][1:] == ["Worker w1 is back online."]
 
   async def test_a_change_without_going_offline_is_recorded_as_readiness(self, manager, tailnet, workers, notices):
     tailnet.answers = {"w1": "reachable"}

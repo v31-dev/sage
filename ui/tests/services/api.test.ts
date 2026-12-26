@@ -165,6 +165,7 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
     { tag: 'eu1', pool: 'eu' },
   ],
   ['rebootWorker', () => api.rebootWorker('w1'), 'POST', '/api/workers/w1/reboot', {}, undefined],
+  ['repairWorker', () => api.repairWorker('w1'), 'POST', '/api/workers/w1/repair', {}, undefined],
   ['resyncWorker', () => api.resyncWorker('w1'), 'POST', '/api/workers/w1/resync', {}, undefined],
   ['deleteWorker', () => api.deleteWorker('w1'), 'DELETE', '/api/workers/w1', {}, undefined],
   ['fetchGlobalEnv', () => api.fetchGlobalEnv(), 'GET', '/api/env/', {}, undefined],

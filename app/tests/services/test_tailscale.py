@@ -10,7 +10,8 @@ import pytest
 
 import config
 from services import tailscale as tailscale_module
-from services.tailscale import CommandError, Tailscale, next_online, ping_path
+from services.tailscale import CommandError, Machine, Mismatch, NotOwned, Tailscale, next_online, owner_check, ping_path, unclaimed
+from services.workers.rendering import NOT_OWNED, NOT_OWNED_STATUS, owner_check_command
 from utils.cancel import CancelToken, TaskCancelled, cancel_token
 from utils.executor import active_executor
 
@@ -77,6 +78,12 @@ class FakeConn:
     return None, outcome
 
 
+@pytest.fixture(autouse=True)
+def without_owner_check(monkeypatch):
+  """`TestOwnerCheck` covers what runs ahead of every command and upload."""
+  monkeypatch.setattr(tailscale_module, "owner_check", lambda hostname: None)
+
+
 @pytest.fixture
 def tailscale(monkeypatch):
   service = Tailscale()
@@ -90,8 +97,14 @@ def tailscale(monkeypatch):
 
 
 @pytest.fixture
-def pool():
-  return Tailscale()
+def pool(monkeypatch):
+  async def refused(*args, **options):
+    raise OSError("no route")
+
+  monkeypatch.setattr(asyncssh, "connect", refused)
+  service = Tailscale()
+  service._ssh[HOST], service._machines[HOST] = "reachable", Machine("100.64.0.2", "node-1")
+  return service
 
 
 def use(tailscale, *conns):
@@ -1344,25 +1357,25 @@ class TestReachable:
 
   async def test_a_worker_that_sends_the_ssh_banner_is_reachable(self, tailscale, started):
     commands = started(FakeBanner(b"SSH-2.0-Tailscale\r\n"))
-    assert await tailscale.reachable("w1") is True
-    assert commands == [("tailscale", "nc", "w1", "22")]
+    assert await tailscale.answers("100.64.0.2") is True
+    assert commands == [("tailscale", "nc", "100.64.0.2", "22")]
 
   @pytest.mark.parametrize("sent", [b"", b"HTTP/1.1 400 Bad Request\r\n", b"220 mail ready\r\n"])
   async def test_anything_else_or_nothing_is_not(self, tailscale, started, sent):
     started(FakeBanner(sent))
-    assert await tailscale.reachable("w1") is False
+    assert await tailscale.answers("100.64.0.2") is False
 
   async def test_a_worker_that_sends_nothing_is_given_up_on(self, tailscale, started, monkeypatch):
     monkeypatch.setattr(config, "SSH_BANNER_TIMEOUT_SECONDS", 0.01)
     started(FakeBanner(hangs=True))
-    assert await tailscale.reachable("w1") is False
+    assert await tailscale.answers("100.64.0.2") is False
 
   @pytest.mark.parametrize("process", [lambda: FakeBanner(b"SSH-2.0-Tailscale\r\n"), lambda: FakeBanner(hangs=True)])
   async def test_the_connection_is_always_stopped(self, tailscale, started, monkeypatch, process):
     monkeypatch.setattr(config, "SSH_BANNER_TIMEOUT_SECONDS", 0.01)
     fake = process()
     started(fake)
-    await tailscale.reachable("w1")
+    await tailscale.answers("100.64.0.2")
     assert fake.killed
 
 
@@ -1442,24 +1455,35 @@ class TestOwnAddress:
       Tailscale()
 
 
+def machines(addresses):
+  return {name: Machine(ip, f"node-{name}") for name, ip in addresses.items()}
+
+
 class TestPeers:
   @pytest.fixture
   def peers(self, tailscale, monkeypatch):
-    status = {"Peer": {
-        "k1": {"HostName": "worker-1", "TailscaleIPs": ["100.64.0.2", "fd7a::2"]},
-        "k2": {"HostName": "Worker-2", "TailscaleIPs": ["100.64.0.3"]},
-        "k3": {"HostName": "pending", "TailscaleIPs": []},
-        "k4": {"HostName": "no-addresses"},
+    def peer(node_id, host, dns, *ips):
+      return {"ID": node_id, "HostName": host, "DNSName": dns, "TailscaleIPs": list(ips)}
+
+    status = {"CurrentTailnet": {"MagicDNSSuffix": "tail1.ts.net"}, "Peer": {
+        "k1": peer("n1", "worker-1", "worker-1.tail1.ts.net.", "100.64.0.2", "fd7a::2"),
+        "k2": peer("n2", "old-name", "Renamed.tail1.ts.net.", "100.64.0.3"),
+        "k3": peer("n3", "worker-1", "worker-1-1.tail1.ts.net.", "100.64.0.4"),
+        "k4": peer("n4", "worker-1", "worker-1.tail2.ts.net.", "100.64.0.5"),
+        "k5": peer("n5", "pending", "pending.tail1.ts.net."),
+        "k6": {"ID": "n6", "HostName": "no-addresses", "DNSName": "no-addresses.tail1.ts.net."},
+        "k7": peer("n7", "nameless", "", "100.64.0.6"),
     }}
     monkeypatch.setattr(tailscale, "status", lambda timeout: status)
     return tailscale
 
-  def test_every_machine_with_an_address_is_listed_with_its_first_address_and_its_hostname_in_lowercase(self, peers):
-    assert [(peer.hostname, peer.ip) for peer in peers.peers()] == [("worker-1", "100.64.0.2"), ("worker-2", "100.64.0.3")]
+  def test_the_tailnets_own_machines_with_an_address_are_listed_by_their_name_in_tailscale(self, peers):
+    assert peers.peers() == {"worker-1": Machine("100.64.0.2", "n1"), "renamed": Machine("100.64.0.3", "n2"),
+                             "worker-1-1": Machine("100.64.0.4", "n3")}
 
   def test_a_tailnet_without_peers_lists_none(self, tailscale, monkeypatch):
     monkeypatch.setattr(tailscale, "status", lambda timeout: {})
-    assert tailscale.peers() == []
+    assert tailscale.peers() == {}
 
 
 class TestObserveWorkers:
@@ -1469,14 +1493,15 @@ class TestObserveWorkers:
     `connected` is whether the manager's own node is; `failing` names the call that raises (peers, reachable or
     connected)."""
     state = SimpleNamespace(listed={"a": "100.64.0.2", "b": "100.64.0.3", "c": "100.64.0.4"}, up=set(), connected=True, asked=[],
-                            failing=None)
+                            failing=None, recorded={})
 
     def fail(call):
       if state.failing == call:
         raise Exception(f"Tailscale {call} timed out")
 
-    async def reachable(hostname):
-      fail("reachable")
+    async def answers(address):
+      fail("answers")
+      hostname = next(name for name, ip in state.listed.items() if ip == address)
       state.asked.append(hostname)
       return hostname in state.up
 
@@ -1486,9 +1511,10 @@ class TestObserveWorkers:
 
     def peers():
       fail("peers")
-      return [SimpleNamespace(hostname=name, ip=ip) for name, ip in state.listed.items()]
+      return machines(state.listed)
 
-    monkeypatch.setattr(tailscale, "reachable", reachable)
+    monkeypatch.setattr(tailscale, "answers", answers)
+    monkeypatch.setattr(tailscale_module, "recorded_machines", lambda hostnames: state.recorded)
     monkeypatch.setattr(tailscale, "connected", connected)
     monkeypatch.setattr(tailscale, "peers", peers)
     # The blocking calls run on the pool of the task that calls them.
@@ -1508,7 +1534,7 @@ class TestObserveWorkers:
   def test_workers_that_answer_are_reachable_at_once_with_their_address(self, tailscale, answers):
     answers.up = {"a", "b"}
     assert self.observe(tailscale, "a", "b") == {"a": "reachable", "b": "reachable"}
-    assert tailscale.address("b") == "100.64.0.3"
+    assert (tailscale.address("b"), tailscale.node_id("b")) == ("100.64.0.3", "node-b")
 
   def test_a_reachable_worker_that_misses_once_stays_reachable_and_the_second_miss_makes_it_unreachable(
           self, tailscale, answers):
@@ -1536,7 +1562,7 @@ class TestObserveWorkers:
     answers.listed = {"a": "100.64.0.2"}
     answers.up = {"a"}
     assert self.observe(tailscale, "a", "gone") == {"a": "reachable", "gone": "unreachable"}
-    assert answers.asked == ["a"] and tailscale.address("gone") is None
+    assert answers.asked == ["a"] and (tailscale.address("gone"), tailscale.node_id("gone")) == (None, None)
 
   def test_while_the_manager_is_cut_off_every_worker_is_unknown_and_what_was_found_stays(self, tailscale, answers):
     answers.up = {"a"}
@@ -1561,10 +1587,10 @@ class TestObserveWorkers:
   def test_every_machine_the_tailnet_lists_is_kept_whether_a_worker_or_not_and_none_before_a_first_look(self, tailscale, answers):
     assert tailscale.listed_peers() is None
     self.observe(tailscale, "a")
-    assert tailscale.listed_peers() == {"a": "100.64.0.2", "b": "100.64.0.3", "c": "100.64.0.4"}
+    assert tailscale.listed_peers() == machines({"a": "100.64.0.2", "b": "100.64.0.3", "c": "100.64.0.4"})
     answers.listed = {"d": "100.64.0.5"}
     self.observe(tailscale)
-    assert tailscale.listed_peers() == {"d": "100.64.0.5"}
+    assert tailscale.listed_peers() == machines({"d": "100.64.0.5"})
 
   def test_while_the_manager_is_cut_off_the_listing_is_not_known(self, tailscale, answers):
     self.observe(tailscale, "a")
@@ -1573,14 +1599,14 @@ class TestObserveWorkers:
     assert tailscale.listed_peers() is None
     answers.up, answers.connected, answers.listed = {"a"}, True, {"a": "100.64.0.2"}
     self.observe(tailscale, "a")
-    assert tailscale.listed_peers() == {"a": "100.64.0.2"}
+    assert tailscale.listed_peers() == machines({"a": "100.64.0.2"})
 
   def fail(self, tailscale, *hostnames):
     with pytest.raises(Exception, match="timed out"):
       asyncio.run(tailscale.observe_workers(list(hostnames)))
     return {hostname: tailscale.ssh(hostname) for hostname in hostnames}
 
-  @pytest.mark.parametrize("call", ["peers", "reachable", "connected"])
+  @pytest.mark.parametrize("call", ["peers", "answers", "connected"])
   def test_a_failed_observation_changes_nothing_and_the_second_in_a_row_cuts_the_manager_off(self, tailscale, answers, call):
     answers.up = {"a"}
     self.observe(tailscale, "a", "b")
@@ -1593,7 +1619,7 @@ class TestObserveWorkers:
     self.observe(tailscale, "a")
     answers.listed, answers.failing = {}, "peers"
     self.fail(tailscale, "a")
-    assert tailscale.listed_peers() == {"a": "100.64.0.2", "b": "100.64.0.3", "c": "100.64.0.4"}
+    assert tailscale.listed_peers() == machines({"a": "100.64.0.2", "b": "100.64.0.3", "c": "100.64.0.4"})
     self.fail(tailscale, "a")
     assert tailscale.listed_peers() is None
 
@@ -1653,18 +1679,18 @@ class TestObserveWorkers:
 
   def test_a_worker_asked_on_its_own_during_an_observation_keeps_its_answer(self, tailscale, answers, monkeypatch):
     answers.up = {"a", "b"}
-    asked = tailscale.reachable
+    asked = tailscale.answers
 
     async def scenario():
       reached, gate = asyncio.Event(), asyncio.Event()
 
-      async def reachable(hostname):
-        if hostname == "a":
+      async def answering(address):
+        if address == "100.64.0.2":
           reached.set()
           await gate.wait()
-        return await asked(hostname)
+        return await asked(address)
 
-      monkeypatch.setattr(tailscale, "reachable", reachable)
+      monkeypatch.setattr(tailscale, "answers", answering)
       observing = asyncio.create_task(tailscale.observe_workers(["a"]))
       await reached.wait()
       await tailscale.observe_worker("b")
@@ -1681,6 +1707,26 @@ class TestObserveWorkers:
     answers.listed = {}
     assert self.observe(tailscale, "a") == {"a": "unreachable"}
     assert tailscale.address("a") is None
+
+  def test_a_worker_given_another_machine_during_an_observation_waits_for_the_next(self, tailscale, answers, monkeypatch):
+    answers.up, answers.recorded = {"a", "b"}, {"a": "node-old", "b": "node-b"}
+
+    async def answering(address):
+      answers.recorded = {"a": "node-a", "b": "node-b"}
+      return True
+
+    monkeypatch.setattr(tailscale, "answers", answering)
+    assert self.observe(tailscale, "a", "b") == {"a": "unobserved", "b": "reachable"}
+    assert tailscale.mismatch("a") is None
+    assert self.observe(tailscale, "a") == {"a": "reachable"}
+
+  def test_clearing_closes_every_connection_and_leaves_every_worker_unobserved(self, tailscale, answers):
+    answers.up = {"a", "b"}
+    self.observe(tailscale, "a", "b")
+    tailscale._conns["a"] = object()
+    asyncio.run(tailscale.clear())
+    assert tailscale.evicted == ["a"]
+    assert [(tailscale.ssh(name), tailscale.address(name)) for name in "ab"] == [("unobserved", None)] * 2
 
   def test_no_workers_is_nothing_to_ask(self, tailscale, answers):
     assert self.observe(tailscale) == {} and answers.asked == []
@@ -1705,6 +1751,160 @@ class TestObserveWorkers:
       answers.listed = {}
     asyncio.run(tailscale.observe_worker("a"))
     assert tailscale.ssh("a") == "reachable"
+
+  @pytest.mark.parametrize("listed, mismatch", [
+      ({"new": "100.64.0.2"}, Mismatch("renamed", "new")),
+      ({"a": "100.64.0.9"}, Mismatch("replaced")),
+      ({"a": "100.64.0.9", "new": "100.64.0.2"}, Mismatch("replaced")),
+      ({}, None),
+  ], ids=["its machine has another name", "another machine has its name", "both", "neither is listed"])
+  def test_a_worker_whose_machine_is_not_there_under_its_name_is_unreachable_and_never_asked(
+          self, tailscale, answers, monkeypatch, listed, mismatch):
+    ids = {"100.64.0.2": "mine", "100.64.0.9": "other"}
+    monkeypatch.setattr(tailscale, "peers", lambda: {name: Machine(ip, ids[ip]) for name, ip in answers.listed.items()})
+    answers.recorded, answers.up, answers.listed = {"a": "mine"}, {"a", "new"}, {"a": "100.64.0.2"}
+    assert self.observe(tailscale, "a") == {"a": "reachable"} and tailscale.mismatch("a") is None
+    answers.listed, answers.asked = listed, []
+    assert self.observe(tailscale, "a") == {"a": "unreachable"}
+    assert asyncio.run(tailscale.observe_worker("a")) is False
+    assert (tailscale.mismatch("a"), tailscale.address("a"), answers.asked) == (mismatch, None, [])
+    answers.listed = {"a": "100.64.0.2"}
+    assert self.observe(tailscale, "a") == {"a": "reachable"} and tailscale.mismatch("a") is None
+
+
+class TestConnection:
+  """Which machine `_get_conn` connects to."""
+
+  @pytest.fixture
+  def tailnet(self, tailscale, monkeypatch):
+    state = SimpleNamespace(peers={"a": Machine("100.64.0.2", "mine")}, recorded={"a": "mine"}, connected=[])
+
+    async def connect(host, **options):
+      state.connected.append((host, options["proxy_command"]))
+      return FakeConn()
+
+    async def answers(address):
+      return True
+
+    monkeypatch.setattr(tailscale_module.asyncssh, "connect", connect)
+    monkeypatch.setattr(tailscale_module, "recorded_machines", lambda hostnames: state.recorded)
+    monkeypatch.setattr(tailscale, "peers", lambda: state.peers)
+    monkeypatch.setattr(tailscale, "answers", answers)
+    monkeypatch.setattr(tailscale, "connected", lambda: True)
+    executor = ThreadPoolExecutor(max_workers=1)
+    token = active_executor.set(executor)
+    yield state
+    active_executor.reset(token)
+    executor.shutdown()
+
+  async def test_it_is_the_workers_own_by_its_address_also_before_a_first_observation(self, tailscale, tailnet):
+    conn = await tailscale._get_conn("a")
+    assert await tailscale._get_conn("a") is conn
+    assert tailnet.connected == [("100.64.0.2", ["tailscale", "nc", "100.64.0.2", "22"])]
+
+  @pytest.mark.parametrize("peers, reason", [
+      ({"a": Machine("100.64.0.9", "other")}, "another machine now has its name in Tailscale"),
+      ({"new": Machine("100.64.0.2", "mine")}, "its machine is now called new in Tailscale"),
+      ({}, "the tailnet doesn't list it")])
+  async def test_without_its_own_machine_there_is_no_connection(self, tailscale, tailnet, peers, reason):
+    tailnet.peers = peers
+    with pytest.raises(CommandError, match=f"Error connecting to a: {reason}"):
+      await tailscale.exec_command("a", "docker ps")
+    with pytest.raises(CommandError, match=f"Error connecting to a: {reason}"):
+      await tailscale.sync_file("a", __file__, "/opt/sage/x")
+    assert tailnet.connected == []
+
+  async def test_a_worker_given_another_machine_leaves_the_connection_to_the_one_it_had(self, tailscale, tailnet, monkeypatch):
+    async def evict(hostname, conn=None):
+      tailscale._conns.pop(hostname, None)
+
+    monkeypatch.setattr(tailscale, "_evict", evict)
+    old = await tailscale._get_conn("a")
+    tailnet.peers, tailnet.recorded = {"a": Machine("100.64.0.9", "new")}, {"a": "new"}
+    await tailscale.observe_worker("a")
+    conn = await tailscale._get_conn("a")
+    assert conn is not old and [address for address, _ in tailnet.connected] == ["100.64.0.2", "100.64.0.9"]
+    assert await tailscale._get_conn("a") is conn
+
+  async def test_a_worker_that_breaks_refuses_the_next_command_though_its_connection_is_open(self, tailscale, tailnet):
+    await tailscale._get_conn("a")
+    tailnet.peers = {"new": Machine("100.64.0.2", "mine")}
+    await tailscale.observe_workers(["a"])
+    with pytest.raises(ConnectionError, match="now called new"):
+      await tailscale._get_conn("a")
+
+
+class TestOwnerCheck:
+  """What runs on the machine itself ahead of every command and upload."""
+
+  @pytest.fixture(autouse=True)
+  def checked(self, without_owner_check, monkeypatch):
+    monkeypatch.setattr(tailscale_module, "owner_check", owner_check)
+    monkeypatch.setattr(tailscale_module, "Instance", SimpleNamespace(get=lambda: SimpleNamespace(id="me")))
+    monkeypatch.setattr(tailscale_module, "recorded_machines", lambda hostnames: {HOST: "n1"})
+    return owner_check_command(config.WORKER_HOME_DIR, "me", HOST, "n1")
+
+  async def test_it_comes_first_in_every_command_and_stop(self, tailscale, checked):
+    conn = FakeConn(FakeProcess(), FakeProcess(), FakeProcess())
+    use(tailscale, conn, conn, conn)
+    await tailscale.exec_command(HOST, "docker ps")
+    await tailscale.exec_command(HOST, "docker ps", unit="sage-worker")
+    await tailscale.stop_worker_units(HOST)
+    assert [sent.startswith(f"{checked}; ") for sent, _ in conn.calls] == [True] * 3
+    assert tailscale.owned(HOST) and tailscale.withheld(HOST) is None
+
+  async def test_unclaimed_work_goes_without_it(self, tailscale, checked):
+    conn = FakeConn(FakeProcess())
+    use(tailscale, conn)
+    with unclaimed():
+      await tailscale.exec_command(HOST, "docker ps")
+    assert checked not in conn.calls[0][0]
+
+  async def test_a_machine_that_is_not_the_workers_is_told_apart_from_a_command_that_fails(self, tailscale):
+    with pytest.raises(NotOwned, match="Nothing was done on worker-1: its machine isn't set up as this worker."):
+      await run(tailscale, FakeProcess([f"{NOT_OWNED}\n"], status=NOT_OWNED_STATUS))
+    assert (tailscale.owned(HOST), tailscale.withheld(HOST)) == (False, "its machine isn't set up as this worker")
+    with pytest.raises(CommandError, match="exit code 86") as raised:
+      await run(tailscale, FakeProcess(["its own\n"], status=NOT_OWNED_STATUS))
+    assert not isinstance(raised.value, NotOwned) and tailscale.owned(HOST)
+
+  @pytest.mark.parametrize("status, written", [(0, True), (NOT_OWNED_STATUS, False)])
+  async def test_an_upload_writes_only_to_the_workers_own_machine(self, tailscale, template, checked, status, written):
+    connection, asked = FakeSftpConnection(), []
+
+    async def answer(command):
+      asked.append(command)
+      return SimpleNamespace(exit_status=status)
+
+    connection.run = answer
+    use(tailscale, connection)
+    if written:
+      await tailscale.sync_file(HOST, template, DESTINATION, {"CONTENT": "new"})
+    else:
+      with pytest.raises(NotOwned):
+        await tailscale.sync_file(HOST, template, DESTINATION, {"CONTENT": "new"})
+    assert (asked, DESTINATION in connection.sftp.files, connection.starts) == ([checked], written, int(written))
+    assert tailscale.owned(HOST) is written
+
+  @pytest.mark.parametrize("status", [1, 2, 127, -1, None])
+  async def test_an_upload_whose_check_did_not_end_as_it_should_writes_nothing(self, tailscale, template, status):
+    connection = FakeSftpConnection()
+
+    async def answer(command):
+      return SimpleNamespace(exit_status=status)
+
+    connection.run = answer
+    use(tailscale, connection)
+    with pytest.raises(CommandError, match="could not be checked") as raised:
+      await tailscale.sync_file(HOST, template, DESTINATION, {"CONTENT": "new"})
+    assert not isinstance(raised.value, NotOwned) and connection.starts == 0 and tailscale.owned(HOST)
+
+  async def test_a_machine_that_is_the_workers_again_and_a_forgotten_worker_are_not_held(self, tailscale):
+    for clears in (lambda: run(tailscale, FakeProcess()), lambda: tailscale.forget(HOST)):
+      with pytest.raises(NotOwned):
+        await run(tailscale, FakeProcess([f"{NOT_OWNED}\n"], status=NOT_OWNED_STATUS))
+      await clears()
+      assert tailscale.owned(HOST)
 
 
 class TestRefreshPaths:

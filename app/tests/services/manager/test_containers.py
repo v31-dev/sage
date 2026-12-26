@@ -223,7 +223,7 @@ class Worker:
       (binaries / name).write_text(script)
       (binaries / name).chmod(stat.S_IRWXU)
     self.env = {**os.environ, "PATH": f"{binaries}:{os.environ['PATH']}", "FAKE_DOCKER": str(self.state)}
-    self.reachable = True
+    self.reachable, self.withholds = True, None
     self.breaks_at = None
     self.records_fail = False
     self.loses = None
@@ -257,6 +257,9 @@ class Worker:
 
   def ssh(self, hostname):
     return "reachable" if self.reachable else "unreachable"
+
+  def withheld(self, hostname):
+    return self.withholds
 
   def answer(self, what):
     if self.breaks_at is not None and self.breaks_at in what:
@@ -942,6 +945,13 @@ class TestRefusals:
     worker_host.reachable = True
     assert (worker_record(container), worker_host.runtime(container)) == (None, "running d0")
     assert events(container) == [(operation, "rejected", {"refusal": "unreachable"})]
+
+  async def test_a_worker_whose_machine_is_not_its_own_says_so(self, manager, worker_host, container, notices):
+    worker_host.reachable, worker_host.withholds = False, "its machine isn't set up as this worker"
+    with pytest.raises(TaskFailed):
+      await deploy(manager, container)
+    assert [text for _, text, _ in notices()] == ["Deploy of Demo / Web on w1 was refused, so it was left as it was: its worker can't be "
+                                                  "reached: its machine isn't set up as this worker"]
 
   @pytest.mark.parametrize("found, refusal", [
       ("unsettled", "interrupted"), ("invalid", "invalid_record"), ("another Sage", "authority")])
@@ -2521,6 +2531,15 @@ class TestOrphanCleanup:
     await manager.delete_container(container.id)
     await manager.cleanup_orphan("w1", container.id)
     assert notices() == [("success", "Demo / Web on w1 deleted.", PAGE)]
+
+  async def test_a_container_configured_on_another_worker_keeps_its_runtime_and_data(self, manager, worker_host, container, notices):
+    from services.db.models import Worker
+    Worker.create(hostname="w9", subdomain="w9")
+    directory = orphan_placement(worker_host)
+    Container.create(id=ORPHAN, application=container.application, worker="w9")
+    await manager.cleanup_orphan("w1", ORPHAN)
+    assert (directory / "volumes" / "1111111111111111").exists()
+    assert worker_host.runtime(SimpleNamespace(id=ORPHAN)) is not None and notices() == []
 
   async def test_a_container_that_has_its_row_is_not_an_orphan(self, manager, worker_host, container):
     place(container, deployed(container))

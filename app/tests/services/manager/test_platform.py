@@ -33,7 +33,8 @@ from services.notification import Notifications
 from services.releases import Releases
 from services.s3 import S3
 from services.settings import Settings
-from services.tailscale import Tailscale
+from services.tailscale import Machine, Tailscale
+from services.worker_reports import WorkerReports
 from services.workers.state import Workers
 from utils.archive import decrypt_file
 from utils.common import utcnow
@@ -464,8 +465,9 @@ class TestRestore:
     Notification.create(content="Added w2.")
     Containers()._reads["c"] = TargetRead("absent")
     Workers().record_setup("w1", "succeeded")
+    WorkerReports()._history["w1"] = [object()]
     for hostname, address in (("w1", "100.64.0.8"), ("w2", "100.64.0.9")):
-      Tailscale()._ssh[hostname], Tailscale()._addresses[hostname] = "reachable", address
+      Tailscale()._ssh[hostname], Tailscale()._machines[hostname] = "reachable", Machine(address, f"node-{hostname}")
     container = SimpleNamespace(worker_id="w1", application=SimpleNamespace(name="web", project_id="demo"))
     Domains().record_dns_error(SimpleNamespace(id="d1", container=container), "f", "boom")
     return row
@@ -485,7 +487,7 @@ class TestRestore:
     assert Settings().get("s3") == STORE_B and stores.installed[-1] == STORE_B
     assert (Containers().target("c"), Workers().setup("w1"), Domains().dns_error("d1", "f")) == (TargetRead("unobserved"), None, None)
     assert (Tailscale().ssh("w2"), Tailscale().address("w2")) == ("unobserved", None)
-    assert (Tailscale().ssh("w1"), Tailscale().address("w1")) == ("reachable", "100.64.0.8")
+    assert (Tailscale().ssh("w1"), Tailscale().address("w1"), WorkerReports().latest("w1")) == ("unobserved", None, None)
     assert (manager.setup_failures, manager.stack_repairs, manager.removal_failures, manager.cert_failures) == ({}, {}, {}, {})
     assert (manager._expired_holds, manager._container_availability, manager._worker_readiness, manager._worker_workable) == (
         (frozenset(), frozenset()), {}, {}, set())

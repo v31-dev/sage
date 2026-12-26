@@ -26,6 +26,7 @@
   "POST /api/settings/{section}/test": ["task_id"],
   "POST /api/workers/": ["hostname", "task_id"],
   "POST /api/workers/{hostname}/reboot": ["task_id"],
+  "POST /api/workers/{hostname}/repair": ["task_id"],
   "POST /api/workers/{hostname}/registry/cleanup": ["task_id"],
   "POST /api/workers/{hostname}/resync": ["task_id"],
   "PUT /api/backups/{backup}": ["task_id"],

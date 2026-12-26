@@ -18,7 +18,7 @@ def list_workers():
 
 @router.post("/")
 def add_worker(data: dict = Body(...)):
-  """Adds the machine of the tailnet given by its hostname or Tailscale IP (`host`) as a worker with its `subdomain`."""
+  """Adds the machine of the tailnet given by its name in Tailscale or its IP (`host`) as a worker with its `subdomain`."""
   hostname, task_id = Manager().request_add_worker(data.get("host"), data.get("subdomain"))
   return {"task_id": task_id, "hostname": hostname}
 
@@ -44,6 +44,12 @@ def remove_worker(hostname: str):
 @router.post("/{hostname}/reboot")
 def reboot_worker(hostname: str):
   return {"task_id": Manager().request_reboot(hostname)}
+
+
+@router.post("/{hostname}/repair")
+def repair_worker(hostname: str):
+  """Uses the machine that has the worker's name in Tailscale now in place of the one it had."""
+  return {"task_id": Manager().request_repair(hostname)}
 
 
 @router.post("/{hostname}/resync")

@@ -233,7 +233,7 @@ not read it. Sage turns off Tailscale's source NAT on its workers
 (`--snat-subnet-routes=false`), so applications see their tailnet clients' addresses
 ([Client Address](docs/architecture.md#client-address)); a later
 `tailscale up` on a worker has to name that flag too. Add the machine on the Workers page by
-its hostname or Tailscale IP: Sage checks that it answers, then sets it up over SSH. In Sage a worker has a subdomain, given when
+its name in Tailscale or its IP: Sage checks that it answers, then sets it up over SSH. In Sage a worker has a subdomain, given when
 it is added, which its internal names are under (`<name>.<subdomain>.int.<DOMAIN>`). A new
 worker gets its own certificate and private key; changing its subdomain replaces only that
 certificate. Workers share a separate certificate for internal discovery. Certificates use
@@ -243,12 +243,17 @@ retirement errors. See [Certificate Lifecycle](docs/architecture.md#certificate-
 Deleting a worker stops
 Sage's services on it and removes Sage's files from it, with any container a Force Delete left there. A worker with containers can't be deleted: delete its
 containers first, which deletes their domains, even when it is offline. A worker that is
-offline is removed from Sage only; its VM has to be cleaned up by hand. A container deleted while its worker is
+offline or broken is removed from Sage only; its VM has to be cleaned up by hand. A container deleted while its worker is
 offline (**Force Delete**) is deleted from the worker too, with its volumes' data, once the worker is back online.
 Adding a worker again that this Sage managed before deletes the containers still on it that Sage no longer has, with
 their volumes' data.
 
-A worker records which Sage manages it. Several Sages can share a tailnet when each has its own
+A worker records which Sage manages it, and which of its workers it is. A machine set up as one worker is refused under
+another name while the first is still in Sage, so that the first one's data isn't lost: give the machine its old name
+back, or delete the first worker. A worker whose
+name in Tailscale is another machine's, or whose machine was renamed, is **broken**: Sage does nothing on it until its own
+machine has the name back. To replace a machine, give the new one the worker's name in Tailscale and press **Repair** on
+the worker's page, then restore its volumes and deploy. Several Sages can share a tailnet when each has its own
 domain, S3 path and workers: a machine that another Sage manages is refused, and has to be
 deleted from that Sage first. Give each Sage its own tags in the tailnet policy if one must not
 reach the other's workers.

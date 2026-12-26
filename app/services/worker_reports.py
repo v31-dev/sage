@@ -274,7 +274,7 @@ class WorkerReports(Base):
     return Arrival(resumed, changed, received)
 
   def first_unknown(self, hostname: str) -> bool:
-    """True the first time a name that is not a worker sends a report, so it is logged once. At most
+    """True the first time a report sent with that name is refused, so it is logged once. At most
     REPORT_UNKNOWN_LIMIT names are remembered; past that the memory starts over."""
     with self.lock:
       if hostname in self._unknown:
@@ -316,6 +316,13 @@ class WorkerReports(Base):
     with self.lock:
       self._history.pop(hostname, None)
       self._open.pop(hostname, None)
+
+  def clear(self):
+    """Drops what is held of every worker, as when the Manager starts: after a platform restore."""
+    with self.lock:
+      self.started = utcnow()
+      self._history.clear()
+      self._open.clear()
 
   def retain(self, hostnames):
     """Drops what is held of every worker but `hostnames`, the rows there are."""

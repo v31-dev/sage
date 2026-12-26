@@ -138,6 +138,7 @@ class TestDailyMessage:
       ({"containers": ("active", "error")}, "error"),
       ({"domains": ("synced", "error")}, "error"),
       ({"workers": ("online", "offline")}, "error"),
+      ({"workers": ("online", "broken")}, "error"),
       ({"workers": ("online", "not ready")}, "warning"),
       ({"workers": ("online", "checking")}, "warning"),
       ({"containers": ("active", "emergency")}, "warning"),

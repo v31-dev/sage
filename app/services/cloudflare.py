@@ -32,6 +32,16 @@ def blocking_records(zone: list[dict], name: str, type: str | None, comment: str
           if record["name"] == name and record.get("type") in blocked and record.get("comment") != comment]
 
 
+WORKER_RECORDS = "sage-worker-"
+
+
+def taken_over(zone: list[dict], names: dict[str, str]) -> list[dict]:
+  """The workers' records in the zone at a name that is another worker's now, given each worker name's comment
+  (`Cloudflare.worker_records`): one stays when a worker that can't be set up gave its subdomain to another."""
+  return [record for record in zone if (record.get("comment") or "").startswith(WORKER_RECORDS)
+          and names.get(record["name"], record["comment"]) != record["comment"]]
+
+
 class CloudflareError(Exception):
   """The Cloudflare API refused a request; carries the API's own error messages."""
 
@@ -242,14 +252,22 @@ class Cloudflare(Base):
       existing = [record for record in zone if record.get("comment") == comment]
       for record in existing:
         if record["name"] not in wanted:
-          self.request("DELETE", f"/zones/{self.get_zone_id()}/dns_records/{record['id']}")
-          logger.info(f"DNS record for {record['name']} ({comment}) deleted.")
+          self.delete_record(record)
       for name, content in wanted.items():
         self.create_dns_record(name, content, comment=comment, existing=existing, **fields)
 
+  def delete_record(self, record: dict):
+    """Deletes the record, one of a listing; one that is gone by now is as wanted."""
+    try:
+      self.request("DELETE", f"/zones/{self.get_zone_id()}/dns_records/{record['id']}")
+    except CloudflareError as error:
+      if error.status_code != 404:
+        raise
+    logger.info(f"DNS record for {record['name']} ({record.get('comment') or 'no comment'}) deleted.")
+
   def worker_records(self, hostname: str, subdomain: str | None = None, ip: str | None = None) -> dict[str, dict[str, str]]:
     """The worker's A records by comment, name to IP: `*.<subdomain>.int.<domain>` to its IP; none without a subdomain."""
-    return {f"sage-worker-{hostname}": {f"*.{subdomain}.int.{self.domain}": ip} if subdomain else {}}
+    return {f"{WORKER_RECORDS}{hostname}": {f"*.{subdomain}.int.{self.domain}": ip} if subdomain else {}}
 
   def sync_worker_records(self, hostname: str, subdomain: str | None = None, ip: str | None = None):
     """Point the worker's `*.<subdomain>.int.<domain>` at its IP and delete its records at any other name; without a
@@ -261,7 +279,7 @@ class Cloudflare(Base):
     deleted = 0
     for record in self.get_dns_records(name):
       if type is None or record["type"] == type:
-        self.request("DELETE", f"/zones/{self.get_zone_id()}/dns_records/{record['id']}")
+        self.delete_record(record)
         deleted += 1
     if deleted:
       logger.info(f"Deleted {deleted} record(s) at {name}.")

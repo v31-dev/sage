@@ -20,7 +20,15 @@ export interface WorkerCertificate {
 }
 
 export type WorkerStatus =
-  'online' | 'not ready' | 'offline' | 'checking' | 'adding' | 'rebooting' | 'removing'
+  | 'online'
+  | 'not ready'
+  | 'offline'
+  | 'broken'
+  | 'checking'
+  | 'adding'
+  | 'repairing'
+  | 'rebooting'
+  | 'removing'
 
 // A worker's state as the manager decides it, with why it is not online; `ready` while its containers can be reached.
 export interface WorkerView {
@@ -128,7 +136,7 @@ export const fetchWorkers = () => request<WorkerListItem[]>('GET', '/workers/')
 
 export const fetchWorker = (hostname: string) => request<Worker>('GET', `/workers/${hostname}`)
 
-// Adds a machine of the tailnet, by `host` (its hostname or Tailscale IP), as a worker, with its `subdomain`. It is set
+// Adds a machine of the tailnet, by `host` (its name in Tailscale or its IP), as a worker, with its `subdomain`. It is set
 // up in the background; the answer names the worker under its hostname, in lowercase.
 export const addWorker = (data: Fields) =>
   request<{ task_id: string; hostname: string }>('POST', '/workers/', { body: data })
@@ -138,6 +146,10 @@ export const updateWorker = (hostname: string, data: Fields) =>
 
 export const rebootWorker = (hostname: string) =>
   request<{ task_id: string }>('POST', `/workers/${hostname}/reboot`)
+
+// Uses the machine that has the worker's name in Tailscale now in place of the one it had.
+export const repairWorker = (hostname: string) =>
+  request<{ task_id: string }>('POST', `/workers/${hostname}/repair`)
 
 // The worker's forced setup, which writes again everything Sage keeps on it.
 export const resyncWorker = (hostname: string) =>

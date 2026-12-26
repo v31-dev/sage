@@ -51,7 +51,7 @@ class TestVectorConfig:
   def test_it_posts_to_the_log_route_with_the_workers_name(self):
     sink = vector_sink()
     assert sink["uri"] == "http://${IP}:${INGEST_PORT}/api/vector/logs"
-    assert sink["request"]["headers"]["X-Node-Name"] == "${HOSTNAME}"
+    assert sink["request"]["headers"] == {"X-Node-Name": "${HOSTNAME}", "X-Node-ID": "${NODE_ID}"}
 
   def test_it_ships_the_containers_through_the_transform_that_picks_them(self):
     config_ = vector_config()

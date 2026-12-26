@@ -31,8 +31,10 @@ const WORKER_INDICATORS: Record<WorkerStatus, Indicator> = {
   online: { state: 'ok', label: 'online' },
   'not ready': { state: 'warning', label: 'not ready' },
   offline: { state: 'error', label: 'offline' },
+  broken: { state: 'error', label: 'broken' },
   checking: { state: 'busy', label: 'checking' },
   adding: { state: 'busy', label: 'adding' },
+  repairing: { state: 'busy', label: 'repairing' },
   rebooting: { state: 'busy', label: 'rebooting' },
   removing: { state: 'busy', label: 'removing' },
 }
@@ -90,6 +92,7 @@ const WORKER_REASON_LABELS: Record<string, string> = {
   ssh_unreachable: 'SSH down',
   tailnet_unreachable: 'tunnel only',
   owned_elsewhere: 'another Sage',
+  other_worker: 'another worker',
   setup_failed: 'setup failed',
   not_reporting: 'no reports',
   stack_down: 'services down',
@@ -101,12 +104,15 @@ const WORKER_REASON_LABELS: Record<string, string> = {
 
 // What each reason of a worker's state means; `detail` when the manager's detail reads as part of it.
 const WORKER_REASONS: Record<string, { text: string; detail?: boolean }> = {
+  renamed: { text: 'Its machine has another name in Tailscale now', detail: true },
+  replaced: { text: 'Another machine has its name in Tailscale now' },
   unreachable: { text: "It can't be reached" },
   ssh_unreachable: { text: "Sage can't reach it to manage it" },
   tailnet_unreachable: { text: "Its public names work, but Sage can't reach it" },
   manager_offline: { text: 'The manager is not connected to the tailnet' },
   unobserved: { text: "It hasn't been checked yet" },
   owned_elsewhere: { text: 'Another Sage manages it' },
+  other_worker: { text: 'Its machine is set up as another worker', detail: true },
   setup_failed: { text: 'Its setup failed' },
   not_reporting: { text: "It isn't sending its status" },
   stack_down: { text: 'Part of what runs your applications there is down', detail: true },

@@ -45,6 +45,9 @@ class Worker(BaseModel):
   removing = BooleanField(default=False)
   # It runs builds and serves a registry.
   builds = BooleanField(default=False)
+  # Tailscale's ID of its machine, which a new name leaves as it is; empty until its first setup when it was added
+  # without one.
+  node_id = CharField(null=True, unique=True)
 
   class Meta:
     indexes = ((("subdomain",), True),)

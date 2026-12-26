@@ -4,7 +4,7 @@ import pytest
 
 from services.applications import commands as application_commands
 from services.cloudflare import cloudflare_scope
-from services.db.models import Application, Container, Domain
+from services.db.models import Application, Container, Domain, Worker
 from services.domains import commands
 from services.domains.decisions import RouteObservation
 from services.domains.state import Domains
@@ -221,6 +221,50 @@ class TestDnsReconcile:
     await manager.reconcile_dns()
     assert Domains().route(gone.id, "w1") == RouteObservation("unobserved")
     assert Domains().route(public.id, "w1") == RouteObservation("present", "f1")
+
+  @staticmethod
+  def worker_record(hostname, subdomain, content):
+    return {"id": f"r-{hostname}-{subdomain}", "comment": f"sage-worker-{hostname}", "name": f"*.{subdomain}.int.example.test",
+            "content": content, "type": "A", "proxied": False}
+
+  async def test_a_subdomain_taken_over_from_an_offline_worker_leads_to_its_new_worker_only(self, manager, workers, hosts, provider):
+    # w2 went offline with `blue`, which w1 has now: neither setup removes w2's record.
+    Workers().record_setup("w2", None)
+    Worker.update(subdomain="old").where(Worker.hostname == "w2").execute()
+    Worker.update(subdomain="blue").where(Worker.hostname == "w1").execute()
+    mine = self.worker_record("w1", "blue", hosts.addresses["w1"])
+    user = {"id": "u", "comment": "mine", "name": "*.blue.int.example.test", "content": "10.0.0.1", "type": "A", "proxied": False}
+    provider.others = [self.worker_record("w2", "blue", "100.64.0.3"), mine, user]
+    await manager.reconcile_dns()
+    assert [record for record in provider.others if record["name"] == "*.blue.int.example.test"] == [mine, user]
+    assert manager.converged == []
+
+  async def test_a_workers_record_stays_while_no_other_worker_has_its_name(self, manager, workers, hosts, provider):
+    # Given up by w2 but not taken; and that of a worker Sage doesn't know, as after a platform restore.
+    Workers().record_setup("w2", None)
+    Worker.update(subdomain="old").where(Worker.hostname == "w2").execute()
+    kept = [self.worker_record("w1", "red", hosts.addresses["w1"]), self.worker_record("w2", "blue", "100.64.0.3"),
+            self.worker_record("w9", "green", "100.64.0.9")]
+    provider.others = list(kept)
+    await manager.reconcile_dns()
+    assert [record for record in provider.others if record["comment"].startswith("sage-worker-")] == kept
+
+  async def test_a_record_of_a_worker_sage_no_longer_knows_goes_once_another_has_its_name(self, manager, workers, hosts, provider):
+    provider.others = [self.worker_record("w1", "red", hosts.addresses["w1"]), self.worker_record("w9", "red", "100.64.0.9"),
+                       self.worker_record("w2", "blue", hosts.addresses["w2"])]
+    await manager.reconcile_dns()
+    assert not any(record["comment"] == "sage-worker-w9" for record in provider.others)
+
+  async def test_a_record_that_could_not_be_removed_is_told(self, manager, workers, hosts, provider, notices, monkeypatch):
+    def fails(record):
+      raise Exception("rate limited")
+
+    monkeypatch.setattr(provider, "delete_record", fails)
+    provider.others = [self.worker_record("w1", "red", hosts.addresses["w1"]), self.worker_record("w9", "red", "100.64.0.9")]
+    with pytest.raises(TaskFailed):
+      await manager.reconcile_dns()
+    [(_, text, _)] = notices()
+    assert "*.red.int.example.test still leads to worker w9 too: rate limited" in text
 
   async def test_worker_cloudflare_drift_queues_worker_convergence(self, manager, workers, hosts, provider):
     provider.others = [{"id": f"r-{hostname}", "comment": f"sage-worker-{hostname}", "name": f"*.{subdomain}.int.example.test",

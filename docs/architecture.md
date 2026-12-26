@@ -247,6 +247,15 @@ Current traffic and naming patterns are driven by Cloudflare, Traefik, and Tails
 - A domain is a name linked to one container, and the worker that runs it routes it to that container with its own
   Traefik: there is no hop between workers. Domains are managed on the Domains page; an application's page lists the
   linked names on each container's card.
+- A worker goes by its machine's name in Tailscale. Sage also records the machine's ID there, which a new name or address
+  leaves as it is, so that one machine can't be added as two workers. A worker is **broken** while its name is another
+  machine's or its machine has another name: Sage connects only to the machine with both, by its address, so it does
+  nothing on a broken worker, whose applications run on. It works again once its own machine has the name back, or after a **Repair**, which
+  takes the machine that has the name now. The worker's tunnel is made anew then, so that the old one
+  no longer serves its public names.
+  Every command and file Sage sends to a worker also checks first, on the machine, that its owner stamp
+  (`/opt/sage/revisions/owner`) names this Sage, this worker and this machine, and does nothing otherwise.
+  Its reports and logs carry the ID too: another machine's are refused, and a broken worker's reports, but not its logs.
 - A worker has a **subdomain** (one DNS label, unique, given when it is added) that its internal names are under.
 - Public names are proxied CNAMEs to the tunnel of the worker their container is on. Every worker's tunnel carries the
   same ingress (`*.<domain>` to Traefik, then 404), so the record alone decides the worker.
@@ -290,7 +299,7 @@ characters on Cloudflare's Free plan, which has no record tags.
 | Each worker's own tunnel, run by its `cloudflared`: created when the worker is set up, deleted when it is removed | `sage-<domain>-<hostname>` |
 | `discovery.<domain>`, a proxied CNAME to the platform's tunnel, its one record (any other with its comment is deleted), written by `reconcile_dns` | `sage-tunnel` |
 | `<TS_NAME>.core.<domain>`, an A record to the manager's tailnet IP | `sage-manager` |
-| `*.<subdomain>.int.<domain>`, an A record to the worker's tailnet IP: kept while the worker is offline, so its names work again as soon as it is back, and deleted when it is removed | `sage-worker-<hostname>` |
+| `*.<subdomain>.int.<domain>`, an A record to the worker's tailnet IP: kept while the worker is offline, so its names work again as soon as it is back, unless another worker has its subdomain by then; deleted when it is removed | `sage-worker-<hostname>` |
 | `discovery.int.<domain>`, an A record to the tailnet IP of each worker reachable and set up, written by `reconcile_dns`: kept while that is not known yet: for two minutes after the manager starts, and while it is cut off from the tailnet; kept too while the worker answers only through its tunnel | `sage-discovery-<hostname>` |
 | Each public name linked to a container, a proxied CNAME to its worker's tunnel, written by `reconcile_dns` | `sage-domain-<id>` |
 | `_acme-challenge.<name>`, a TXT record while a certificate is issued | `sage-acme-challenge` |

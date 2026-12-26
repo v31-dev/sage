@@ -1,5 +1,6 @@
 import asyncio
 import os
+import re
 import shlex
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -12,18 +13,20 @@ import config
 from services.certs import Certs
 from services.cloudflare import Cloudflare
 from services.containers.placement import UNIT_PREFIX, placement_scope, remove_runtimes_command
+from services.containers.record import TargetRead
+from services.containers.targets import Containers
 from services.db.models import Application, Container, Domain, DomainCaller, Instance, Worker, WorkerEvent
 from services.domains.config import routes_command
 from services.manager.domains import DomainsMixin
 from services.manager.lifecycle import LifecycleMixin
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.manager.workers import WorkersMixin
-from services.tailscale import CommandError, Tailscale
+from services.tailscale import CommandError, Machine, Mismatch, Tailscale, owner_check
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from services.workers import commands
 from services.workers.decisions import stack_services
-from services.workers.rendering import (BUILD_UNIT, PRUNE_UNIT, WORKER_UNIT, InfraInputs, build_scope, control_scope, firewall_fingerprint,
-                                        infra_fingerprint, remove_edge_network_command, render_firewall, worker_scope)
+from services.workers.rendering import (BUILD_UNIT, PRUNE_UNIT, WORKER_UNIT, InfraInputs, build_scope, claim_command, control_scope,
+                                        firewall_fingerprint, infra_fingerprint, remove_edge_network_command, render_firewall, worker_scope)
 from services.workers.state import Workers, is_workable
 from tests.services.manager.test_containers import Worker as ShellWorker
 from utils.cancel import CancelToken, TaskCancelled, cancel_token, check_cancelled
@@ -41,7 +44,7 @@ class Hosts:
   the commands run on it, a command that fails (`fails`, a part of it), the stack's
   services that run (`running`), the resolvers Docker recorded for its containers (`resolvers`, None for none recorded),
   its applications' networks (`networks`, a line each as Docker lists them) with Traefik's aliases on them
-  (`traefik_aliases`), and the machines the tailnet listed (`listed`, hostname to address; None while not known)."""
+  (`traefik_aliases`), and the machines the tailnet listed (`listed`, by name; None while not known)."""
 
   def __init__(self):
     self.found, self.addresses, self.files, self.fails = {}, {}, {}, None
@@ -49,10 +52,20 @@ class Hosts:
     self.edge_subnets, self.edge_network, self.resolvers = ["172.22.0.0/16"], True, "1.1.1.1 8.8.8.8"
     self.networks, self.traefik_aliases = [], []
     self.answering, self.boots, self.commands, self.forgotten, self.on_boot = set(), [], [], [], None
-    self.listed, self.units = {}, {}
+    self.listed, self.units, self.mismatches, self.not_owned = {}, {}, {}, set()
+    self.unchecked, self.unchecked_files = [], []
+
+  def owned(self, hostname):
+    return hostname not in self.not_owned
+
+  def mismatch(self, hostname):
+    return self.mismatches.get(hostname)
 
   def listed_peers(self):
     return None if self.listed is None else dict(self.listed)
+
+  def node_id(self, hostname):
+    return f"node-{hostname}" if hostname in self.addresses else None
 
   async def observe_workers(self, hostnames):
     pass
@@ -65,8 +78,6 @@ class Hosts:
   async def observe_worker(self, hostname):
     if hostname in self.answering:
       self.found[hostname] = "reachable"
-
-  async def reachable(self, hostname):
     return hostname in self.answering
 
   async def forget(self, hostname):
@@ -103,6 +114,8 @@ class Hosts:
     check_cancelled()
     self.commands.append(command)
     self.units[command] = unit
+    if owner_check(hostname) is None:
+      self.unchecked.append(command)
     if self.fails and self.fails in command:
       raise Exception(f"Error executing command on {hostname}: exit code 1")
     if command == "cat /proc/sys/kernel/random/boot_id":
@@ -114,6 +127,9 @@ class Hosts:
       for path in shlex.split(command)[2:]:
         if path != "--":
           self.files.pop(f"{hostname}:{path}", None)
+      return 0, []
+    if claim := re.search(r"printf %s '([^']+)' > ", command):
+      self.files[f"{hostname}:{HOME}/revisions/owner"] = (claim[1], 0o644)
       return 0, []
     if f"{HOME}/revisions" in command:
       prefix = f"{hostname}:{HOME}/revisions/"
@@ -153,6 +169,8 @@ class Hosts:
 
   async def sync_file(self, hostname, src, dst, keys=None, formatter=None, timeout=120, mode=0o644):
     check_cancelled()
+    if owner_check(hostname) is None:
+      self.unchecked_files.append(dst)
     self.files[f"{hostname}:{dst}"] = (keys["CONTENT"], mode)
 
   def stack(self, hostname):
@@ -295,10 +313,10 @@ def monotonic(monkeypatch):
   return clock
 
 
-def fingerprint(address="100.64.0.2", edge_subnets=("172.22.0.0/16",), subdomain="red", builds=False):
+def fingerprint(address="100.64.0.2", edge_subnets=("172.22.0.0/16",), subdomain="red", builds=False, node_id="node-w1"):
   return infra_fingerprint(InfraInputs("w1", address, "100.64.0.1", "example.test", "tunnel-platform",
                                        "tunnel-sage-example.test-w1", config.VERSION, config.REPORT_INTERVAL_SECONDS,
-                                       edge_subnets, subdomain, builds))
+                                       edge_subnets, subdomain, builds, node_id))
 
 
 def events():
@@ -322,7 +340,7 @@ class TestConvergence:
           self, manager, hosts, provider, worker, caplog):
     caplog.set_level("INFO")
     await manager.converge_worker("w1")
-    assert hosts.stamp("w1", "owner") == f"{Instance.get().id} example.test"
+    assert hosts.stamp("w1", "owner") == f"{Instance.get().id} example.test w1 node-w1"
     assert (provider.tunnels, provider.records) == (["sage-example.test-w1"], {"w1": ("red", "100.64.0.2")})
     stack = hosts.stack("w1")
     assert set(stack) == {"docker-compose.yml", ".env", "traefik/traefik.yml", "traefik/dynamic/config.yml",
@@ -545,6 +563,54 @@ class TestConvergence:
     assert (hosts.stack("w1"), provider.tunnels, hosts.stamp("w1", "owner")) == ({}, [], "ffffffffffffffff other.test")
     assert Workers().setup("w1") == "refused" and Workers().setup_platform_tunnel("w1") == "tunnel-platform" and "w1" in manager.setup_failures
     assert events() == [("ownership", "rejected")]
+
+  async def test_another_workers_machine_is_refused_and_left_as_it_is_until_that_worker_is_gone(
+          self, manager, hosts, provider, worker):
+    other = Worker.create(hostname="w9", subdomain="blue")
+    stamp = f"{Instance.get().id} example.test w9"
+    hosts.files[f"w1:{HOME}/revisions/owner"] = (stamp, 0o644)
+    assert await manager.converge_worker("w1") == "it is set up as worker w9"
+    assert (hosts.stack("w1"), provider.tunnels, hosts.stamp("w1", "owner")) == ({}, [], stamp)
+    view = manager.worker_states(["w1"])["w1"].view
+    assert (view.status, view.reason, view.detail) == ("not ready", "other_worker", "w9")
+    assert events() == [("ownership", "rejected")]
+
+    other.delete_instance()
+    assert await manager.converge_worker("w1") is None
+    assert (Workers().setup("w1"), hosts.stamp("w1", "owner")) == ("succeeded", f"{Instance.get().id} example.test w1 node-w1")
+    assert manager.worker_states(["w1"])["w1"].view.reason != "other_worker"
+
+  async def test_a_setup_records_the_machine_of_a_worker_that_has_none_and_keeps_a_recorded_one(self, manager, hosts, worker):
+    await manager.converge_worker("w1")
+    assert Worker.get_by_id("w1").node_id == "node-w1"
+    Worker.update(node_id="node-before").where(Worker.hostname == "w1").execute()
+    await manager.converge_worker("w1")
+    assert Worker.get_by_id("w1").node_id == "node-before"
+
+  @pytest.mark.parametrize("owner", ["ffffffffffffffff other.test w1", "{instance} example.test w9"])
+  async def test_a_refused_machine_is_not_recorded(self, manager, hosts, worker, owner):
+    Worker.create(hostname="w9", subdomain="blue")
+    hosts.files[f"w1:{HOME}/revisions/owner"] = (owner.format(instance=Instance.get().id), 0o644)
+    await manager.converge_worker("w1")
+    assert (Workers().setup("w1"), Worker.get_by_id("w1").node_id) == ("refused", None)
+
+  async def test_only_reading_the_stamps_and_the_claim_run_whatever_the_owner_stamp_says(self, manager, hosts, worker):
+    await manager.converge_worker("w1")
+    stamps, claim = hosts.unchecked
+    stamp = f"{Instance.get().id} example.test w1 node-w1"
+    assert f"{HOME}/revisions" in stamps and claim == claim_command(HOME, f"{HOME}/tmp", "", stamp)
+    assert hosts.commands.index(claim) < hosts.commands.index(WORKER_STOP) and hosts.unchecked_files == []
+    hosts.unchecked.clear()
+    await manager.converge_worker("w1")
+    assert len(hosts.unchecked) == 1
+
+  async def test_a_stamp_that_names_no_worker_gets_the_name_without_a_restart_of_the_stack(self, manager, hosts, worker):
+    await manager.converge_worker("w1")
+    hosts.files[f"w1:{HOME}/revisions/owner"] = (f"{Instance.get().id} example.test", 0o644)
+    hosts.commands.clear()
+    await manager.converge_worker("w1")
+    assert hosts.stamp("w1", "owner") == f"{Instance.get().id} example.test w1 node-w1"
+    assert not any("up -d --wait --remove-orphans" in command for command in hosts.commands)
 
   async def test_a_setup_that_fails_records_it_and_writes_no_stamp(self, manager, hosts, worker, notices):
     hosts.fails = "up -d --wait"
@@ -939,13 +1005,25 @@ REBOOT_COMMAND = "systemd-run --quiet --no-block --collect --unit=sage-worker-re
 
 
 class TestLeftovers:
-  async def test_a_setup_whose_leftovers_cannot_be_stopped_fails_having_only_read_its_stamps(
+  async def test_a_setup_whose_leftovers_cannot_be_stopped_fails_having_only_claimed_it(
           self, manager, hosts, provider, worker, notices):
     hosts.fails = WORKER_STOP
     with pytest.raises(TaskFailed):
       await manager.converge_worker("w1")
-    assert hosts.commands[1:] == [WORKER_STOP] and f"{HOME}/revisions" in hosts.commands[0]
-    assert (hosts.stamp("w1", "owner"), hosts.stack("w1"), provider.tunnels, Workers().setup("w1")) == (None, {}, [], "failed")
+    stamps, claim, stop = hosts.commands
+    assert f"{HOME}/revisions" in stamps and claim.startswith("mkdir -p ") and stop == WORKER_STOP
+    assert (
+        hosts.stamp(
+            "w1",
+            "owner"),
+        hosts.stack("w1"),
+        provider.tunnels,
+        Workers().setup("w1")) == (
+        f"{
+            Instance.get().id} example.test w1 node-w1",
+        {},
+        [],
+        "failed")
 
   async def test_a_setup_stops_all_worker_units_before_proceeding(self, manager, hosts, worker):
     await manager.converge_worker("w1")
@@ -1129,6 +1207,15 @@ class TestRequests:
     await manager.observe_workers()
     assert requested(manager) == [("converge_worker", ["converge_worker", "w1"], ["worker:w1"], False)]
 
+  @pytest.mark.parametrize("setup, asked", [("succeeded", ["converge_worker"]), ("refused", [])])
+  async def test_a_worker_whose_machine_is_no_longer_its_own_is_set_up_again_at_once_unless_that_is_known(
+          self, manager, hosts, worker, monotonic, setup, asked):
+    Workers().record_setup("w1", setup, "100.64.0.2", "tunnel-platform", subdomain="red", builds=False)
+    manager.setup_failures["w1"] = monotonic.now
+    hosts.not_owned.add("w1")
+    await manager.observe_workers()
+    assert [name for name, *_ in requested(manager)] == asked
+
   async def test_a_failed_setup_is_tried_again_only_after_the_retry_time(self, manager, hosts, worker, monotonic):
     Workers().record_setup("w1", "failed", "100.64.0.2", "tunnel-platform", subdomain="red", builds=False)
     manager.setup_failures["w1"] = monotonic.now
@@ -1236,21 +1323,21 @@ class TestRequests:
 
 class TestAdd:
   def test_the_request_writes_the_row_of_the_hostname_the_tailnet_gives_and_queues_its_add(self, manager, hosts, db):
-    hosts.listed["w7"] = "100.64.0.7"
+    hosts.listed["w7"] = Machine("100.64.0.7", "node-w7")
     hostname, task_id = manager.request_add_worker(" 100.64.0.7 ", "red")
-    assert (hostname, Worker.get_by_id("w7").subdomain) == ("w7", "red")
+    assert (hostname, Worker.get_by_id("w7").subdomain, Worker.get_by_id("w7").node_id) == ("w7", "red", "node-w7")
     assert [(task["name"], task["key"], task["scopes"], task["task_id"], task["quiet"]) for task in manager.task_queue.snapshot()["queued"]] == [
         ("add_worker", ["add_worker", "w7"], [worker_scope("w7")], task_id, False)]
 
   @pytest.mark.parametrize("host", [" W7 ", "w7"])
   def test_a_machine_is_found_by_its_hostname_in_any_case(self, manager, hosts, db, host):
-    hosts.listed["w7"] = "100.64.0.7"
+    hosts.listed["w7"] = Machine("100.64.0.7", "node-w7")
     assert manager.request_add_worker(host, "red")[0] == "w7"
 
   @pytest.mark.parametrize("host", ["w9", "100.64.0.9", "", None])
   def test_a_machine_the_tailnet_does_not_list_is_not_found_and_nothing_is_written(self, manager, hosts, db, host):
-    hosts.listed["w1"] = "100.64.0.2"
-    with pytest.raises(LookupError, match="No machine with hostname or IP"):
+    hosts.listed["w1"] = Machine("100.64.0.2", "node-w1")
+    with pytest.raises(LookupError, match="No machine with the name or IP"):
       manager.request_add_worker(host, "red")
     assert not Worker.select().exists() and requested(manager) == []
 
@@ -1258,7 +1345,7 @@ class TestAdd:
   def test_the_managers_own_name_is_refused(self, manager, hosts, db, monkeypatch, ts_name):
     from utils.errors import Conflict
     monkeypatch.setenv("TS_NAME", ts_name)
-    hosts.listed["manager"] = "100.64.0.9"
+    hosts.listed["manager"] = Machine("100.64.0.9", "node-manager")
     with pytest.raises(Conflict, match="the manager's name"):
       manager.request_add_worker("100.64.0.9", "red")
     assert not Worker.select().exists() and requested(manager) == []
@@ -1272,10 +1359,18 @@ class TestAdd:
 
   def test_a_worker_already_added_is_refused(self, manager, hosts, worker):
     from utils.errors import Conflict
-    hosts.listed["w1"] = "100.64.0.2"
+    hosts.listed["w1"] = Machine("100.64.0.2", "node-w1")
     with pytest.raises(Conflict):
       manager.request_add_worker("w1", "green")
     assert requested(manager) == []
+
+  def test_a_machine_that_is_a_worker_already_is_refused_under_another_name(self, manager, hosts, worker):
+    from utils.errors import Conflict
+    Worker.update(node_id="node-1").where(Worker.hostname == "w1").execute()
+    hosts.listed["w7"] = Machine("100.64.0.2", "node-1")
+    with pytest.raises(Conflict, match="This machine is already worker w1."):
+      manager.request_add_worker("w7", "green")
+    assert Worker.select().count() == 1 and requested(manager) == []
 
   async def test_the_add_looks_at_the_worker_it_has_not_observed_yet_and_is_its_first_setup(self, manager, hosts, worker, notices):
     hosts.found["w1"] = "unobserved"
@@ -1304,6 +1399,80 @@ class TestAdd:
     assert Worker.get_or_none(Worker.hostname == "w1") is not None
     assert events()[0] == ("add", "admitted") and events()[-1] == ("add", "failed")
     assert notices() == [("error", notice, WORKER_PAGE)]
+
+
+class TestRepair:
+  @pytest.fixture
+  def broken(self, hosts, worker):
+    """w1, whose name another machine has now."""
+    worker.node_id = "node-before"
+    worker.save()
+    hosts.listed["w1"] = Machine("100.64.0.9", "node-w1")
+    return worker
+
+  def test_the_request_queues_the_repair_with_the_machine_and_leaves_the_worker_its_own_until_it_runs(self, manager, broken):
+    task_id = manager.request_repair("w1")
+    assert Worker.get_by_id("w1").node_id == "node-before"
+    assert [(task["name"], task["scopes"], task["params"], task["task_id"]) for task in manager.task_queue.snapshot()["queued"]] == [
+        ("repair_worker", [worker_scope("w1")], {"hostname": "w1", "node_id": "node-w1"}, task_id)]
+    assert manager.worker_states(["w1"])["w1"].view.status == "repairing"
+
+  @pytest.mark.parametrize("case, why", [
+      ("its own machine has the name", "doesn't need a repair"), ("none recorded", "doesn't need a repair"),
+      ("nothing has the name", "No machine is called w1 in Tailscale"), ("the machine is a worker", "already worker w9"),
+      ("not known", "aren't known yet"), ("removing", "can't be repaired")])
+  def test_anything_else_is_refused_and_changes_nothing(self, manager, hosts, broken, case, why):
+    recorded = {"its own machine has the name": "node-w1", "none recorded": None}.get(case, "node-before")
+    Worker.update(node_id=recorded, removing=case == "removing").where(Worker.hostname == "w1").execute()
+    if case == "nothing has the name":
+      hosts.listed = {"w5": Machine("100.64.0.2", "node-before")}
+    elif case == "the machine is a worker":
+      Worker.create(hostname="w9", subdomain="blue", node_id="node-w1")
+    elif case == "not known":
+      hosts.listed = None
+    with pytest.raises(Conflict, match=why):
+      manager.request_repair("w1")
+    assert Worker.get_by_id("w1").node_id == recorded and requested(manager) == []
+
+  def test_an_unknown_worker_is_not_found(self, manager, hosts, db):
+    with pytest.raises(LookupError, match="Worker not found."):
+      manager.request_repair("w9")
+
+  async def test_it_sets_the_new_machine_up_and_forgets_what_was_known_of_the_old_one(
+          self, manager, hosts, provider, broken, application, notices):
+    container = Container.create(application=application, worker=broken)
+    Containers()._reads[container.id] = TargetRead("absent")
+    report()
+    hosts.answering.add("w1")
+    await manager.repair_worker("w1", "node-w1")
+    assert (Workers().setup("w1"), hosts.stamp("w1", "owner")) == ("succeeded", f"{Instance.get().id} example.test w1 node-w1")
+    assert (WorkerReports().latest("w1"), Containers().target(container.id).kind, hosts.forgotten) == (None, "unobserved", ["w1"])
+    assert notices() == [("success", "Worker w1 is repaired: it is set up on its new machine.", WORKER_PAGE)]
+    assert events()[0] == ("ownership", "admitted") and events()[-1] == ("ownership", "succeeded")
+
+  async def test_the_tunnel_is_made_anew_also_for_a_machine_that_was_the_workers_before(self, manager, hosts, provider, broken, monkeypatch):
+    hosts.files[f"w1:{HOME}/revisions/owner"] = (f"{Instance.get().id} example.test w1 node-w1", 0o644)
+    hosts.answering.add("w1")
+    done, replace = [], commands.replace_machine
+    monkeypatch.setattr(provider, "delete_tunnel", lambda name: done.append(name))
+    monkeypatch.setattr(commands, "replace_machine", lambda *machine: (done.append(machine), replace(*machine)))
+    await manager.repair_worker("w1", "node-w1")
+    assert done == ["sage-example.test-w1", ("w1", "node-w1")] and provider.tunnels == ["sage-example.test-w1"]
+
+  async def test_a_tunnel_that_cannot_be_deleted_leaves_the_worker_as_it_was(self, manager, hosts, provider, broken, notices):
+    provider.keeps_tunnels = True
+    with pytest.raises(TaskFailed):
+      await manager.repair_worker("w1", "node-w1")
+    assert Worker.get_by_id("w1").node_id == "node-before" and hosts.commands == []
+    assert notices() == [("error", "Worker w1 could not be repaired: the tunnel has connections", WORKER_PAGE)]
+
+  async def test_a_machine_of_another_worker_or_sage_is_told_and_left_alone(self, manager, hosts, provider, broken, notices):
+    hosts.files[f"w1:{HOME}/revisions/owner"] = ("ffffffffffffffff other.test w1 n1", 0o644)
+    hosts.answering.add("w1")
+    with pytest.raises(TaskFailed):
+      await manager.repair_worker("w1", "node-w1")
+    assert (hosts.stack("w1"), provider.tunnels, hosts.stamp("w1", "owner")) == ({}, [], "ffffffffffffffff other.test w1 n1")
+    assert notices() == [("error", "Worker w1 is not set up on its new machine: it is managed by another Sage (other.test).", WORKER_PAGE)]
 
 
 class TestRemove:
@@ -1345,20 +1514,26 @@ class TestRemove:
 
   @pytest.mark.parametrize("trouble, notice", [
       ("another Sage's", ("success", "Worker w1 removed.")),
+      ("another worker's", ("success", "Worker w1 removed.")),
       ("does not answer", ("warning", "Worker w1 is removed from Sage, but it does not answer: anything on the VM, including the "
-                                      "VM itself, has to be removed by hand."))])
+                                      "VM itself, has to be removed by hand.")),
+      ("is broken", ("warning", "Worker w1 is removed from Sage, but another machine now has its name in Tailscale, so nothing was touched "
+                                "on any: Sage's files on its own have to be removed by hand."))])
   async def test_a_worker_it_cannot_clean_is_removed_from_sage_only(self, manager, hosts, provider, worker, trouble, notice, notices,
                                                                     caplog):
     caplog.set_level("INFO")
-    if trouble == "another Sage's":
+    if trouble == "is broken":
+      hosts.mismatches["w1"] = Mismatch("replaced")
+    elif trouble != "does not answer":
       hosts.answering.add("w1")
-      hosts.files[f"w1:{HOME}/revisions/owner"] = ("ffffffffffffffff other.test", 0o644)
+      hosts.files[f"w1:{HOME}/revisions/owner"] = (
+          "ffffffffffffffff other.test" if trouble == "another Sage's" else f"{Instance.get().id} example.test w9", 0o644)
     commands.mark_removal("w1")
     await manager.remove_worker("w1")
     assert Worker.get_or_none(Worker.hostname == "w1") is None
     assert not any("rm -rf" in command for command in hosts.commands)
     assert notices() == [(*notice, WORKERS_PAGE)]
-    assert ("Its files aren't this Sage's: left alone." in caplog.messages) is (trouble == "another Sage's")
+    assert ("Its files aren't this Sage's or are another worker's: left alone." in caplog.messages) is trouble.startswith("another")
 
   @pytest.mark.parametrize("keeps", ["keeps_tunnels", "keeps_records"])
   async def test_what_cloudflare_will_not_delete_keeps_the_worker_marked_and_known(self, manager, hosts, provider, worker, notices, keeps):

@@ -265,14 +265,11 @@ class ContainersMixin:
         self.request_recovery(container, recovery_incident(state.target, instance.id))
 
     # Runtimes of this Sage's that no container owns any more, on the workers that report.
-    placed = {}
-    for container in containers.values():
-      placed.setdefault(container.worker_id, set()).add(container.id)
     for worker in Worker.select():
       received = WorkerReports().current(worker.hostname)
       for name, reading in (received.snapshot.containers.items() if received is not None else ()):
         orphan, owner = runtime_owner(name), labels_authority(reading.labels)
-        if orphan and orphan not in placed.get(worker.hostname, ()) and owner is not None and owner.instance_id == instance.id:
+        if orphan and orphan not in containers and owner is not None and owner.instance_id == instance.id:
           self.request_orphan_cleanup(worker.hostname, orphan, reading.labels.get(LABEL_APPLICATION))
 
   def request_recovery(self, container: Container, incident: str):
@@ -542,15 +539,15 @@ class ContainersMixin:
     except Exception as error:
       logger.warning(f"Could not list the container placements on {hostname}: {error}")
       return
-    placed, reads = set(), 0
+    reads = 0
     for container in (Container.select(Container, Application, Project).join(Application).join(Project)
                       .where(Container.worker == hostname)):
-      placed.add(container.id)
       if listed.get(container.id, TargetRead("absent")) != Containers().target(container.id):
         self.request_record_read(container)
         reads += 1
     instance_id = Instance.get().id
-    orphans = {container_id for container_id in (directories | listed.keys()) - placed
+    configured = {container.id for container in Container.select(Container.id)}
+    orphans = {container_id for container_id in (directories | listed.keys()) - configured
                if listed.get(container_id, TargetRead("absent")).record is None
                or listed[container_id].record.authority.instance_id == instance_id}
     logger.info(f"{len(directories | listed.keys())} placements on {hostname}: {reads} to read again, {len(orphans)} orphans.")
@@ -567,14 +564,14 @@ class ContainersMixin:
   async def cleanup_orphan(self, hostname: str, container_id: str):
     """Removes what this Sage left on the worker for a container it has no row for: its runtime and its placement,
     volume data included, after what its runtime commands left running, which is stopped whatever is found. Nothing is
-    done while the row is there, once the worker's row is gone, or when its record or runtime is another Sage's, and
-    nothing but that stop when nothing of it is left (what asked for it saw the worker before the container's Delete
-    ended)."""
+    done while the row is there, whichever worker it names, once the worker's row is gone, or when its record or
+    runtime is another Sage's, and nothing but that stop when nothing of it is left (what asked for it saw the worker
+    before the container's Delete ended)."""
     if not Worker.select().where(Worker.hostname == hostname).exists():
       logger.info(f"Worker {hostname} is no longer configured; nothing to clean up.")
       return
-    if Container.select().where((Container.id == container_id) & (Container.worker == hostname)).exists():
-      logger.info(f"Container {container_id} is on {hostname} again; nothing to clean up.")
+    if (container := Container.get_or_none(Container.id == container_id)) is not None:
+      logger.info(f"Container {container_id} is configured, on {container.worker_id}; what is on {hostname} is left alone.")
       return
     instance_id = Instance.get().id
     _, lines = await Tailscale().exec_command(hostname, records_command(config.WORKER_HOME_DIR, container_id), timeout=30, listing=True)

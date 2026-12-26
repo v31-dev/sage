@@ -7,10 +7,17 @@ import type { Container, Worker, WorkerStatus } from '@/services/api'
 import { container } from '../helpers/containers'
 import { worker } from '../helpers/workers'
 
-function mountCard(status: WorkerStatus, overrides: Partial<Container> = {}) {
+function mountCard(
+  status: WorkerStatus,
+  overrides: Partial<Container> = {},
+  reason: string | null = null
+) {
   return mount(WorkerContainerCard, {
     props: {
-      worker: worker('w1', status) as unknown as Worker,
+      worker: {
+        ...worker('w1', status),
+        view: { status, reason, detail: null, ready: false },
+      } as unknown as Worker,
       container: container(overrides),
       loadWorkerStatus: async () => {},
     },
@@ -28,8 +35,24 @@ describe("the worker page's container card", () => {
   beforeEach(() => {
     setActivePinia(createPinia())
   })
-  it('offers Force Delete as an icon while the worker is offline', () => {
-    expect(actions(mountCard('offline'))).toEqual([['', 'Force Delete']])
+  it.each(['offline', 'broken'] as const)(
+    'offers Force Delete as an icon while the worker is %s',
+    status => {
+      expect(actions(mountCard(status))).toEqual([['', 'Force Delete']])
+    }
+  )
+
+  it.each(['owned_elsewhere', 'other_worker'])(
+    'offers Force Delete while its machine is not its own: %s',
+    reason => {
+      const wrapper = mountCard('not ready', {}, reason)
+      expect(actions(wrapper)).toEqual([['', 'Force Delete']])
+    }
+  )
+
+  it('offers no Force Delete while the worker is not ready for another reason', () => {
+    const wrapper = mountCard('not ready', {}, 'setup_failed')
+    expect(wrapper.find('[data-slot=card-action]').exists()).toBe(false)
   })
 
   it('offers no Force Delete while the worker is online', () => {

@@ -81,6 +81,9 @@ describe('indicators', () => {
       { reason: 'stack_down', detail: 'vector, telegraf' },
       'Part of what runs your applications there is down: vector, telegraf',
     ],
+    [{ reason: 'renamed', detail: 'w2' }, 'Its machine has another name in Tailscale now: w2'],
+    [{ reason: 'replaced', detail: null }, 'Another machine has its name in Tailscale now.'],
+    [{ reason: 'other_worker', detail: 'w1' }, 'Its machine is set up as another worker: w1'],
     [{ reason: 'traefik_down', detail: 'ignored' }, "It isn't serving its names."],
     [{ reason: 'something_new', detail: null }, 'something_new'],
   ])('workerReason: %o reads %s', (fields, text) => {
@@ -149,6 +152,7 @@ describe('indicators', () => {
     ['offline', 'error'],
     ['checking', 'busy'],
     ['adding', 'busy'],
+    ['repairing', 'busy'],
     ['rebooting', 'busy'],
     ['removing', 'busy'],
   ] as const)('workerIndicator: %s is %s', (status, state) => {
@@ -158,6 +162,8 @@ describe('indicators', () => {
   it.each([
     ['offline', 'ssh_unreachable', 'error', 'SSH down'],
     ['not ready', 'tailnet_unreachable', 'warning', 'tunnel only'],
+    ['not ready', 'other_worker', 'warning', 'another worker'],
+    ['broken', 'renamed', 'error', 'broken'],
     ['checking', 'manager_offline', 'busy', 'manager offline'],
     ['not ready', 'something_new', 'warning', 'not ready'],
   ] as const)('workerIndicator: %s for %s reads %s %s', (status, reason, state, label) => {

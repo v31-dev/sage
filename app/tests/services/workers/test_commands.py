@@ -3,7 +3,7 @@ import pytest
 from services.builds.commands import begin_build
 from services.db.models import Build, Container, Domain, Worker, WorkerEvent
 from services.updates import UpdateSource
-from services.workers.commands import add_worker, mark_removal, remove_worker, update_worker
+from services.workers.commands import add_worker, mark_removal, record_machine, remove_worker, update_worker
 from utils.errors import Conflict
 
 
@@ -34,6 +34,22 @@ class TestAdd:
     with pytest.raises(Conflict, match="A worker with subdomain eu1 already exists."):
       add_worker("w2", "eu1")
     assert Worker.select().count() == 1
+
+  def test_a_machine_that_is_a_worker_already_is_refused(self, db):
+    add_worker("w1", "eu1", "n1")
+    with pytest.raises(Conflict, match="This machine is already worker w1."):
+      add_worker("w2", "eu2", "n1")
+    add_worker("w2", "eu2")
+    add_worker("w3", "eu3")
+    with pytest.raises(Conflict, match="This machine is already worker w1."):
+      record_machine("w2", "n1")
+    assert [(worker.hostname, worker.node_id) for worker in Worker.select().order_by(Worker.hostname)] == [
+        ("w1", "n1"), ("w2", None), ("w3", None)]
+
+  def test_a_recorded_machine_is_not_replaced(self, db):
+    add_worker("w1", "eu1", "n1")
+    record_machine("w1", "n2")
+    assert stored("w1").node_id == "n1"
 
   @pytest.mark.parametrize("hostname, subdomain, message", [
       ("", "eu1", "hostname is required."),

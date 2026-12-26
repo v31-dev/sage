@@ -226,7 +226,7 @@ class TestStores:
 
   def test_what_a_user_asks_for_and_what_runs_once_is_required(self):
     for name in (*REQUESTS, "build", "backup_automatic", "backup_platform", "restore_platform", "delete_archive", "clear_store",
-                 "add_worker", "remove_worker", "reboot_worker", "resync_worker", "test_s3"):
+                 "add_worker", "repair_worker", "remove_worker", "reboot_worker", "resync_worker", "test_s3"):
       assert TASK_NAMES[name] == Store.REQUIRED, name
 
   def test_only_corrective_work_runs_without_a_record(self):

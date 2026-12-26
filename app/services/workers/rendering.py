@@ -9,6 +9,32 @@ from dataclasses import asdict, dataclass
 import config
 from utils.common import fill
 
+# What `owner_check_command` prints and exits with on a machine that isn't the worker's.
+NOT_OWNED = "sage: this machine is not set up as this worker"
+NOT_OWNED_STATUS = 86
+
+
+def owner_check_command(home: str, instance_id: str, hostname: str, node_id: str | None) -> str:
+  """Ends the shell it runs in unless the machine's owner stamp names this Sage, this worker and the machine recorded for it
+  (`node_id`, None while none is). A stamp without one of the last two passes for it."""
+  def is_or_none(name: str, value: str) -> str:
+    return f'{{ [ -z "${name}" ] || [ "${name}" = {shlex.quote(value)} ]; }}'
+
+  machine = f" && {is_or_none('sage_node', node_id)}" if node_id is not None else ""
+  return (f"sage_id= sage_name= sage_node=; read -r sage_id _ sage_name sage_node _ < {home}/revisions/owner; "
+          f'{{ [ "$sage_id" = {shlex.quote(instance_id)} ] && {is_or_none("sage_name", hostname)}{machine}; }} '
+          f"|| {{ echo {shlex.quote(NOT_OWNED)}; exit {NOT_OWNED_STATUS}; }}")
+
+
+def claim_command(home: str, tmp_dir: str, read: str, stamp: str) -> str:
+  """Writes the owner stamp, only over the one that was `read` (empty for none), so that a claim of another Sage since
+  stays: a link is never made over a file."""
+  owner, new = shlex.quote(f"{home}/revisions/owner"), '"$new"'
+  put = (f"ln {new} {owner}" if not read
+         else f'{{ [ "$(cat {owner})" = {shlex.quote(read)} ] || {{ echo "Its owner stamp changed meanwhile."; exit 1; }}; }} && mv {new} {owner}')
+  return (f"mkdir -p {home}/revisions {tmp_dir} && new=$(mktemp {tmp_dir}/owner.XXXXXX) && trap 'rm -f \"$new\"' EXIT "
+          f"&& printf %s {shlex.quote(stamp)} > {new} && chmod 644 {new} && {put}")
+
 
 def worker_scope(hostname: str) -> str:
   """The queue's scope of the worker, over all it holds: its containers, stack, routes, discovery and certificate files."""
@@ -136,6 +162,7 @@ class InfraInputs:
   edge_subnets: tuple[str, ...]
   subdomain: str
   builds: bool
+  node_id: str
 
 
 @dataclass(frozen=True)
@@ -180,10 +207,10 @@ def render_infrastructure(inputs: InfraInputs, tunnel_token: str, discovery_tunn
       *registry,
       StackFile("vector/config/vector.yml", fill(template("vector/vector.yml"),
                                                  {"IP": inputs.manager_address, "INGEST_PORT": config.INGEST_PORT,
-                                                  "HOSTNAME": inputs.hostname}), 0o644),
+                                                  "HOSTNAME": inputs.hostname, "NODE_ID": inputs.node_id}), 0o644),
       StackFile("telegraf/telegraf.conf", fill(template("telegraf/telegraf.conf"), {
           "IP": inputs.manager_address, "INGEST_PORT": config.INGEST_PORT, "HOSTNAME": inputs.hostname,
-          "TS_IP": inputs.address, "INTERVAL": inputs.report_interval}), 0o644),
+          "NODE_ID": inputs.node_id, "TS_IP": inputs.address, "INTERVAL": inputs.report_interval}), 0o644),
   )
 
 

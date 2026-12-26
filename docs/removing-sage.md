@@ -35,7 +35,7 @@ disabled, and Tailscale with SSH on. Retire the machine, or keep it for other us
 
 A worker that doesn't answer is removed from Sage only: its tunnel and DNS record are deleted, but everything on the
 machine stays and keeps running. Clean it up by hand as root once you can reach it. First check that it was this
-Sage's: the file holds an id and the domain of the Sage that set it up.
+Sage's: the file holds an id and the domain of the Sage that set it up, and the worker's name.
 
 ```bash
 cat /opt/sage/revisions/owner

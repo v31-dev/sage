@@ -768,6 +768,11 @@ class TestOrphans:
     await manager.observe_containers()
     assert cleanups(manager) == []
 
+  async def test_a_reported_runtime_of_another_workers_container_is_not_an_orphan(self, manager, containers):
+    reported_runtime("w1", containers[1].id, runtime_labels(authority(containers[1]), "d1", "demo-web"))
+    await manager.observe_containers()
+    assert cleanups(manager) == []
+
   async def test_a_listing_finds_this_sages_orphan_records_and_bare_directories(self, manager, containers, caplog):
     caplog.set_level("INFO")
     for orphan, authority_ in (("0f0f0f0f0f0f0f0f", Authority(Instance.get().id, "1111111111111111", "0f0f0f0f0f0f0f0f")),
@@ -779,8 +784,8 @@ class TestOrphans:
     on_worker("w1", placement_dir(config.WORKER_HOME_DIR, containers[1].id)).mkdir(parents=True)
     await manager.list_records("w1")
     assert sorted(params["container_id"] for params, _, _ in cleanups(manager)) == sorted(
-        ["0d0d0d0d0d0d0d0d", "0f0f0f0f0f0f0f0f", containers[1].id])
-    assert "5 placements on w1: 1 to read again, 3 orphans." in caplog.messages
+        ["0d0d0d0d0d0d0d0d", "0f0f0f0f0f0f0f0f"])
+    assert "5 placements on w1: 1 to read again, 2 orphans." in caplog.messages
 
 
 class TestQueuedRequests:

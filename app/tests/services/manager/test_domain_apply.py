@@ -51,6 +51,9 @@ class Hosts:
   def ssh(self, hostname):
     return self.found.get(hostname, "unobserved")
 
+  def mismatch(self, hostname):
+    return None
+
   def address(self, hostname):
     return self.addresses.get(hostname)
 
@@ -195,6 +198,11 @@ class Provider:
         self.zone.pop(comment, None)
         for name, content in wanted.items():
           self.others.append({"id": f"{comment}/{name}", "comment": comment, "name": name, "content": content, **fields})
+
+  def delete_record(self, record):
+    if self.fails:
+      raise Exception(self.fails)
+    self.others = [held for held in self.others if held["id"] != record["id"]]
 
   def held(self):
     return sorted((record["comment"], record["name"], record["content"], record.get("type"), record.get("proxied"))

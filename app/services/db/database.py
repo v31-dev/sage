@@ -61,12 +61,14 @@ class Database(Base):
   def snapshot(self, path: Path):
     """Copies the live database to `path` as a platform backup holds it: its configuration, without the history or
     the Backup rows (they mirror the store, whose discovery rebuilds them) and without the containers' intents and their
-    params (a restore stops every container until it is deployed again), compacted. Blocking: offload it."""
+    params (a restore stops every container until it is deployed again) or the workers' removal marks (the worker may
+    have been added again since), compacted. Blocking: offload it."""
     with closing(sqlite3.connect(path)) as copy:
       db.connection().backup(copy)
       for model in (*HISTORY, Backup):
         copy.execute(f'DELETE FROM "{model._meta.table_name}"')
       copy.execute(f'UPDATE "{Container._meta.table_name}" SET intent = NULL, intent_params = NULL')
+      copy.execute(f'UPDATE "{Worker._meta.table_name}" SET removing = 0')
       copy.commit()
       copy.execute("VACUUM")
 

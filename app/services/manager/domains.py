@@ -6,7 +6,7 @@ import shlex
 from datetime import datetime
 
 import config
-from services.cloudflare import Cloudflare, cloudflare_scope
+from services.cloudflare import WORKER_RECORDS, Cloudflare, cloudflare_scope, taken_over
 from services.containers.state import container_reference
 from services.db.models import Application, Container, Domain, Project, Worker
 from services.domains.callers import domain_file, worker_fingerprints
@@ -234,8 +234,8 @@ class DomainsMixin:
 
   async def reconcile_dns(self):
     """Lists the Cloudflare zone and tunnels once, removes orphaned domain DNS records, syncs drifted public domain
-    CNAMEs, syncs discovery DNS records (`discovery.int.<domain>` and `discovery.<domain>`), and checks each workable
-    worker for Cloudflare drift. Wakes worker reconciliation if any domain DNS changed."""
+    CNAMEs, syncs discovery DNS records (`discovery.int.<domain>` and `discovery.<domain>`), removes a worker's record at
+    a name that is another worker's now, and checks each workable worker for Cloudflare drift. Wakes worker reconciliation if any domain DNS changed."""
     cloudflare, failures = Cloudflare(), []
     subdomains = {worker.hostname: worker.subdomain
                   for worker in Worker.select(Worker.hostname, Worker.subdomain) if is_workable(worker.hostname)}
@@ -353,6 +353,18 @@ class DomainsMixin:
             zone=current_zone, type="CNAME", proxied=True)
       except Exception as error:
         failures.append(f"service discovery DNS could not be updated: {error}")
+
+      # The workers are read after the zone was listed, so that a record written for a newer subdomain isn't taken for one
+      # of an older.
+      names = {name: comment for worker in Worker.select(Worker.hostname, Worker.subdomain)
+               for comment, records in cloudflare.worker_records(worker.hostname, worker.subdomain).items() for name in records}
+      for record in taken_over(current_zone, names):
+        try:
+          await run_in_executor_with_context(cloudflare.delete_record, record)
+        except Exception as error:
+          failures.append(f"{record['name']} still leads to worker {record['comment'].removeprefix(WORKER_RECORDS)} too: {error}")
+        else:
+          current_zone.remove(record)
 
       if not isinstance(tunnels, Exception):
         for hostname, subdomain in subdomains.items():
