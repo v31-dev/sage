@@ -4,6 +4,7 @@ import re
 
 from services.builds.decisions import REPO
 from values.headers import APPLICATION_OWN_HEADERS, SECURITY_HEADERS
+from values.routing import unreadable
 
 MAX_RESPONSE_HEADERS = 50
 MAX_HEADER_VALUE_LENGTH = 4096
@@ -209,14 +210,10 @@ def validate_response_headers(headers: dict | None) -> dict | None:
       continue
     if len(value) > MAX_HEADER_VALUE_LENGTH or CONTROL_CHARACTERS.search(value):
       raise ValueError(f"Invalid value for header {name}: one line of at most {MAX_HEADER_VALUE_LENGTH} characters.")
+    if found := unreadable(value):
+      raise ValueError(f"Invalid value for header {name}: {found!r} can't be sent. Use plain ASCII characters, without '{{{{'.")
     if value.strip() != SECURITY_HEADERS.get(known):
       changes[known or name] = value.strip()
   if len(changes) > MAX_RESPONSE_HEADERS:
     raise ValueError(f"An application can change at most {MAX_RESPONSE_HEADERS} response headers.")
   return changes or None
-
-
-def response_headers(changes: dict | None) -> dict[str, str]:
-  """What the application's HTTP names send: Sage's security headers with the application's changes over them, less
-  those the application sends itself."""
-  return {name: value for name, value in {**SECURITY_HEADERS, **(changes or {})}.items() if value is not None}

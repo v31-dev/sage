@@ -44,6 +44,8 @@ def update_project(project: str, data: dict = Body(...)):
   updated, changed = commands.patch_project(project, data)
   if changed:
     Manager().project_edited(updated.name, changed)
+    if "env" in changed:
+      Manager().env_edited(updated.name)
   return project_payload(updated)
 
 

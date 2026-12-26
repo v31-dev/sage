@@ -12,7 +12,7 @@ from services.certs import Certs
 from services.cloudflare import Cloudflare, blocking_records
 from services.containers.decisions import ContainerView
 from services.db.models import Application, Container, Domain, DomainCaller, Worker
-from services.domains.config import DomainConfig, parse_route_listing, routes_command
+from services.domains.config import DomainConfig, parse_route_listing, remove_unreadable_command, routes_command
 from services.domains.decisions import RouteObservation
 from services.domains.discovery import files_command
 from services.domains.state import Domains
@@ -97,6 +97,12 @@ class Hosts:
           f"{path}:{line}" for path, content in files for line in content.splitlines() if "Sage-Endpoints: " in line]
     if command.startswith("ids=$(docker network ls"):
       return 0, list(self.networks.get(hostname, []))
+    for (host, path), content in list(self.files.items()):
+      if host == hostname and command == remove_unreadable_command(path):
+        unreadable = "{{" in content or "\\ud83d" in content
+        if unreadable:
+          del self.files[(host, path)]
+        return 0, ["removed"] if unreadable else []
     if command.startswith("rm -f ") or command.startswith("rm -rf "):
       tail = command.split(" -- ", 1)[-1] if " -- " in command else command.split(" ", 2)[-1]
       for path in tail.split():
@@ -409,6 +415,67 @@ class TestWorkerReconcile:
     assert hosts.route("w1", d1) == fingerprint(d1)
     assert Domains().route_error(d1.id, "w1", fingerprint(d1)) is None
 
+  @pytest.mark.parametrize("value", ["{{nonce}}", "hi \U0001f600", "caf\u00e9"])
+  async def test_a_header_traefik_cannot_read_stops_only_its_own_domain(
+          self, manager, container, project, hosts, notices, value):
+    bad = Domain.create(name="shop", type="public", port=8080, container=container)
+    other = Application.create(project=project, name="other", label="Other", image="x")
+    good = Domain.create(name="api", type="public", port=8081, container=Container.create(application=other, worker="w1"))
+    await manager.reconcile_worker("w1")
+    last = hosts.files[("w1", f"{DYNAMIC}/domain-{bad.id}.yml")]
+
+    Application.update(response_headers={"X-Note": value}).where(Application.id == container.application_id).execute()
+    Domain.update(port=9000).where(Domain.id == good.id).execute()
+    await manager.reconcile_worker("w1")
+
+    assert hosts.files[("w1", f"{DYNAMIC}/domain-{bad.id}.yml")] == last
+    assert hosts.route("w1", good) == fingerprint(good)
+    view = state(manager, bad).view
+    assert (view.status, view.reason) == ("error", "route") and "can't be sent" in view.error
+    assert [(level, link) for level, _, link in notices()] == [("error", f"{MANAGER}/domains")]
+
+    Application.update(response_headers={"X-Note": "fine"}).where(Application.id == container.application_id).execute()
+    await manager.reconcile_worker("w1")
+    assert hosts.route("w1", bad) == fingerprint(bad)
+    assert Domains().route_error(bad.id, "w1", fingerprint(bad)) is None
+
+  @pytest.mark.parametrize("env, said", [
+      ("", "${app.V} in header X-V"), ("V=", "blank"), ("V=a\x00b", "can't be sent"),
+      ("V={{nonce}}", "can't be sent"), ("V=caf\u00e9", "can't be sent"),
+  ])
+  async def test_a_header_whose_reference_gives_nothing_to_send_keeps_the_last_file(
+          self, manager, public, hosts, notices, env, said):
+    Application.update(response_headers={"X-V": "${app.V}"}, env="V=1").execute()
+    await manager.reconcile_worker("w1")
+    last = hosts.files[("w1", f"{DYNAMIC}/domain-{public.id}.yml")]
+    assert '"X-V": "1"' in last
+
+    Application.update(env=env).execute()
+    await manager.reconcile_worker("w1")
+    assert hosts.files[("w1", f"{DYNAMIC}/domain-{public.id}.yml")] == last
+    view = state(manager, public).view
+    assert (view.status, view.reason) == ("error", "route") and said in view.error
+    assert len(notices()) == 1
+
+    Application.update(env="V=1").execute()
+    await manager.reconcile_worker("w1")
+    assert state(manager, public).view.error is None
+
+  @pytest.mark.parametrize("fails", [False, True])
+  async def test_a_file_already_there_that_traefik_cannot_read_is_removed(self, manager, public, hosts, notices, fails):
+    path = f"{DYNAMIC}/domain-{public.id}.yml"
+    Application.update(response_headers={"X-Note": "{{nonce}}"}).execute()
+    hosts.files[("w1", path)] = DomainConfig.capture(Domain.get_by_id(public.id), "example.test").route()
+    if fails:
+      hosts.fails = remove_unreadable_command(path)
+      with pytest.raises(TaskFailed):
+        await manager.reconcile_worker("w1")
+    else:
+      await manager.reconcile_worker("w1")
+    assert (("w1", path) in hosts.files) is fails
+    assert state(manager, public).view.status == "error"
+    assert len(notices()) == (2 if fails else 1)
+
   async def test_route_write_failure_immediately_publishes_offline_in_same_pass_while_running(
           self, manager, container, hosts):
     domain = Domain.create(name="shop", type="public", port=8080, container=container, service="shop")
@@ -500,8 +567,8 @@ class TestWorkerReconcile:
 
     own = hosts.files[("w1", f"{DYNAMIC}/domain-{internal.id}.yml")]
     passthrough = hosts.files[("w2", f"{DYNAMIC}/domain-{internal.id}.yml")]
-    assert "ClientIP(`172.21.0.0/16`)" in own and f"domain_{internal.id}:" in own
-    assert "ClientIP(`172.31.0.0/16`)" in passthrough and "100.64.0.2:443" in passthrough and "passthrough: true" in passthrough
+    assert "ClientIP(`172.21.0.0/16`)" in own and f'"domain_{internal.id}":' in own
+    assert "ClientIP(`172.31.0.0/16`)" in passthrough and "100.64.0.2:443" in passthrough and '"passthrough": true' in passthrough
     assert state(manager, internal).view.status == "synced"
 
 

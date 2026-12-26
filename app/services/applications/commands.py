@@ -88,7 +88,7 @@ def patch_project(name: str, fields: dict) -> tuple[Project, set[str]]:
   return project, changed
 
 
-def patch_global_env(fields: dict) -> GlobalEnv:
+def patch_global_env(fields: dict) -> tuple[GlobalEnv, set[str]]:
   """Saves the global env (`env`); every application's inputs may read it, so their pages are sent again when it
   changed."""
   with write():
@@ -97,7 +97,7 @@ def patch_global_env(fields: dict) -> GlobalEnv:
     applications = list(Application.select()) if changed else []
   for application in applications:
     _shown_changed(application)
-  return global_env
+  return global_env, changed
 
 
 def delete_project(name: str):

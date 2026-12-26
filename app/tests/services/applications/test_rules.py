@@ -5,11 +5,10 @@ from itertools import islice
 import pytest
 from croniter import croniter
 
-from services.applications.rules import (MAX_RESPONSE_HEADERS, apply_type, backup_schedule_cron, check_mounts, response_headers,
-                                         validate_backup_schedule, validate_cpu_limit, validate_file_content, validate_file_path,
-                                         validate_health_check, validate_image, validate_memory_limit, validate_repo, validate_response_headers,
-                                         validate_volume_path)
-from values.headers import APPLICATION_OWN_HEADERS, SECURITY_HEADERS
+from services.applications.rules import (MAX_RESPONSE_HEADERS, apply_type, backup_schedule_cron, check_mounts, validate_backup_schedule,
+                                         validate_cpu_limit, validate_file_content, validate_file_path, validate_health_check, validate_image,
+                                         validate_memory_limit, validate_repo, validate_response_headers, validate_volume_path)
+from values.headers import APPLICATION_OWN_HEADERS, SECURITY_HEADERS, response_headers
 
 
 @pytest.mark.parametrize("image", ["nginx", "nginx:1.27", "ghcr.io/org/app:v1.2", "registry.test:5000/app@sha256:abc123", "a_b-c.d", None, ""])
@@ -252,11 +251,16 @@ class TestResponseHeaders:
       ({"X-Bad Name": "v"}, "Invalid header name"),
       ({"X-A": "one\r\nSet-Cookie: a=b"}, "one line"),
       ({"X-A": "a\x00b"}, "one line"),
+      ({"X-A": "{{nonce}}"}, "can't be sent"),
+      ({"X-A": "hi \U0001f600"}, "can't be sent"),
+      ({"Content-Security-Policy": "caf\u00e9"}, "can't be sent"),
+      ({"X-A": "a\ud800"}, "can't be sent"),
       ({"Content-Security-Policy": "v" * 4097}, "one line"),
       ({"x-frame-options": "DENY", "X-Frame-Options": "SAMEORIGIN"}, "given twice"),
       ({"X-App": None, "x-app": "b"}, "given twice"),
       ({f"X-H{n}": "v" for n in range(MAX_RESPONSE_HEADERS + 1)}, "at most"),
-  ], ids=["not-a-map", "an-x-name-with-a-space", "a-line-break", "a-nul", "too-long", "a-default-twice", "an-x-twice",
+  ], ids=["not-a-map", "an-x-name-with-a-space", "a-line-break", "a-nul", "a-template", "an-emoji", "an-accent",
+          "half-a-character", "too-long", "a-default-twice", "an-x-twice",
           "too-many"])
   def test_a_header_sage_cannot_send_is_refused(self, headers, message):
     with pytest.raises(ValueError, match=message):

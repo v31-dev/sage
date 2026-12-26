@@ -52,7 +52,7 @@ def normalize_origins(value: list[str] | str | None) -> list[str] | None:
       continue
     if origin not in ("*", "null"):
       try:
-        if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in origin) or "@" in origin or "\\" in origin:
+        if any(char.isspace() or ord(char) < 32 or ord(char) == 127 or char in "@\\{}" for char in origin):
           raise ValueError()
         url = AnyHttpUrl(origin)
         if url.path not in (None, "/") or url.query is not None or url.fragment is not None or "*" in url.host:

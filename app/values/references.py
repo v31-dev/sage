@@ -48,3 +48,14 @@ def fill_lines(text: str, levels: dict[str, Values], where: str,
     values[key.strip()] = (value[1:-1] if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"" else value,
                            unset)
   return "\n".join(lines) + ("\n" if text.endswith("\n") else ""), values, tuple(dict.fromkeys(missing))
+
+
+def env_levels(env: str, project_env: str, global_env: str) -> tuple[str, dict[str, Values], tuple[str, ...]]:
+  """The application's env with its references filled, the values of every level by its name, and the references in the
+  application's env that weren't filled: the global env's lines are filled from those above them, the project's env's
+  from the global env and its own lines above, and the application's env's from both and its own lines above."""
+  _, global_values, _ = fill_lines(global_env, {}, "the global environment", own="global")
+  _, project_values, _ = fill_lines(project_env, {"global": global_values}, "the project's environment", own="project")
+  levels = {"global": global_values, "project": project_values}
+  env, app_values, missing = fill_lines(env, levels, "Environment variables", own="app")
+  return env, {**levels, "app": app_values}, missing

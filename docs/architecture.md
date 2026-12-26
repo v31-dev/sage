@@ -269,7 +269,9 @@ Current traffic and naming patterns are driven by Cloudflare, Traefik, and Tails
 Each Domain record owns its DNS and Traefik synchronization result. A record is synced once both effects have
 completed for its desired configuration. Per-worker control reconciliation (`reconcile_worker`, on demand and every
 two minutes under `worker:<host>:control`) converges Traefik networks, certificates, domain routing files (including
-orphan removal) and discovery files in one ordered pass. Global DNS reconciliation (`reconcile_dns`, on demand and
+orphan removal) and discovery files in one ordered pass. Traefik loads all its files or none, and runs each as a
+template, so a Domain's file it couldn't read is never written: that Domain shows the error and keeps its last file,
+unless that one can't be read either and is removed. Global DNS reconciliation (`reconcile_dns`, on demand and
 every five minutes under `cloudflare`) cleans orphaned domain DNS records, syncs drifted public domain CNAMEs and
 discovery DNS records, and checks workable workers for Cloudflare drift. A container's availability changing wakes
 reconciliation; a worker's readiness changing wakes reconciliation. Domain sync status remains separate from the
@@ -427,7 +429,7 @@ it. For Pocket ID that is `TRUST_PROXY` with those ranges. Two settings look rig
 Each HTTP Domain has an optional **Allowed origins** field, one origin per line. Blank allows its own current
 HTTPS origin. Use full origins such as `https://app.example.com` or `http://localhost:5173`, without a path; `*`
 allows any origin. The standard `null` origin token is also accepted. Names, default ports and root URLs are
-normalized when saved. Clearing an override restores the implicit own origin.
+normalized when saved, and a host with `{` or `}` is refused. Clearing an override restores the implicit own origin.
 
 For a frontend at `https://app.example.com` calling service `app-api`, assign that service to backend Domains
 `app-api-1.example.com` and `app-api-2.example.com` and put `https://app.example.com` in each backend's allowed
@@ -455,8 +457,15 @@ browser, or none if it sends none. `X-Frame-Options` stays Sage's; browsers igno
 `frame-ancestors`. A change holds only header names and values: another name, or a value that is empty or the
 default, is dropped without an error, so every other security header always sends at least its default; a header Sage
 can't send (an `X-` name that isn't a header token, a
-value over one line or too long, a name given twice) is refused. Sage's headers replace the application's own ones of
-the same name. They are part of each Domain's route and its fingerprint, so an edit that changes them applies its
+value over one line, too long, not plain ASCII or with a `{{`, a name given twice) is refused. Sage's headers replace the application's own ones of
+the same name.
+
+A value can hold [env references](#env-references), whose values anyone who gets a response can read. They are filled in
+as the route is written, from the env saved now rather than the one deployed, so an env edit applies again the routes
+that refer to env values, without a Deploy. A reference that isn't set, or one that leaves a header blank or with text
+that can't be sent, puts the application's HTTP Domains in error with why, and their last routing files stay.
+
+The headers are part of each Domain's route and its fingerprint, so an edit that changes them applies its
 Domains, and a changed default reaches every Domain through the Domain pass. TCP names send none.
 
 Discovery remains readable from any origin. A Domain's `HEAD /ping` latency probe also allows any origin, exposes
@@ -508,7 +517,7 @@ Relationships are centered on:
 
 ### Env References
 
-An application's env, build args, build secrets, command and [files](#application-files) can refer to env values by level: `${global.KEY}` (the
+An application's env, build args, build secrets, command, [files](#application-files) and [response headers](#response-headers) can refer to env values by level: `${global.KEY}` (the
 global env, set from the Applications page), `${project.KEY}` (its project's env) and `${app.KEY}` (the application's
 own env). The level's name is read in any case (`${APP.KEY}`), the key as written. Any other `$` is plain text, so
 shell, Compose and config syntaxes pass through (`values/references.py`), and Sage escapes it in what Compose reads
@@ -522,7 +531,7 @@ it:
 | The global env | its lines above |
 | A project's env | the global env, its lines above |
 | An application's env | the global and project envs, its lines above |
-| Build args, build secrets, command, files | all three |
+| Build args, build secrets, command, files, response headers | all three |
 
 A value is used without its surrounding quotes. A reference that isn't set (a key its level lacks, a line below, a
 level the text can't refer to) refuses the Deploy, naming it, while a missing reference inside the global or project

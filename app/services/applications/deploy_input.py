@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from services.db.models import Application, File, GlobalEnv, Project, Volume, db
 from values.key_values import without_keys
 from values.names import qualified_name
-from values.references import fill, fill_lines
+from values.references import env_levels, fill, fill_lines
 
 # What Sage takes from an application's fields for its own pulls and builds, and never passes into its container:
 # `GIT_AUTH_TOKEN` (a build secret BuildKit and `git ls-remote` read) and `DOCKER_AUTH_CONFIG` (a Docker `config.json`
@@ -29,14 +29,10 @@ class ResolvedFields:
 
 def resolve_fields(env: str, args: str, build_secrets: str, command: str, project_env: str,
                    global_env: str, files: tuple[tuple[str, str, str], ...] = ()) -> ResolvedFields:
-  """The fields with their references filled: the global env's lines from those above them, the project's env's from
-  the global env and its own lines above, the application's env's from both and its own lines above, and the build
-  args, build secrets, command and each file's content, (id, path, content), from all three. A reference missing in
-  the global or project env counts only where its key is used."""
-  _, global_values, _ = fill_lines(global_env, {}, "the global environment", own="global")
-  _, project_values, _ = fill_lines(project_env, {"global": global_values}, "the project's environment", own="project")
-  levels = {"global": global_values, "project": project_values}
-  env, levels["app"], env_missing = fill_lines(env, levels, "Environment variables", own="app")
+  """The fields with their references filled: the envs' as `env_levels` says, and the build args, build secrets, command
+  and each file's content, (id, path, content), from all three levels. A reference missing in the global or project
+  env counts only where its key is used."""
+  env, levels, env_missing = env_levels(env, project_env, global_env)
   args, _, args_missing = fill_lines(args, levels, "Build arguments")
   build_secrets, _, secrets_missing = fill_lines(build_secrets, levels, "Build secrets")
   command, command_missing = fill(command, levels, "Command")

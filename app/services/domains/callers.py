@@ -78,8 +78,8 @@ def domain_file(config: DomainConfig, worker: str, networks: dict[str, tuple[str
   """The Domain's `domain-<id>.yml` on `worker`, given its applications' networks there (subnets by container id) and
   the Domain's worker's address, with the fingerprint its header carries: on its own worker its route, with routers
   for the callers there; on another, routers passing those callers' connections through to its worker. Routers let
-  through only the allowed containers' subnets, so a file with none has no router. None while the address a remote
-  file needs isn't known."""
+  through only the allowed containers' subnets, so a file with none has no router. A file with callers is JSON, which
+  is YAML with every text quoted. None while the address a remote file needs isn't known."""
   fingerprint = worker_fingerprints(config, {worker: networks}, address)[worker]
   if fingerprint is None:
     return None
@@ -105,7 +105,7 @@ def domain_file(config: DomainConfig, worker: str, networks: dict[str, tuple[str
         "routers": {router: {"rule": f"HostSNI(`{config.host}`) && ({callers})", "entryPoints": [entry_point],
                              "service": router, "tls": {"passthrough": True}}},
         "services": {router: {"loadBalancer": {"servers": [{"address": f"{address}:{port}"}]}}}}
-  return fingerprint, f"# sage-domain {config.domain_id} {fingerprint}\n{yaml.safe_dump(body, sort_keys=True)}"
+  return fingerprint, f"# sage-domain {config.domain_id} {fingerprint}\n{json.dumps(body, ensure_ascii=False, indent=2, sort_keys=True)}\n"
 
 
 def allowing(application_id: int) -> list[str]:

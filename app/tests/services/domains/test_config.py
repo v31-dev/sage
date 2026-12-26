@@ -1,13 +1,14 @@
+import subprocess
 from dataclasses import FrozenInstanceError
 
 import pytest
 import yaml
 
-from services.applications.rules import response_headers
 from services.db.models import Application, Container, Domain, DomainCaller, Worker
 from services.domains.config import (ROUTING_DIGEST, DomainConfig, address, allowed_origins, domain_artifact_name, domain_artifact_owner, host,
-                                     parse_route_listing, validate_port)
+                                     parse_route_listing, remove_unreadable_command, validate_port)
 from utils.common import new_id
+from values.headers import response_headers
 
 ID = "0123456789abcdef"
 
@@ -78,6 +79,17 @@ def test_the_internal_default_origin_follows_its_workers_subdomain(red, worker):
   domain = Domain.create(name="app", type="internal", port=80, container=red, namespace_worker=worker)
   Worker.update(subdomain="blue").where(Worker.hostname == worker.hostname).execute()
   assert allowed_origins(Domain.get_by_id(domain.id), "example.test") == ("https://app.blue.int.example.test",)
+
+
+@pytest.mark.parametrize("content, removed", [
+    ('X-A: "{{nonce}}"', True), (r'X-A: "\ud83d\ude00"', True), (r'X-A: "\uD83D\uDE00"', True),
+    ('X-A: "a{b}"', False), (r'X-A: "\u00e9"', False),
+])
+def test_only_a_file_traefik_cannot_read_is_removed(tmp_path, content, removed):
+  path = tmp_path / "domain 1.yml"
+  path.write_text(content)
+  ran = subprocess.run(["sh", "-c", remove_unreadable_command(str(path))], capture_output=True, text=True, check=True)
+  assert (ran.stdout == "removed\n", path.exists()) == (removed, not removed)
 
 
 @pytest.mark.parametrize("port", [1, 80, 65535])

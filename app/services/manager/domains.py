@@ -10,7 +10,8 @@ from services.cloudflare import Cloudflare, cloudflare_scope
 from services.containers.state import container_reference
 from services.db.models import Application, Container, Domain, Project, Worker
 from services.domains.callers import domain_file, worker_fingerprints
-from services.domains.config import ROUTE_FIELDS, DomainConfig, domain_artifact_name, domain_artifact_owner, parse_route_listing, routes_command
+from services.domains.config import (DomainConfig, domain_artifact_name, domain_artifact_owner, parse_route_listing, remove_unreadable_command,
+                                     routes_command)
 from services.domains.decisions import RouteObservation, dns_conforms
 from services.domains.state import Domains, DomainState, domain_payload, domain_state
 from services.domains.updates import domain_changed
@@ -24,6 +25,8 @@ from utils.common import get_env, utcnow
 from utils.executor import run_in_executor_with_context
 from utils.logging import TaskFailed
 from utils.queue import OnConflict
+from values.headers import refers_to_env
+from values.routing import unreadable
 
 logger = logging.getLogger(__name__)
 
@@ -117,11 +120,28 @@ class DomainsMixin:
     self.wake_routing()
 
   def application_edited(self, application_id: int, changed: set[str]):
-    """After an application's edit changed these fields (its command): wakes the workers hosting routes for the
-    application's domains when a route field changed (response headers affect routing files only, not DNS)."""
-    if not changed & ROUTE_FIELDS:
+    """After an application's edit changed these fields (its command): its routes are applied again when its response
+    headers changed, or the env they refer to."""
+    if "response_headers" in changed:
+      self._wake_routes([application_id])
+    elif "env" in changed:
+      application = Application.get_or_none(Application.id == application_id)
+      if application is not None and refers_to_env(application.response_headers):
+        self._wake_routes([application_id])
+
+  def env_edited(self, project: str | None = None):
+    """After an edit of a project's env or the global one (`project` None): applies again the routes of the
+    applications that can read it whose response headers refer to env values."""
+    query = Application.select() if project is None else Application.select().where(Application.project == project)
+    self._wake_routes([application.id for application in query if refers_to_env(application.response_headers)])
+
+  def _wake_routes(self, application_ids: list[int]):
+    """Wakes the workers with a routing file of the applications' HTTP domains: headers are part of no DNS record and
+    TCP names send none."""
+    if not application_ids:
       return
-    domains = list(Domain.select().join(Container).where(Container.application == application_id))
+    domains = list(Domain.select().join(Container).where(
+        Container.application.in_(application_ids) & (Domain.type != "tcp")))
     for hostname in sorted({worker for domain in domains for worker in capture(domain).workers}):
       self.request_worker_reconcile(hostname)
 
@@ -130,7 +150,8 @@ class DomainsMixin:
     """Lists `domain-*.yml` headers on `hostname` before reading `Domain` rows, removes obsolete files, writes drifted
     or missing routes for every Domain targeting `hostname`, and records route observations and errors. Returns
     `(worker_failures, route_failures)` so per-domain route write failures (already notified to `/domains`) do not emit
-    a duplicate `/workers/<h>` notice."""
+    a duplicate `/workers/<h>` notice. A file Traefik couldn't read, or whose headers' references can't be filled in, is
+    never written: only its Domain is in error, its last file stays, and the pass itself hasn't failed."""
     home = config.WORKER_HOME_DIR
     dynamic = f"{home}/traefik/dynamic"
     worker_failures, route_failures = [], []
@@ -162,6 +183,16 @@ class DomainsMixin:
                                if domain_id in listed else RouteObservation("absent"))
         continue
       written, content = rendered
+      refusal = snapshot.refusal if hostname == snapshot.worker else None
+      if refusal is None and (found := unreadable(content)):
+        refusal = f"its response headers or allowed origins contain {found!r}, which can't be sent"
+      if refusal is not None:
+        try:
+          await self._refuse_route(domain, snapshot, hostname, written, refusal, domain_id in listed)
+        except Exception as error:
+          worker_failures.append(f"the routing file of {snapshot.host or domain.name}, which can stop Traefik from loading any "
+                                 f"other, could not be removed: {error or type(error).__name__}")
+        continue
       if force or listed.get(domain_id) != written:
         try:
           await Tailscale().sync_file(hostname, config.TEMPLATES_DIR / "worker/file", f"{dynamic}/{snapshot.filename}",
@@ -177,6 +208,22 @@ class DomainsMixin:
       Domains().record_route(domain, hostname, RouteObservation("present", written), clear_error=True)
     logger.info(f"Routes on {hostname}: {written_count} file(s) written.")
     return worker_failures, route_failures
+
+  async def _refuse_route(self, domain: Domain, snapshot: DomainConfig, hostname: str, fingerprint: str, reason: str,
+                          present: bool):
+    """Records and tells that the Domain's file can't be written, with why, and removes the one there if
+    Traefik can't read it either, which would stop every other Domain's from being loaded. Raises when that fails."""
+    name = snapshot.host or domain.name
+    Domains().record_route(domain, hostname, RouteObservation("present" if present else "absent"))
+    Domains().record_route_error(domain, hostname, fingerprint, reason)
+    Notifications().notify(f"Domain {name}: its routing was not updated on {hostname}: {reason}.", "error", "/domains",
+                           ("reconcile_worker", hostname, snapshot.domain_id))
+    if present:
+      _, lines = await Tailscale().exec_command(hostname, remove_unreadable_command(
+          f"{config.WORKER_HOME_DIR}/traefik/dynamic/{snapshot.filename}"), timeout=30, listing=True)
+      if "removed" in lines:
+        Domains().record_route(domain, hostname, RouteObservation("absent"))
+        logger.warning(f"Removed the routing file of {name} from {hostname}: Traefik can't read it.")
 
   def request_dns_reconcile(self, scheduled: bool = False):
     """Queues the global Cloudflare DNS reconciliation for domains, discovery and worker drift: the `scheduled` pass, or

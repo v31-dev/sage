@@ -70,6 +70,41 @@ class TestWakeups:
       assert manager.domain_states([fresh])[domain.id].view.status == "synced"
     assert '"X-App"' not in hosts.files[("w2", f"{DYNAMIC}/domain-{other.id}.yml")]
 
+  async def test_an_env_edit_applies_again_only_the_routes_whose_headers_refer_to_env_values(
+          self, manager, public, application, hosts):
+    other_application = Application.create(project=application.project, name="api", label="API", image="nginx",
+                                           response_headers={"X-App": "v1"})
+    Domain.create(name="other", type="public", port=80, container=Container.create(application=other_application, worker="w2"))
+    def sent(): return hosts.files[("w1", f"{DYNAMIC}/domain-{public.id}.yml")]
+
+    manager.application_edited(application.id, application_commands.patch_application(application.id, {"env": "V=1"}))
+    manager.env_edited()
+    assert queued(manager) == []
+
+    manager.application_edited(application.id, application_commands.patch_application(
+        application.id, {"response_headers": {"X-V": "${app.V} ${project.P} ${global.G}"}, "env": "V=2"}))
+    application_commands.patch_project("demo", {"env": "P=3"})
+    application_commands.patch_global_env({"env": "G=4"})
+    await manager.run()
+    assert '"X-V": "2 3 4"' in sent()
+
+    manager.application_edited(application.id, application_commands.patch_application(application.id, {"env": "V=5"}))
+    assert {key for key, *_ in queued(manager)} == {("reconcile_worker", "w1")}
+    await manager.run()
+    assert '"X-V": "5 3 4"' in sent()
+
+    application_commands.patch_project("demo", {"env": "P=4"})
+    manager.env_edited("demo")
+    assert {key for key, *_ in queued(manager)} == {("reconcile_worker", "w1")}
+    await manager.run()
+    assert '"X-V": "5 4 4"' in sent()
+
+    application_commands.patch_global_env({"env": "G=6"})
+    manager.env_edited()
+    assert {key for key, *_ in queued(manager)} == {("reconcile_worker", "w1")}
+    await manager.run()
+    assert '"X-V": "5 4 6"' in sent()
+
 
 class TestDnsReconcile:
   async def test_lists_zone_once_syncs_drifted_cname_and_discovery_and_does_not_wake_workers_on_noop(
