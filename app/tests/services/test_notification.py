@@ -1,10 +1,11 @@
+import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
+import httpx
 import pytest
-import requests
 
 import config
 from services import notification
@@ -16,37 +17,31 @@ from services.updates import UpdateFeed, Updates
 from tests.conftest import Signals
 from utils import retry as retry_module
 
-URL = "https://discord.test/api/webhooks/1/SECRET-TOKEN"
+URL = "https://discord.com/api/webhooks/1/SECRET-TOKEN"
 
 
 def http_response(status):
-  response = requests.Response()
-  response.status_code = status
-  response.url = URL
-  return response
+  return httpx.Response(status, request=httpx.Request("POST", URL))
 
 
 def discord_payload(instance, source="manager example.test"):
   return CHANNELS["discord_webhook"]["payload"](instance, source)
 
 
-class FakeSession:
-  def __init__(self):
-    self.calls = []
-    self.outcome = http_response(204)
-
-  def request(self, method, url, **kwargs):
-    self.calls.append((method, url, kwargs))
-    if isinstance(self.outcome, Exception):
-      raise self.outcome
-    return self.outcome
-
-
 @pytest.fixture
-def session(monkeypatch):
-  fake = FakeSession()
-  monkeypatch.setattr(notification, "_session", fake)
-  return fake
+def discord(monkeypatch):
+  """Discord behind the real client: `outcome` is the status it answers, or the error that reaching it raises."""
+  state = SimpleNamespace(outcome=204, requests=[])
+
+  def handle(request):
+    state.requests.append(request)
+    if isinstance(state.outcome, Exception):
+      raise state.outcome
+    return httpx.Response(state.outcome, headers={"Location": "/elsewhere"} if state.outcome == 301 else None)
+
+  with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+    monkeypatch.setattr(notification, "_client", client)
+    yield state
 
 
 @pytest.fixture
@@ -79,23 +74,24 @@ def configured_notifications(db):
 class TestWebhookFailure:
   @pytest.mark.parametrize("status, transient", [(400, False), (401, False), (404, False), (429, True), (500, True), (503, True)])
   def test_an_http_error_names_the_status_and_says_whether_it_clears(self, status, transient):
-    error = requests.HTTPError(response=http_response(status))
+    response = http_response(status)
+    error = httpx.HTTPStatusError(f"HTTP {status}", request=response.request, response=response)
     assert webhook_failure(error, "Discord") == (f"Discord answered HTTP {status}", transient)
 
-  @pytest.mark.parametrize("error", [requests.Timeout(), requests.ConnectTimeout()])
+  @pytest.mark.parametrize("error", [httpx.TimeoutException("slow"), httpx.ConnectTimeout("slow")])
   def test_a_timeout_clears_by_itself(self, error):
     assert webhook_failure(error, "Discord") == ("Discord did not answer in time", True)
 
   def test_a_connection_error_clears_by_itself(self):
-    assert webhook_failure(requests.ConnectionError(), "Discord") == ("could not reach Discord", True)
+    assert webhook_failure(httpx.ConnectError("down"), "Discord") == ("could not reach Discord", True)
 
   def test_anything_else_is_not_transient_and_names_only_its_type(self):
     assert webhook_failure(ValueError("boom"), "Discord") == ("Discord request failed (ValueError)", False)
 
   @pytest.mark.parametrize("error", [
-      requests.HTTPError(f"500 Server Error for url: {URL}", response=http_response(500)),
-      requests.ConnectionError(f"HTTPSConnectionPool: max retries for url: {URL}"),
-      requests.Timeout(f"timed out: {URL}"),
+      httpx.HTTPStatusError(f"500 Server Error for url: {URL}", request=http_response(500).request, response=http_response(500)),
+      httpx.ConnectError(f"ConnectError for url: {URL}"),
+      httpx.TimeoutException(f"timed out: {URL}"),
       RuntimeError(f"failed: {URL}"),
   ])
   def test_the_reason_never_holds_the_webhook_url(self, error):
@@ -104,29 +100,42 @@ class TestWebhookFailure:
 
 
 class TestRequestWebhook:
-  def test_a_successful_request_has_no_failure(self, session):
+  def test_a_successful_request_has_no_failure(self, discord):
     assert _request_webhook("POST", URL, "Discord", 5, json={"a": 1}) is None
 
-  def test_it_passes_the_method_url_timeout_and_arguments_on(self, session):
+  def test_it_passes_the_method_url_timeout_and_arguments_on(self, discord):
     _request_webhook("POST", URL, "Discord", 3, json={"a": 1})
-    assert session.calls == [("POST", URL, {"timeout": 3, "json": {"a": 1}})]
+    [request] = discord.requests
+    assert (request.method, request.url, json.loads(request.content)) == ("POST", URL, {"a": 1})
+    assert set(request.extensions["timeout"].values()) == {3}
 
-  def test_an_http_error_status_is_a_failure(self, session):
-    session.outcome = http_response(500)
+  def test_an_http_error_status_is_a_failure(self, discord):
+    discord.outcome = 500
     assert _request_webhook("GET", URL, "Discord", 5) == ("Discord answered HTTP 500", True)
 
-  def test_an_exception_from_the_request_is_a_failure(self, session):
-    session.outcome = requests.ConnectionError("down")
+  def test_an_exception_from_the_request_is_a_failure(self, discord):
+    discord.outcome = httpx.ConnectError("down")
     assert _request_webhook("GET", URL, "Discord", 5) == ("could not reach Discord", True)
 
-  @pytest.mark.parametrize("outcome, attempts", [(http_response(503), 3), (http_response(404), 1)])
-  def test_a_failure_that_clears_by_itself_is_tried_again_after_each_delay(self, session, monkeypatch, outcome, attempts):
+  def test_a_redirect_is_a_failure_and_is_not_followed(self, discord):
+    discord.outcome = 301
+    assert _request_webhook("POST", URL, "Discord", 5, json={}) == ("Discord answered HTTP 301", False)
+    assert len(discord.requests) == 1
+
+  @pytest.mark.parametrize("url", ["discord.com/api/webhooks/1/x", "htps://discord.com/api/webhooks/1/x"])
+  def test_an_address_without_a_valid_scheme_does_not_clear_by_itself(self, monkeypatch, url):
+    with httpx.Client() as client:
+      monkeypatch.setattr(notification, "_client", client)
+      assert _request_webhook("GET", url, "Discord", 5, delays=(60,)) == ("Discord request failed (UnsupportedProtocol)", False)
+
+  @pytest.mark.parametrize("outcome, attempts", [(503, 3), (404, 1)])
+  def test_a_failure_that_clears_by_itself_is_tried_again_after_each_delay(self, discord, monkeypatch, outcome, attempts):
     sleeps = []
     monkeypatch.setattr(retry_module.time, "sleep", sleeps.append)
-    session.outcome = outcome
+    discord.outcome = outcome
 
     assert _request_webhook("GET", URL, "Discord", 5, delays=(1, 2)) is not None
-    assert (len(session.calls), sleeps) == (attempts, [1, 2][:attempts - 1])
+    assert (len(discord.requests), sleeps) == (attempts, [1, 2][:attempts - 1])
 
 
 class TestChannelCheckFailed:
@@ -189,7 +198,7 @@ class TestLoadingTheConfig:
     assert notifications.get_notification_value("nope", "fallback") == "fallback"
 
   def test_a_newly_installed_section_replaces_the_last_and_saved_settings_alone_do_not(self, configured_notifications):
-    Settings().set("notifications", {"discord_webhook": "https://discord.test/saved"})
+    Settings().set("notifications", {"discord_webhook": "https://discord.com/api/webhooks/2/saved"})
     assert configured_notifications.get_notification_value("discord_webhook") == URL
 
     configured_notifications.install({"discord_webhook": "https://discord.test/other"}, 2)
@@ -291,12 +300,12 @@ class TestDispatch:
 
   @pytest.mark.parametrize("status, attempts", [(503, 2), (429, 2), (404, 1), (204, 1)])
   def test_a_failure_that_clears_by_itself_is_tried_once_more_after_two_seconds(
-          self, configured_notifications, session, monkeypatch, status, attempts):
+          self, configured_notifications, discord, monkeypatch, status, attempts):
     sleeps = []
     monkeypatch.setattr(retry_module.time, "sleep", sleeps.append)
-    session.outcome = http_response(status)
+    discord.outcome = status
     configured_notifications.dispatch({"content": "hello"})
-    assert (len(session.calls), sleeps) == (attempts, [2] * (attempts - 1))
+    assert (len(discord.requests), sleeps) == (attempts, [2] * (attempts - 1))
 
   def test_an_exception_is_logged_not_raised(self, configured_notifications, webhook, caplog):
     webhook.failure = RuntimeError("boom")
@@ -437,16 +446,16 @@ class TestRepeats:
 
 class TestNotRecorded:
   def test_a_notice_that_can_not_be_recorded_is_sent_to_the_channels_and_not_pushed(
-          self, configured_notifications, register, session, monkeypatch, db, caplog):
+          self, configured_notifications, register, discord, monkeypatch, db, caplog):
     hub = register(Updates, Signals())
     monkeypatch.setattr(notification, "submit_with_context", lambda executor, func, *args: func(*args))
     db.execute_sql("PRAGMA query_only = 1")
 
     configured_notifications.notify("Deploy of Demo / Web on w1 failed", "error", "/projects/demo/web", ("deploy", "c1"))
 
-    [(method, url, request)] = session.calls
-    [embed] = request["json"]["embeds"]
-    assert (method, url, embed["description"], embed["fields"][0]["value"]) == (
+    [request] = discord.requests
+    [embed] = json.loads(request.content)["embeds"]
+    assert (request.method, request.url, embed["description"], embed["fields"][0]["value"]) == (
         "POST", URL, "Deploy of Demo / Web on w1 failed", "https://manager.core.example.test/projects/demo/web")
     assert (hub.published, Notification.select().count()) == ([], 0)
     assert [message for message in caplog.messages if "record" in message] == [

@@ -160,14 +160,14 @@ class TestDailyMessage:
 
   def test_it_is_queued_only_with_a_channel_to_send_it_to(self, summarised):
     assert summarised.request_summary() is None
-    Settings().set("notifications", {"discord_webhook": "https://discord.example.test/api/webhooks/1/x"})
+    Settings().set("notifications", {"discord_webhook": "https://discord.com/api/webhooks/1/x"})
     summarised.request_summary()
     [task] = summarised.task_queue.snapshot()["queued"]
     assert (tuple(task["key"]), task["scopes"], task["executor"], task["quiet"]) == (
         ("send_summary_notification",), [], "common", False)
 
   async def test_one_asked_for_while_one_runs_is_that_one(self, summarised, thread_connections):
-    Settings().set("notifications", {"discord_webhook": "https://discord.example.test/api/webhooks/1/x"})
+    Settings().set("notifications", {"discord_webhook": "https://discord.com/api/webhooks/1/x"})
     running_id = summarised.request_summary()
     summarised.task_queue.dispatch_tick()
     assert summarised.request_summary() == running_id

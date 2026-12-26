@@ -31,7 +31,7 @@ from utils.logging import TaskFailed
 from utils.queue import TaskQueue
 
 STORE = {"access_key": "a", "secret_key": "a", "bucket": "a", "endpoint": "https://a.example.test", "path": "base"}
-WEBHOOK = {"discord_webhook": "https://discord.example.test/api/webhooks/1/x"}
+WEBHOOK = {"discord_webhook": "https://discord.com/api/webhooks/1/x"}
 
 
 async def test_manager_starts_with_a_malformed_saved_endpoint_and_accepts_a_correction(db, register):

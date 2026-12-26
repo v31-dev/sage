@@ -5,7 +5,7 @@ and pushed updates. Feature-specific workflows live in code (`app/services/`), d
 
 ## Stack And Layout
 
-- **Stack:** Python 3.14, FastAPI, APScheduler + `croniter`, Peewee + SQLite (WAL mode), `httpx` (Cloudflare API),
+- **Stack:** Python 3.14, FastAPI, APScheduler + `croniter`, Peewee + SQLite (WAL mode), `httpx` (outbound HTTP),
   `asyncssh` over `tailscale nc`, `boto3` (sync, offloaded), `python-socketio`.
 - **Entrypoints:** s6-overlay (`app/s6/`) starts userspace `tailscaled`, joins the tailnet (`app/join_tailnet.sh`) and
   then runs `app/main.py`, which starts `api_health.py`, `api.py` (main API, UI SPA, Socket.IO), `api_ingest.py` (worker pushes on `:9001`), and `scheduler.py`.

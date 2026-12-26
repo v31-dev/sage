@@ -4,15 +4,15 @@ from typing import Awaitable, Callable
 
 import botocore.exceptions
 import httpx
-import requests
 
 # Network failures that clear by themselves.
 NETWORK_ERRORS = (
-    httpx.TransportError,
+    httpx.TimeoutException,
+    httpx.NetworkError,
+    httpx.RemoteProtocolError,
+    httpx.ProxyError,
     botocore.exceptions.ConnectionError,
     botocore.exceptions.ReadTimeoutError,
-    requests.Timeout,
-    requests.ConnectionError,
 )
 
 
@@ -28,7 +28,7 @@ def is_transient(error: Exception) -> bool:
   if isinstance(error, botocore.exceptions.ClientError):
     status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
     return status >= 500 or status == 429
-  if isinstance(error, requests.HTTPError):
+  if isinstance(error, httpx.HTTPStatusError):
     return error.response.status_code >= 500 or error.response.status_code == 429
   return False
 

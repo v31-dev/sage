@@ -202,7 +202,7 @@ class TestIsConfigured:
   def test_a_section_of_independent_channels_needs_one(self, settings):
     assert settings.is_configured("notifications") is False
 
-    settings.set("notifications", {"discord_webhook": "https://discord.test/hook"})
+    settings.set("notifications", {"discord_webhook": "https://discord.com/api/webhooks/1/x"})
     assert settings.is_configured("notifications") is True
 
   def test_an_independent_section_is_configured_by_any_one_field_but_valid_only_with_all(self, settings, monkeypatch):
@@ -289,8 +289,31 @@ class TestValidateSection:
       validate_section("s3", {**S3_VALUES, missing: ""})
 
   def test_each_notification_channel_stands_alone(self):
-    validate_section("notifications", {"discord_webhook": "https://discord.test/x"})
+    validate_section("notifications", {"discord_webhook": "https://discord.com/api/webhooks/1/x"})
     validate_section("notifications", {"discord_webhook": None})
+
+  @pytest.mark.parametrize("url", [
+      "https://discord.com/api/webhooks/123/aB_c-9",
+      "https://discord.com/api/webhooks/123/aB_c-9?thread_id=456",
+  ])
+  def test_a_discord_webhook_is_accepted(self, url):
+    validate_section("notifications", {"discord_webhook": url})
+
+  @pytest.mark.parametrize("url", [
+      "discord.com/api/webhooks/123/token",
+      "http://discord.com/api/webhooks/123/token",
+      "https://discord.com.example.test/api/webhooks/123/token",
+      "https://example.test/https://discord.com/api/webhooks/123/token",
+      "https://discord.com/api/webhooks/123",
+      "https://discord.com/api/webhooks/123/",
+      "https://discord.com/api/webhooks/name/token",
+      "https://discord.com/api/webhooks/123/token/slack",
+      "https://discord.com/channels/123/456",
+      " https://discord.com/api/webhooks/123/token",
+  ])
+  def test_anything_but_a_discord_webhook_is_refused(self, url):
+    with pytest.raises(ValueError, match="Enter a Discord webhook URL"):
+      validate_section("notifications", {"discord_webhook": url})
 
   def test_a_field_the_section_does_not_have_is_refused(self):
     with pytest.raises(ValueError, match="Unknown fields: region, zone."):

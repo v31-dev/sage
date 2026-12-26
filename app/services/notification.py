@@ -2,7 +2,7 @@ import logging
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
-import requests
+import httpx
 from peewee import PeeweeException
 from playhouse.shortcuts import model_to_dict
 
@@ -13,7 +13,7 @@ from services.db.models import Notification
 from services.updates import UpdateFeed, Updates
 from utils.common import get_env, utcnow
 from utils.executor import NOTIFICATIONS_EXECUTOR, submit_with_context
-from utils.retry import is_transient, retry
+from utils.retry import NETWORK_ERRORS, is_transient, retry
 
 logger = logging.getLogger(__name__)
 
@@ -25,17 +25,17 @@ NOTIFICATION_STYLES = {
 }
 
 
-_session = requests.Session()
+_client = httpx.Client()
 
 
 def webhook_failure(error: Exception, name: str) -> tuple[str, bool]:
   """Why a webhook request failed, without its URL (which holds the webhook token), and
   whether that clears by itself."""
-  if isinstance(error, requests.HTTPError):
+  if isinstance(error, httpx.HTTPStatusError):
     message = f"{name} answered HTTP {error.response.status_code}"
-  elif isinstance(error, requests.Timeout):
+  elif isinstance(error, httpx.TimeoutException):
     message = f"{name} did not answer in time"
-  elif isinstance(error, requests.ConnectionError):
+  elif isinstance(error, NETWORK_ERRORS):
     message = f"could not reach {name}"
   else:
     message = f"{name} request failed ({type(error).__name__})"
@@ -46,7 +46,7 @@ def _request_webhook(method: str, url: str, name: str, timeout: float, delays=()
   """Request a webhook, waiting `timeout` seconds for each attempt and retrying a failure that clears by itself after
   each of `delays`; returns why it failed and whether that clears by itself, or None."""
   try:
-    retry(lambda: _session.request(method, url, timeout=timeout, **kwargs).raise_for_status(), delays=delays)
+    retry(lambda: _client.request(method, url, timeout=timeout, **kwargs).raise_for_status(), delays=delays)
   except Exception as e:
     return webhook_failure(e, name)
   return None

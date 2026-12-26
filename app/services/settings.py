@@ -68,6 +68,8 @@ def validate_section(key: str, values: dict):
     raise ValueError("Fill in every field, or leave them all empty.")
   if key == "s3" and values.get("endpoint"):
     validate_s3_endpoint(values["endpoint"])
+  if key == "notifications" and values.get("discord_webhook"):
+    validate_discord_webhook(values["discord_webhook"])
 
 
 def validate_s3_endpoint(endpoint: str):
@@ -78,6 +80,12 @@ def validate_s3_endpoint(endpoint: str):
   except ValueError:
     pass
   raise ValueError("Enter an HTTP or HTTPS URL with a valid host and port for the S3 endpoint.")
+
+
+def validate_discord_webhook(url: str):
+  # `thread_id` sends to a thread of the webhook's channel, which a forum channel needs.
+  if not re.fullmatch(r"https://discord\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+(\?thread_id=[0-9]+)?", url):
+    raise ValueError("Enter a Discord webhook URL in the form https://discord.com/api/webhooks/ID/TOKEN.")
 
 
 def fields_set(key: str, values: dict) -> bool:

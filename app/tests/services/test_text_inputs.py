@@ -320,7 +320,7 @@ class TestBackupNoteAndSettingsTextInputs:
   def test_settings_accepts_valid_values_and_refuses_control_chars_and_surrogates(self, db):
     settings = Settings()
     settings.set("s3", S3_GOOD)
-    settings.set("notifications", {"discord_webhook": "https://discord.test/api/webhooks/1/abc"})
+    settings.set("notifications", {"discord_webhook": "https://discord.com/api/webhooks/1/abc"})
     for section, bad in (
         ("s3", {**S3_GOOD, "access_key": "AK\nINJECT"}),
         ("s3", {**S3_GOOD, "secret_key": "SK\x00"}),

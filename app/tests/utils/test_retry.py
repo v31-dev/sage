@@ -1,9 +1,6 @@
-from types import SimpleNamespace
-
 import botocore.exceptions
 import httpx
 import pytest
-import requests
 
 from utils.retry import is_transient, retry, retry_async
 
@@ -52,10 +49,10 @@ class TestIsTransient:
   @pytest.mark.parametrize("error", [
       httpx.ConnectError("refused"),
       httpx.ReadTimeout("slow"),
+      httpx.RemoteProtocolError("disconnected"),
+      httpx.ProxyError("proxy down"),
       botocore.exceptions.EndpointConnectionError(endpoint_url="https://s3.example.test"),
       botocore.exceptions.ReadTimeoutError(endpoint_url="https://s3.example.test"),
-      requests.Timeout(),
-      requests.ConnectionError(),
   ])
   def test_network_failures_are(self, error):
     assert is_transient(error) is True
@@ -69,9 +66,13 @@ class TestIsTransient:
 
   @pytest.mark.parametrize("status, transient", [(500, True), (502, True), (429, True), (404, False), (400, False)])
   def test_a_webhook_error_is_by_its_status(self, status, transient):
-    assert is_transient(requests.HTTPError(response=SimpleNamespace(status_code=status))) is transient
+    request = httpx.Request("POST", "https://example.test")
+    assert is_transient(httpx.HTTPStatusError(f"HTTP {status}", request=request, response=httpx.Response(status, request=request))) is transient
 
-  @pytest.mark.parametrize("error", [ValueError("bad"), KeyError("k"), Exception("boom")])
+  @pytest.mark.parametrize("error", [
+      ValueError("bad"), KeyError("k"), Exception("boom"),
+      httpx.UnsupportedProtocol("no scheme"), httpx.LocalProtocolError("bad header"),
+  ])
   def test_anything_else_is_not(self, error):
     assert is_transient(error) is False
 
