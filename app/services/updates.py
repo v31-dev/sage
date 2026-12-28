@@ -25,6 +25,7 @@ class UpdateSource(StrEnum):
   SETTINGS_TESTING = "settings_testing"    # whether each settings section's Test is queued or running
   BACKUP_STATUS = "backup_status"    # whether a platform backup runs, backups are being discovered, the store is being cleared or anything is configured
   BACKUPS = "backups"                # a platform backup row was written, or the configured store changed
+  UNKNOWN_BACKUPS = "unknown_backups"  # a backup row of an unconfigured volume was written, or the configured store changed
   VOLUME_BACKUPS = "volume_backups"  # keyed by volume id: a backup row of the volume was written, or the configured store changed
   WORKER_LIST = "worker_list"        # each worker's status, path, container count and subdomain
   CHECKS = "checks"                  # the result of checking a settings section
@@ -47,6 +48,7 @@ class UpdateTopic(StrEnum):
   TASKS = "tasks"
   BACKUP_STATUS = "backup-status"
   BACKUPS = "backups"
+  UNKNOWN_BACKUPS = "unknown-backups"
   VOLUME_BACKUPS = "volume-backups"  # one volume's backups: `volume-backups:<volume id>`
   RELEASE = "release"
   WORKERS = "workers"

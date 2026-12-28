@@ -78,6 +78,9 @@ class Store:
     (self.root / key).write_bytes(body)
     return key
 
+  async def object_size(self, s3_key):
+    return (self.root / s3_key).stat().st_size
+
   async def delete_object(self, s3_path, raw_path=False):
     key = s3_path.strip("/") if raw_path else self.get_full_path(s3_path)
     (self.root / key).unlink(missing_ok=True)
@@ -88,8 +91,11 @@ class Store:
     shutil.copy(self.root / s3_path, local_path)
 
   async def delete_key(self, s3_path, filter=None, raw_path=False):
-    (self.root / s3_path).unlink()
-    return [s3_path]
+    prefix = s3_path.strip("/") if raw_path else self.get_full_path(s3_path)
+    removed = [key for key in sorted(self.keys()) if key.startswith(prefix) and (filter is None or filter(key))]
+    for key in removed:
+      (self.root / key).unlink()
+    return removed
 
   def keys(self) -> set[str]:
     return {str(path.relative_to(self.root)) for path in self.root.rglob("*") if path.is_file()}
@@ -361,7 +367,7 @@ class TestBackup:
     [row] = Backup.select()
     assert (row.storage_id, row.type, row.status, row.note, row.s3_path.startswith("base/backups/platform/")) == (
         "sa", "platform", "succeeded", None, True)
-    assert stores.a.keys() == {row.s3_path}
+    assert stores.a.keys() == {row.s3_path, metadata_key(row.s3_path)}
     decrypt_file(stores.a.root / row.s3_path, tmp_path / "plain.db")
     held = tables(tmp_path / "plain.db")
     assert (held["worker"], held["notification"], held["backup"]) == (1, 0, 0)
@@ -409,7 +415,7 @@ class TestBackup:
     await take(manager)
     await take(manager)
     paths = [row.s3_path for row in Backup.select()]
-    assert len(set(paths)) == 2 and stores.a.keys() == set(paths)
+    assert len(set(paths)) == 2 and stores.a.keys() == set(paths) | {metadata_key(path) for path in paths}
 
   async def test_deleting_one_while_the_next_uploads_in_the_same_second_leaves_the_next(self, stores, register, clock):
     class Catalog(Manager, BackupCatalogMixin):
@@ -448,7 +454,7 @@ class TestBackup:
       active_executor.reset(token)
       manager.pool.shutdown(wait=False, cancel_futures=True)
     [second] = Backup.select().where(Backup.deleted_at.is_null())
-    assert stores.a.keys() == {second.s3_path}
+    assert stores.a.keys() == {second.s3_path, metadata_key(second.s3_path)}
 
 
 class TestRestoreRequest:

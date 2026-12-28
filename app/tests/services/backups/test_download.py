@@ -32,7 +32,8 @@ def volume(application):
 
 def archive(volume, name="data"):
   return Backup.create(type="application", s3_path=f"base/backups/applications/{volume.id}/c1/20260102_030405_4444444444444444.tar.gz.enc",
-                       storage_id="s1", source_volume_id=volume.id, source_volume_name=name, application=volume.application_id)
+                       storage_id="s1", source_project_name=volume.application.project_id,
+                       source_application_name=volume.application.name, source_volume_id=volume.id, source_volume_name=name)
 
 
 class TestFilename:
@@ -77,7 +78,7 @@ class TestLink:
   def test_a_backup_that_was_not_completed_is_refused_before_the_store_is_asked(self, register, db):
     store = Session(keys={PLATFORM_KEY})
     register(S3, SimpleNamespace(session=lambda: store))
-    for status in ("running", "failed", "cancelled", "interrupted"):
+    for status in ("running", "failed", "cancelled", "interrupted", "corrupted"):
       with pytest.raises(Conflict, match="Only a completed backup"):
         download_link(Backup.create(type="platform", s3_path=PLATFORM_KEY, storage_id="s1", status=status))
     assert store.links == []

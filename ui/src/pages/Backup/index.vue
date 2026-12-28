@@ -1,27 +1,36 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useWatchedState } from '@/composables/useWatchedState'
 
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import BackupsItem from './BackupsItem.vue'
-import { fetchBackups, fetchBackupStatus, type Backup, type BackupStatus } from '@/services/api'
+import {
+  fetchBackups,
+  fetchUnknownBackups,
+  fetchBackupStatus,
+  type BackupStatus,
+} from '@/services/api'
 import CreateBackupButton from './CreateBackupButton.vue'
 import BackupsMenu from './BackupsMenu.vue'
 import PageShell from '@/components/PageShell.vue'
 import PageState from '@/components/PageState.vue'
 
 // Newest first, loaded from its route and then pushed by the manager each time a backup is written.
-const {
-  data,
-  loading: isLoading,
-  error: loadError,
-  refresh: loadBackups,
-} = useWatchedState<Backup[]>({
+const platform = useWatchedState({
   topic: 'backups',
   load: fetchBackups,
   errorMessage: 'Failed to load backups',
 })
-
-const backups = computed(() => data.value ?? [])
+const unknown = useWatchedState({
+  topic: 'unknown-backups',
+  load: fetchUnknownBackups,
+  errorMessage: 'Failed to load backups',
+})
+const view = ref('platform')
+const isPlatform = computed(() => view.value === 'platform')
+const current = computed(() => (isPlatform.value ? platform : unknown))
+const backups = computed(() => current.value.data.value ?? [])
+const count = computed(() => unknown.data.value?.length)
 
 // What runs now, wherever it was started, for Create Backup and the ⋯ menu; until it loads, nothing shows as running.
 const { data: status } = useWatchedState<BackupStatus>({
@@ -33,29 +42,54 @@ const { data: status } = useWatchedState<BackupStatus>({
 
 <template>
   <PageShell>
-    <PageState v-if="isLoading" kind="loading" title="Loading backups..." />
-
-    <PageState
-      v-else-if="loadError"
-      kind="error"
-      title="Failed to load backups"
-      :description="loadError"
-    />
-
-    <div v-else class="space-y-6">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <ToggleGroup
+        type="single"
+        variant="outline"
+        size="sm"
+        aria-label="Backup type"
+        :model-value="view"
+        @update:model-value="
+          value => {
+            if (value === 'platform' || value === 'unknown') view = value
+          }
+        "
+      >
+        <ToggleGroupItem value="platform">Platform</ToggleGroupItem>
+        <ToggleGroupItem value="unknown" data-unknown
+          >Unknown volumes{{ count == null ? '' : ` (${count})` }}</ToggleGroupItem
+        >
+      </ToggleGroup>
       <div
-        class="grid grid-cols-[1fr_auto] items-center gap-2 sm:flex sm:justify-end"
+        class="ml-auto flex items-center gap-2"
+        :class="{ 'max-sm:grid max-sm:w-full max-sm:grid-cols-[1fr_auto]': isPlatform }"
         data-page-actions
       >
-        <CreateBackupButton :status="status" />
+        <CreateBackupButton v-if="isPlatform" :status="status" />
         <BackupsMenu :status="status" />
       </div>
-
-      <p class="text-sm text-muted-foreground">
-        Taken every 3 hours if something changed. Kept for 14 days, yours for 60; the newest 3
-        always stay.
+    </div>
+    <PageState v-if="current.loading.value" kind="loading" title="Loading backups..." />
+    <PageState
+      v-else-if="current.error.value"
+      kind="error"
+      title="Failed to load backups"
+      :description="current.error.value"
+    />
+    <div v-else class="space-y-6">
+      <p v-if="!isPlatform" class="text-sm text-muted-foreground">
+        Backups of volumes no longer configured in Sage. To restore one, open Restore on the
+        destination volume and pick it there.
       </p>
-      <p v-if="status?.configured === false" class="text-sm text-muted-foreground" data-recover>
+      <p v-else class="text-sm text-muted-foreground">
+        Taken every 3 hours if something changed. Kept for 14 days, yours for 60. The newest 3
+        usable backups stay until deleted.
+      </p>
+      <p
+        v-if="isPlatform && status?.configured === false"
+        class="text-sm text-muted-foreground"
+        data-recover
+      >
         Lost your previous Sage? Restore its newest backup, from S3 or with Look on workers in the ⋯
         menu.
       </p>
@@ -63,8 +97,12 @@ const { data: status } = useWatchedState<BackupStatus>({
       <PageState
         v-if="backups.length === 0"
         kind="empty"
-        title="No backups listed"
-        description="Create one, or discover the ones already in S3."
+        :title="isPlatform ? 'No backups listed' : 'No unknown volumes'"
+        :description="
+          isPlatform
+            ? 'Create one, or discover the ones already in S3.'
+            : 'Discover backups to check the configured S3 store.'
+        "
       />
 
       <!-- Backups List -->
@@ -73,7 +111,7 @@ const { data: status } = useWatchedState<BackupStatus>({
           v-for="backup in backups"
           :key="backup.id"
           :backup="backup"
-          :loadBackups="loadBackups"
+          :loadBackups="current.refresh"
           :recovering="status?.configured !== true"
         />
       </div>

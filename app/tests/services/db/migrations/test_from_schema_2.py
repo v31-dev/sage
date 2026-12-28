@@ -59,4 +59,6 @@ def test_the_run_names_the_backup_it_interrupted(migrated):
 
 def test_a_backup_can_no_longer_be_recorded_queued(migrated):
   with pytest.raises(Exception, match="CHECK constraint failed"):
-    database.execute_sql(backup("b5", "queued"))
+    database.execute_sql(
+        "INSERT INTO backup (id, created_at, updated_at, type, s3_path, storage_id, slot_at, automatic, status) "
+        f"VALUES ('b5', '{T}', '{T}', 'platform', 'base/backups/platform/b5.db.enc', 's1', '{T}', 1, 'queued')")

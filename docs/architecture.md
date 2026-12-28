@@ -615,8 +615,13 @@ the content's hash, what it holds. The worker's page shows it as its platform ba
 (`discover_config_copies`): it reads the owner stamp and the names in that folder on every machine of the tailnet that
 answers, and lists those of its own domain among the backups, held in memory until it restarts. They can only be
 restored, without S3 too.
-An optional single-line note (entered with a manual backup or edited on a completed one) is stored beside the archive as
-plain JSON (`<archive>.meta.json`), omitted when blank, so it survives platform restores and store discovery.
+Every S3 archive has a plain JSON metadata file beside it (`<archive>.meta.json`). It holds an optional single-line
+note and, for [volume backups](volume-backups.md), the original `project`, `application`, `volume` and `worker` names,
+whether it was scheduled (`automatic`) and how it was taken (`method`: `files` or `command`). An archive's size is read
+from the store.
+Clearing a note keeps the file. If writing the metadata fails, Sage tries to remove the archive and reports failure.
+Discovery lists archives with missing or invalid metadata as corrupted. Only deletion is available for those archives,
+and they do not count towards the newest 3 kept indefinitely.
 
 A restore puts a backup's configuration in place of the current one:
 
@@ -717,7 +722,7 @@ its data (`LOG_SHARD_VACUUM_RATIO`) is rewritten to give its space back, which b
 
 ## Pushed Updates
 
-The UI keeps one Socket.IO connection to the manager (`/api/socket.io`) and follows topics over it instead of polling: the manager's status (`info`), the workers (`workers`, and one worker as `worker:<hostname>`), an application (`application:<project>/<name>`), the domains (`domains`), the builds and registries (`builds`), the tasks (`tasks`, and the finished ones as `task-history`), the backup and discovery status, the platform backups (`backups`), a container's or a worker's events (`container-events:<container id>`, `worker-events:<hostname>`), the release, the notifications and the logs (a task's, an application's and the requests). A page loads a topic from its REST route, and the manager pushes the whole state of a state topic each time it changes and each new row of a feed (a notification, a finished task, an event) as it is stored; the page loads again each time the socket connects, so it makes up for what it missed. Socket.IO reconnects and falls back from WebSocket to long-polling by itself, a heartbeat every 10 s shows in an indicator at the top left of the UI, and a connection from another origin is refused. See [backend.md](backend.md) and [frontend.md](frontend.md).
+The UI keeps one Socket.IO connection to the manager (`/api/socket.io`) and follows topics over it instead of polling: the manager's status (`info`), the workers (`workers`, and one worker as `worker:<hostname>`), an application (`application:<project>/<name>`), the domains (`domains`), the builds and registries (`builds`), the tasks (`tasks`, and the finished ones as `task-history`), the backup and discovery status, the platform backups (`backups`), backups of configured volumes (`volume-backups:<volume id>`) and unknown volumes (`unknown-backups`), a container's or a worker's events (`container-events:<container id>`, `worker-events:<hostname>`), the release, the notifications and the logs (a task's, an application's and the requests). A page loads a topic from its REST route, and the manager pushes the whole state of a state topic each time it changes and each new row of a feed (a notification, a finished task, an event) as it is stored; the page loads again each time the socket connects, so it makes up for what it missed. Socket.IO reconnects and falls back from WebSocket to long-polling by itself, a heartbeat every 10 s shows in an indicator at the top left of the UI, and a connection from another origin is refused. See [backend.md](backend.md) and [frontend.md](frontend.md).
 
 What is pushed, and what the API keeps:
 - **A topic is for changes a page did not make:** a background task, the manager's own checks, or another tab. Examples: a container's status while a deploy runs and when it goes to error (`application:<project>/<name>`); a worker going offline or coming back (`workers`, `worker:<hostname>`); a settings check ending (`info`); a worker removed by its background task while its page is open (the topic answers 404 and the page shows not found).

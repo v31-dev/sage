@@ -1,7 +1,6 @@
 from fastapi import APIRouter, Body
 
 from services.backups.metadata import note_from
-from services.backups.payload import platform_backup
 from services.manager import Manager
 from utils.api import CHANGES
 from utils.errors import Conflict
@@ -12,6 +11,11 @@ router = APIRouter()
 @router.get("/")
 def list_backups():
   return Manager().platform_backup_list()
+
+
+@router.get("/unknown")
+def list_unknown_backups():
+  return Manager().unknown_volume_backup_list()
 
 
 @router.get("/platform_backup_status")
@@ -47,19 +51,19 @@ def clear_backups(data: dict = Body(...)):
 
 @router.get("/{backup}/download")
 def download_backup(backup: str):
-  return Manager().backup_download_link(platform_backup(backup).id)
+  return Manager().backup_download_link(backup)
 
 
 @router.put("/{backup}")
 def update_backup(backup: str, data: dict = Body(...)):
-  """Queues updating or clearing the note of a completed platform backup."""
-  return {"task_id": Manager().request_backup_note(platform_backup(backup).id, note_from(data, required=True))}
+  """Queues updating or clearing the note of a completed backup."""
+  return {"task_id": Manager().request_backup_note(backup, note_from(data, required=True))}
 
 
 @router.delete("/{backup}")
 def delete_backup(backup: str):
-  """Queues deletion of the backup's archive, then marks it deleted; one that was not completed is marked at once."""
-  return {"task_id": Manager().request_backup_deletion(platform_backup(backup).id)}
+  """Queues deletion of the backup's archive, then marks it deleted."""
+  return {"task_id": Manager().request_backup_deletion(backup)}
 
 
 @router.post("/{backup}/restore")

@@ -4,7 +4,6 @@ import pytest
 from fastapi.encoders import jsonable_encoder
 
 from services.applications.payload import volume_payload
-from services.backups.download import download_link
 from services.backups.payload import volume_backups
 from services.db.models import Application, Backup, Container, Volume, Worker
 from services.s3 import S3
@@ -27,8 +26,9 @@ def other(application):
 
 def archive(volume, storage_id="s1"):
   return Backup.create(type="application", s3_path=f"base/backups/applications/{volume.id}/c1/20260102_030405_4444444444444444.tar.gz.enc",
-                       storage_id=storage_id, source_volume_id=volume.id, source_volume_name=volume.name,
-                       application=volume.application_id)
+                       storage_id=storage_id, source_project_name=volume.application.project_id,
+                       source_application_name=volume.application.name, source_volume_id=volume.id,
+                       source_volume_name=volume.name)
 
 
 class TestVolumes:
@@ -58,7 +58,11 @@ class TestVolumes:
 
   def test_a_delete_asks_for_the_volumes_deletion_with_no_content(self, client, volume, manager):
     assert client.delete(f"{URL}/data").status_code == 204
-    assert manager.called("request_volume_deletion") == [((volume.id,), {})]
+    assert client.delete(f"{URL}/data?delete_backups=true").status_code == 204
+    assert manager.called("request_volume_deletion") == [
+        ((volume.id,), {"delete_backups": False}),
+        ((volume.id,), {"delete_backups": True}),
+    ]
 
 
 class TestBackups:
@@ -79,11 +83,6 @@ class TestBackups:
     assert [(backup["id"], backup["status"], backup["reason"]) for backup in client.get(f"{URL}/data/backups/").json()] == [
         (failed.id, "failed", "the worker can't be reached")]
 
-  def test_a_delete_asks_for_the_deletion_of_this_volumes_backup(self, client, volume, manager):
-    backup = archive(volume)
-    assert client.delete(f"{URL}/data/backups/{backup.id}").json() == {"task_id": "task-1"}
-    assert manager.called("request_backup_deletion") == [((backup.id,), {})]
-
   def test_a_backup_asks_for_one_from_each_container_and_answers_the_tasks(self, client, application, volume, manager):
     manager.answers["request_backup"] = ["t1"]
     assert client.post(f"{URL}/data/backups/").json() == {"task_ids": ["t1"]}
@@ -93,38 +92,6 @@ class TestBackups:
         ((application.id, [volume.id]), {"note": "Pre-fix"}),
     ]
     assert client.post(f"{URL}/data/backups/", json={"extra": 1}).status_code == 400
-
-  def test_a_note_update_asks_for_it_and_rejects_bad_bodies(self, client, volume, manager):
-    backup = archive(volume)
-    assert client.put(f"{URL}/data/backups/{backup.id}", json={"note": "Fixed"}).json() == {"task_id": "task-1"}
-    assert client.put(f"{URL}/data/backups/{backup.id}", json={"note": None}).json() == {"task_id": "task-2"}
-    assert manager.called("request_backup_note") == [((backup.id, "Fixed"), {}), ((backup.id, None), {})]
-    assert client.put(f"{URL}/data/backups/{backup.id}", json={}).status_code == 400
-    assert client.put(f"{URL}/data/backups/{backup.id}", json={"note": "x", "extra": 1}).status_code == 400
-
-  def test_a_download_is_a_link_to_this_volumes_backup(self, client, volume, register, manager):
-    backup = archive(volume)
-    store = Session(keys={backup.s3_path})
-    register(S3, SimpleNamespace(session=lambda: store))
-    manager.answers["backup_download_link"] = lambda backup_id: download_link(Backup.get_by_id(backup_id))
-    response = client.get(f"{URL}/data/backups/{backup.id}/download")
-    assert response.json()["url"] == "https://store.example.test/link"
-    assert [link["s3_path"] for link in store.links] == [backup.s3_path]
-    assert manager.called("backup_download_link") == [((backup.id,), {})]
-
-  def test_a_backup_of_another_volume_or_the_platform_or_a_deleted_one_is_not_found_here(
-          self, client, volume, other, register, manager):
-    elsewhere = archive(other)
-    platform = Backup.create(type="platform", s3_path="base/backups/platform/20260102_030405_4444444444444444.db.enc", storage_id="s1")
-    store = Session(keys={elsewhere.s3_path, platform.s3_path})
-    register(S3, SimpleNamespace(session=lambda: store))
-    deleted = archive(volume)
-    Backup.update(deleted_at=deleted.created_at).where(Backup.id == deleted.id).execute()
-    for backup in (elsewhere, platform, deleted):
-      assert client.get(f"{URL}/data/backups/{backup.id}/download").status_code == 404
-      assert client.delete(f"{URL}/data/backups/{backup.id}").status_code == 404
-      assert client.put(f"{URL}/data/backups/{backup.id}", json={"note": "x"}).status_code == 404
-    assert store.links == [] and manager.calls == []
 
 
 class TestRestore:
@@ -150,32 +117,28 @@ class TestRestore:
     client.post(f"{URL}/data/backups/{backup.id}/restore", json={"container": container.id, "volume": "logs"})
     assert manager.called("request_restore") == [((container.id, backup.id, logs.id), {})]
 
-  def test_a_backup_of_another_applications_volume_can_be_named_as_the_source(
+  def test_a_backup_of_another_or_unknown_volume_can_be_restored(
           self, client, application, volume, other, container, manager):
     logs = Volume.create(application=application, name="logs", path="/logs")
     backup = archive(other)
-    source = {"project": other.application.project_id, "application": other.application.name, "volume": other.name}
+    unknown = Backup.create(type="application", s3_path="base/backups/applications/gone/c1/20260102_030405_4444444444444444.tar.gz.enc",
+                            storage_id="s1", source_volume_id="gone", source_volume_name="uploads")
     assert client.post(f"{URL}/data/backups/{backup.id}/restore",
-                       json={"container": container.id, "source": source}).json() == {"task_id": "task-1"}
+                       json={"container": container.id}).json() == {"task_id": "task-1"}
     assert client.post(f"{URL}/data/backups/{backup.id}/restore",
-                       json={"container": container.id, "volume": "logs", "source": source}).json() == {"task_id": "task-2"}
+                       json={"container": container.id, "volume": "logs"}).json() == {"task_id": "task-2"}
+    assert client.post(f"{URL}/data/backups/{unknown.id}/restore",
+                       json={"container": container.id}).json() == {"task_id": "task-3"}
     assert manager.called("request_restore") == [((container.id, backup.id, volume.id), {}),
-                                                 ((container.id, backup.id, logs.id), {})]
+                                                 ((container.id, backup.id, logs.id), {}),
+                                                 ((container.id, unknown.id, volume.id), {})]
 
   def test_a_container_or_volume_not_of_the_application_or_none_is_a_404_and_asks_for_nothing(
           self, client, volume, other, container, manager):
     backup = archive(volume)
     elsewhere = Container.create(application=other.application, worker=Worker.create(hostname="w2", subdomain="blue"))
-    for body in ({"container": elsewhere.id}, {}, {"container": container.id, "volume": "missing"},
-                 {"container": container.id, "source": {"project": "missing", "application": "api", "volume": "data"}},
-                 {"container": container.id, "source": {"project": "demo", "application": "api", "volume": "missing"}}):
+    for body in ({"container": elsewhere.id}, {}, {"container": container.id, "volume": "missing"}):
       assert client.post(f"{URL}/data/backups/{backup.id}/restore", json=body).status_code == 404
-    assert client.post(f"{URL}/data/backups/{backup.id}/restore",
-                       json={"container": container.id, "source": "data"}).status_code == 400
-    assert client.post(f"{URL}/data/backups/{archive(other).id}/restore", json={"container": container.id}).status_code == 404
-    assert client.post(f"{URL}/missing/backups/{archive(other).id}/restore", json={
-        "container": container.id,
-        "volume": "data",
-        "source": {"project": other.application.project_id, "application": other.application.name, "volume": other.name},
-    }).status_code == 404
+    assert client.post(f"{URL}/missing/backups/{backup.id}/restore",
+                       json={"container": container.id, "volume": "data"}).status_code == 404
     assert manager.calls == []

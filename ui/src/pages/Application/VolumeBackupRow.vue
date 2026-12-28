@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import ActionButton from '@/components/ActionButton.vue'
+import { backupDetails, backupHint, backupOrigin } from '@/lib/backups'
 import BackupRow from '@/components/BackupRow.vue'
 import {
   refusal,
@@ -65,16 +66,6 @@ function onEditingNote(open: boolean) {
   if (!open && props.editingNote) emit('closeNote')
 }
 
-const details = computed(() =>
-  [
-    `Volume ${props.backup.source_volume_name}`,
-    props.backup.automatic ? 'scheduled' : 'on request',
-    props.backup.worker_hostname && `from ${props.backup.worker_hostname}`,
-  ]
-    .filter(Boolean)
-    .join(' · ')
-)
-
 const selectedContainer = computed(
   () =>
     props.application.containers.find(container => container.id === selectedContainerId.value) ??
@@ -110,8 +101,9 @@ const readOnly = computed(() => props.isRestoring || !!appStore.changesRefusal)
 <template>
   <BackupRow
     :backup="props.backup"
-    :details="details"
-    :delete-description="`Backup of ${props.backup.source_volume_name}`"
+    :details="backupDetails(props.backup, props.backup.worker_hostname)"
+    :hint="backupHint(props.backup)"
+    :delete-description="backupOrigin(props.backup)"
     :expanded="props.restoring"
     :editing-note="props.editingNote"
     :on-delete="props.onDelete"

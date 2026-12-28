@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from '@/components/ui/item'
 import BackupNoteEditor from '@/components/BackupNoteEditor.vue'
+import FieldHelp from '@/components/FieldHelp.vue'
 import ConfirmationDialog from '@/components/ConfirmationDialog.vue'
 import IconButton from '@/components/IconButton.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
@@ -22,12 +23,14 @@ import { formatDate } from '@/lib/utils'
 import { backupBusyReason, type Backup } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 
-// One backup in a list: when it was taken and its state, one line of `details` (or why it was not taken), its note,
+// One backup in a list: when it was taken and its state, one line of `details` with an optional `hint` in a
+// tooltip (or why it was not taken), its note,
 // the list's own visible `action`, and a ⋯ menu with the note, the list's `menu` items, the S3 path, then the list's
 // `danger` items and Delete; `actionOnly` leaves the menu out. `expanded` shows the list's `expanded` content below the row, as the note editor shows.
 const props = defineProps<{
   backup: Backup
   details: string
+  hint?: string
   deleteDescription: string
   expanded?: boolean
   actionOnly?: boolean
@@ -47,17 +50,18 @@ const editingNote = defineModel<boolean>('editingNote', { default: false })
 const appStore = useAppStore()
 
 const taken = computed(() => props.backup.status === 'succeeded')
+const archived = computed(() => taken.value || props.backup.status === 'corrupted')
 const busyReason = computed(() => backupBusyReason(props.backup))
 const editNoteReason = computed(
   () => appStore.changesRefusal || (props.backup.saving_note ? 'Saving note…' : undefined)
 )
 const deleteBody = computed(() =>
-  taken.value
+  archived.value
     ? "This backup is deleted from the configured S3 store. This can't be undone."
-    : "This failed backup entry is removed. No S3 archive was created. This can't be undone."
+    : "This entry is removed, with anything the backup left in the configured S3 store. This can't be undone."
 )
 const reasonClass = computed(() =>
-  props.backup.status === 'failed' ? TONES.error.text : TONES.neutral.text
+  ['failed', 'corrupted'].includes(props.backup.status) ? TONES.error.text : TONES.neutral.text
 )
 const deleteOpen = ref(false)
 
@@ -80,7 +84,7 @@ async function copyPath() {
 <template>
   <Collapsible :open="editingNote || props.expanded" as-child>
     <Item variant="outline" size="sm" class="flex-wrap" :data-backup="props.backup.id">
-      <ItemContent class="min-w-60">
+      <ItemContent class="min-w-[min(15rem,100%)]">
         <ItemTitle class="flex flex-wrap items-center gap-2">
           {{ formatDate(props.backup.created_at) }}
           <StateIndicator v-bind="backupIndicator(props.backup)" show-label />
@@ -88,7 +92,12 @@ async function copyPath() {
         <ItemDescription v-if="props.backup.reason" :class="reasonClass" data-reason>
           {{ props.backup.reason }}
         </ItemDescription>
-        <ItemDescription v-else data-details>{{ props.details }}</ItemDescription>
+        <div v-else class="flex items-center gap-1.5">
+          <ItemDescription class="line-clamp-none wrap-anywhere" data-details>{{
+            props.details
+          }}</ItemDescription>
+          <FieldHelp v-if="props.hint" :text="props.hint" />
+        </div>
         <slot name="notice" />
         <p
           v-if="props.backup.note"
@@ -121,12 +130,14 @@ async function copyPath() {
                 </div>
               </DropdownMenuItem>
               <slot name="menu" />
+            </template>
+            <template v-if="archived">
               <DropdownMenuItem v-if="canCopy" data-copy-path @select="copyPath">
                 <Copy />Copy S3 path
               </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <slot name="danger" />
+              <DropdownMenuSeparator v-if="canCopy || taken" />
             </template>
+            <slot v-if="taken" name="danger" />
             <DropdownMenuItem
               variant="destructive"
               :disabled="!!appStore.changesRefusal"

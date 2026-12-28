@@ -80,9 +80,10 @@ const deleteReason = computed(() => {
   return undefined
 })
 
+const deleteBackups = ref(false)
 const deleteBody = computed(() =>
   appStore.s3Configured
-    ? "The volume and its backups in the configured S3 store are deleted. This can't be undone."
+    ? "The volume is deleted. Backups in the configured S3 store are kept unless you select the option below. This can't be undone."
     : "The volume is deleted. No S3 store is configured, so any existing backup archives are left untouched. This can't be undone."
 )
 
@@ -140,7 +141,12 @@ async function onClickEditVolumeConfirm() {
 }
 
 async function onClickConfirmDelete() {
-  await deleteVolume(props.application.project.name, props.application.name, props.volume.name)
+  await deleteVolume(
+    props.application.project.name,
+    props.application.name,
+    props.volume.name,
+    appStore.s3Configured && deleteBackups.value
+  )
   await props.loadApplication()
   toast.success('Volume deleted successfully')
 }
@@ -159,9 +165,11 @@ async function onClickConfirmDelete() {
         <div class="flex items-center gap-1">
           <EditButton :saving="isClickedEditVolumeConfirm" @click="openEditVolumeDialog" />
           <ConfirmationButton
+            v-model:checked="deleteBackups"
             triggerText="Delete"
             title="Delete Volume"
             :body="deleteBody"
+            :checkbox-label="appStore.s3Configured ? 'Also delete the S3 backups' : undefined"
             :description="props.volume.name"
             :icon="Trash"
             icon-only

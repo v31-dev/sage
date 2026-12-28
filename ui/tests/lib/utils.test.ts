@@ -302,6 +302,7 @@ describe('formatBytes', () => {
     [1024 ** 2 - 1, '1024.0 KiB'],
     [1024 ** 2, '1.0 MiB'],
     [2.5 * 1024 ** 2, '2.5 MiB'],
+    [1.5 * 1024 ** 3, '1.5 GiB'],
   ])('formats %d bytes as %s', (bytes, expected) => {
     expect(formatBytes(bytes)).toBe(expected)
   })

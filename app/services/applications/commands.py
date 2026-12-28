@@ -165,8 +165,7 @@ def check_application_deletion(application_id: int) -> Application:
 
 
 def delete_application(application_id: int):
-  """Deletes the application, refused as `check_application_deletion` says, with its volumes, their backup rows and
-  its builds."""
+  """Deletes the application, refused as `check_application_deletion` says, with its volumes and builds."""
   with write():
     application = check_application_deletion(application_id)
     build_workers, callers = build_hosts(application_id), allowing(application_id)

@@ -152,11 +152,11 @@ def is_expired_backup_key(key: str, base_path: str, cutoff: datetime, automatic_
   return is_expired_timestamp(timestamp_str, cutoff)
 
 
-def expired_backup_keys(keys: list[str], base_path: str, cutoff: datetime, automatic_cutoff: datetime, kept: int) -> set[str]:
-  """Those of a store's `keys` past their time (`is_expired_backup_key`), but for the `kept` newest platform backups and the
-  `kept` newest archives of each volume from each container, with their metadata."""
+def expired_backup_keys(keys: set[str], complete: set[str], base_path: str, cutoff: datetime, automatic_cutoff: datetime, kept: int) -> set[str]:
+  """Those of a store's `keys` past their time (`is_expired_backup_key`), but for the `kept` newest complete platform
+  backups and the `kept` newest complete archives of each volume from each container, with their metadata."""
   groups: dict[tuple, list[tuple[str, str]]] = {}
-  for key in keys:
+  for key in complete:
     if parsed := parse_platform_backup(key, base_path):
       groups.setdefault((), []).append((parsed[0], key))
     elif parsed := parse_volume_archive(key, base_path):

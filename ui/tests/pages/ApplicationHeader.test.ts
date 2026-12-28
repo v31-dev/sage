@@ -354,3 +354,32 @@ it('shows the latest build banner with logs link and cancel when building, and h
     'Failed'
   )
 })
+
+it('requires fresh consent to delete S3 backups after cancelling', async () => {
+  setS3State('ok')
+  const wrapper = mountHeader(0)
+  const open = async () => {
+    await wrapper.get('button[aria-label="Delete"]').trigger('click')
+    await flushPromises()
+    return document.body.querySelector('[role=dialog]')!
+  }
+  const checkbox = (dialog: Element) => dialog.querySelector<HTMLButtonElement>('[role=checkbox]')!
+  const action = (dialog: Element, label: string) =>
+    [...dialog.querySelectorAll('button')].find(b => b.textContent?.trim() === label)!
+  let dialog = await open()
+  expect(dialog.textContent).toContain('Also delete the S3 backups')
+  expect(checkbox(dialog).getAttribute('aria-checked')).toBe('false')
+  checkbox(dialog).click()
+  await flushPromises()
+  expect(checkbox(dialog).getAttribute('aria-checked')).toBe('true')
+  action(dialog, 'Cancel').click()
+  await flushPromises()
+  dialog = await open()
+  expect(checkbox(dialog).getAttribute('aria-checked')).toBe('false')
+  checkbox(dialog).click()
+  await flushPromises()
+  action(dialog, 'Delete').click()
+  await flushPromises()
+  expect(deleteApplication).toHaveBeenCalledWith('demo', 'web', true)
+  wrapper.unmount()
+})

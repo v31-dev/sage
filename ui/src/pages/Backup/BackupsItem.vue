@@ -7,6 +7,7 @@ import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import ActionButton from '@/components/ActionButton.vue'
 import BackupRow from '@/components/BackupRow.vue'
 import ConfirmationDialog from '@/components/ConfirmationDialog.vue'
+import { backupDetails, backupHint, backupOrigin } from '@/lib/backups'
 import { formatDate } from '@/lib/utils'
 import {
   type Backup,
@@ -18,7 +19,7 @@ import {
 } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 
-// A platform backup: Download at hand, Restore (which replaces the whole configuration) in its menu. A copy found on a
+// Only platform backups offer Restore here. Volume restores start on the destination application. A copy found on a
 // worker has Restore alone. While `recovering`, nothing is known to be configured here, so a restore takes over from a lost Sage.
 const props = defineProps<{
   backup: Backup
@@ -39,7 +40,8 @@ const restoreRefusal = computed(() => {
   )
 })
 
-const worker = computed(() => props.backup.worker_hostname)
+const volume = computed(() => props.backup.type === 'application')
+const worker = computed(() => !volume.value && props.backup.worker_hostname)
 const restoreBody = computed(() => {
   const effects =
     "All containers stop until you deploy them again. Containers and volumes that aren't in this backup are deleted with their data. This can't be undone."
@@ -50,18 +52,18 @@ const restoreBody = computed(() => {
   return `Make sure the previous Sage is stopped for good: two at once can delete each other's data.${newer} ${effects}`
 })
 
-const details = computed(() =>
-  [
+const details = computed(() => {
+  if (volume.value) return backupDetails(props.backup, backupOrigin(props.backup))
+  return backupDetails(
+    props.backup,
     worker.value
       ? `On worker ${worker.value}`
       : props.backup.automatic
         ? 'Scheduled'
         : 'On request',
-    props.backup.release && `Sage ${props.backup.release}`,
-  ]
-    .filter(Boolean)
-    .join(' · ')
-)
+    props.backup.release && `Sage ${props.backup.release}`
+  )
+})
 
 async function onClickDownload() {
   try {
@@ -78,8 +80,8 @@ async function onSaveNote(note: string | null) {
 
 async function onConfirmDelete() {
   try {
-    const { task_id } = await deleteBackup(props.backup.id)
-    toast.success(task_id ? 'Deleting the backup' : 'Backup deleted')
+    await deleteBackup(props.backup.id)
+    toast.success('Deleting the backup')
     await props.loadBackups()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Failed to delete backup')
@@ -103,14 +105,15 @@ async function onConfirmRestore() {
   <BackupRow
     :backup="props.backup"
     :details="details"
-    delete-description="Platform backup"
+    :hint="volume ? backupHint(props.backup) : undefined"
+    :delete-description="volume ? backupOrigin(props.backup) : 'Platform backup'"
     :action-only="!!worker"
     :on-delete="onConfirmDelete"
     :on-save-note="onSaveNote"
   >
     <template #notice>
       <p
-        v-if="props.backup.restore_refusal"
+        v-if="!volume && props.backup.status === 'succeeded' && props.backup.restore_refusal"
         class="text-sm text-muted-foreground"
         data-restore-refusal
       >
@@ -132,7 +135,7 @@ async function onConfirmRestore() {
         <Download />Download
       </Button>
     </template>
-    <template #danger>
+    <template v-if="!volume" #danger>
       <DropdownMenuItem
         variant="destructive"
         :disabled="!!restoreRefusal"
@@ -151,6 +154,7 @@ async function onConfirmRestore() {
   </BackupRow>
 
   <ConfirmationDialog
+    v-if="!volume"
     v-model:open="restoreOpen"
     :title="`Restore backup ${formatDate(props.backup.created_at)}`"
     description="Restore platform backup"

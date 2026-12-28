@@ -23,18 +23,21 @@ class TestAdd:
           self, application, signals):
     volumes = [Volume.create(application=application, name=name, path=f"/{name}") for name in ("data", "logs")]
     ids = add_backups("store-a", SLOT, True, ["app/k1", "app/k2"], volumes, C1)
-    assert [(backup.type, backup.s3_path, backup.storage_id, backup.source_volume_id, backup.source_volume_name,
-             backup.application_id, backup.container_id, backup.worker_hostname, backup.slot_at, backup.automatic, backup.status)
+    assert [(backup.type, backup.s3_path, backup.storage_id, backup.source_project_name, backup.source_application_name,
+             backup.source_volume_id, backup.source_volume_name,
+             backup.container_id, backup.worker_hostname, backup.slot_at, backup.automatic, backup.status)
             for backup in map(Backup.get_by_id, ids)] == [
-        ("application", f"app/k{index + 1}", "store-a", volume.id, volume.name, application.id, "c1", "w1", SLOT, True, "running")
+        ("application", f"app/k{index + 1}", "store-a", application.project_id, application.name, volume.id, volume.name,
+         "c1", "w1", SLOT, True, "running")
         for index, volume in enumerate(volumes)]
     assert sorted(signals) == sorted((UpdateSource.VOLUME_BACKUPS, volume.id) for volume in volumes)
 
   def test_the_platforms_backup_has_no_volume_application_or_container(self, db, signals):
     [backup_id] = add_backups("store-a", SLOT, False, ["platform/k1"], note="Before upgrade")
     backup = Backup.get_by_id(backup_id)
-    assert (backup.type, backup.source_volume_id, backup.application_id, backup.container_id, backup.status, backup.note) == (
-        "platform", None, None, None, "running", "Before upgrade")
+    assert (backup.type, backup.source_volume_id, backup.source_project_name, backup.source_application_name,
+            backup.container_id, backup.status, backup.note) == (
+        "platform", None, None, None, None, "running", "Before upgrade")
     assert signals == [(UpdateSource.BACKUPS, None)]
 
 
@@ -58,7 +61,7 @@ class TestNotes:
     [backup_id] = add_backups("store-a", SLOT, False, ["app/k1"], [volume], C1, note="old")
     signals.clear()
 
-    assert apply_catalog(CatalogPlan(notes={backup_id: "new"}))
+    assert apply_catalog(CatalogPlan(updates={backup_id: {"note": "new"}}))
     assert Backup.get_by_id(backup_id).note == "new"
     assert signals == [(UpdateSource.VOLUME_BACKUPS, volume.id)]
 

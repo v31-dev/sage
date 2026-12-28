@@ -13,15 +13,17 @@ logger = logging.getLogger(__name__)
 
 def download_filename(backup: Backup) -> str:
   """A name for the saved file that says what it holds: a platform backup's own file name; a volume archive's
-  application, its volume (by the volume's name now, else the one it had when taken) and its time. Only letters,
-  digits, dots, dashes and underscores are kept, since the name is put in quotes."""
+  project, application, volume (live names when configured, else the names recorded when taken) and its time. Only
+  letters, digits, dots, dashes and underscores are kept, since the name is put in quotes."""
   if backup.type == "platform":
     name = backup.s3_path.strip("/").split("/")[-1]
   else:
     volume = Volume.get_or_none(Volume.id == backup.source_volume_id)
-    application = backup.application
-    name = (f"{application.project_id}-{application.name}-{volume.name if volume else backup.source_volume_name}-"
-            f"{timestamp_from_key(backup.s3_path)}{VOLUME_ARCHIVE_SUFFIX}")
+    if volume is not None:
+      parts = [volume.application.project_id, volume.application.name, volume.name]
+    else:
+      parts = [backup.source_project_name, backup.source_application_name, backup.source_volume_name]
+    name = f"{'-'.join(parts)}-{timestamp_from_key(backup.s3_path)}{VOLUME_ARCHIVE_SUFFIX}"
   return re.sub(r"[^A-Za-z0-9._-]", "_", name)
 
 

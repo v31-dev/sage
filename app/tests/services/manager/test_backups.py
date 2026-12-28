@@ -126,6 +126,9 @@ class Store:
     (self.root / key).write_bytes(body)
     return key
 
+  async def object_size(self, s3_key):
+    return (self.root / s3_key).stat().st_size
+
   async def delete_object(self, s3_path, raw_path=False):
     key = s3_path.strip("/") if raw_path else self.get_full_path(s3_path)
     (self.root / key).unlink(missing_ok=True)
@@ -1244,7 +1247,7 @@ class TestVolumeDeletion:
     await self.held(container, stopped(container))
     await read_with_empty_report(others)
     assert {state.view.headline for state in manager.container_states([container, others]).values()} == {"inactive"}
-    manager.request_volume_deletion(volumes[0].id)
+    manager.request_volume_deletion(volumes[0].id, delete_backups=True)
     assert Volume.get_or_none(Volume.id == volumes[0].id) is None
     assert manager.has_task(("delete_volume_archives", "s1", volumes[0].id))
 
@@ -1300,7 +1303,7 @@ class TestSettling:
     var = cancel_token.set(token)
     try:
       with pytest.raises(TaskCancelled), failing(backup_ids):
-        await manager._archive(container, store, plan)
+        await manager._archive(container, store, plan, False)
     finally:
       cancel_token.reset(var)
     assert written == ["base/k1"]
@@ -1352,7 +1355,7 @@ class TestSettling:
     var = cancel_token.set(token)
     try:
       with pytest.raises(TaskCancelled), failing(backup_ids):
-        await manager._archive(container, store, plan)
+        await manager._archive(container, store, plan, False)
     finally:
       cancel_token.reset(var)
     assert not any(Path(config.WORKER_TMP_DIR).glob("backup-*"))
@@ -1782,11 +1785,11 @@ class TestRestore:
       await release.wait()
       return [selected.s3_path] if filter(selected.s3_path) else []
 
-    async def get_keys(prefix):
-      return [selected.s3_path] if prefix == APPLICATIONS_PREFIX else []
+    async def list_objects(prefix):
+      return {selected.s3_path: 1} if prefix == APPLICATIONS_PREFIX else {}
 
     monkeypatch.setattr(config, "BACKUPS_ALWAYS_KEPT", 0)
-    monkeypatch.setattr(store, "get_keys", get_keys, raising=False)
+    monkeypatch.setattr(store, "list_objects", list_objects, raising=False)
     monkeypatch.setattr(store, "delete_key", delete_key, raising=False)
     manager.request_backup_retention()
     manager.task_queue.dispatch_tick()
@@ -1828,8 +1831,8 @@ class TestRestore:
         await release.wait()
       return await sync_file(hostname, src, dst, keys, **kwargs)
 
-    async def get_keys(prefix):
-      return []
+    async def list_objects(prefix):
+      return {}
 
     monkeypatch.setattr(worker_host, "sync_file", gated_sync)
     await read_with_empty_report(other)
@@ -1837,7 +1840,8 @@ class TestRestore:
     manager.task_queue.dispatch_tick()
     try:
       await asyncio.wait_for(entered.wait(), 2)
-      register(S3, SimpleNamespace(session=lambda: SimpleNamespace(identity="s2", target=SimpleNamespace(path="elsewhere"), get_keys=get_keys)))
+      elsewhere = SimpleNamespace(identity="s2", target=SimpleNamespace(path="elsewhere"), list_objects=list_objects)
+      register(S3, SimpleNamespace(session=lambda: elsewhere))
       manager.request_backup_discovery()
       manager.task_queue.dispatch_tick()
       await asyncio.sleep(0)
@@ -1865,15 +1869,16 @@ class TestRestore:
         await release.wait()
       return await exec_command(hostname, command, *args, **kwargs)
 
-    async def get_keys(prefix):
-      return []
+    async def list_objects(prefix):
+      return {}
 
     monkeypatch.setattr(worker_host, "exec_command", gated_exec)
     manager.request_backup(container.application_id, [volumes[0].id])
     manager.task_queue.dispatch_tick()
     try:
       await asyncio.wait_for(entered.wait(), 2)
-      register(S3, SimpleNamespace(session=lambda: SimpleNamespace(identity="s2", target=SimpleNamespace(path="elsewhere"), get_keys=get_keys)))
+      elsewhere = SimpleNamespace(identity="s2", target=SimpleNamespace(path="elsewhere"), list_objects=list_objects)
+      register(S3, SimpleNamespace(session=lambda: elsewhere))
       manager.request_backup_discovery()
       manager.task_queue.dispatch_tick()
       await asyncio.sleep(0)
@@ -1907,6 +1912,16 @@ class TestRestore:
     assert self.files(container, volumes[0]) == {"data.txt": f"data of {container.id}"}
     assert notices()[-1][1].startswith("Volume logs of Demo / Web on w1 restored from the backup of data taken at ")
 
+  async def test_a_deleted_volumes_backup_restores_under_its_recorded_name(self, manager, container, volumes, archived, notices):
+    delete_volume(volumes[0].id)
+    [backup] = manager.unknown_volume_backup_list()
+    assert backup["id"] == archived["data"].id
+    await Containers().read(container)
+    manager.request_restore(container.id, backup["id"], volumes[1].id)
+    await drain(manager)
+    assert self.files(container, volumes[1]) == {"data.txt": f"data of {container.id}"}
+    assert notices()[-1][1].startswith("Volume logs of Demo / Web on w1 restored from the backup of data taken at ")
+
   async def test_a_backup_of_another_projects_volume_is_restored_into_this_applications_volume(
           self, manager, worker_host, container, worker, volumes, archived):
     from services.db.models import Application, Project
@@ -1926,7 +1941,7 @@ class TestRestore:
   @pytest.mark.parametrize("setup, refusal", [
       ("running", "running"), ("runs though stopped", "running"), ("failed", "failed"), ("another store", "store_changed"),
       ("backup in another store", "store_changed"), ("backup gone", "no_backup"), ("backup deleted", "no_backup"),
-      ("source volume gone", "no_backup"), ("platform backup", "no_backup"), ("volume gone", "no_volumes")])
+      ("platform backup", "no_backup"), ("volume gone", "no_volumes")])
   async def test_it_is_refused_with_the_container_untouched(self, manager, worker_host, container, volumes, archived, setup, refusal):
     store_id, backup = "s1", archived["data"]
     if setup == "running":
@@ -1943,8 +1958,6 @@ class TestRestore:
       Backup.delete().where(Backup.id == backup.id).execute()
     elif setup == "backup deleted":
       Backup.update(deleted_at=utcnow()).where(Backup.id == backup.id).execute()
-    elif setup == "source volume gone":
-      Volume.delete().where(Volume.id == volumes[0].id).execute()
     elif setup == "platform backup":
       Backup.update(type="platform").where(Backup.id == backup.id).execute()
     else:
@@ -2577,7 +2590,7 @@ class TestRestoreRequests:
   @pytest.fixture
   def backup(self, container, volumes):
     return Backup.create(s3_path="base/backups/applications/x", storage_id="s1", type="application", source_volume_id=volumes[0].id,
-                         source_volume_name="data", application=container.application_id)
+                         source_volume_name="data", source_project_name="demo", source_application_name="web")
 
   async def test_a_restore_takes_the_maintenance_slot_holding_the_backup_and_names_both_volumes(
           self, manager, worker_host, container, volumes, backup):
@@ -2598,7 +2611,7 @@ class TestRestoreRequests:
     place(container, stopped(container))
     await Containers().read(container)
     other = Backup.create(s3_path="base/backups/applications/y", storage_id="s1", type="application",
-                          source_volume_id=volumes[0].id, source_volume_name="data", application=container.application_id)
+                          source_volume_id=volumes[0].id, source_volume_name="data", source_project_name="demo", source_application_name="web")
     manager.request_restore(container.id, backup.id, volumes[0].id)
     manager.request_backup_deletion(backup.id)
     manager.request_backup_deletion(other.id)
@@ -2630,7 +2643,7 @@ class TestRestoreRequests:
     with pytest.raises(LookupError):
       manager.request_restore(container.id, backup.id, volumes[0].id)
 
-  async def test_a_backup_of_another_applications_volume_is_admitted_while_a_foreign_target_or_missing_source_is_refused(
+  async def test_a_backup_of_another_or_deleted_volume_is_admitted_while_a_foreign_target_is_refused(
           self, manager, worker_host, container, volumes, backup, project):
     from services.containers.targets import Containers
     from services.db.models import Application
@@ -2639,7 +2652,8 @@ class TestRestoreRequests:
     elsewhere = Application.create(project=project, name="api", label="API", image="nginx")
     foreign = Volume.create(application=elsewhere, name="pgdata", path="/pgdata")
     foreign_backup = Backup.create(s3_path="base/backups/applications/z", storage_id="s1", type="application",
-                                   source_volume_id=foreign.id, source_volume_name="pgdata", application=elsewhere.id)
+                                   source_project_name=project.name, source_application_name=elsewhere.name,
+                                   source_volume_id=foreign.id, source_volume_name="pgdata")
     with pytest.raises(ValueError):
       manager.request_restore(container.id, backup.id, foreign.id)
     platform = Backup.create(s3_path="base/backups/platform/p", storage_id="s1", type="platform")
@@ -2649,8 +2663,9 @@ class TestRestoreRequests:
     [task] = manager.task_queue.snapshot()["queued"]
     assert (task["params"]["backup_id"], task["params"]["volume_id"]) == (foreign_backup.id, volumes[0].id)
     Volume.delete().where(Volume.id == foreign.id).execute()
-    with pytest.raises(ValueError):
-      manager.request_restore(container.id, foreign_backup.id, volumes[0].id)
+    manager.request_restore(container.id, foreign_backup.id, volumes[0].id)
+    [task] = manager.task_queue.snapshot()["queued"]
+    assert (task["params"]["backup_id"], task["params"]["volume_id"]) == (foreign_backup.id, volumes[0].id)
 
   async def test_a_container_deleted_before_its_restore_runs_is_a_quiet_no_op(self, manager, worker_host, container, volumes, backup):
     Container.delete().where(Container.id == container.id).execute()
@@ -2785,7 +2800,8 @@ class TestVolumeBackupNotes:
     await manager.backup_volumes(container.id, [volumes[0].id], "s1", utcnow().isoformat(), note="Before fix")
     row = Backup.get()
     assert (row.status, row.note) == ("succeeded", "Before fix")
-    assert (store.root / metadata_key(row.s3_path)).read_bytes() == b'{"note": "Before fix"}'
+    assert (store.root / metadata_key(row.s3_path)).read_bytes() == (
+        b'{"project": "demo", "application": "web", "volume": "data", "worker": "w1", "automatic": false, "method": "files", "note": "Before fix"}')
 
     store.meta_fails = "WriteDenied"
     with pytest.raises(TaskFailed):
@@ -2802,7 +2818,9 @@ class TestVolumeBackupNotes:
     await manager.backup_volumes(container.id, [dump.id], "s1", utcnow().isoformat(), note="Live dump")
     row = Backup.get()
     assert (row.status, row.note) == ("succeeded", "Live dump")
-    assert (store.root / metadata_key(row.s3_path)).read_bytes() == b'{"note": "Live dump"}'
+    assert (row.method, row.size) == ("command", (store.root / row.s3_path).stat().st_size)
+    assert (store.root / metadata_key(row.s3_path)).read_bytes() == (
+        b'{"project": "demo", "application": "web", "volume": "dump", "worker": "w1", "automatic": false, "method": "command", "note": "Live dump"}')
 
     store.meta_fails = "WriteDenied"
     with pytest.raises(TaskFailed):
@@ -2826,7 +2844,8 @@ class TestVolumeBackupNotes:
     await drain(manager)
     row = Backup.get()
     assert (row.status, row.note) == ("succeeded", "Before fix")
-    assert (store.root / metadata_key(row.s3_path)).read_bytes() == b'{"note": "Before fix"}'
+    assert (store.root / metadata_key(row.s3_path)).read_bytes() == (
+        b'{"project": "demo", "application": "web", "volume": "data", "worker": "w1", "automatic": false, "method": "files", "note": "Before fix"}')
     recorded = Task.select().where(Task.name == "backup").get()
     assert "note" not in recorded.params
 

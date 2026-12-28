@@ -84,9 +84,9 @@ def update_application(project: str, application: str, data: dict = Body(...)):
 
 
 @router.delete("/{application}", status_code=204)
-def delete_application(project: str, application: str):
-  """The application deleted, and the deletion of its volumes' backups queued."""
-  Manager().request_application_deletion(find_application(project, application).id)
+def delete_application(project: str, application: str, delete_backups: bool = False):
+  """The application deleted, and optionally the deletion of its volumes' backups queued."""
+  Manager().request_application_deletion(find_application(project, application).id, delete_backups=delete_backups)
 
 
 @router.post("/{application}/deploy")

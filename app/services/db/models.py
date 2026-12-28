@@ -235,18 +235,21 @@ class Backup(BaseModel):
   s3_path = CharField()
   # The store it was written to (`S3Session.identity`): a backup is reached only through that store.
   storage_id = CharField()
-  # Not a foreign key: a backup outlives its volume.
+  # Not foreign keys: a backup outlives its project, application, volume and container.
+  source_project_name = CharField(null=True)
+  source_application_name = CharField(null=True)
   source_volume_id = CharField(null=True)
   source_volume_name = CharField(null=True)
-  # The container it was taken from, not a foreign key either; any container of the application can receive it.
   container_id = CharField(null=True)
-  # Its worker as the backup was taken: the container may be gone.
   worker_hostname = CharField(null=True)
-  application = ForeignKeyField(Application, backref="backups", null=True, on_delete="CASCADE")
   # One row per slot: the instant it was taken for, its schedule's when `automatic`.
   slot_at = DateTimeField(null=True)
   automatic = BooleanField(default=False)
-  status = ChoiceField(("running", "succeeded", "failed", "cancelled", "interrupted"), default="succeeded")
+  # Of a volume's: its files as they were, or by its backup command.
+  method = ChoiceField(("files", "command"), null=True)
+  # The archive's bytes in the store; none until it is known.
+  size = IntegerField(null=True)
+  status = ChoiceField(("running", "succeeded", "failed", "cancelled", "interrupted", "corrupted"), default="succeeded")
   reason = CharField(null=True)
   note = CharField(null=True)
   # Deleted by the user: hidden, and its slot stays taken.

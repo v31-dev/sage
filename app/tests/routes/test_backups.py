@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from services.backups.download import download_link
-from services.backups.payload import platform_backups
+from services.backups.payload import platform_backups, unknown_volume_backups
 from services.db.models import Backup, Volume
 from services.s3 import S3
 from tests.services.backups.test_download import Session
@@ -21,7 +21,15 @@ def platform(db):
 def archive(application):
   volume = Volume.create(application=application, name="data", path="/data")
   return Backup.create(type="application", s3_path=f"base/backups/applications/{volume.id}/c1/20260102_030405_4444444444444444.tar.gz.enc",
-                       storage_id="s1", source_volume_id=volume.id, source_volume_name="data", application=application)
+                       storage_id="s1", source_project_name=application.project_id,
+                       source_application_name=application.name, source_volume_id=volume.id, source_volume_name="data")
+
+
+@pytest.fixture
+def unknown_archive(db):
+  return Backup.create(type="application", s3_path="base/backups/applications/gone111111111111/c1/20260102_030405_4444444444444444.tar.gz.enc",
+                       storage_id="s1", source_project_name="old", source_application_name="app",
+                       source_volume_id="gone111111111111", source_volume_name="uploads", worker_hostname="w1")
 
 
 @pytest.fixture
@@ -35,6 +43,10 @@ class TestReads:
   def test_the_list_is_the_platforms_backups_only(self, client, platform, archive, store, manager):
     manager.answers["platform_backup_list"] = lambda: platform_backups(frozenset())
     assert [backup["id"] for backup in client.get(f"{URL}/").json()] == [platform.id]
+
+  def test_the_unknown_list_is_only_unconfigured_volume_backups(self, client, platform, archive, unknown_archive, store, manager):
+    manager.answers["unknown_volume_backup_list"] = lambda: unknown_volume_backups(frozenset())
+    assert [backup["id"] for backup in client.get(f"{URL}/unknown").json()] == [unknown_archive.id]
 
   def test_the_status_is_the_managers(self, client, manager):
     client.get(f"{URL}/platform_backup_status")
@@ -71,15 +83,6 @@ class TestClear:
 
 
 class TestOneBackup:
-  @pytest.mark.parametrize("method, suffix", [("GET", "/download"), ("DELETE", "")])
-  def test_an_old_reference_cannot_select_a_replacement(self, client, platform, manager, method, suffix):
-    platform.delete_instance()
-    replacement = Backup.create(type="platform", s3_path="new", storage_id="s1")
-    assert replacement.id != platform.id
-
-    assert client.request(method, f"{URL}/{platform.id}{suffix}").status_code == 404
-    assert manager.calls == []
-
   def test_a_download_is_a_link_to_the_platform_backup(self, client, platform, store, manager):
     manager.answers["backup_download_link"] = lambda backup_id: download_link(Backup.get_by_id(backup_id))
     assert client.get(f"{URL}/{platform.id}/download").json()["url"] == "https://store.example.test/link"
@@ -101,10 +104,13 @@ class TestOneBackup:
     assert client.put(f"{URL}/{platform.id}", json={}).status_code == 400
     assert client.put(f"{URL}/{platform.id}", json={"note": "x", "extra": 1}).status_code == 400
 
-  def test_a_volumes_backup_or_none_is_not_found_here_and_asks_for_nothing(self, client, archive, store, manager):
-    for backup in (archive.id, "missing"):
-      assert client.delete(f"{URL}/{backup}").status_code == 404
-      assert client.get(f"{URL}/{backup}/download").status_code == 404
-      assert client.put(f"{URL}/{backup}", json={"note": "x"}).status_code == 404
-    assert manager.calls == [] and store.links == []
-    assert Backup.select().count() == 1
+  @pytest.mark.parametrize("kind", ["archive", "unknown_archive"])
+  def test_a_volumes_backup_is_reached_whether_or_not_its_volume_is_configured(self, client, request, kind, register, manager):
+    backup = request.getfixturevalue(kind)
+    store = Session(keys={backup.s3_path})
+    register(S3, SimpleNamespace(session=lambda: store))
+    manager.answers["backup_download_link"] = lambda backup_id: download_link(Backup.get_by_id(backup_id))
+    assert client.get(f"{URL}/{backup.id}/download").json()["url"] == "https://store.example.test/link"
+    assert client.put(f"{URL}/{backup.id}", json={"note": "Keep"}).json() == {"task_id": "task-2"}
+    assert client.delete(f"{URL}/{backup.id}").json() == {"task_id": "task-3"}
+    assert manager.called("request_backup_deletion") == [((backup.id,), {})]

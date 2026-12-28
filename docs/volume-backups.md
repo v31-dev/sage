@@ -2,13 +2,23 @@
 
 A volume's backup is an encrypted archive of everything in it, uploaded to the S3 store set in Settings. Each
 container of the application has its own copy of the volume, so a backup makes one archive per container. A backup
-runs from the volume's **Backup** button (with an optional note stored beside each archive as plain JSON,
-`<archive>.meta.json`, editable later from the Restore dialog), or on the volume's schedule (in UTC). The volume's **Restore** dialog lists
-its backups — or any other configured volume's, through the Project / Application / Volume picker at the top — and puts
-one into a container and volume of this application.
+runs from the volume's **Backup** button or on its schedule (in UTC). Sage stores the project, application, volume
+and worker names, whether it was scheduled, how it was taken and any note in plain JSON beside each archive
+(`<archive>.meta.json`). You can edit the note later.
 
-A backup is deleted from S3 after 60 days, but for the newest 3 of the volume from each container, which stay until you
-delete them, the volume or its application. Download any other backup you want to keep longer.
+To restore, open **Restore** on the destination volume and pick the project, application and volume whose backups
+you want. Volumes that are gone, for example after restoring an older platform backup, are listed too, marked
+**(unknown)**. Select the backup, check the destination container and volume, then
+choose **Restore here**. The destination's restore rules apply.
+
+Deleting a volume or application keeps its backups unless you select **Also delete the S3 backups**. Find retained
+archives under **Backups → Unknown volumes** to download them, edit notes or delete them. Recreating a volume
+with the same name gives it a new identity. Its predecessor's backups stay listed as unknown.
+
+Sage keeps volume backups for 60 days and protects the newest 3 usable backups per volume and container until
+you delete them. Discovery marks an archive with missing or invalid metadata **Corrupted** and shows why.
+You can delete it. Restore, download and note editing are unavailable. Corrupted archives expire normally and
+do not count towards the newest 3. After correcting the metadata in S3, run **Discover backups** to check it again.
 
 A volume is backed up in one of two ways, decided by whether it has a **backup command**.
 

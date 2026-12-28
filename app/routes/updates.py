@@ -15,6 +15,7 @@ TOPICS = {
     UpdateTopic.TASKS: Topic(lambda: Manager().task_snapshot(), frozenset({UpdateSource.TASKS})),
     UpdateTopic.BACKUP_STATUS: Topic(lambda: Manager().backup_status(), frozenset({UpdateSource.BACKUP_STATUS})),
     UpdateTopic.BACKUPS: Topic(lambda: Manager().platform_backup_list(), frozenset({UpdateSource.BACKUPS, UpdateSource.BACKUP_STATUS})),
+    UpdateTopic.UNKNOWN_BACKUPS: Topic(lambda: Manager().unknown_volume_backup_list(), frozenset({UpdateSource.UNKNOWN_BACKUPS})),
     UpdateTopic.VOLUME_BACKUPS: Topic(lambda volume_id: Manager().volume_backup_list(volume_id),
                                       frozenset({UpdateSource.VOLUME_BACKUPS}), parameterised=True),
     UpdateTopic.RELEASE: Topic(lambda: Releases().latest(), frozenset({UpdateSource.RELEASE})),

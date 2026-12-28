@@ -152,6 +152,7 @@ export function settingIndicator(state: SettingState): Indicator {
 }
 
 const BACKUP_INDICATORS: Record<BackupState, Indicator> = {
+  corrupted: { state: 'error', label: 'Corrupted' },
   running: { state: 'busy', label: 'In progress' },
   succeeded: { state: 'ok', label: 'Completed' },
   failed: { state: 'error', label: 'Failed' },

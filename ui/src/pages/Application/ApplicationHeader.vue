@@ -35,9 +35,10 @@ const props = withDefaults(defineProps<Props>(), {})
 
 const router = useRouter()
 const appStore = useAppStore()
+const deleteBackups = ref(false)
 const deleteBody = computed(() =>
   appStore.s3Configured
-    ? "The application, its volumes, and their backups in the configured S3 store are deleted. This can't be undone."
+    ? "The application and its volumes are deleted. Backups in the configured S3 store are kept unless you select the option below. This can't be undone."
     : "The application and its volumes are deleted. No S3 store is configured, so any existing backup archives are left untouched. This can't be undone."
 )
 const applicationPath = computed(
@@ -93,7 +94,11 @@ const limits = computed(() => {
 })
 
 async function onConfirmDelete() {
-  await deleteApplication(props.application.project.name, props.application.name)
+  await deleteApplication(
+    props.application.project.name,
+    props.application.name,
+    appStore.s3Configured && deleteBackups.value
+  )
   toast.success(`Application ${props.application.name} deleted successfully`)
   router.push('/applications')
 }
@@ -128,9 +133,11 @@ const repoURL = computed(() => {
             :loadApplication="props.loadApplication"
           />
           <ConfirmationButton
+            v-model:checked="deleteBackups"
             triggerText="Delete"
             title="Delete Application"
             :body="deleteBody"
+            :checkbox-label="appStore.s3Configured ? 'Also delete the S3 backups' : undefined"
             :description="props.application.name"
             :icon="Trash"
             icon-only

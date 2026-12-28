@@ -487,6 +487,20 @@ class TestPlatformCopies:
     assert {key: MigrationRuns().latest()[key] for key in ("run", "trigger")} == {"run": run, "trigger": "restore"}
     assert list(config.DB_PATH.parent.glob("*.migration-*")) == []
 
+  def test_a_backup_claiming_the_current_version_must_match_the_current_schema(self, live, tmp_path):
+    path = tmp_path / "snapshot.db"
+    Database().snapshot(path)
+    with contextlib.closing(sqlite3.connect(path)) as copy:
+      copy.execute("ALTER TABLE project RENAME COLUMN description TO summary")
+      copy.commit()
+    Project.update(description="Keep this").execute()
+
+    with pytest.raises(SchemaRefused, match="description"):
+      Database().install(path, {})
+
+    assert Project.get().description == "Keep this"
+    assert not list(config.DB_PATH.parent.glob("*.restore-*"))
+
   def test_a_backup_from_a_later_sage_is_refused_before_the_live_database_is_touched(self, live, tmp_path):
     Database().snapshot(tmp_path / "snapshot.db")
     with contextlib.closing(sqlite3.connect(tmp_path / "snapshot.db")) as copy:

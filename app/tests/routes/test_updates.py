@@ -173,7 +173,7 @@ def state(monkeypatch):
 
 class TestTopics:
   def test_the_topics_are_the_ones_the_pages_follow(self):
-    assert set(TOPICS) == {"info", "tasks", "backup-status", "backups", "volume-backups", "release", "workers", "worker",
+    assert set(TOPICS) == {"info", "tasks", "backup-status", "backups", "unknown-backups", "volume-backups", "release", "workers", "worker",
                            "application", "domains", "builds", "container-events", "worker-events",
                            "notifications", "task-history", "task-logs", "application-logs", "requests", "setting-tests"}
 
@@ -193,6 +193,7 @@ class TestTopics:
                                       UpdateSource.DATABASE}
 
   @pytest.mark.parametrize("topic, source", [("tasks", UpdateSource.TASKS), ("backup-status", UpdateSource.BACKUP_STATUS),
+                                             ("unknown-backups", UpdateSource.UNKNOWN_BACKUPS),
                                              ("release", UpdateSource.RELEASE),
                                              ("workers", UpdateSource.WORKER_LIST)])
   def test_the_other_topics_follow_the_one_source_they_show(self, topic, source):
@@ -215,7 +216,8 @@ class TestTopics:
       ("info", None, "info", ()), ("tasks", None, "task_snapshot", ()), ("backup-status", None, "backup_status", ()),
       ("workers", None, "worker_list", ()), ("domains", None, "domains_page", ()),
       ("builds", "demo/web", "application_builds", ("demo", "web")),
-      ("backups", None, "platform_backup_list", ()), ("volume-backups", "v1", "volume_backup_list", ("v1",)),
+      ("backups", None, "platform_backup_list", ()), ("unknown-backups", None, "unknown_volume_backup_list", ()),
+      ("volume-backups", "v1", "volume_backup_list", ("v1",)),
       ("worker", "w1", "worker_page", ("w1",)), ("application", "demo/web", "application_page", ("demo", "web")),
       ("application", "demo", "application_page", ("demo", ""))])
   def test_a_topic_is_loaded_by_the_managers_reader_of_its_page(self, manager, topic, argument, reader, arguments):
@@ -443,6 +445,15 @@ class TestBackups:
     store_changed()
     event, message = one.next()
     assert message["topic"] == f"volume-backups:{logs.id}"
+
+  def test_a_store_change_is_pushed_to_the_unknown_volumes_list(self, manager, browser, register, lists):
+    manager.answers["unknown_volume_backup_list"] = lambda: []
+    register(S3, SimpleNamespace(session=lambda: SimpleNamespace(identity="s1")))
+    one = browser()
+    one.subscribe("unknown-backups")
+    store_changed()
+    event, message = one.next()
+    assert (event, message["topic"], message["data"]) == ("state", "unknown-backups", [])
 
 
 class TestLeaving:

@@ -286,8 +286,9 @@ The [client guide](docs/discovery.md) shows how to discover a backend service, p
 Sage lists the backups already in the S3 bucket and path when you save the S3 settings,
 at startup and from Discover backups on the Backups page. Backups, of the platform and of
 volumes, are deleted from S3 after 60 days. Sage backs itself up every 3 hours when something changed, at least once
-a day, and before a platform restore; these are kept for 14 days. The newest 3 platform backups, and the newest 3 of each
-volume from each container, stay however old they are, until you delete them or their volume. Only a running Sage deletes
+a day, and before a platform restore; these are kept for 14 days. The newest 3 usable platform backups and the newest 3
+usable backups of each volume from each container stay until you delete them. Deleting a volume or application keeps its S3 backups
+unless you select **Also delete the S3 backups**. Only a running Sage deletes
 backups.
 
 | To | Use |
@@ -306,16 +307,15 @@ onto a new volume, first make sure the old manager is stopped and cannot restart
 Start the replacement with the original `ENCRYPTION_KEY` and `DOMAIN`, then restore a platform backup before adding
 anything: set S3 to list those there, or choose ⋯ → Look on workers on the Backups page. Each worker holds an encrypted
 copy of the configuration, written within a few minutes of a change if the worker could be reached then, so the newest of
-them is usually newer than S3's. It works without S3. Volume
-backups are listed once their application is back. A platform restore replaces the configuration
-with the backup's, keeps the S3 settings in use, if there are any, and starts the history empty. Containers are then
+them is usually newer than S3's. It works without S3. Volume backups whose source no longer exists
+appear under **Backups → Unknown volumes**. Restore one from the destination volume's **Restore** dialog.
+A platform restore replaces the configuration with the backup's, keeps the S3 settings in use, if there are any, and starts the history empty. Containers are then
 stopped and show an error until they are deployed again, also when the workers kept serving while
 the manager was being recovered, and a container that isn't in the backup is removed from its worker
 with its volumes' data. The data of a volume that isn't in the backup is deleted when its
 container is next deployed, and a worker that isn't in it is no longer managed; see [Platform Backup And Restore](docs/architecture.md#platform-backup-and-restore).
-Each backup can also be downloaded
-from the Backups page (platform) or a volume's Restore dialog (volume): a link that works
-for a minute, straight from S3. The files are encrypted; Settings → S3 shows how to open one.
+Download a completed S3 backup from the Backups page (platform or unknown volumes) or a volume's Restore dialog.
+The link works for a minute, straight from S3. The files are encrypted; Settings → S3 shows how to open one.
 [Backing up volumes](docs/volume-backups.md) explains when a volume's backup stops its container and when a backup
 command keeps it running, with example commands for databases.
 When an application can't start because of its data, [Emergency mode](docs/volume-backups.md#fixing-a-volume-in-emergency-mode)

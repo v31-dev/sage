@@ -16,7 +16,7 @@ from services.applications.rules import backs_up_live, backup_schedule_cron
 from services.backups.commands import add_backups, settle_backups
 from services.backups.decisions import slot_due
 from services.backups.keys import VOLUME_ARCHIVE_SUFFIX, archive_name, archive_scope, archive_write_scope, taken_at, volume_archive_key
-from services.backups.metadata import validate_note, write_backup_metadata
+from services.backups.metadata import BackupMetadata, backup_method, validate_note, write_backup_metadata
 from services.containers.decisions import (RUNNING, emergency_by_intent, maintenance_admission, maintenance_refusal, outranked, restore_rule,
                                            runs_deployment, stopped_by_intent)
 from services.containers.placement import incident_path, placement_dir, placement_scope, placement_unit, runtime_name, volume_dir
@@ -126,9 +126,9 @@ class BackupsMixin:
             labels={**self.container_labels(container), "Volume": volume.name}, **precedence("backup_automatic", container))
 
   def request_restore(self, container_id: str, backup_id: str, volume_id: str) -> str:
-    """Queues the restore of a backup of any configured volume into the container's copy of `volume_id`, any volume
-    of that container's application, in the container's maintenance slot; refused unless the backup is completed, of a
-    configured volume, in the configured store and not being deleted, and the container is as the target volume's
+    """Queues the restore of a volume backup into the container's copy of `volume_id`, any volume
+    of that container's application, in the container's maintenance slot; refused unless the backup is completed,
+    in the configured store and not being deleted, and the container is as the target volume's
     restore needs (`restore_rule`). Its task restores as that volume's kind is then (`restore_volume`). The task's
     id."""
     session = S3().session()
@@ -139,9 +139,8 @@ class BackupsMixin:
     if backup.status != "succeeded":
       raise Conflict("Only a completed backup can be restored.")
     volume = Volume.get_or_none((Volume.id == volume_id) & (Volume.application == container.application_id))
-    if (backup.type != "application" or backup.source_volume_id is None
-            or not Volume.select().where(Volume.id == backup.source_volume_id).exists() or volume is None):
-      raise ValueError("Choose a backup of a configured volume, and a volume of this application.")
+    if backup.type != "application" or backup.source_volume_id is None or volume is None:
+      raise ValueError("Choose a volume backup, and a volume of this application.")
     if backup.storage_id != session.identity:
       raise Conflict("This backup is not in the S3 storage set in Settings.")
     if (backup.storage_id, backup.s3_path) in self.deleting_archives():
@@ -227,7 +226,7 @@ class BackupsMixin:
       container, record = begun
       operation, failure = record.operation, None
       try:
-        failures = await self._archive(container, session, plan, note=cleaned)
+        failures = await self._archive(container, session, plan, slot is not None, note=cleaned)
         if failures:
           failure = "; ".join(f"volume {name}: {reason}" for name, reason in failures.items())
       except TaskCancelled as cancelled:
@@ -288,7 +287,7 @@ class BackupsMixin:
       try:
         await self.quiesce_runtime(container.worker_id, container.id)
         try:
-          failure = next(iter((await self._archive(container, session, plan)).values()), None)
+          failure = next(iter((await self._archive(container, session, plan, True)).values()), None)
         except (Exception, TaskCancelled) as error:
           if isinstance(error, TaskCancelled) and not error.shutdown:
             raise
@@ -408,14 +407,13 @@ class BackupsMixin:
 
   def _restore_check(self, contract: str, session: S3Session | None, backup: Backup | None, volume: Volume | None):
     """The pre-check of a restore, for `begin_lifecycle`: the store it was requested for is the configured one, the
-    backup is of a configured volume, the target volume, as the task read it as it started, is still configured, and
+    backup is a volume archive, the target volume still belongs to the container's application, and
     the container is as that volume's restore needs (`restore_rule`; into a stopped container for `restore_stopped`),
     its runtime read now."""
     async def prepare(container: Container, kept) -> None:
       if session is None or (backup is not None and backup.storage_id != session.identity):
         raise Refused("store_changed")
-      if (backup is None or backup.type != "application" or backup.source_volume_id is None
-              or not Volume.select().where(Volume.id == backup.source_volume_id).exists()):
+      if backup is None or backup.type != "application" or backup.source_volume_id is None:
         raise Refused("no_backup")
       if volume is None or not Volume.select().where(
               (Volume.id == volume.id) & (Volume.application == container.application_id)).exists():
@@ -554,7 +552,7 @@ class BackupsMixin:
     return prepare
 
   async def _archive(self, container: Container, session: S3Session, plan: list[tuple[str, Volume, str]],
-                     note: str | None = None) -> dict[str, str]:
+                     automatic: bool, note: str | None = None) -> dict[str, str]:
     """Takes each of the planned `(backup_id, volume, key)` backups from the container's placement into the store at its
     key, running first in the container the backup command `volume` had as the task started, and settles it: succeeded
     once uploaded, failed with its error, cancelled when its volume is no longer configured, failed when its backup
@@ -585,7 +583,11 @@ class BackupsMixin:
             formatter=lambda text: text.replace("${BACKUP_COMMAND}", volume.backup_command or ""))
         await Tailscale().exec_command(container.worker_id, script, timeout=config.BACKUP_TIMEOUT_SECONDS,
                                        unit=placement_unit(container.id))
-        await write_backup_metadata(session, key, note)
+        application = container.application
+        await write_backup_metadata(session, key, BackupMetadata(
+            note=note, project=application.project_id, application=application.name,
+            volume=volume.name, worker=container.worker_id, automatic=automatic, method=backup_method(volume.backup_command)))
+        size = await session.object_size(key)
       except TaskCancelled:
         await self._cleanup_run(container.worker_id, run, container.id)
         raise
@@ -594,6 +596,6 @@ class BackupsMixin:
         settle_backups([backup_id], "failed", reason)
         failures[volume.name] = reason
       else:
-        settle_backups([backup_id], "succeeded")
+        settle_backups([backup_id], "succeeded", size=size)
         logger.info(f"Volume {volume.name} of container {container.id} backed up to {key}.")
     return failures

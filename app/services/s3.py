@@ -206,6 +206,15 @@ class S3Session:
         return False
       raise
 
+  async def object_size(self, s3_key: str) -> int | None:
+    """The bytes of the object at the full key. Only shown, so None, with a warning, when it can't be read."""
+    try:
+      return (await retry_async(lambda: run_in_executor_with_context(
+          self._client.head_object, Bucket=self.target.bucket, Key=s3_key), delays=config.S3_RETRY_DELAYS))["ContentLength"]
+    except Exception as error:
+      logger.warning(f"Could not read the size of {s3_key}: {error}")
+      return None
+
   async def put_object(self, s3_path: str, body: bytes, content_type: str = "application/octet-stream",
                        raw_path: bool = False) -> str:
     """Write `body` directly to one object, retried with `S3_RETRY_DELAYS` on a failure that clears by itself."""
@@ -271,7 +280,7 @@ class S3Session:
     if not raw_path and prefix:
       prefix = f"{prefix}/"
     try:
-      keys = await retry_async(lambda: run_in_executor_with_context(self._list_keys, prefix), delays=config.S3_RETRY_DELAYS)
+      keys = await retry_async(lambda: run_in_executor_with_context(self._list_objects, prefix), delays=config.S3_RETRY_DELAYS)
     except NoCredentialsError:
       raise Exception("S3 credentials are not valid.")
     except ClientError as e:
@@ -391,31 +400,31 @@ class S3Session:
     except Exception as e:
       raise Exception(f"Failed to download from S3: {e}")
 
-  def _list_keys(self, full_prefix: str) -> list[str]:
-    """Every object key under a full prefix, skipping directory markers. Blocking."""
+  def _list_objects(self, full_prefix: str) -> dict[str, int]:
+    """The size of every object under a full prefix, skipping directory markers. Blocking."""
     paginator = self._client.get_paginator('list_objects_v2')
-    return [
-        obj['Key']
+    return {
+        obj['Key']: obj['Size']
         for page in paginator.paginate(Bucket=self.target.bucket, Prefix=full_prefix)
         for obj in page.get('Contents', [])
         if not obj['Key'].endswith('/')
-    ]
+    }
 
-  async def get_keys(self, prefix):
+  async def list_objects(self, prefix) -> dict[str, int]:
     """
-    Get all S3 keys under the given prefix, the listing retried with `S3_RETRY_DELAYS` on a failure that clears by
+    Get every object under the given prefix, the listing retried with `S3_RETRY_DELAYS` on a failure that clears by
     itself.
 
     Args:
       prefix: Relative path prefix (e.g., "/backups/platform")
 
     Returns:
-      List of full S3 keys (relative to bucket) for all objects found
+      The size in bytes of each object found, by its full S3 key (relative to bucket)
     """
     folder = self.get_full_path(prefix)
     full_prefix = f"{folder}/" if folder else ""
     try:
-      return await retry_async(lambda: run_in_executor_with_context(self._list_keys, full_prefix),
+      return await retry_async(lambda: run_in_executor_with_context(self._list_objects, full_prefix),
                                delays=config.S3_RETRY_DELAYS)
     except NoCredentialsError:
       raise Exception("S3 credentials are not valid.")

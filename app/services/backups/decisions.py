@@ -12,8 +12,7 @@ def slot_due(taken_at: list[datetime], slot: datetime, buffer: timedelta) -> boo
 
 
 def platform_restore_refusal(s3_path: str, latest: int) -> str | None:
-  """Why the platform backup at `s3_path` can't be restored by a Sage whose database's latest version is `latest`: one
-  a later Sage took would be refused at its install. None when it can."""
+  """Refuse a newer database schema before downloading the backup."""
   if (versions := platform_versions(s3_path)) and versions[1] > latest:
     return "A backup from a later version of Sage can't be restored."
   return None

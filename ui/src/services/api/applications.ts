@@ -332,8 +332,12 @@ export const createApplication = (project: string, data: Fields) =>
 export const updateApplication = (project: string, name: string, data: Fields) =>
   request<Application>('PUT', applicationPath(project, name), { body: data })
 
-export const deleteApplication = (project: string, name: string) =>
-  request<unknown>('DELETE', applicationPath(project, name))
+export const deleteApplication = (project: string, name: string, deleteBackups = false) =>
+  request<unknown>(
+    'DELETE',
+    applicationPath(project, name),
+    deleteBackups ? { query: { delete_backups: true } } : undefined
+  )
 
 // A new application named from `label`, a copy of this one in the project named.
 export const cloneApplication = (
@@ -415,8 +419,17 @@ export const updateVolume = (project: string, application: string, name: string,
     body: data,
   })
 
-export const deleteVolume = (project: string, application: string, name: string) =>
-  request<unknown>('DELETE', `${applicationPath(project, application)}/volumes/${name}`)
+export const deleteVolume = (
+  project: string,
+  application: string,
+  name: string,
+  deleteBackups = false
+) =>
+  request<unknown>(
+    'DELETE',
+    `${applicationPath(project, application)}/volumes/${name}`,
+    deleteBackups ? { query: { delete_backups: true } } : undefined
+  )
 
 export const createApplicationFile = (project: string, application: string, data: Fields) =>
   request<ApplicationFile>('POST', `${applicationPath(project, application)}/files/`, {

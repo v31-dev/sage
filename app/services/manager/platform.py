@@ -17,7 +17,7 @@ from services.backups.commands import add_backups, settle_backups
 from services.backups.decisions import platform_restore_refusal, slot_due
 from services.backups.keys import (BACKUP_TIMESTAMP_FORMAT, PLATFORM_PREFIX, archive_name, archive_write_scope, platform_backup_key,
                                    platform_versions, store_worker, taken_at, time_of, timestamp_from_key, worker_store)
-from services.backups.metadata import validate_note, write_backup_metadata
+from services.backups.metadata import BackupMetadata, validate_note, write_backup_metadata
 from services.backups.updates import backups_changed
 from services.containers.targets import Containers
 from services.db import migrations
@@ -189,7 +189,7 @@ class PlatformMixin:
       except Exception as error:
         Notifications().notify(f"The platform backup failed: {error}", "error", "/backups", ("backup_platform",))
         raise TaskFailed(str(error) or type(error).__name__)
-    settle_backups(backup_ids, "succeeded")
+    settle_backups(backup_ids, "succeeded", size=await session.object_size(uploaded))
     logger.info(f"Platform backup written to {uploaded}.")
     if slot is None:
       Notifications().notify("Platform backup created.", "success", "/backups", ("backup_platform",))
@@ -232,7 +232,7 @@ class PlatformMixin:
           await session.delete_object(uploaded, raw_path=True)
         raise Exception(f"the backup could not be read back from S3: {error}") from error
       digest = await run_in_executor_with_context(Database.digest, plain)
-    await write_backup_metadata(session, uploaded, note)
+    await write_backup_metadata(session, uploaded, BackupMetadata(note=note))
     self.last_platform_backup = (uploaded, digest)
     return uploaded
 

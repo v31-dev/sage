@@ -85,7 +85,11 @@ class TestApplication:
 
   def test_a_delete_asks_for_the_applications_deletion_with_no_content(self, client, application, manager):
     assert client.delete(f"{URL}/web").status_code == 204
-    assert manager.called("request_application_deletion") == [((application.id,), {})]
+    assert client.delete(f"{URL}/web?delete_backups=true").status_code == 204
+    assert manager.called("request_application_deletion") == [
+        ((application.id,), {"delete_backups": False}),
+        ((application.id,), {"delete_backups": True}),
+    ]
 
   def test_a_refused_deletion_is_a_409(self, client, application, manager):
     manager.answers["request_application_deletion"] = Conflict("An application with containers can't be deleted.")

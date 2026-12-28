@@ -641,7 +641,7 @@ describe('a volume delete', () => {
     await button.trigger('click')
     await flushPromises()
 
-    expect(deleteVolume).toHaveBeenCalledWith('demo', 'web', 'data')
+    expect(deleteVolume).toHaveBeenCalledWith('demo', 'web', 'data', false)
     expect(loadApplication).toHaveBeenCalledOnce()
   })
 

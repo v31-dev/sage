@@ -7,11 +7,11 @@ before.
 
 ## 1. Keep what you need
 
-Deleting an application deletes its volume backups from S3, so save what you want first:
+Save any backups you want to keep before cleaning up S3.
 
 - To keep the option of bringing Sage back, take a platform backup (**Create Backup** on the Backups page) and keep it
   with `ENCRYPTION_KEY`, which every backup needs.
-- Download the volume backups you want to keep from each volume's Restore dialog. Settings → S3 shows how to open one.
+- Download the volume backups you want to keep from each volume's Restore dialog or **Backups → Unknown volumes**. Settings → S3 shows how to open one.
 
 ## 2. Delete the applications
 
@@ -19,7 +19,7 @@ On each application's page, delete every container (**Delete Container**), then 
 on the Applications page.
 
 Deleting a container removes it from its worker with its volumes' data, and deletes its domains with their DNS
-records. Deleting an application also deletes its volume backups from S3 when S3 is set up.
+records. To remove the application’s volume backups from the configured store too, select **Also delete the S3 backups**.
 
 ## 3. Delete the workers
 
@@ -100,8 +100,7 @@ In the Tailscale admin console:
 ## 7. Clean up S3
 
 What is left in the bucket is under the S3 path set in Sage: the platform backups (`<path>/backups/platform/`), and
-under `<path>/backups/applications/` the volume backups that weren't deleted with their application, because S3 was
-set up later or pointed at another bucket or path then. Delete them unless you keep them (with `ENCRYPTION_KEY`),
+under `<path>/backups/applications/` any retained volume backups. Delete them unless you keep them (with `ENCRYPTION_KEY`),
 then the access key Sage used, or the bucket. While the manager still runs, Settings → S3 → ⋯ → Delete all backups deletes
 `<path>/backups/` for you.
 

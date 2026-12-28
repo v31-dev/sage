@@ -1,8 +1,9 @@
 import { request } from '@/lib/api'
 import { applicationPath, download } from './_common'
 
-// Where a backup is: being taken, taken (`succeeded`), or not taken for the row's `reason`.
-export type BackupState = 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted'
+// Where a backup is: being taken, taken (`succeeded`), corrupted, or not taken for the row's `reason`.
+export type BackupState =
+  'running' | 'succeeded' | 'failed' | 'corrupted' | 'cancelled' | 'interrupted'
 
 export const BACKUP_NOTE_MAX_LENGTH = 500
 
@@ -20,9 +21,14 @@ export interface Backup {
   source_volume_name: string | null
   container_id: string | null
   worker_hostname: string | null
-  application: number | null
+  source_project_name: string | null
+  source_application_name: string | null
   slot_at: string | null
   automatic: boolean
+  // How a volume was archived: as files, or by its backup command.
+  method: 'files' | 'command' | null
+  // The archive's bytes, once known.
+  size: number | null
   status: BackupState
   deleting: boolean
   saving_note: boolean
@@ -53,6 +59,8 @@ export interface BackupStatus {
 // The platform backups, newest first.
 export const fetchBackups = () => request<Backup[]>('GET', '/backups/')
 
+export const fetchUnknownBackups = () => request<Backup[]>('GET', '/backups/unknown')
+
 export const fetchBackupStatus = () =>
   request<BackupStatus>('GET', '/backups/platform_backup_status')
 
@@ -78,9 +86,8 @@ export interface BackupStore {
 export const clearBackups = (store: BackupStore) =>
   request<{ task_id: string }>('POST', '/backups/clear', { body: store })
 
-// A completed backup's deletion is queued; one that was not completed is deleted at once, with no task.
-export const deleteBackup = (id: string) =>
-  request<{ task_id: string | null }>('DELETE', `/backups/${id}`)
+// Queued: the entry goes once its archive is gone from the store.
+export const deleteBackup = (id: string) => request<{ task_id: string }>('DELETE', `/backups/${id}`)
 
 export const restoreBackup = (id: string) =>
   request<{ task_id: string }>('POST', `/backups/${id}/restore`)
@@ -107,55 +114,17 @@ export const createVolumeBackup = (
     note ? { body: { note } } : undefined
   )
 
-export const updateVolumeBackupNote = (
-  project: string,
-  application: string,
-  volume: string,
-  id: string,
-  note: string | null
-) =>
-  request<{ task_id: string }>('PUT', `${volumeBackupsPath(project, application, volume)}/${id}`, {
-    body: { note },
-  })
-
-export interface VolumeRef {
-  project: string
-  application: string
-  volume: string
-}
-
-// Restores the backup into a container of the application (`container`, by id), into `target` (by name). When
-// `source` is given, the backup belongs to that volume instead of this one.
+// The backup ID identifies the source, including when its volume is no longer configured.
 export const restoreVolumeBackup = (
   project: string,
   application: string,
   volume: string,
   id: string,
   container: string,
-  target: string,
-  source?: VolumeRef
+  target: string
 ) =>
   request<{ task_id: string }>(
     'POST',
     `${volumeBackupsPath(project, application, volume)}/${id}/restore`,
-    { body: { container, volume: target, ...(source && { source }) } }
+    { body: { container, volume: target } }
   )
-
-// As `deleteBackup`, for one of the volume's backups.
-export const deleteVolumeBackup = (
-  project: string,
-  application: string,
-  volume: string,
-  id: string
-) =>
-  request<{ task_id: string | null }>(
-    'DELETE',
-    `${volumeBackupsPath(project, application, volume)}/${id}`
-  )
-
-export const downloadVolumeBackup = (
-  project: string,
-  application: string,
-  volume: string,
-  id: string
-) => download(`${volumeBackupsPath(project, application, volume)}/${id}/download`)

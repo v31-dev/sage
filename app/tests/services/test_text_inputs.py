@@ -309,13 +309,14 @@ class TestReferenceExpansionInputs:
 
 class TestBackupNoteAndSettingsTextInputs:
   def test_backup_note_accepts_utf8_and_refuses_control_chars_and_surrogates(self):
+    from services.backups.metadata import BackupMetadata
     assert validate_note("  Before upgrade 🚀  ") == "Before upgrade 🚀"
-    assert encode_metadata("Before upgrade 🚀") == '{"note": "Before upgrade 🚀"}'.encode("utf-8")
+    assert encode_metadata(BackupMetadata(note="Before upgrade 🚀")) == '{"note": "Before upgrade 🚀"}'.encode("utf-8")
     for bad in ("line1\nline2", "a\x00b", "a\x7fb", "x" * 501, "half \ud800"):
       with pytest.raises(ValueError):
         validate_note(bad)
     with pytest.raises(ValueError):
-      encode_metadata("half \ud800")
+      encode_metadata(BackupMetadata(note="half \ud800"))
 
   def test_settings_accepts_valid_values_and_refuses_control_chars_and_surrogates(self, db):
     settings = Settings()

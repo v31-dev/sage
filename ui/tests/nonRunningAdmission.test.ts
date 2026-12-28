@@ -109,9 +109,8 @@ const COVERED_MUTATIONS: Record<string, string[]> = {
     'pages/Backup/BackupsItem.vue:updateBackupNote',
   ],
   VolumeBackupRow: [
-    'pages/Application/VolumeRestoreDialog.vue:deleteVolumeBackup',
-    'pages/Application/VolumeRestoreDialog.vue:updateVolumeBackupNote',
-    'pages/Application/VolumeRestoreDialog.vue:restoreVolumeBackup',
+    'pages/Application/VolumeRestoreDialog.vue:deleteBackup',
+    'pages/Application/VolumeRestoreDialog.vue:updateBackupNote',
     'pages/Application/VolumeRestoreDialog.vue:restoreVolumeBackup',
   ],
   CloneDialog: [

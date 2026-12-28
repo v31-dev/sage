@@ -313,17 +313,17 @@ class TestDeleteKey:
     return botocore.exceptions.ClientError({"Error": {"Code": "SlowDown"}, "ResponseMetadata": {"HTTPStatusCode": 503}}, "DeleteObjects")
 
   def with_listing(self, s3, outcomes):
-    """`_list_keys` returns or raises each of `outcomes` in turn; deletes answer with every key deleted."""
+    """`_list_objects` returns or raises each of `outcomes` in turn; deletes answer with every key deleted."""
     s3.attempts = 0
 
-    def list_keys(prefix):
+    def list_objects(prefix):
       outcome = outcomes[min(s3.attempts, len(outcomes) - 1)]
       s3.attempts += 1
       if isinstance(outcome, Exception):
         raise outcome
       return outcome
 
-    s3._list_keys = list_keys
+    s3._list_objects = list_objects
     s3._client = SimpleNamespace(delete_objects=lambda Bucket, Delete: {"Deleted": Delete["Objects"]})
     return s3
 
@@ -565,26 +565,33 @@ class TestObjectIO:
     s3 = make_s3().session()
     attempts = []
 
-    def list_keys(prefix):
+    def list_objects(prefix):
       attempts.append(prefix)
       if len(attempts) == 1:
         raise self.client_error()
-      return ["backups/platform/a.enc"]
+      return {"backups/platform/a.enc": 5}
 
-    s3._list_keys = list_keys
-    assert await s3.get_keys("platform") == ["backups/platform/a.enc"]
+    s3._list_objects = list_objects
+    assert await s3.list_objects("platform") == {"backups/platform/a.enc": 5}
     assert (attempts, sleeps) == (["backups/platform/"] * 2, [1])
 
   async def test_folder_listings_and_deletions_end_with_a_slash_while_raw_delete_does_not(self, make_s3, sleeps):
     s3 = make_s3().session()
     prefixes = []
-    s3._list_keys = lambda prefix: (prefixes.append(prefix), [])[1]
+    s3._list_objects = lambda prefix: (prefixes.append(prefix), {})[1]
     s3._client = SimpleNamespace(delete_objects=lambda Bucket, Delete: {"Deleted": []})
 
-    await s3.get_keys("backups/platform")
+    await s3.list_objects("backups/platform")
     await s3.delete_key("backups/platform")
     await s3.delete_key("backups/platform/a.db.enc", raw_path=True)
     assert prefixes == ["backups/backups/platform/", "backups/backups/platform/", "backups/platform/a.db.enc"]
+
+  async def test_a_size_that_cannot_be_read_is_unknown(self, make_s3, sleeps):
+    s3 = make_s3().session()
+    s3._client = SimpleNamespace(head_object=lambda Bucket, Key: {"ContentLength": 5})
+    assert await s3.object_size("backups/a.enc") == 5
+    s3._client = SimpleNamespace(head_object=self.failing(self.client_error("AccessDenied", 403)))
+    assert await s3.object_size("backups/a.enc") is None
 
   def test_an_existence_check_is_retried_on_a_failure_that_clears_by_itself_and_not_on_absence(self, make_s3, monkeypatch):
     waits = []
