@@ -16,13 +16,10 @@ NOT_OWNED_STATUS = 86
 
 def owner_check_command(home: str, instance_id: str, hostname: str, node_id: str | None) -> str:
   """Ends the shell it runs in unless the machine's owner stamp names this Sage, this worker and the machine recorded for it
-  (`node_id`, None while none is). A stamp without one of the last two passes for it."""
-  def is_or_none(name: str, value: str) -> str:
-    return f'{{ [ -z "${name}" ] || [ "${name}" = {shlex.quote(value)} ]; }}'
-
-  machine = f" && {is_or_none('sage_node', node_id)}" if node_id is not None else ""
+  (`node_id`, None while none is)."""
+  machine = f' && [ "$sage_node" = {shlex.quote(node_id)} ]' if node_id is not None else ""
   return (f"sage_id= sage_name= sage_node=; read -r sage_id _ sage_name sage_node _ < {home}/revisions/owner; "
-          f'{{ [ "$sage_id" = {shlex.quote(instance_id)} ] && {is_or_none("sage_name", hostname)}{machine}; }} '
+          f'{{ [ "$sage_id" = {shlex.quote(instance_id)} ] && [ "$sage_name" = {shlex.quote(hostname)} ]{machine}; }} '
           f"|| {{ echo {shlex.quote(NOT_OWNED)}; exit {NOT_OWNED_STATUS}; }}")
 
 

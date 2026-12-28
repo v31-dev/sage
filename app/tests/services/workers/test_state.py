@@ -220,11 +220,11 @@ def test_a_workers_memory_is_its_total_split_between_the_reserve_and_the_applica
 
 
 @pytest.mark.parametrize("name, sent, recorded, own", [
-    ("w1", "n1", "n1", True), ("w1", "n2", "n1", False), ("w1", "", "n1", None), ("w1", "n1", None, None),
+    ("w1", "n1", "n1", True), ("w1", "n2", "n1", False), ("w1", "", "n1", False), ("w1", "n1", None, False), ("w1", "", None, False),
     ("w9", "n1", "n1", False), ("Not A Name!", "n1", "n1", False), ("", "", "n1", False)])
 def test_what_arrives_is_a_workers_when_its_name_and_machine_are(db, register, name, sent, recorded, own):
   tailnet = register(Tailscale, SimpleNamespace(mismatch=lambda hostname: None))
   Worker.create(hostname="w1", subdomain="red", node_id=recorded)
-  assert (sent_by_worker(name, sent), may_report(name, sent)) == (own, own is True)
+  assert (sent_by_worker(name, sent), may_report(name, sent)) == (own, own)
   tailnet.mismatch = lambda hostname: Mismatch("replaced")
   assert (sent_by_worker(name, sent), may_report(name, sent)) == (own, False)

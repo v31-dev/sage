@@ -264,7 +264,7 @@ The top-level `Dockerfile` builds:
 ## Migrations
 
 An install moves from any supported version to any later one by running the newer image on the same volume: the boot
-migrates what the older version left. The rules are in [app/AGENTS.md](../app/AGENTS.md#migrations).
+migrates its databases. The rules are in [app/AGENTS.md](../app/AGENTS.md#migrations).
 
 **Database.** `PRAGMA user_version` is the number of the last step applied, and the steps are one ordered list in
 `app/services/db/migrations/`, a module each beside the baseline's, run by the runner every SQLite file shares (`app/services/db/migrator.py`). A database at version 0 is the baseline, 0.1.3, and must have exactly its schema; an
@@ -325,11 +325,12 @@ cleanly. A file whose migration fails is recreated empty too, and so is one that
 is the only file that can stop it, before anything else has changed; files are migrated one at a time, since SQLite
 commits attached databases together only outside WAL mode.
 
-**Workers, the store and Cloudflare.** What Sage keeps outside its databases converges through its owner: a format
-change on a worker changes its stamp, so worker setup rewrites it, and an artifact an older version left is removed by
-its owner's convergence. Nothing outside the databases is converted: an artifact in a form the new version no longer
-reads (an S3 key, a file name, a DNS record, a container's record on its worker) may be dropped, left behind or removed as an orphan, and the release notes
-name what is dropped.
+**Workers, the store and Cloudflare.** Nothing outside the databases is converted. A format change of a worker's
+stack files changes their stamp, so worker setup writes them afresh. Anything else in a form the new version doesn't
+read (an S3 key, a file name, a DNS record, a container's record on its worker) is treated as corrupted or as not
+Sage's. No code looks for what an older version left: it goes only where the owner's usual cleanup removes whatever
+it doesn't recognise, and is left behind otherwise. The release notes name what is dropped. A container whose record
+can't be read is stopped, with its volumes kept, until it is deployed again.
 
 **History.** Each run, a boot's or a platform restore's install, has a log of its own,
 `data/migrations/migration-<run>.log` (`app/services/db/migration_log.py`): a first line naming the run, its trigger and
@@ -354,8 +355,8 @@ left, with a link to `/upgrade?migration=<run>`, which opens the Migration Logs 
 **Release notes.** A manual upgrade step goes in the release notes only in an emergency the automatic migration can't
 solve; the boot's refusal links the release page, so its notes can be corrected without a new release.
 
-**Moving the baseline.** Raising the baseline to a later release removes the steps and convergence code that only
-older installs need; databases from before the new baseline are then refused, with the new baseline as their way
+**Moving the baseline.** Raising the baseline to a later release removes the steps that only older installs
+need; databases from before the new baseline are then refused, with the new baseline as their way
 forward.
 
 ## CI And Release Notes

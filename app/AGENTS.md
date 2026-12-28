@@ -83,8 +83,7 @@ Mechanics live in [docs/development.md](../docs/development.md#migrations).
 
 - `data.db` tracks `PRAGMA user_version` (baseline 0.1.3 = 0) with pure-SQL steps `from_schema_<n>` in `services/db/migrations/` — never import latest models. One step per PR; save frozen `schema_<n>.sql` snapshots beside migration tests before editing models.
 - Side SQLite files (`logs/`, `metrics/`) recreate empty on mismatch/failure so only `data.db` can halt boot.
-- Container records on workers are never converted: one in another format can't be read, so its container is stopped until it is deployed again.
-- Worker files, S3, and Cloudflare converge via stamps/passes (never in DB steps); list dropped artifacts in release notes and return manual follow-ups via step actions.
+- Nothing outside the databases is migrated: worker setup writes its files afresh when their stamp differs, and no code looks for what an older version left. List dropped artifacts in release notes and return manual follow-ups via step actions.
 
 ## Testing
 

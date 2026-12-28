@@ -9,8 +9,8 @@ from services.tailscale import Mismatch
 from services.worker_reports import ContainerReading, Received, Snapshot
 from services.workers.decisions import (REPAIRED, SETUPS, SSH, STATUSES, TUNNELS, WorkerFacts, WorkerOwner, WorkerReport, addressable, alias_changes,
                                         cloudflare_drift, connectivity, correction, decide_worker, discovery_member, dns_exceptions, edge_subnets,
-                                        may_clean, parse_aliases, parse_networks, reboot_outcome, repair_targets, report_of, stack_services,
-                                        status_change, stray_traefik_files, traefik_network_changes, workable, worker_claim_refusal, worker_owner)
+                                        parse_aliases, parse_networks, reboot_outcome, repair_targets, report_of, stack_services, status_change,
+                                        stray_traefik_files, traefik_network_changes, workable, worker_claim_refusal, worker_owner)
 from services.workers.rendering import NOT_OWNED, NOT_OWNED_STATUS, claim_command, owner_check_command, traefik_files_command
 
 GOOD = WorkerReport("known", True)
@@ -476,12 +476,12 @@ class TestWorkerOwner:
     assert worker_owner(revisions) is None
 
 
-@pytest.mark.parametrize("stamp, refusal, cleaned", [
+@pytest.mark.parametrize("stamp, refusal, passes", [
     (None, None, False),
     ("me example.test w2", None, True),
     ("me example.test w2 n1", None, True),
     ("me old.test w2", None, True),
-    ("me example.test", None, True),
+    ("me example.test", None, False),
     ("me example.test w1", ("it is set up as worker w1", "w1"), False),
     ("me example.test w1 n1", ("it is set up as worker w1", "w1"), False),
     ("me example.test gone", None, False),
@@ -489,24 +489,22 @@ class TestWorkerOwner:
     ("other", ("it is managed by another Sage (unknown domain)", None), False),
 ], ids=["nobody's", "its own", "its own with a machine", "its own under another domain", "names no worker", "a configured worker's", "a configured worker's with a machine", "a removed worker's",
         "another Sage's", "another Sage's without a domain"])
-def test_whose_machine_may_be_set_up_and_cleaned_as_w2(tmp_path, stamp, refusal, cleaned):
+def test_whose_machine_may_be_set_up_as_w2_and_take_its_commands(tmp_path, stamp, refusal, passes):
   revisions = {} if stamp is None else {"owner": stamp}
   found = worker_claim_refusal(revisions, "me", "w2", {"w1", "w2"})
   assert (found and (found.reason, found.set_up_as)) == refusal
-  assert may_clean(revisions, "me", "w2") is cleaned
-  # The check every command starts with, on the machine itself, says the same.
   (tmp_path / "revisions").mkdir()
   if stamp is not None:
     (tmp_path / "revisions" / "owner").write_text(stamp)
   for shell in ("sh", "bash"):
     ran = subprocess.run([shell, "-c", f"{owner_check_command(str(tmp_path), 'me', 'w2', None)}; echo ran"], capture_output=True, text=True)
-    assert (ran.returncode, ran.stdout) == ((0, "ran\n") if cleaned else (NOT_OWNED_STATUS, f"{NOT_OWNED}\n"))
+    assert (ran.returncode, ran.stdout) == ((0, "ran\n") if passes else (NOT_OWNED_STATUS, f"{NOT_OWNED}\n"))
     assert bool(ran.stderr) is (stamp is None)
 
 
 @pytest.mark.parametrize("stamp, recorded, passes", [
     ("me example.test w2 n1", "n1", True), ("me example.test w2 n1", "n2", False), ("me example.test w2 n1", None, True),
-    ("me example.test w2", "n1", True)], ids=["its machine", "another machine", "none recorded", "none in the stamp"])
+    ("me example.test w2", "n1", False)], ids=["its machine", "another machine", "none recorded", "none in the stamp"])
 def test_the_check_on_the_machine_asks_for_the_recorded_one_too(tmp_path, stamp, recorded, passes):
   (tmp_path / "revisions").mkdir()
   (tmp_path / "revisions" / "owner").write_text(stamp)
@@ -516,8 +514,8 @@ def test_the_check_on_the_machine_asks_for_the_recorded_one_too(tmp_path, stamp,
 
 
 @pytest.mark.parametrize("read, found, claimed", [
-    ("", None, True), ("me x w2", "me x w2", True), ("", "other x w9 n9", False), ("me x w2", "other x w9 n9", False),
-    ("me x w2", None, False)], ids=["nobody's", "as read", "claimed since", "taken over since", "gone since"])
+    ("", None, True), ("me x w2", "me x w2", True), ("me x", "me x", True), ("", "other x w9 n9", False), ("me x w2", "other x w9 n9", False),
+    ("me x w2", None, False)], ids=["nobody's", "as read", "names no worker", "claimed since", "taken over since", "gone since"])
 def test_a_claim_writes_only_over_the_stamp_that_was_read(tmp_path, read, found, claimed):
   owner = tmp_path / "home" / "revisions" / "owner"
   if found is not None:
@@ -530,6 +528,8 @@ def test_a_claim_writes_only_over_the_stamp_that_was_read(tmp_path, read, found,
   assert list((tmp_path / "home" / "tmp").iterdir()) == []
   if claimed:
     assert oct(owner.stat().st_mode)[-3:] == "644"
+  checked = subprocess.run(["sh", "-c", owner_check_command(str(tmp_path / "home"), "me", "w2", "n1")], capture_output=True)
+  assert (checked.returncode == 0) is claimed
 
 
 def test_what_an_older_version_left_in_traefiks_folders_is_stray_and_nothing_this_version_writes(tmp_path):

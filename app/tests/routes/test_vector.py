@@ -82,9 +82,9 @@ class TestIntake:
 
   @pytest.mark.parametrize("sent, status", [
       ({"X-Node-Name": "w1", "X-Node-ID": "node-old"}, 404), ({"X-Node-Name": "w9", "X-Node-ID": "node-w1"}, 404),
-      ({"X-Node-Name": "Not A Name", "X-Node-ID": "node-w1"}, 404), ({"X-Node-Name": "w1"}, 503)],
-      ids=["another machine", "no such worker", "no worker's name", "no ID until its next setup"])
-  def test_lines_not_known_to_be_from_a_workers_machine_are_dropped_or_sent_again(self, client, sent, status):
+      ({"X-Node-Name": "Not A Name", "X-Node-ID": "node-w1"}, 404), ({"X-Node-Name": "w1"}, 404)],
+      ids=["another machine", "no such worker", "no worker's name", "no ID"])
+  def test_lines_not_known_to_be_from_a_workers_machine_are_dropped(self, client, sent, status):
     assert client.post(URL, content=body("one"), headers=sent).status_code == status
     assert stored() == []
 

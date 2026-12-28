@@ -175,6 +175,17 @@ async def test_an_empty_one_is_written_again(manager, hosts, clock):
   assert copy.stat().st_size and len(hosts.written) == 2
 
 
+async def test_one_whose_name_sage_does_not_read_is_replaced_though_it_names_the_same_content(manager, hosts, clock):
+  await manager._sync_config_copy("w1")
+  [copy] = hosts.copies("w1")
+  copy.rename(copy.with_name(f"{copy.name}.old"))
+  clock.advance(timedelta(minutes=2))
+  await manager._sync_config_copy("w1")
+  [written] = hosts.copies("w1")
+  assert len(hosts.written) == 2 and written.name == hosts.written[1][1]
+  assert Workers().config_copy("w1") == ConfigCopy(clock.current.replace(microsecond=0))
+
+
 async def test_the_workers_page_is_told_what_is_there_only_when_that_differs(manager, hosts, clock, signals):
   def told():
     return signals.count((UpdateSource.WORKER_ENTRY, "w1"))

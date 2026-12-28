@@ -25,12 +25,12 @@ from services.domains.updates import domain_changed
 from services.history import record_worker_event, worker_events
 from services.metrics import Metrics
 from services.notification import Notifications
-from services.tailscale import CommandError, Tailscale, unclaimed
+from services.tailscale import CommandError, NotOwned, Tailscale, unclaimed
 from services.updates import Fact, Updates, UpdateSource
 from services.worker_reports import WorkerReports
 from services.workers import commands
-from services.workers.decisions import (TASKS, WorkerOwner, addressable, alias_changes, correction, dns_exceptions, edge_subnets, may_clean,
-                                        parse_aliases, parse_networks, reboot_outcome, repair_targets, split_stack, stack_services, status_change,
+from services.workers.decisions import (TASKS, WorkerOwner, addressable, alias_changes, correction, dns_exceptions, edge_subnets, parse_aliases,
+                                        parse_networks, reboot_outcome, repair_targets, split_stack, stack_services, status_change,
                                         stray_traefik_files, traefik_network_changes, worker_claim_refusal)
 from services.workers.rendering import (BUILD_UNIT, CONFIG_COPY_DIR, DEFAULT_DNS_CONTAINER, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH,
                                         PRUNE_UNIT, REGISTRY_DIR, TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, build_scope,
@@ -552,7 +552,7 @@ class WorkersMixin:
         present = {name: int(size) for size, _, name in (line.partition(" ") for line in lines if line.strip())}
         there = max((at for name, size in present.items() if size and (at := time_of(name))), default=None)
         # A power cut may leave a file just written empty.
-        name = next((name for name, size in present.items() if size and f"_{digest[:16]}_" in name), None)
+        name = next((name for name, size in present.items() if size and time_of(name) and f"_{digest[:16]}_" in name), None)
         if name is None:
           name = worker_copy_name(taken, digest, config.VERSION, len(migrations.STEPS))
           await run_in_executor_with_context(encrypt_file, plain, encrypted)
@@ -798,7 +798,7 @@ class WorkersMixin:
                          executor="main", params={"hostname": hostname}, labels={"Worker": hostname}).task_id
 
   async def remove_worker(self, hostname: str):
-    """Removes the worker marked for removal: when it answers and its machine is its own (`may_clean`), the containers
+    """Removes the worker marked for removal: when it answers and its machine is its own (`owner_check`), the containers
     still on it, as a forced Delete leaves, its stack, its firewall and Sage's files on it; then its DNS records and its
     tunnel; then its row and what the sources hold of it. One that does not answer is removed from Sage only, and the VM has to be cleaned up by hand. A Cloudflare failure keeps it marked,
     and only the first of a run of them is noticed."""
@@ -811,7 +811,7 @@ class WorkersMixin:
     if await Tailscale().observe_worker(hostname):
       try:
         instance_id = Instance.get().id
-        if may_clean(await Workers().read_revisions(hostname), instance_id, hostname):
+        if await Workers().read_revisions(hostname):
           await Tailscale().stop_worker_units(hostname)
           await Tailscale().exec_command(
               hostname, f"{remove_runtimes_command(instance_id)} "
@@ -823,7 +823,9 @@ class WorkersMixin:
           cleaned = True
           logger.info("Stopped its stack and removed Sage's files.")
         else:
-          logger.info("Its files aren't this Sage's or are another worker's: left alone.")
+          logger.info("Its machine has no stamps of Sage's: nothing to clean.")
+      except NotOwned:
+        left.append("its machine isn't set up as this worker, so Sage's files and containers there were left alone")
       except Exception as error:
         left.append(f"Sage's services on it could not be stopped ({error}): stop them and remove Sage's files by hand")
     elif (mismatch := Tailscale().mismatch(hostname)) is not None:

@@ -21,7 +21,7 @@ from services.manager.domains import DomainsMixin
 from services.manager.lifecycle import LifecycleMixin
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.manager.workers import WorkersMixin
-from services.tailscale import CommandError, Machine, Mismatch, Tailscale, owner_check
+from services.tailscale import CommandError, Machine, Mismatch, NotOwned, Tailscale, owner_check, recorded_machines
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from services.workers import commands
 from services.workers.decisions import stack_services
@@ -99,6 +99,9 @@ class Hosts:
     await self.exec_command(hostname, stop_unit_command(f"{unit}.service"), timeout=30)
 
   async def stop_worker_units(self, hostname):
+    instance_id, _, name, node_id, *_ = ((self.stamp(hostname, "owner") or "").split(" ") + [""] * 4)
+    if (instance_id, name) != (Instance.get().id, hostname) or recorded_machines([hostname]).get(hostname) not in (None, node_id):
+      raise NotOwned(hostname)
     await self.exec_command(
         hostname,
         stop_unit_command(f"{WORKER_UNIT}.service", f"{PRUNE_UNIT}.service", f"{BUILD_UNIT}.service", f"{UNIT_PREFIX}-*.service"),
@@ -155,6 +158,9 @@ class Hosts:
       under = [path.split(f"{hostname}:{HOME}/", 1)[1] for path in self.files if path.startswith(f"{hostname}:{HOME}/")]
       return 0, sorted({"/".join(path.split("/")[:3]) for path in under
                         if path.startswith(("traefik/dynamic/", "traefik/certs/"))})
+    if f" && rm -rf {HOME} && " in command:
+      self.files = {path: file for path, file in self.files.items() if not path.startswith(f"{hostname}:{HOME}/")}
+      return 0, []
     if command.startswith("rm -rf -- "):
       for path in shlex.split(command)[3:]:
         for name in [name for name in self.files if name == f"{hostname}:{path}" or name.startswith(f"{hostname}:{path}/")]:
@@ -1108,6 +1114,7 @@ class TestTmpCleanup:
   @pytest.fixture
   def shell(self, hosts, worker, tmp_path, monkeypatch):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    hosts.files[f"w1:{HOME}/revisions/owner"] = (f"{Instance.get().id} example.test w1 node-w1", 0o644)
     shell = ShellWorker(tmp_path)
     monkeypatch.setattr(hosts, "exec_command", shell.exec_command)
     monkeypatch.setattr(config, "WORKER_TMP_DIR", str(tmp_path / "home" / "tmp"))
@@ -1516,8 +1523,9 @@ class TestRemove:
     assert manager.woke_routing == before + 1
 
   @pytest.mark.parametrize("trouble, notice", [
-      ("another Sage's", ("success", "Worker w1 removed.")),
-      ("another worker's", ("success", "Worker w1 removed.")),
+      ("nobody's", ("success", "Worker w1 removed.")),
+      *((stamped, ("warning", "Worker w1 is removed from Sage, but its machine isn't set up as this worker, so Sage's files and containers "
+                              "there were left alone.")) for stamped in ("another Sage's", "another worker's", "no worker's", "another machine's")),
       ("does not answer", ("warning", "Worker w1 is removed from Sage, but it does not answer: anything on the VM, including the "
                                       "VM itself, has to be removed by hand.")),
       ("is broken", ("warning", "Worker w1 is removed from Sage, but another machine now has its name in Tailscale, so nothing was touched "
@@ -1529,14 +1537,18 @@ class TestRemove:
       hosts.mismatches["w1"] = Mismatch("replaced")
     elif trouble != "does not answer":
       hosts.answering.add("w1")
-      hosts.files[f"w1:{HOME}/revisions/owner"] = (
-          "ffffffffffffffff other.test" if trouble == "another Sage's" else f"{Instance.get().id} example.test w9", 0o644)
+    stamp = {"another Sage's": "ffffffffffffffff other.test w1 n1", "another worker's": f"{Instance.get().id} example.test w9 n9",
+             "no worker's": f"{Instance.get().id} example.test",
+             "another machine's": f"{Instance.get().id} example.test w1 n9"}.get(trouble)
+    if stamp is not None:
+      hosts.files[f"w1:{HOME}/revisions/owner"] = (stamp, 0o644)
+    Worker.update(node_id="n1").execute()
     commands.mark_removal("w1")
     await manager.remove_worker("w1")
     assert Worker.get_or_none(Worker.hostname == "w1") is None
     assert not any("rm -rf" in command for command in hosts.commands)
     assert notices() == [(*notice, WORKERS_PAGE)]
-    assert ("Its files aren't this Sage's or are another worker's: left alone." in caplog.messages) is trouble.startswith("another")
+    assert stamp is None or hosts.stamp("w1", "owner") == stamp
 
   @pytest.mark.parametrize("keeps", ["keeps_tunnels", "keeps_records"])
   async def test_what_cloudflare_will_not_delete_keeps_the_worker_marked_and_known(self, manager, hosts, provider, worker, notices, keeps):

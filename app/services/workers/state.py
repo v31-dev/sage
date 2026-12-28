@@ -236,23 +236,20 @@ class WorkerState:
     return addressable(self.ssh, self.address)
 
 
-def sent_by_worker(hostname: str, node_id: str) -> bool | None:
+def sent_by_worker(hostname: str, node_id: str) -> bool:
   """Whether what arrived with that name and machine ID, as each setup has the worker's Telegraf and Vector send them, is
-  from a configured worker's own machine. None while a worker's can't be told: it sends no ID, or none is recorded, until
-  its next setup."""
+  from a configured worker's own machine."""
   try:
     worker = Worker.get_or_none(Worker.hostname == hostname)
   except ValueError:  # a name no worker can have
     return False
-  if worker is None:
-    return False
-  return worker.node_id == node_id if node_id and worker.node_id is not None else None
+  return worker is not None and worker.node_id == node_id
 
 
 def may_report(hostname: str, node_id: str) -> bool:
   """Whether the worker's report counts: from its own machine, and not while it is broken, since what a report says is
   acted on."""
-  return sent_by_worker(hostname, node_id) is True and Tailscale().mismatch(hostname) is None
+  return sent_by_worker(hostname, node_id) and Tailscale().mismatch(hostname) is None
 
 
 def is_workable(hostname: str) -> bool:

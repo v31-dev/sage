@@ -402,13 +402,6 @@ def worker_claim_refusal(revisions: dict, instance_id: str, hostname: str, confi
   return None
 
 
-def may_clean(revisions: dict, instance_id: str, hostname: str) -> bool:
-  """Whether removing the worker `hostname` may clean its machine: its owner stamp names this Sage, and this worker or
-  none."""
-  owner = worker_owner(revisions)
-  return owner is not None and owner.instance_id == instance_id and owner.hostname in ("", hostname)
-
-
 def status_change(seen: str | None, status: str, ssh: str, prior_ssh: str | None) -> tuple[str | None, str | None, str | None]:
   """What the worker's history and notices say of its status, given the status it was last observed in (`seen`), its
   status now, and what its SSH server was found to be now and at its state before (None when it had none); with the
