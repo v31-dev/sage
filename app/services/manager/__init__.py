@@ -7,6 +7,7 @@ from services.builds.commands import interrupt_builds
 from services.certs import Certs
 from services.db import migration_log
 from services.db.database import Database
+from services.db.models import Backup
 from services.history import interrupt_tasks
 from services.logs import Logs
 from services.metrics import Metrics
@@ -81,6 +82,10 @@ class Manager(
       self.stack_repairs = {}
       self.removal_failures = {}
       self.cert_failures: dict[str, str] = {}
+      # The key in the store and the content (`Database.digest`) of the last platform backup written since the Manager started.
+      self.last_platform_backup: tuple[str, str] | None = None
+      # The copies of a platform's configuration the last look on workers found, by id, each as a Backup no table holds.
+      self.config_copies: dict[str, Backup] = {}
 
       self.task_queue = TaskQueue(scopes=SCOPES, executors=LANES, names=TASK_NAMES, save=self._save_tasks, interrupt=interrupt_tasks,
                                   notify=self._queue_changed, check=self._check_database)

@@ -4,6 +4,7 @@ import { ArchiveRestore, Download } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import ActionButton from '@/components/ActionButton.vue'
 import BackupRow from '@/components/BackupRow.vue'
 import ConfirmationDialog from '@/components/ConfirmationDialog.vue'
 import { formatDate } from '@/lib/utils'
@@ -17,10 +18,12 @@ import {
 } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 
-// A platform backup: Download at hand, Restore (which replaces the whole configuration) in its menu.
+// A platform backup: Download at hand, Restore (which replaces the whole configuration) in its menu. A copy found on a
+// worker has Restore alone. While `recovering`, nothing is known to be configured here, so a restore takes over from a lost Sage.
 const props = defineProps<{
   backup: Backup
   loadBackups: () => Promise<void>
+  recovering?: boolean
 }>()
 
 const appStore = useAppStore()
@@ -36,9 +39,24 @@ const restoreRefusal = computed(() => {
   )
 })
 
+const worker = computed(() => props.backup.worker_hostname)
+const restoreBody = computed(() => {
+  const effects =
+    "All containers stop until you deploy them again. Containers and volumes that aren't in this backup are deleted with their data. This can't be undone."
+  if (!props.recovering && !worker.value) {
+    return `Replaces the current configuration, which is backed up first. ${effects}`
+  }
+  const newer = worker.value ? '' : ' A worker may hold a newer backup: look there first.'
+  return `Make sure the previous Sage is stopped for good: two at once can delete each other's data.${newer} ${effects}`
+})
+
 const details = computed(() =>
   [
-    props.backup.automatic ? 'Scheduled' : 'On request',
+    worker.value
+      ? `On worker ${worker.value}`
+      : props.backup.automatic
+        ? 'Scheduled'
+        : 'On request',
     props.backup.release && `Sage ${props.backup.release}`,
   ]
     .filter(Boolean)
@@ -86,6 +104,7 @@ async function onConfirmRestore() {
     :backup="props.backup"
     :details="details"
     delete-description="Platform backup"
+    :action-only="!!worker"
     :on-delete="onConfirmDelete"
     :on-save-note="onSaveNote"
   >
@@ -99,7 +118,19 @@ async function onConfirmRestore() {
       </p>
     </template>
     <template #action>
-      <Button size="sm" variant="outline" @click="onClickDownload"><Download />Download</Button>
+      <ActionButton
+        v-if="worker"
+        variant="destructive"
+        :disabled="!!restoreRefusal"
+        :reason="restoreRefusal ?? undefined"
+        data-restore
+        @click="restoreOpen = true"
+      >
+        <ArchiveRestore />Restore
+      </ActionButton>
+      <Button v-else size="sm" variant="outline" @click="onClickDownload">
+        <Download />Download
+      </Button>
     </template>
     <template #danger>
       <DropdownMenuItem
@@ -123,7 +154,7 @@ async function onConfirmRestore() {
     v-model:open="restoreOpen"
     :title="`Restore backup ${formatDate(props.backup.created_at)}`"
     description="Restore platform backup"
-    body="The configuration is replaced by this backup's and the history (events, notifications, tasks) starts empty; the S3 settings stay as they are. Containers are stopped and show an error until they are deployed again, and containers that aren't in the backup are removed from their workers with their volumes' data. The data of a volume that isn't in the backup is deleted when its container is next deployed. Workers that aren't in the backup are no longer managed; adding one again deletes the containers on it with their volumes' data. This can't be undone."
+    :body="restoreBody"
     confirm-text="Restore"
     :refusal="restoreRefusal"
     destructive

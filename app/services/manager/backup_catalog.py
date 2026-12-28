@@ -5,19 +5,19 @@ target `storage_id` against the configured store at task start, so a store confi
 archives being deleted, and the backup lists and download links, which follow them."""
 import logging
 from datetime import timedelta
-from functools import partial
 
 import config
 from services.applications.commands import check_application_deletion, delete_application, delete_volume
 from services.backups.catalog import UNFINISHED, CatalogPlan, CatalogRow, reconcile_catalog
 from services.backups.commands import apply_catalog, mark_deleted, set_backup_note
 from services.backups.download import download_link
-from services.backups.keys import (APPLICATIONS_PREFIX, BACKUPS_PREFIX, PLATFORM_PREFIX, archive_key_of, archive_scope, is_expired_backup_key,
+from services.backups.keys import (APPLICATIONS_PREFIX, BACKUPS_PREFIX, PLATFORM_PREFIX, archive_key_of, archive_scope, expired_backup_keys,
                                    is_metadata_key, metadata_key, parse_platform_backup, parse_volume_archive, store_scope, taken_at)
 from services.backups.metadata import decode_metadata, encode_metadata, validate_note
-from services.backups.payload import platform_backups, volume_backups
+from services.backups.payload import backup_payload, platform_backups, volume_backups
 from services.backups.updates import backups_changed
 from services.containers.decisions import volume_deletion_refusal
+from services.db.database import Database
 from services.db.models import Backup, Container, Volume
 from services.notification import Notifications
 from services.s3 import S3, DeletionFailed
@@ -64,7 +64,11 @@ class BackupCatalogMixin:
     return [watch(self.deleting_archives), watch(self.saving_notes)]
 
   def platform_backup_list(self) -> list[dict]:
-    return platform_backups(self.deleting_archives(), self.saving_notes())
+    """The platform backups in the configured store and, while nothing is configured, the copies found on workers, newest
+    first."""
+    copies = [] if Database().is_configured() else [backup_payload(copy, False) for copy in self.config_copies.values()]
+    return sorted(platform_backups(self.deleting_archives(), self.saving_notes()) + copies,
+                  key=lambda backup: backup["created_at"], reverse=True)
 
   def volume_backup_list(self, volume_id: str) -> list[dict]:
     return volume_backups(volume_id, self.deleting_archives(), self.saving_notes())
@@ -345,17 +349,28 @@ class BackupCatalogMixin:
                   executor="main", params={"storage_id": session.identity})
 
   async def prune_backups(self, storage_id: str):
-    """Deletes from the store the platform backups and volume archives older than `config.BACKUP_RETENTION_DAYS`, then the rows
+    """Deletes from the store the platform backups and volume archives older than `config.BACKUP_RETENTION_DAYS`, those Sage
+    took of the platform by itself after `config.AUTOMATIC_PLATFORM_BACKUP_RETENTION_DAYS`, but for the newest
+    `config.BACKUPS_ALWAYS_KEPT` of each (`expired_backup_keys`), so that backups that keep failing never leave none; then the rows
     of those it deleted, those of a prefix that failed included, and the store's rows of that age that are not a
-    completed backup or were deleted by the user. Nothing when the configured store is another by now."""
+    completed backup or were deleted by the user. Nothing when the configured store is another by now, or while nothing is configured: the old backups are then what
+    a lost Sage is restored from."""
     session = configured_session(storage_id)
     if session is None:
       logger.info("The configured store is not the one this retention was asked for; nothing to do.")
       return
-    cutoff, deleted, failure = utcnow() - timedelta(days=config.BACKUP_RETENTION_DAYS), [], None
+    if not Database().is_configured():
+      logger.info("Nothing is configured, so every backup is kept for a restore.")
+      return
+    now, deleted, failure = utcnow(), [], None
+    cutoff = now - timedelta(days=config.BACKUP_RETENTION_DAYS)
+    automatic_cutoff = now - timedelta(days=config.AUTOMATIC_PLATFORM_BACKUP_RETENTION_DAYS)
     for prefix in (PLATFORM_PREFIX, APPLICATIONS_PREFIX):
       try:
-        deleted += await session.delete_key(prefix, filter=partial(is_expired_backup_key, base_path=session.target.path, cutoff=cutoff))
+        expired = expired_backup_keys(await session.get_keys(prefix), session.target.path, cutoff, automatic_cutoff,
+                                      config.BACKUPS_ALWAYS_KEPT)
+        if expired:
+          deleted += await session.delete_key(prefix, filter=expired.__contains__)
       except Exception as error:
         deleted += error.deleted if isinstance(error, DeletionFailed) else []
         failure = f"{failure + '; ' if failure else ''}{prefix}: {error}"
@@ -365,4 +380,4 @@ class BackupCatalogMixin:
     if failure is not None:
       Notifications().notify(f"Old backups could not all be removed from S3: {failure}", "error", "/backups", ("prune_backups",))
       raise TaskFailed()
-    logger.info(f"Removed {len(deleted)} backup(s) older than {config.BACKUP_RETENTION_DAYS} days from the store.")
+    logger.info(f"Removed {len(deleted)} backup(s) past their time from the store.")

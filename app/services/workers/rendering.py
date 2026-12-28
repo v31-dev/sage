@@ -36,6 +36,13 @@ def claim_command(home: str, tmp_dir: str, read: str, stamp: str) -> str:
           f"&& printf %s {shlex.quote(stamp)} > {new} && chmod 644 {new} && {put}")
 
 
+def list_config_copies_command(home: str) -> str:
+  """Prints the machine's owner stamp on a line, then the names in its folder of the copy of the platform's configuration;
+  nothing on a machine without either."""
+  return (f"[ -f {home}/revisions/owner ] && [ -d {home}/{CONFIG_COPY_DIR} ] || exit 0; "
+          f"cat {home}/revisions/owner && echo && ls {home}/{CONFIG_COPY_DIR}")
+
+
 def worker_scope(hostname: str) -> str:
   """The queue's scope of the worker, over all it holds: its containers, stack, routes, discovery and certificate files."""
   return f"worker:{hostname}"
@@ -141,6 +148,8 @@ REGISTRY_ROUTE = "registry.yml"
 LOCAL_REGISTRY = "127.0.0.1:5000"
 # The registry's storage, under the worker's home.
 REGISTRY_DIR = "registry"
+# The folder, relative to the worker's home, of the copy of the platform's configuration.
+CONFIG_COPY_DIR = "backup"
 
 
 def registry_host(subdomain: str, domain: str) -> str:

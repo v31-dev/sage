@@ -9,7 +9,8 @@ export const BACKUP_NOTE_MAX_LENGTH = 500
 // A backup in the configured store (`storage_id`): the platform's, or a volume's (`application`), with the volume's id
 // and the name it had when it was taken, and the container and worker it was taken from. One per slot: the
 // schedule's (`automatic`) or a request's, and whether it is being deleted or having its note saved. A platform backup
-// names the release and database version that took it, and why it can't be restored, if it can't.
+// names the release and database version that took it, and why it can't be restored, if it can't. One with a
+// `worker_hostname` is the copy found on that worker instead, which can only be restored.
 export interface Backup {
   id: string
   type: 'platform' | 'application'
@@ -43,7 +44,10 @@ export function backupBusyReason(backup: Backup) {
 export interface BackupStatus {
   platform_backup_in_progress: boolean
   discovery_in_progress: boolean
+  worker_discovery_in_progress: boolean
   clear_in_progress: boolean
+  // Whether there is any worker or project: a Sage without one can be restored from a copy on a worker.
+  configured: boolean
 }
 
 // The platform backups, newest first.
@@ -60,6 +64,10 @@ export const updateBackupNote = (id: string, note: string | null) =>
 
 // Lists the backups in S3 that are not listed yet.
 export const discoverBackups = () => request<{ task_id: string }>('POST', '/backups/discover')
+
+// Looks on the tailnet's machines for the copies of a lost Sage's configuration.
+export const discoverWorkerBackups = () =>
+  request<{ task_id: string }>('POST', '/backups/discover/workers')
 
 export interface BackupStore {
   endpoint: string

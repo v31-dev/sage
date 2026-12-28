@@ -26,13 +26,13 @@ def stored(backup_id, key, store=CURRENT, status="succeeded", deleted=False, upd
 def test_a_listed_platform_backup_is_added_from_its_time():
   taken = datetime(2026, 1, 2, 3, 4, 5)
   assert plan(platform=[PLATFORM]) == CatalogPlan(
-      [dict(s3_path=PLATFORM, storage_id=CURRENT, type="platform", created_at=taken, slot_at=taken, note=None)])
+      [dict(s3_path=PLATFORM, storage_id=CURRENT, type="platform", automatic=False, created_at=taken, slot_at=taken, note=None)])
 
 
 def test_a_listed_volume_archive_is_added_to_its_volume_and_container_with_the_volumes_name():
   taken = datetime(2026, 1, 3, 4, 5, 6)
   assert plan(volume=[ARCHIVE]).inserts == [dict(
-      s3_path=ARCHIVE, storage_id=CURRENT, type="application", application=7, source_volume_id=VOLUME, source_volume_name="data",
+      s3_path=ARCHIVE, storage_id=CURRENT, type="application", automatic=False, application=7, source_volume_id=VOLUME, source_volume_name="data",
       container_id=CONTAINER, worker_hostname="w1", created_at=taken, slot_at=taken, note=None)]
 
 

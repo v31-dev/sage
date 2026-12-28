@@ -214,3 +214,39 @@ describe('the actions on a platform backup', () => {
     expect(store.info?.state).toBe('running')
   })
 })
+
+describe('a copy found on a worker', () => {
+  it('names its worker and can only be restored, with a word on the Sage it is from', async () => {
+    vi.mocked(restoreBackup).mockResolvedValue({ task_id: 't1' })
+    const { wrapper } = mountItem({ worker_hostname: 'w1' })
+    expect(wrapper.get('[data-details]').text()).toBe('On worker w1 · Sage 0.2.0')
+    expect(wrapper.findAll('button').map(button => button.text())).toEqual(['Restore'])
+
+    await wrapper.get('button[data-restore]').trigger('click')
+    expect(wrapper.get('[data-confirm]').attributes('data-body')).toContain(
+      'previous Sage is stopped for good'
+    )
+    await wrapper.get('[data-confirm]').trigger('click')
+    await flushPromises()
+    expect(restoreBackup).toHaveBeenCalledWith('b1')
+  })
+
+  it('of S3 too warns of the other Sage while nothing is configured here, and promises no backup first', async () => {
+    const body = async (recovering: boolean) => {
+      const { wrapper } = mountItem()
+      await wrapper.setProps({ recovering })
+      await menuItem(wrapper, 'Restore')!.trigger('click')
+      return wrapper.get('[data-confirm]').attributes('data-body')
+    }
+    expect(await body(true)).toContain('previous Sage is stopped for good')
+    expect(await body(true)).toContain('A worker may hold a newer backup')
+    expect(await body(true)).not.toContain('which is backed up first')
+    expect(await body(false)).toContain('which is backed up first')
+  })
+
+  it('is disabled, saying why, when the manager would refuse it', () => {
+    const { wrapper } = mountItem({ worker_hostname: 'w1', restore_refusal: 'Too new.' })
+    expect(wrapper.get('button[data-restore]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-restore-refusal]').text()).toBe('Too new.')
+  })
+})

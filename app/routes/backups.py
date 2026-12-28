@@ -31,6 +31,12 @@ def discover_backups():
   return {"task_id": Manager().request_backup_discovery(required=True)}
 
 
+@router.post("/discover/workers")
+def discover_config_copies():
+  """Looks on the tailnet's machines for the copies of the platform's configuration a Sage keeps on its workers."""
+  return {"task_id": Manager().request_config_copy_discovery()}
+
+
 @router.post("/clear")
 def clear_backups(data: dict = Body(...)):
   """Deletes every backup from the confirmed store, then their rows."""

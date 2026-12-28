@@ -36,6 +36,7 @@ TASK_NAMES = {
         "remove_worker",
         "reboot_worker",
         "discover_backups",
+        "discover_config_copies",
         "delete_archive",
         "delete_volume_archives",
         "clear_store",
@@ -85,7 +86,7 @@ TASK_NAMES = {
 
 # The one-time actions, as the notice of an interruption calls them. The work of any other task comes
 # back: from a container's intent, a worker's row, or by a start or a schedule's next time. The exceptions are not worth a
-# notice: a day's summary, and a settings test, which whoever asked sees unanswered.
+# notice: a day's summary, and a settings test or a look on workers, which whoever asked sees unanswered.
 ONE_TIME = {
     "backup": "Backup",
     "backup_automatic": "Automatic backup",

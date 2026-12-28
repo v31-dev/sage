@@ -2,6 +2,7 @@
 Manager's convergence leaves, the certificates the worker applied, and the stamps Sage keeps on the worker."""
 import shlex
 from dataclasses import asdict, dataclass
+from datetime import datetime
 
 import config
 from services.base import Base
@@ -10,6 +11,7 @@ from services.cloudflare import Cloudflare
 from services.db.models import Worker
 from services.domains.updates import callers_observed
 from services.tailscale import Tailscale, unclaimed
+from services.updates import Updates, UpdateSource
 from services.worker_reports import WorkerReports
 from services.workers.decisions import WorkerFacts, WorkerReport, WorkerView, addressable, decide_worker, report_of, workable
 from services.workers.rendering import applications_memory_mb
@@ -28,13 +30,22 @@ class SetupRecord:
   set_up_as: str | None = None
 
 
+@dataclass(frozen=True)
+class ConfigCopy:
+  """The copy of the platform's configuration on a worker as the last pass left it: when it was taken (None for none), and why
+  it isn't of the configuration as it is now (None when it is)."""
+  taken_at: datetime | None
+  error: str | None = None
+
+
 class Workers(Base):
   """Each worker's setup outcome since the Manager started: succeeded, failed or refused (its machine is another Sage's
   or another worker's); None until a setup has run, and again once its SSH server stops answering, since it is set up
   again when it returns. And the stamps on the worker: one line each under `revisions/`, its owner
   (`<instance id> <domain> <hostname> <node id>`) and the fingerprint of the infrastructure applied. And the proofs of the certificates it applied, by role, from its `certs` stamp at its
   setup and from each distribution; none until one of them. And its applications' networks as its newest listing
-  found them; none until one. And its edge network's subnets as its newest setup or repair saw them; none until one."""
+  found them; none until one. And its edge network's subnets as its newest setup or repair saw them; none until one.
+  And the copy of the platform's configuration there; none until a pass."""
 
   def __init__(self):
     super().__init__()
@@ -44,6 +55,7 @@ class Workers(Base):
     # By hostname: the newest listing of its applications' networks' subnets, by container id.
     self._networks: dict[str, dict[str, tuple[str, ...]]] = {}
     self._edge_subnets: dict[str, tuple[str, ...]] = {}
+    self._config_copies: dict[str, ConfigCopy] = {}
 
   async def read_revisions(self, hostname: str) -> dict[str, str]:
     """The worker's stamps by name; none when it has none yet."""
@@ -127,6 +139,18 @@ class Workers(Base):
     with self.lock:
       self._edge_subnets[hostname] = tuple(subnets)
 
+  def config_copy(self, hostname: str) -> ConfigCopy | None:
+    with self.lock:
+      return self._config_copies.get(hostname)
+
+  def record_config_copy(self, hostname: str, copy: ConfigCopy):
+    """Holds what the last pass left of the copy there, and tells the worker's page when it differs."""
+    with self.lock:
+      changed = self._config_copies.get(hostname) != copy
+      self._config_copies[hostname] = copy
+    if changed:
+      Updates().changed(UpdateSource.WORKER_ENTRY, hostname)
+
   def ssh_observed(self, hostname: str, ssh: str, owned: bool = True):
     """Drops the worker's setup outcome once its SSH server stops answering (`unreachable`), since it is set up again
     when it returns, and a success once its machine isn't its own any more (`owned`), since its setup finds out why; any
@@ -165,12 +189,13 @@ class Workers(Base):
       self._certificates.pop(hostname, None)
       self._networks.pop(hostname, None)
       self._edge_subnets.pop(hostname, None)
+      self._config_copies.pop(hostname, None)
 
   def retain(self, hostnames):
     """Drops what is held of every worker but `hostnames`, the rows there are."""
     kept = set(hostnames)
     with self.lock:
-      for held in (self._setups, self._certificates, self._networks, self._edge_subnets):
+      for held in (self._setups, self._certificates, self._networks, self._edge_subnets, self._config_copies):
         for hostname in held.keys() - kept:
           del held[hostname]
 
@@ -182,6 +207,7 @@ class Workers(Base):
       self._certificates.clear()
       self._networks.clear()
       self._edge_subnets.clear()
+      self._config_copies.clear()
 
 
 @dataclass(frozen=True)

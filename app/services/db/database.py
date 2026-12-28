@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import sqlite3
 from contextlib import closing
@@ -22,6 +23,9 @@ MODELS = [Setting, Instance, GlobalEnv, Project, Application, Volume, File, Doma
           Notification, Backup, Task, Build]
 # What happened rather than what is configured: never in a platform backup, and emptied by a restore, but for its own task.
 HISTORY = (ContainerEvent, WorkerEvent, Notification, Task)
+# What a platform backup leaves out and a restore empties: the history, the Backup rows, which mirror the store, and the
+# builds, whose images are found again in their registries or built again.
+NOT_BACKED_UP = (*HISTORY, Backup, Build)
 
 
 class Database(Base):
@@ -58,14 +62,30 @@ class Database(Base):
       Instance.insert(id=new_id()).execute(file)
     GlobalEnv.insert(id=1).on_conflict_ignore().execute(file)
 
+  @staticmethod
+  def digest(path: Path) -> str:
+    """What identifies the content of the `snapshot` at `path`: the same for two of the same configuration. Blocking."""
+    digest = hashlib.sha256()
+    with closing(sqlite3.connect(path)) as copy:
+      for statement in copy.iterdump():
+        # SQLite's own table of each table's last id, which goes on with the history left out.
+        if not statement.startswith(('DELETE FROM "sqlite_sequence"', 'INSERT INTO "sqlite_sequence"')):
+          digest.update(statement.encode())
+    return digest.hexdigest()
+
+  @staticmethod
+  def is_configured() -> bool:
+    """Whether there is any configuration to keep: a worker or a project. A new Sage has none until it is set up or a
+    platform backup is restored."""
+    return Worker.select().exists() or Project.select().exists()
+
   def snapshot(self, path: Path):
-    """Copies the live database to `path` as a platform backup holds it: its configuration, without the history or
-    the Backup rows (they mirror the store, whose discovery rebuilds them) and without the containers' intents and their
-    params (a restore stops every container until it is deployed again) or the workers' removal marks (the worker may
-    have been added again since), compacted. Blocking: offload it."""
+    """Copies the live database to `path` as a platform backup holds it: its configuration, without what `NOT_BACKED_UP`
+    names, the containers' intents and their params (a restore stops every container until it is deployed again) or the
+    workers' removal marks (the worker may have been added again since), compacted. Blocking: offload it."""
     with closing(sqlite3.connect(path)) as copy:
       db.connection().backup(copy)
-      for model in (*HISTORY, Backup):
+      for model in NOT_BACKED_UP:
         copy.execute(f'DELETE FROM "{model._meta.table_name}"')
       copy.execute(f'UPDATE "{Container._meta.table_name}" SET intent = NULL, intent_params = NULL')
       copy.execute(f'UPDATE "{Worker._meta.table_name}" SET removing = 0')
@@ -75,7 +95,7 @@ class Database(Base):
   def install(self, path: Path, settings: dict[str, dict]) -> str:
     """Replaces the live database with the platform backup at `path` and returns its migration's run id. The backup file
     is made the restored state first, in place: checked, migrated, a fresh state generation, the sections in `settings`
-    (key to values) kept over the backup's, the history and the Backup rows emptied (discovery rebuilds those), and the
+    (key to values) kept over the backup's, what `NOT_BACKED_UP` names emptied (discovery rebuilds the Backup rows), and the
     row of the task that runs it, if any, carried over, so that a kill shows. Then the live database is copied beside itself, to put
     back by hand, and last the file is copied in, which SQLite commits whole or not at all. So a failure or a kill leaves
     the old database or the restored one, never one in between.
@@ -99,7 +119,7 @@ class Database(Base):
       for key, values in settings.items():
         Setting.insert(key=key, value=values).on_conflict(
             conflict_target=[Setting.key], preserve=[Setting.value, Setting.updated_at]).execute(file)
-      for model in (*HISTORY, Backup):
+      for model in NOT_BACKED_UP:
         model.delete().execute(file)
       if own_task is not None:
         Task.insert(own_task).execute(file)

@@ -51,7 +51,14 @@ const { data: status } = useWatchedState<BackupStatus>({
         <BackupsMenu :status="status" />
       </div>
 
-      <p class="text-sm text-muted-foreground">Backups are deleted after 60 days.</p>
+      <p class="text-sm text-muted-foreground">
+        Taken every 3 hours if something changed. Kept for 14 days, yours for 60; the newest 3
+        always stay.
+      </p>
+      <p v-if="status?.configured === false" class="text-sm text-muted-foreground" data-recover>
+        Lost your previous Sage? Restore its newest backup, from S3 or with Look on workers in the ⋯
+        menu.
+      </p>
 
       <PageState
         v-if="backups.length === 0"
@@ -67,6 +74,7 @@ const { data: status } = useWatchedState<BackupStatus>({
           :key="backup.id"
           :backup="backup"
           :loadBackups="loadBackups"
+          :recovering="status?.configured !== true"
         />
       </div>
     </div>

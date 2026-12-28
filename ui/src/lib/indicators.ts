@@ -11,6 +11,7 @@ import type {
   Indicator,
   IndicatorState,
   InfraContainer,
+  PlatformCopy,
   MigrationRun,
   SettingState,
   TunnelStatus,
@@ -179,6 +180,13 @@ export function certificateIndicator(certificate: WorkerCertificate): Indicator 
   if (!certificate.covered) return { state: 'busy', label: 'waiting' }
   if (!certificate.synced) return { state: 'busy', label: 'syncing' }
   return { state: certificate.error ? 'warning' : 'ok', label: 'ready' }
+}
+
+export function platformCopyIndicator(copy: PlatformCopy | null): Indicator {
+  if (!copy) return { state: 'idle', label: 'not checked yet' }
+  return copy.error
+    ? { state: 'warning', label: 'not up to date' }
+    : { state: 'ok', label: 'up to date' }
 }
 
 export function tunnelIndicator(status: TunnelStatus): Indicator {

@@ -92,6 +92,9 @@ class Manager(WorkersMixin, CertificatesMixin, QueueMixin):
   async def _sync_worker_discovery(self, hostname, force=False):
     return None
 
+  async def _sync_config_copy(self, hostname):
+    return None
+
 
 @pytest.fixture
 def certs(data_dir, clock, register):

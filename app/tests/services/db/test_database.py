@@ -385,9 +385,19 @@ class TestPlatformCopies:
     held = self.tables(tmp_path / "snapshot.db")
     assert {table: held[table] for table in ("container", "worker", "application", "project", "instance")} == {
         "container": 1, "worker": 1, "application": 1, "project": 1, "instance": 1}
-    assert {table: held[table] for table in ("container_event", "worker_event", "notification", "task", "backup")} == dict.fromkeys(
-        ("container_event", "worker_event", "notification", "task", "backup"), 0)
+    assert {table: held[table] for table in ("container_event", "worker_event", "notification", "task", "backup", "build")} == dict.fromkeys(
+        ("container_event", "worker_event", "notification", "task", "backup", "build"), 0)
     assert ContainerEvent.select().count() == 1 and Backup.select().count() == 1
+
+  def test_a_change_beside_the_name_of_sqlites_own_table_is_still_a_change(self, live, tmp_path):
+    def digest(name):
+      Database().snapshot(tmp_path / name)
+      return Database.digest(tmp_path / name)
+
+    project = Project.create(name="notes", label="Notes", description="About sqlite_sequence")
+    before = digest("before.db")
+    Project.update(label="Other").where(Project.name == project.name).execute()
+    assert digest("after.db") != before
 
   def test_a_snapshot_holds_no_containers_intent(self, live, tmp_path):
     Container.update(intent="deploy", intent_params={"build": "b1"}).execute()

@@ -122,6 +122,14 @@ export interface Worker extends WorkerListItem {
   removal_refusal: string | null
   // Present when `builds` is enabled on this worker; null otherwise.
   registry?: WorkerRegistry | null
+  // The copy of Sage's configuration it holds, as the manager last left it: when it was taken (null for none), and why it
+  // isn't up to date; null until the manager has looked.
+  platform_backup: PlatformCopy | null
+}
+
+export interface PlatformCopy {
+  taken_at: string | null
+  error: string | null
 }
 
 // A worker's newest minute of metrics, as the worker list holds it while it is recent: the minute's peaks and the

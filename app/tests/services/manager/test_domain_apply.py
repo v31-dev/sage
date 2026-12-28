@@ -228,6 +228,9 @@ class Manager(WorkersMixin, DomainsMixin, DiscoveryMixin, CertificatesMixin, Que
                                                       if status not in ("queued", "running")] and [],
                                 notify=self._queue_changed)
 
+  async def _sync_config_copy(self, hostname):
+    return None
+
   def request_convergence(self, hostname, force=False, changed=False):
     self.converged.append(hostname)
 

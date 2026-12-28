@@ -11,6 +11,7 @@ const worker = (subdomain: string | null, overrides: Partial<Worker> = {}): Work
   ...listed('w1', 'online', { subdomain }),
   containers: [],
   removal_refusal: null,
+  platform_backup: null,
   registry: null,
   ...overrides,
 })
@@ -207,5 +208,35 @@ describe('certificates', () => {
     })
     expect(field('worker').text()).toContain(`Valid until ${formatDate(ownExpiry)}`)
     expect(field('discovery').text()).toContain(`Valid until ${formatDate(discoveryExpiry)}`)
+  })
+})
+
+describe('the platform backup', () => {
+  const taken_at = '2026-01-02T03:04:05'
+  const shown = (platform_backup: Worker['platform_backup'], overrides: Partial<Worker> = {}) =>
+    mount(WorkerStackCard, { props: { worker: worker('eu1', { platform_backup, ...overrides }) } })
+      .get('[data-platform-backup]')
+      .text()
+
+  it('says whether the copy on the worker is up to date, and of when it is', () => {
+    expect(shown(null)).toContain('not checked yet')
+    const current = shown({ taken_at, error: null })
+    expect(current).toContain(formatDate(taken_at))
+    expect(current).toContain('up to date')
+    expect(current).not.toContain('not up to date')
+  })
+
+  it('says why it could not be written, with the one that is there', () => {
+    const failed = shown({ taken_at, error: 'No space left on device' })
+    expect(failed).toContain('not up to date')
+    expect(failed).toContain('No space left on device')
+    expect(failed).toContain(formatDate(taken_at))
+    expect(shown({ taken_at: null, error: 'No space left on device' })).toContain('None known')
+  })
+
+  it('does not call the copy of a worker out of contact up to date', () => {
+    const gone = shown({ taken_at, error: null }, { ssh: 'unreachable' })
+    expect(gone).toContain('last seen')
+    expect(gone).not.toContain('up to date')
   })
 })

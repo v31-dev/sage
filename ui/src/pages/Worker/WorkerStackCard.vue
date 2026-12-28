@@ -6,7 +6,12 @@ import { Label } from '@/components/ui/label'
 import CopyButton from '@/components/CopyButton.vue'
 import SectionTitle from '@/components/SectionTitle.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
-import { certificateIndicator, stackServiceIndicator, tunnelIndicator } from '@/lib/indicators'
+import {
+  certificateIndicator,
+  platformCopyIndicator,
+  stackServiceIndicator,
+  tunnelIndicator,
+} from '@/lib/indicators'
 import { formatDate } from '@/lib/utils'
 import type { TunnelStatus, Worker } from '@/services/api'
 import { useAppStore } from '@/stores/app'
@@ -42,6 +47,8 @@ const certificates = computed(() => [
     state: props.worker.certificates.discovery,
   },
 ])
+
+const backup = computed(() => props.worker.platform_backup)
 
 const stack = computed(() => {
   const details = appStore.info?.settings?.cloudflare.details
@@ -152,6 +159,30 @@ const stack = computed(() => {
               {{ certificate.state.error }}
             </p>
           </div>
+        </div>
+      </div>
+
+      <div class="space-y-3 border-t pt-5">
+        <Label>Platform backup</Label>
+        <div class="flex flex-col gap-1.5 rounded-lg border bg-muted/20 p-3" data-platform-backup>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm font-medium tabular-nums">
+              {{ backup?.taken_at ? formatDate(backup.taken_at) : 'None known' }}
+            </span>
+            <Badge v-if="backup && props.worker.ssh !== 'reachable'" variant="outline">
+              last seen
+            </Badge>
+            <StateIndicator
+              v-else
+              v-bind="platformCopyIndicator(backup)"
+              show-label
+              class="shrink-0"
+            />
+          </div>
+          <p class="text-xs text-muted-foreground">
+            Sage's configuration, to restore from if Sage is lost.
+          </p>
+          <p v-if="backup?.error" class="text-xs text-destructive">{{ backup.error }}</p>
         </div>
       </div>
     </CardContent>

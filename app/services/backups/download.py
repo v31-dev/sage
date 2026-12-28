@@ -3,7 +3,7 @@ import logging
 import re
 
 import config
-from services.backups.keys import timestamp_from_key
+from services.backups.keys import MAIN_KEY_ARCHIVE_SUFFIX, VOLUME_ARCHIVE_SUFFIX, timestamp_from_key, under_main_key
 from services.db.models import Backup, Volume
 from services.s3 import S3
 from utils.errors import Conflict
@@ -13,7 +13,8 @@ logger = logging.getLogger(__name__)
 
 def download_filename(backup: Backup) -> str:
   """A name for the saved file that says what it holds: a platform backup's own file name; a volume archive's
-  application, its volume (by the volume's name now, else the one it had when taken) and its time. Only letters,
+  application, its volume (by the volume's name now, else the one it had when taken), its time and by its ending which
+  key opens it. Only letters,
   digits, dots, dashes and underscores are kept, since the name is put in quotes."""
   if backup.type == "platform":
     name = backup.s3_path.strip("/").split("/")[-1]
@@ -21,7 +22,8 @@ def download_filename(backup: Backup) -> str:
     volume = Volume.get_or_none(Volume.id == backup.source_volume_id)
     application = backup.application
     name = (f"{application.project_id}-{application.name}-{volume.name if volume else backup.source_volume_name}-"
-            f"{timestamp_from_key(backup.s3_path)}.tar.gz.enc")
+            f"{timestamp_from_key(backup.s3_path)}"
+            f"{MAIN_KEY_ARCHIVE_SUFFIX if under_main_key(backup.s3_path) else VOLUME_ARCHIVE_SUFFIX}")
   return re.sub(r"[^A-Za-z0-9._-]", "_", name)
 
 

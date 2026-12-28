@@ -40,6 +40,12 @@ HEALTHCHECK_PORT = int(os.getenv("HEALTHCHECK_PORT") or 8080)
 RETENTION_DAYS = 14
 # How long the platform and volume backups in S3 are kept; the UI, the README and the docs name it.
 BACKUP_RETENTION_DAYS = 60
+# How many of the newest platform backups, and of each volume's from each container, stay in S3 however old they are.
+BACKUPS_ALWAYS_KEPT = 3
+# How long S3 keeps the platform backups the schedule takes, several a day.
+AUTOMATIC_PLATFORM_BACKUP_RETENTION_DAYS = 14
+# A schedule's slot takes a platform backup though nothing changed once the newest is this old, so that one is always kept.
+PLATFORM_BACKUP_MAX_AGE_HOURS = 24
 # How long the copy of `data.db` a boot takes before migrating it (`data.db.migration-<version>`) is kept.
 MIGRATION_COPY_RETENTION_DAYS = 90
 
@@ -151,6 +157,8 @@ OFFLINE_AFTER_MISSED_CHECKS = 2
 # How long to wait for a worker's SSH banner.
 SSH_BANNER_TIMEOUT_SECONDS = 3
 PING_TIMEOUT_SECONDS = 3
+# How long to look on one machine for a copy of the platform's configuration.
+CONFIG_COPY_LOOK_SECONDS = 60
 
 # A requested reboot is verified (a new boot of the worker, set up again and ready) within this, its boot looked at this
 # often.

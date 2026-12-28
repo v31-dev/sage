@@ -21,7 +21,7 @@ from services.tailscale import Mismatch, Tailscale
 from services.updates import UpdateSource
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from services.workers.decisions import WorkerView
-from services.workers.state import Workers
+from services.workers.state import ConfigCopy, Workers
 from tests.services.test_cloudflare import ACCOUNT, TUNNELS, Api, fail, ok
 from utils.common import utcnow
 from utils.executor import active_executor
@@ -626,6 +626,14 @@ class TestPayloads:
     page = manager.worker_page("w1")
     assert page["hostname"] == "w1"
     assert page["containers"] == [{"id": placed[1].id}, {"id": placed[0].id}]
+
+  def test_a_workers_page_has_its_platform_backup_once_looked_at(self, manager, workers, metrics):
+    assert manager.worker_page("w1")["platform_backup"] is None
+    taken = datetime(2026, 1, 1)
+    Workers().record_config_copy("w1", ConfigCopy(taken, "exit code 1"))
+    assert manager.worker_page("w1")["platform_backup"] == {"taken_at": taken, "error": "exit code 1"}
+    Workers().clear()
+    assert manager.worker_page("w1")["platform_backup"] is None
 
   def test_a_workers_page_says_why_it_cant_be_removed_now(self, manager, workers, metrics, application):
     assert manager.worker_page("w1")["removal_refusal"] is None

@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from services.backups.keys import BACKUP_TIMESTAMP_FORMAT, parse_platform_backup, parse_volume_archive
+from services.backups.keys import BACKUP_TIMESTAMP_FORMAT, is_automatic, parse_platform_backup, parse_volume_archive
 
 UNFINISHED = ("running",)
 
@@ -59,7 +59,7 @@ def reconcile_catalog(identity: str, base_path: str, platform_keys: set[str], vo
   for key in sorted(valid_platform.keys() - recorded):
     taken = datetime.strptime(valid_platform[key][0], BACKUP_TIMESTAMP_FORMAT)
     inserts.append(dict(s3_path=key, storage_id=identity, type="platform", created_at=taken, slot_at=taken,
-                        note=resolved.get(key)))
+                        automatic=is_automatic(key), note=resolved.get(key)))
   for key in sorted(valid_volume.keys() - recorded):
     volume_id, container_id, timestamp = valid_volume[key]
     if volume_id not in volumes:
@@ -68,7 +68,7 @@ def reconcile_catalog(identity: str, base_path: str, platform_keys: set[str], vo
     application_id, volume_name = volumes[volume_id]
     taken = datetime.strptime(timestamp, BACKUP_TIMESTAMP_FORMAT)
     inserts.append(dict(s3_path=key, storage_id=identity, type="application", application=application_id,
-                        source_volume_id=volume_id, source_volume_name=volume_name, container_id=container_id,
+                        automatic=False, source_volume_id=volume_id, source_volume_name=volume_name, container_id=container_id,
                         worker_hostname=workers.get(container_id), created_at=taken, slot_at=taken,
                         note=resolved.get(key)))
   return CatalogPlan(inserts, settles, deletes, unmatched, note_updates)

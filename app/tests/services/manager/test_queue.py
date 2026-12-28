@@ -206,7 +206,7 @@ class TestInterrupted:
         # By a start.
         "discover_backups", "refresh_latest_release",
         # Not worth a notice.
-        "send_summary_notification", "test_notifications", "test_s3"}
+        "send_summary_notification", "test_notifications", "test_s3", "discover_config_copies"}
 
   def test_every_one_is_a_task_stored_as_it_is_accepted(self):
     assert {TASK_NAMES[name] for name in ONE_TIME} == {Store.REQUIRED}

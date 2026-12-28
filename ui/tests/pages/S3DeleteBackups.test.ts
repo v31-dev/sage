@@ -41,7 +41,9 @@ const stubs = {
 const status = (clearing: boolean): BackupStatus => ({
   platform_backup_in_progress: false,
   discovery_in_progress: false,
+  worker_discovery_in_progress: false,
   clear_in_progress: clearing,
+  configured: true,
 })
 
 const target = { endpoint: 'https://storage.test', bucket: 'sage-backups', path: '/sage/' }

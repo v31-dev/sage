@@ -571,6 +571,14 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
   ],
   ['discoverBackups', () => api.discoverBackups(), 'POST', '/api/backups/discover', {}, undefined],
   [
+    'discoverWorkerBackups',
+    () => api.discoverWorkerBackups(),
+    'POST',
+    '/api/backups/discover/workers',
+    {},
+    undefined,
+  ],
+  [
     'clearBackups',
     () => api.clearBackups({ endpoint: 'https://storage.test', bucket: 'sage', path: '/' }),
     'POST',

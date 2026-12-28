@@ -24,12 +24,13 @@ import { useAppStore } from '@/stores/app'
 
 // One backup in a list: when it was taken and its state, one line of `details` (or why it was not taken), its note,
 // the list's own visible `action`, and a ⋯ menu with the note, the list's `menu` items, the S3 path, then the list's
-// `danger` items and Delete. `expanded` shows the list's `expanded` content below the row, as the note editor shows.
+// `danger` items and Delete; `actionOnly` leaves the menu out. `expanded` shows the list's `expanded` content below the row, as the note editor shows.
 const props = defineProps<{
   backup: Backup
   details: string
   deleteDescription: string
   expanded?: boolean
+  actionOnly?: boolean
   onDelete: () => Promise<void>
   onSaveNote: (note: string | null) => Promise<void>
 }>()
@@ -100,7 +101,7 @@ async function copyPath() {
 
       <ItemActions v-if="!busyReason" class="ml-auto flex-wrap gap-2">
         <slot v-if="taken" name="action" />
-        <DropdownMenu>
+        <DropdownMenu v-if="!props.actionOnly">
           <DropdownMenuTrigger as-child>
             <IconButton :icon="Ellipsis" label="More actions" />
           </DropdownMenuTrigger>

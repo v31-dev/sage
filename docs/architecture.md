@@ -509,8 +509,10 @@ Core entities:
 Its sensitive fields are encrypted with `ENCRYPTION_KEY` (Fernet, `services/db/encryption.py`).
 Bootstrap initializes the cipher explicitly before encrypted storage access; importing value rules or
 DB fields does not read the key or open storage. The
-same key encrypts every backup, platform and volume alike, in one format (`utils/archive.py`
-on the manager, `backup.sh` and `restore_stage.sh` on workers): `openssl enc -aes-256-cbc
+same key encrypts platform backups, and one derived from it volume backups (`volume_key`): their workers hold that one
+while a backup or restore runs, and it can't be turned back into `ENCRYPTION_KEY`. A volume backup without `.v2` in its
+name was made with `ENCRYPTION_KEY` itself, which is sent to a worker only to restore such a one. Both have one format
+(`utils/archive.py` on the manager, `backup.sh` and `restore_stage.sh` on workers): `openssl enc -aes-256-cbc
 -pbkdf2`, then a 32-byte HMAC-SHA256 trailer that is checked before anything is decrypted.
 Files stream through the `openssl` in the image, so memory stays flat however large a
 backup is. The key can't change after the first boot: the settings rows are written on the first boot and decrypted on every
@@ -601,8 +603,19 @@ UTF-8 text and an application's files 1 MiB together (`values/mounts.py`).
 ## Platform Backup And Restore
 
 A platform backup is the configuration: the database without its history (container and worker events,
-notifications, tasks) and without the Backup rows, whose completed backups are rebuilt from the store's listing. It is
-taken twice a day and from the Backups page, while other work goes on, and is encrypted into the configured S3 store.
+notifications, tasks), without the builds, whose images are found again in their registry or built again, and without
+the Backup rows, whose completed backups are rebuilt from the store's listing. It is taken every 3 hours when the
+configuration changed, at least once a day, and from the Backups page, while other work goes on, is encrypted into the
+configured S3 store and read back from there. One that Sage took by itself is kept for 14 days, one taken by hand for 60, and the newest 3 (`BACKUPS_ALWAYS_KEPT`) however old they are. A Sage
+with nothing configured takes none by itself and deletes none.
+
+Each worker also holds one encrypted copy of the same content, `/opt/sage/backup/<name>`, for what isn't in S3 yet. The
+control pass writes it again within about two minutes of a change, and its name says when it was taken and, by the start of
+the content's hash, what it holds. The worker's page shows it as its platform backup. The key stays on the manager. A new Sage in place of a lost one, with the same
+`ENCRYPTION_KEY` and `DOMAIN` and nothing configured yet, finds these copies with Look on workers on the Backups page
+(`discover_config_copies`): it reads the owner stamp and the names in that folder on every machine of the tailnet that
+answers, and lists those of its own domain among the backups, held in memory until it restarts. They can only be
+restored, without S3 too.
 An optional single-line note (entered with a manual backup or edited on a completed one) is stored beside the archive as
 plain JSON (`<archive>.meta.json`), omitted when blank, so it survives platform restores and store discovery.
 
@@ -611,8 +624,8 @@ A restore puts a backup's configuration in place of the current one:
 - A restore is refused while another change is being saved. From the request on, Sage refuses every other change and
   the workers' reports, and the UI shows an overlay. The tasks queued before it finish first; then the restore runs
   alone.
-- It installs the backup with a fresh state generation, keeps the S3 settings in use (every other setting comes from
-  the backup) and starts the history and the backup list empty. Sage then starts its work as it does at startup, which
+- It installs the backup with a fresh state generation, keeps the S3 settings in use, if there are any (every other
+  setting comes from the backup) and starts the history and the backup list empty. Sage then starts its work as it does at startup, which
   lists the store's backups again. The backup is
   checked and migrated in a file of its own and then copied in at once, so a failure or a kill leaves the old database or
   the restored one, never one in between. A restore that fails before that still runs the startup checks to reconcile any

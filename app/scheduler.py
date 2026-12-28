@@ -7,7 +7,7 @@ from services.manager import Manager
 from utils.common import utcnow
 
 # The platform's backup slots, which its trigger fires on and the catch-up after a start reads.
-PLATFORM_BACKUP_CRON = "0 */12 * * *"
+PLATFORM_BACKUP_CRON = "0 */3 * * *"
 
 _scheduler = AsyncIOScheduler(
     job_defaults={"coalesce": True, "max_instances": 1, "misfire_grace_time": 30}

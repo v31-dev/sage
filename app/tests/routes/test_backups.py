@@ -54,6 +54,10 @@ class TestBackupAndDiscovery:
     assert client.post(f"{URL}/discover").json() == {"task_id": "t1"}
     assert manager.called("request_backup_discovery") == [((), {"required": True})]
 
+  def test_the_look_on_workers_answers_its_task(self, client, manager):
+    manager.answers["request_config_copy_discovery"] = "t1"
+    assert client.post(f"{URL}/discover/workers").json() == {"task_id": "t1"}
+
 
 class TestClear:
   def test_clear_requires_the_confirmed_store(self, client, manager):

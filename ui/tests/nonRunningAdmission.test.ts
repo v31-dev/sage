@@ -56,6 +56,7 @@ vi.mock('@/services/api', async importOriginal => {
     updateApplicationFile: vi.fn(async () => ({})),
     createBackup: vi.fn(async () => ({})),
     discoverBackups: vi.fn(async () => ({})),
+    discoverWorkerBackups: vi.fn(async () => ({})),
     createVolumeBackup: vi.fn(async () => ({})),
     createProject: vi.fn(async () => ({})),
     updateProject: vi.fn(async () => ({})),
@@ -145,7 +146,10 @@ const COVERED_MUTATIONS: Record<string, string[]> = {
   EditProjectButton: ['pages/Applications/EditProjectButton.vue:updateProject'],
   GlobalEnvDialog: ['pages/Applications/GlobalEnvDialog.vue:updateGlobalEnv'],
   BackupsItem: ['pages/Backup/BackupsItem.vue:restoreBackup'],
-  BackupsMenu: ['pages/Backup/BackupsMenu.vue:discoverBackups'],
+  BackupsMenu: [
+    'pages/Backup/BackupsMenu.vue:discoverBackups',
+    'pages/Backup/BackupsMenu.vue:discoverWorkerBackups',
+  ],
   CreateBackupButton: ['pages/Backup/CreateBackupButton.vue:createBackup'],
   SettingsSection: [
     'pages/Settings/SettingsSection.vue:testSetting',
@@ -576,6 +580,7 @@ describe('non-running admission across controls and dialogs (T7)', () => {
               ...worker('w1'),
               containers: [],
               removal_refusal: null,
+              platform_backup: null,
             } as unknown as api.Worker,
             loadWorkerStatus: vi.fn(async () => {}),
           },
@@ -659,7 +664,10 @@ describe('non-running admission across controls and dialogs (T7)', () => {
       expect(volRow.get('[data-download]').attributes('disabled')).toBeUndefined()
 
       const backupItem = mount(BackupsItem, {
-        props: { backup: sampleBackup, loadBackups: vi.fn(async () => {}) },
+        props: {
+          backup: { ...sampleBackup, worker_hostname: null },
+          loadBackups: vi.fn(async () => {}),
+        },
         global: { stubs: menuStubs },
       })
       expect(backupItem.get('[data-restore]').attributes('disabled')).toBeDefined()
@@ -667,11 +675,13 @@ describe('non-running admission across controls and dialogs (T7)', () => {
       expect(findButton(backupItem, 'Download').attributes('disabled')).toBeUndefined()
 
       const backupsMenu = mount(BackupsMenu, {
-        props: { status: null },
+        props: { status: { configured: false } as api.BackupStatus },
         global: { stubs: menuStubs },
       })
       expect(backupsMenu.get('[data-discover-backups]').attributes('disabled')).toBeDefined()
       expect(backupsMenu.get('[data-discover-backups]').text()).toContain(`Sage is ${state}.`)
+      expect(backupsMenu.get('[data-look-on-workers]').attributes('disabled')).toBeDefined()
+      expect(backupsMenu.get('[data-look-on-workers]').text()).toContain(`Sage is ${state}.`)
 
       const createBackupBtn = mount(CreateBackupButton, {
         props: { status: null },

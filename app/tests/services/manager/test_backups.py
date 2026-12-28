@@ -34,7 +34,7 @@ from services.worker_reports import ContainerReading, HostReading, Snapshot, Wor
 from tests.services.containers.test_placement import runtime_labels
 from tests.services.manager.test_containers import (NEW_BOOT_ID, PAGE, VERIFIED, Lifecycle, Worker, authority, deployed, events, place,
                                                     place_incident, run_deploy, worker_incident, worker_record)
-from utils.archive import decrypt_file
+from utils.archive import decrypt_file, encrypt_file, volume_key
 from utils.cancel import CancelToken, TaskCancelled, cancel_token, cancellable_sleep, check_cancelled
 from utils.common import fill, get_env, new_id, stop_unit_command, utcnow
 from utils.errors import Conflict
@@ -131,9 +131,9 @@ class Store:
     (self.root / key).unlink(missing_ok=True)
 
   def archive(self, row) -> dict[str, bytes]:
-    """The files the archive of `row` holds, by path, decrypted with the encryption key."""
+    """The files the archive of `row` holds, by path, decrypted with the volumes' key."""
     plain = self.root / "plain.tar.gz"
-    decrypt_file(self.root / row.s3_path, plain, get_env("ENCRYPTION_KEY"))
+    decrypt_file(self.root / row.s3_path, plain, volume_key())
     with tarfile.open(plain) as archive:
       return {member.name: archive.extractfile(member).read() for member in archive.getmembers() if member.isfile()}
 
@@ -1782,6 +1782,11 @@ class TestRestore:
       await release.wait()
       return [selected.s3_path] if filter(selected.s3_path) else []
 
+    async def get_keys(prefix):
+      return [selected.s3_path] if prefix == APPLICATIONS_PREFIX else []
+
+    monkeypatch.setattr(config, "BACKUPS_ALWAYS_KEPT", 0)
+    monkeypatch.setattr(store, "get_keys", get_keys, raising=False)
     monkeypatch.setattr(store, "delete_key", delete_key, raising=False)
     manager.request_backup_retention()
     manager.task_queue.dispatch_tick()
@@ -1882,6 +1887,29 @@ class TestRestore:
     assert len(uploaded) == 1
     assert Backup.select().count() == 0
     assert worker_record(container).settled.result == "succeeded"
+
+  async def test_no_worker_is_given_the_encryption_key_but_to_restore_an_archive_made_with_it(
+          self, manager, worker_host, container, volumes, archived, store, monkeypatch, tmp_path):
+    sent, sync_file = [], worker_host.sync_file
+
+    async def recorded(hostname, src, dst, keys=None, *args, **kwargs):
+      sent.append(get_env("ENCRYPTION_KEY") in (keys or {}).values())
+      await sync_file(hostname, src, dst, keys, *args, **kwargs)
+
+    monkeypatch.setattr(worker_host, "sync_file", recorded)
+    row = archived["data"]
+    await manager.restore_volume(container.id, row.id, volumes[1].id, "s1")
+    assert sent and not any(sent)
+    # The same archive as an earlier release made it.
+    earlier = row.s3_path.replace(".v2.tar.gz.enc", ".tar.gz.enc")
+    decrypt_file(store.root / row.s3_path, tmp_path / "plain", volume_key())
+    encrypt_file(tmp_path / "plain", store.root / earlier)
+    Backup.update(s3_path=earlier).where(Backup.id == row.id).execute()
+    (Path(volume_dir(config.WORKER_HOME_DIR, container.id, volumes[1].id)) / "data.txt").write_text("changed")
+    sent.clear()
+    await manager.restore_volume(container.id, row.id, volumes[1].id, "s1")
+    assert self.files(container, volumes[1]) == {"data.txt": f"data of {container.id}"}
+    assert any(sent)
 
   async def test_it_is_restored_into_another_volume_of_the_application_whose_files_it_replaces(
           self, manager, worker_host, container, volumes, archived, notices):
@@ -2847,7 +2875,7 @@ class TestWorkerScriptContainment:
       command = f"echo $$ >> {listed}\necho $$ > {started}\nexec sleep 300"
       rendered = fill((config.TEMPLATES_DIR / "worker/application/backup.sh").read_text(), {
           "RUN_DIR": str(run_dir), "PLACEMENT_DIR": str(placement), "VOLUME_ID": volume_id,
-          "ARCHIVE_NAME": "arc", "ENCRYPTION_KEY": "secret", "UPLOAD_URL": str(tmp_path / "out.enc"),
+          "ARCHIVE_NAME": "arc", "ARCHIVE_KEY": "secret", "UPLOAD_URL": str(tmp_path / "out.enc"),
           "RUNTIME_NAME": runtime,
       }).replace("${BACKUP_COMMAND}", command)
       script = run_dir / "backup.sh"
@@ -2947,7 +2975,7 @@ class TestWorkerScriptContainment:
       if script_name == "backup.sh":
         rendered = fill((config.TEMPLATES_DIR / "worker/application/backup.sh").read_text(), {
             "RUN_DIR": str(run_dir), "PLACEMENT_DIR": str(placement), "VOLUME_ID": volume_id,
-            "ARCHIVE_NAME": "arc", "ENCRYPTION_KEY": "secret", "UPLOAD_URL": str(tmp_path / "out.enc"),
+            "ARCHIVE_NAME": "arc", "ARCHIVE_KEY": "secret", "UPLOAD_URL": str(tmp_path / "out.enc"),
             "RUNTIME_NAME": runtime,
         }).replace("${BACKUP_COMMAND}", "echo should-not-run")
       else:
@@ -2990,7 +3018,7 @@ class TestWorkerScriptContainment:
       command = f"echo $$ >> {listed}\necho $$ > {started}\nexec sleep 300"
       rendered = fill((config.TEMPLATES_DIR / "worker/application/backup.sh").read_text(), {
           "RUN_DIR": str(run_dir), "PLACEMENT_DIR": str(placement), "VOLUME_ID": volume_id,
-          "ARCHIVE_NAME": "arc", "ENCRYPTION_KEY": "secret", "UPLOAD_URL": str(tmp_path / "out.enc"),
+          "ARCHIVE_NAME": "arc", "ARCHIVE_KEY": "secret", "UPLOAD_URL": str(tmp_path / "out.enc"),
           "RUNTIME_NAME": runtime,
       }).replace("${BACKUP_COMMAND}", command)
       rendered = rendered.replace("set -eu\n", "set -eu\nkill() { return 0; }\nsleep() { return 0; }\n", 1)
@@ -3030,7 +3058,7 @@ class TestWorkerScriptContainment:
       command = f"echo $$ >> {listed}\necho $$ > {started}\nexec sleep 300"
       rendered = fill((config.TEMPLATES_DIR / "worker/application/backup.sh").read_text(), {
           "RUN_DIR": str(run_dir), "PLACEMENT_DIR": str(placement), "VOLUME_ID": volume_id,
-          "ARCHIVE_NAME": "arc", "ENCRYPTION_KEY": "secret", "UPLOAD_URL": str(tmp_path / "out.enc"),
+          "ARCHIVE_NAME": "arc", "ARCHIVE_KEY": "secret", "UPLOAD_URL": str(tmp_path / "out.enc"),
           "RUNTIME_NAME": runtime,
       }).replace("${BACKUP_COMMAND}", command)
       # Pause inside cleanup so a second SIGTERM reliably lands mid-cleanup (as systemd + timeout deliver).

@@ -4,15 +4,21 @@ import logging
 import re
 import shlex
 from collections.abc import Sequence
+from dataclasses import asdict
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic
 
 from peewee import JOIN
 
 import config
+from services.backups.keys import time_of, worker_copy_name
 from services.certs import TEMPLATE_DIGEST, Certs
 from services.cloudflare import Cloudflare
 from services.containers.placement import networks_command, remove_runtimes_command, runtime_owner
 from services.containers.targets import Containers
+from services.db import migrations
+from services.db.database import Database
 from services.db.models import Application, Container, Domain, Instance, Project, Worker
 from services.domains.callers import called_names, caller_aliases
 from services.domains.updates import domain_changed
@@ -26,14 +32,15 @@ from services.workers import commands
 from services.workers.decisions import (TASKS, WorkerOwner, addressable, alias_changes, correction, dns_exceptions, edge_subnets, may_clean,
                                         parse_aliases, parse_networks, reboot_outcome, repair_targets, split_stack, stack_services, status_change,
                                         stray_traefik_files, traefik_network_changes, worker_claim_refusal)
-from services.workers.rendering import (BUILD_UNIT, DEFAULT_DNS_CONTAINER, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH, PRUNE_UNIT,
-                                        REGISTRY_DIR, TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, build_scope, claim_command,
-                                        control_scope, edge_network_command, firewall_fingerprint, infra_fingerprint, prune_command,
+from services.workers.rendering import (BUILD_UNIT, CONFIG_COPY_DIR, DEFAULT_DNS_CONTAINER, FIREWALL_FILES, FIREWALL_UNIT, FIREWALL_UNIT_PATH,
+                                        PRUNE_UNIT, REGISTRY_DIR, TRAEFIK_CONTAINER, WORKER_UNIT, InfraInputs, applications_memory_mb, build_scope,
+                                        claim_command, control_scope, edge_network_command, firewall_fingerprint, infra_fingerprint, prune_command,
                                         remove_edge_network_command, render_firewall, render_infrastructure, tmp_cleanup_command, tmp_marker_command,
                                         traefik_files_command, worker_scope, workload_scope)
-from services.workers.state import Workers, WorkerState, is_addressable, is_workable, worker_payload, worker_state
+from services.workers.state import ConfigCopy, Workers, WorkerState, is_addressable, is_workable, worker_payload, worker_state
+from utils.archive import encrypt_file
 from utils.cancel import cancellable_sleep, check_cancelled
-from utils.common import get_env, utcnow
+from utils.common import enter_dir_or_absent, get_env, utcnow
 from utils.errors import Conflict
 from utils.executor import run_in_executor_with_context
 from utils.logging import TaskFailed
@@ -74,10 +81,14 @@ class WorkersMixin:
       raise LookupError("Worker not found.")
     containers = (Container.select(Container, Application, Project, Worker).join(Application).join(Project)
                   .switch(Container).join(Worker).where(Container.worker == hostname).order_by(Project.name, Application.name))
-    return {**worker_payload(worker, self.worker_states([hostname])[hostname], Cloudflare().worker_tunnel_name(hostname),
+    return {**worker_payload(worker,
+                             self.worker_states([hostname])[hostname],
+                             Cloudflare().worker_tunnel_name(hostname),
                              Metrics().newest(hostname)),
-            "containers": self.container_payloads(containers), "removal_refusal": commands.removal_refusal(worker),
-            "registry": self.worker_registry(worker)}
+            "containers": self.container_payloads(containers),
+            "removal_refusal": commands.removal_refusal(worker),
+            "registry": self.worker_registry(worker),
+            "platform_backup": asdict(copy) if (copy := Workers().config_copy(hostname)) is not None else None}
 
   def worker_events(self, hostname: str, limit: int, after_id: int = 0) -> list[dict]:
     """The worker's newest `limit` events (after the event `after_id`, if given), each with its task's times, running
@@ -494,8 +505,8 @@ class WorkersMixin:
 
   async def _reconcile_worker_control(self, hostname: str, force: bool = False,
                                       revisions: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
-    """One ordered desired-vs-applied control pass on `hostname`: Traefik networks, certificates, domain routes, and
-    discovery files. Failures in one phase do not abort subsequent phases; returns `(worker_failures, route_failures)`
+    """One ordered desired-vs-applied control pass on `hostname`: Traefik networks, certificates, domain routes,
+    discovery files and the copy of the platform's configuration. Failures in one phase do not abort subsequent phases; returns `(worker_failures, route_failures)`
     so per-domain route write failures (already notified to `/domains`) do not emit a duplicate `/workers/<h>`
     notice."""
     worker_failures: list[str] = []
@@ -514,9 +525,50 @@ class WorkersMixin:
       check_cancelled()
       if discovery_error := await self._sync_worker_discovery(hostname, force=force):
         worker_failures.append(discovery_error)
+      check_cancelled()
+      if copy_error := await self._sync_config_copy(hostname):
+        worker_failures.append(copy_error)
     finally:
       self.check_worker_state()
     return worker_failures, route_failures
+
+  async def _sync_config_copy(self, hostname: str) -> str | None:
+    """Writes the platform's configuration (`Database.snapshot`), encrypted, to the worker unless the copy there holds the
+    same (`worker_copy_name`), then removes any other: what a lost Manager is restored from when no backup in S3 is as
+    new. What is there then is kept for the worker's page (`Workers.record_config_copy`). Returns an error message on
+    failure, or None."""
+    folder = f"{config.WORKER_HOME_DIR}/{CONFIG_COPY_DIR}"
+    before = Workers().config_copy(hostname)
+    there = before.taken_at if before is not None else None
+    try:
+      with TemporaryDirectory(dir=config.TMP_DIR) as directory:
+        plain, encrypted = Path(directory) / "platform.db", Path(directory) / "platform.db.enc"
+        # Before the snapshot, or a slow worker's older copy would pass for the newest.
+        taken = utcnow()
+        await run_in_executor_with_context(Database().snapshot, plain)
+        digest = await run_in_executor_with_context(Database.digest, plain)
+        _, lines = await Tailscale().exec_command(
+            hostname, f"(set -e\n{enter_dir_or_absent(folder)}\nfind . -mindepth 1 -maxdepth 1 -printf '%s %f\\n')", timeout=30, listing=True)
+        present = {name: int(size) for size, _, name in (line.partition(" ") for line in lines if line.strip())}
+        there = max((at for name, size in present.items() if size and (at := time_of(name))), default=None)
+        # A power cut may leave a file just written empty.
+        name = next((name for name, size in present.items() if size and f"_{digest[:16]}_" in name), None)
+        if name is None:
+          name = worker_copy_name(taken, digest, config.VERSION, len(migrations.STEPS))
+          await run_in_executor_with_context(encrypt_file, plain, encrypted)
+          await Tailscale().sync_file(hostname, encrypted, f"{folder}/{name}", mode=0o600)
+        there = time_of(name)
+      if stale := [other for other in present if other != name]:
+        # Only once this one is on the disk.
+        await Tailscale().exec_command(
+            hostname, f"sync {shlex.quote(f'{folder}/{name}')} {folder} && rm -rf -- "
+            + " ".join(shlex.quote(f"{folder}/{other}") for other in stale), timeout=60)
+    except Exception as error:
+      reason = str(error) or type(error).__name__
+      Workers().record_config_copy(hostname, ConfigCopy(there, reason))
+      return f"platform backup: {reason}"
+    Workers().record_config_copy(hostname, ConfigCopy(there))
+    return None
 
   async def _attach_traefik(self, hostname: str) -> tuple[dict[str, tuple[str, ...]] | None, str | None]:
     """Attaches Traefik to the network of each of the worker's containers, under the names that application may call,

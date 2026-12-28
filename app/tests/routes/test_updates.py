@@ -193,10 +193,13 @@ class TestTopics:
                                       UpdateSource.DATABASE}
 
   @pytest.mark.parametrize("topic, source", [("tasks", UpdateSource.TASKS), ("backup-status", UpdateSource.BACKUP_STATUS),
-                                             ("backups", UpdateSource.BACKUPS), ("release", UpdateSource.RELEASE),
+                                             ("release", UpdateSource.RELEASE),
                                              ("workers", UpdateSource.WORKER_LIST)])
   def test_the_other_topics_follow_the_one_source_they_show(self, topic, source):
     assert TOPICS[topic].sources == {source}
+
+  def test_the_backups_follow_whether_anything_is_configured_which_hides_the_copies_on_workers(self):
+    assert TOPICS["backups"].sources == {UpdateSource.BACKUPS, UpdateSource.BACKUP_STATUS}
 
   def test_the_builds_are_parameterised_and_follow_the_application_source(self):
     assert TOPICS["builds"].sources == {UpdateSource.APPLICATION}

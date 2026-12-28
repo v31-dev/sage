@@ -15,8 +15,9 @@ vi.mock('@/services/api', async importOriginal => ({
 }))
 
 const item = {
-  props: ['backup', 'loadBackups'],
-  template: '<button data-backup @click="loadBackups()">{{ backup.s3_path }}</button>',
+  props: ['backup', 'loadBackups', 'recovering'],
+  template:
+    '<button data-backup :data-recovering="recovering" @click="loadBackups()">{{ backup.s3_path }}</button>',
 }
 
 const backup = (id: number) =>
@@ -69,7 +70,9 @@ describe('what the page follows', () => {
     const running: BackupStatus = {
       platform_backup_in_progress: true,
       discovery_in_progress: false,
+      worker_discovery_in_progress: false,
       clear_in_progress: false,
+      configured: true,
     }
     status.push(running)
     await flushPromises()
@@ -80,6 +83,28 @@ describe('what the page follows', () => {
 
     wrapper.unmount()
     expect(status.stop).toHaveBeenCalledOnce()
+  })
+
+  it('tells how to bring back a lost Sage only while nothing is configured, and warns of it until that is known', async () => {
+    const { wrapper, topics, backups } = await mountPage()
+    backups.push([])
+    backups.loaded()
+    await flushPromises()
+    const recover = () => wrapper.find('[data-recover]').exists()
+    backups.push([backup(1)])
+    await flushPromises()
+    const recovering = () => wrapper.find('[data-backup]').attributes('data-recovering')
+    expect(recovering()).toBe('true')
+    expect(recover()).toBe(false)
+
+    topics.topic('backup-status').push({ configured: false })
+    await flushPromises()
+    expect(recover()).toBe(true)
+
+    topics.topic('backup-status').push({ configured: true })
+    await flushPromises()
+    expect(recover()).toBe(false)
+    expect(recovering()).toBe('false')
   })
 
   it('logs a backup status that could not be loaded, and keeps the page', async () => {

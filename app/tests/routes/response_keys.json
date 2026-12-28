@@ -11,6 +11,7 @@
   "POST /api/backups/": ["task_id"],
   "POST /api/backups/clear": ["task_id"],
   "POST /api/backups/discover": ["task_id"],
+  "POST /api/backups/discover/workers": ["task_id"],
   "POST /api/backups/{backup}/restore": ["task_id"],
   "POST /api/projects/{project}/applications/{application}/builds/{task_id}/cancel": ["outcome"],
   "POST /api/projects/{project}/applications/{application}/containers/{container}/deploy": ["task_id"],

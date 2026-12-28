@@ -266,6 +266,9 @@ class Manager(WorkersMixin, DomainsMixin, LifecycleMixin, QueueMixin):
     self.control_synced.append(("discovery", hostname, force))
     return None
 
+  async def _sync_config_copy(self, hostname):
+    return None
+
   def request_container_observation(self):
     self.container_observations += 1
 

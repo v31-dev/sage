@@ -285,8 +285,16 @@ The [client guide](docs/discovery.md) shows how to discover a backend service, p
 
 Sage lists the backups already in the S3 bucket and path when you save the S3 settings,
 at startup and from Discover backups on the Backups page. Backups, of the platform and of
-volumes, are deleted from S3 after 60 days, also when no newer one exists: download one to
-keep it longer.
+volumes, are deleted from S3 after 60 days. Sage backs itself up every 3 hours when something changed, at least once
+a day, and before a platform restore; these are kept for 14 days. The newest 3 platform backups, and the newest 3 of each
+volume from each container, stay however old they are, until you delete them or their volume. Only a running Sage deletes
+backups.
+
+| To | Use |
+| --- | --- |
+| Recover a Sage that was lost | the backups it takes by itself, of the platform and on each volume's schedule |
+| Stop Sage and come back later | a platform backup and volume backups taken by hand just before, with `ENCRYPTION_KEY` |
+| Move projects to another Sage | [export and import](docs/architecture.md#project-and-application-export-import-and-clone), which leave out variables' values, volume data, Domains' callers and workers |
 
 **Only restore a platform backup to recover the same Sage instance.** The restore brings
 back the instance ID and worker registrations. Two managers with that ID can both stop
@@ -295,9 +303,12 @@ environments, use [project or application export and import](docs/architecture.m
 
 On an existing installation, restore its own backup from the Backups page. To recover
 onto a new volume, first make sure the old manager is stopped and cannot restart.
-Start the replacement with the original `ENCRYPTION_KEY`, set S3, then restore a platform backup; volume
+Start the replacement with the original `ENCRYPTION_KEY` and `DOMAIN`, then restore a platform backup before adding
+anything: set S3 to list those there, or choose ⋯ → Look on workers on the Backups page. Each worker holds an encrypted
+copy of the configuration, written within a few minutes of a change if the worker could be reached then, so the newest of
+them is usually newer than S3's. It works without S3. Volume
 backups are listed once their application is back. A platform restore replaces the configuration
-with the backup's, keeps the S3 settings in use and starts the history empty. Containers are then
+with the backup's, keeps the S3 settings in use, if there are any, and starts the history empty. Containers are then
 stopped and show an error until they are deployed again, also when the workers kept serving while
 the manager was being recovered, and a container that isn't in the backup is removed from its worker
 with its volumes' data. The data of a volume that isn't in the backup is deleted when its

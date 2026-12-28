@@ -89,7 +89,7 @@ describe('the S3 settings', () => {
 
     expect(wrapper.text()).toContain('Decrypting backups')
     expect(wrapper.text()).toContain("export ENCRYPTION_KEY='<key>'")
-    expect(wrapper.text()).toContain('<timestamp>.tar.gz.enc')
+    expect(wrapper.text()).toContain('<timestamp>.v2.tar.gz.enc')
     expect(wrapper.text()).toContain('<timestamp>.db.enc')
   })
 })

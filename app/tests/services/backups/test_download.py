@@ -43,6 +43,11 @@ class TestFilename:
     backup = archive(volume, name="old-name")
     assert download_filename(backup) == "demo-web-data-20260102_030405.tar.gz.enc"
 
+  def test_an_archives_ending_says_which_key_opens_it(self, volume):
+    backup = archive(volume, name="old-name")
+    backup.s3_path = backup.s3_path.replace(".tar.gz.enc", ".v2.tar.gz.enc")
+    assert download_filename(backup) == "demo-web-data-20260102_030405.v2.tar.gz.enc"
+
   def test_an_archive_of_a_volume_gone_says_the_name_it_had(self, volume):
     backup = archive(volume, name="old-name")
     volume.delete_instance()

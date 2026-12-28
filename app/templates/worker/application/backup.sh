@@ -74,7 +74,7 @@ PASSPHRASE_PATH="$TMP_DIR/passphrase"
 UPLOAD_CONFIG_PATH="$TMP_DIR/upload.curl"
 
 cat <<'__SAGE_BACKUP_KEY__' > "$PASSPHRASE_PATH"
-${ENCRYPTION_KEY}
+${ARCHIVE_KEY}
 __SAGE_BACKUP_KEY__
 
 # The link is a curl config file, so it stays out of curl's command line (visible to ps).

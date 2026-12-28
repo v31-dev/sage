@@ -32,6 +32,7 @@ const worker = (subdomain: string | null, overrides: Partial<Worker> = {}): Work
   ...listed('w1', 'online', { subdomain }),
   containers: [],
   removal_refusal: null,
+  platform_backup: null,
   registry: null,
   ...overrides,
 })

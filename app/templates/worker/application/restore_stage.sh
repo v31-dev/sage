@@ -37,7 +37,7 @@ PASSPHRASE_PATH="$TMP_DIR/passphrase"
 DOWNLOAD_CONFIG_PATH="$TMP_DIR/download.curl"
 
 cat <<'__SAGE_RESTORE_KEY__' > "$PASSPHRASE_PATH"
-${ENCRYPTION_KEY}
+${ARCHIVE_KEY}
 __SAGE_RESTORE_KEY__
 
 # The link is a curl config file, so it stays out of curl's command line (visible to ps).
