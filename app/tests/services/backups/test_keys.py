@@ -4,8 +4,7 @@ import pytest
 
 from services.backups.keys import (archive_key_of, archive_name, archive_scope, archive_write_scope, full_key, is_automatic, is_expired_backup_key,
                                    is_expired_timestamp, is_metadata_key, metadata_key, parse_platform_backup, parse_volume_archive,
-                                   platform_backup_key, platform_versions, store_scope, taken_at, timestamp_from_key, under_main_key,
-                                   volume_archive_key)
+                                   platform_backup_key, platform_versions, store_scope, taken_at, timestamp_from_key, volume_archive_key)
 from utils.common import new_id
 from utils.queue import _scope_conflict
 
@@ -35,7 +34,6 @@ class TestTimestampFromKey:
       f"backups/platform/{NAME}_0.2.0_1.db.enc",
       f"/backups/platform/{NAME}_0.2.0_1.db.enc/",
       f"base/backups/applications/{VOLUME}/{CONTAINER}/{NAME}.tar.gz.enc",
-      f"base/backups/applications/{VOLUME}/{CONTAINER}/{NAME}.v2.tar.gz.enc",
   ])
   def test_finds_the_timestamp_in_an_archives_name(self, key):
     assert timestamp_from_key(key) == "20260102_030405"
@@ -155,15 +153,8 @@ class TestVolumeArchiveKey:
   def test_it_is_named_by_its_volume_placement_and_name_and_parses_back(self):
     volume, container = new_id(), new_id()
     key = volume_archive_key(volume, container, NAME)
-    assert key == f"backups/applications/{volume}/{container}/{NAME}.v2.tar.gz.enc"
+    assert key == f"backups/applications/{volume}/{container}/{NAME}.tar.gz.enc"
     assert parse_volume_archive(f"base/{key}", "/base/") == (volume, container, "20260102_030405")
-
-  def test_one_made_with_the_encryption_key_itself_is_told_by_its_ending(self):
-    key = volume_archive_key(VOLUME, CONTAINER, NAME)
-    earlier = f"backups/applications/{VOLUME}/{CONTAINER}/{NAME}.tar.gz.enc"
-    assert (under_main_key(key), under_main_key(earlier)) == (False, True)
-    assert parse_volume_archive(earlier, "/") == parse_volume_archive(key, "/")
-    assert parse_volume_archive(earlier.replace(".tar", ".v3.tar"), "/") is None
 
   def test_under_the_bucket_root_it_parses_back_without_a_leading_slash(self):
     key = volume_archive_key(VOLUME, CONTAINER, NAME)

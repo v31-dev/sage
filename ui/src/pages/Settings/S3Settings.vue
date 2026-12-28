@@ -62,7 +62,7 @@ const exportCommand = `export ENCRYPTION_KEY='<key>'`
 // A volume backup's key is derived from it, as `volume_key` in `app/utils/archive.py` does.
 const volumeKeyCommand = `export VOLUME_KEY=$(printf 'sage-volume-key:%s\\n' "$ENCRYPTION_KEY" | openssl dgst -sha256 -r | cut -d' ' -f1)`
 const volumeCommand = `mkdir -p restore
-head -c -32 <timestamp>.v2.tar.gz.enc \\
+head -c -32 <timestamp>.tar.gz.enc \\
   | openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOLUME_KEY \\
   | tar -xz -C restore`
 const platformCommand = `head -c -32 <timestamp>.db.enc \\
@@ -113,11 +113,8 @@ const platformCommand = `head -c -32 <timestamp>.db.enc \\
             <CodeBlock :code="exportCommand" />
           </div>
           <div class="space-y-2">
-            <p class="font-medium">Volume backup (<code>&lt;timestamp&gt;.v2.tar.gz.enc</code>)</p>
-            <p class="text-muted-foreground">
-              Its key is made from <code>ENCRYPTION_KEY</code>. Without <code>.v2</code> in the
-              name, it is <code>ENCRYPTION_KEY</code> itself.
-            </p>
+            <p class="font-medium">Volume backup (<code>&lt;timestamp&gt;.tar.gz.enc</code>)</p>
+            <p class="text-muted-foreground">Its key is made from <code>ENCRYPTION_KEY</code>.</p>
             <CodeBlock :code="volumeKeyCommand" />
             <p class="text-muted-foreground">
               Extracts the volume's files into a <code>restore</code> folder, in a folder named

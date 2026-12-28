@@ -34,7 +34,7 @@ from services.worker_reports import ContainerReading, HostReading, Snapshot, Wor
 from tests.services.containers.test_placement import runtime_labels
 from tests.services.manager.test_containers import (NEW_BOOT_ID, PAGE, VERIFIED, Lifecycle, Worker, authority, deployed, events, place,
                                                     place_incident, run_deploy, worker_incident, worker_record)
-from utils.archive import decrypt_file, encrypt_file, volume_key
+from utils.archive import decrypt_file, volume_key
 from utils.cancel import CancelToken, TaskCancelled, cancel_token, cancellable_sleep, check_cancelled
 from utils.common import fill, get_env, new_id, stop_unit_command, utcnow
 from utils.errors import Conflict
@@ -1888,8 +1888,7 @@ class TestRestore:
     assert Backup.select().count() == 0
     assert worker_record(container).settled.result == "succeeded"
 
-  async def test_no_worker_is_given_the_encryption_key_but_to_restore_an_archive_made_with_it(
-          self, manager, worker_host, container, volumes, archived, store, monkeypatch, tmp_path):
+  async def test_no_worker_is_given_the_encryption_key(self, manager, worker_host, container, volumes, archived, monkeypatch):
     sent, sync_file = [], worker_host.sync_file
 
     async def recorded(hostname, src, dst, keys=None, *args, **kwargs):
@@ -1900,16 +1899,6 @@ class TestRestore:
     row = archived["data"]
     await manager.restore_volume(container.id, row.id, volumes[1].id, "s1")
     assert sent and not any(sent)
-    # The same archive as an earlier release made it.
-    earlier = row.s3_path.replace(".v2.tar.gz.enc", ".tar.gz.enc")
-    decrypt_file(store.root / row.s3_path, tmp_path / "plain", volume_key())
-    encrypt_file(tmp_path / "plain", store.root / earlier)
-    Backup.update(s3_path=earlier).where(Backup.id == row.id).execute()
-    (Path(volume_dir(config.WORKER_HOME_DIR, container.id, volumes[1].id)) / "data.txt").write_text("changed")
-    sent.clear()
-    await manager.restore_volume(container.id, row.id, volumes[1].id, "s1")
-    assert self.files(container, volumes[1]) == {"data.txt": f"data of {container.id}"}
-    assert any(sent)
 
   async def test_it_is_restored_into_another_volume_of_the_application_whose_files_it_replaces(
           self, manager, worker_host, container, volumes, archived, notices):

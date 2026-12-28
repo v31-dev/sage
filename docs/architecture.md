@@ -510,8 +510,7 @@ Its sensitive fields are encrypted with `ENCRYPTION_KEY` (Fernet, `services/db/e
 Bootstrap initializes the cipher explicitly before encrypted storage access; importing value rules or
 DB fields does not read the key or open storage. The
 same key encrypts platform backups, and one derived from it volume backups (`volume_key`): their workers hold that one
-while a backup or restore runs, and it can't be turned back into `ENCRYPTION_KEY`. A volume backup without `.v2` in its
-name was made with `ENCRYPTION_KEY` itself, which is sent to a worker only to restore such a one. Both have one format
+while a backup or restore runs, and it can't be turned back into `ENCRYPTION_KEY`. Both have one format
 (`utils/archive.py` on the manager, `backup.sh` and `restore_stage.sh` on workers): `openssl enc -aes-256-cbc
 -pbkdf2`, then a 32-byte HMAC-SHA256 trailer that is checked before anything is decrypted.
 Files stream through the `openssl` in the image, so memory stays flat however large a
@@ -653,11 +652,9 @@ is named, and `GET /projects/{project}/applications/{application}/export`). The 
 landscape needs to run it: a project's label, description and variables, and each application's settings, variables,
 build arguments and secrets, start command, response headers, health check, limits, volumes (path, backup schedule
 and commands) and files (path and content). The
-applications in a project keep their names. `sage` is the release that wrote it. A file is read in the shape the
-running release writes: a field it lacks that can be blank (a description, a command, a health check, a backup
-schedule, the files) takes blank, its default, so an older release's file imports; a field every release writes (a name, a
-label, the type, a path) missing, a field the running release doesn't know (a newer release's) or a value of the wrong
-type fails the import with the reason, and the file is corrected by hand.
+applications in a project keep their names. `sage` is the release that wrote it. A field that can be blank
+(a description, a command, a health check, a backup schedule, the files) is optional and blank when the file lacks it. Any
+other missing field (a name, a label, the type, a path), an unknown one or a value of the wrong type fails the import with the reason, and the file is corrected by hand.
 
 Variables, build arguments and build secrets keep their keys with empty values (`keys_only` in
 `values/key_values.py`): every `KEY=value` line becomes `KEY=`, an inline comment going with its value, while comment

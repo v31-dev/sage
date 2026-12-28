@@ -15,8 +15,7 @@ import config
 from services.applications.rules import backs_up_live, backup_schedule_cron
 from services.backups.commands import add_backups, settle_backups
 from services.backups.decisions import slot_due
-from services.backups.keys import (VOLUME_ARCHIVE_SUFFIX, archive_name, archive_scope, archive_write_scope, taken_at, under_main_key,
-                                   volume_archive_key)
+from services.backups.keys import VOLUME_ARCHIVE_SUFFIX, archive_name, archive_scope, archive_write_scope, taken_at, volume_archive_key
 from services.backups.metadata import validate_note, write_backup_metadata
 from services.containers.decisions import (RUNNING, emergency_by_intent, maintenance_admission, maintenance_refusal, outranked, restore_rule,
                                            runs_deployment, stopped_by_intent)
@@ -30,7 +29,7 @@ from services.s3 import S3, S3Session
 from services.tailscale import Tailscale
 from utils.archive import volume_key
 from utils.cancel import TaskCancelled, check_cancelled, finish_on_stop, shield_cancel
-from utils.common import get_env, new_id, utcnow
+from utils.common import new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed
 
@@ -475,7 +474,7 @@ class BackupsMixin:
     script = f"{run}/restore_stage.sh"
     await Tailscale().sync_file(container.worker_id, config.TEMPLATES_DIR / "worker/application/restore_stage.sh", script, {
         "RUN_DIR": run, "ARCHIVED_VOLUME_ID": backup.source_volume_id,
-        "ARCHIVE_KEY": get_env("ENCRYPTION_KEY") if under_main_key(backup.s3_path) else volume_key(),
+        "ARCHIVE_KEY": volume_key(),
         "DOWNLOAD_URL": session.create_presigned_download_url(backup.s3_path, config.WORKER_LINK_SECONDS, raw_path=True),
     }, mode=0o700)
     await Tailscale().exec_command(container.worker_id, script, timeout=config.BACKUP_TIMEOUT_SECONDS,

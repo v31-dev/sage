@@ -15,10 +15,7 @@ PLATFORM_BACKUP_SUFFIX = ".db.enc"
 # Ahead of it in the name of one Sage took by itself, which is kept for less time.
 AUTOMATIC = "_auto"
 WORKER_STORE = "worker:"
-VOLUME_ARCHIVE_SUFFIX = ".v2.tar.gz.enc"
-# Of the archives encrypted with ENCRYPTION_KEY itself rather than the volume key.
-MAIN_KEY_ARCHIVE_SUFFIX = ".tar.gz.enc"
-VOLUME_ARCHIVE_SUFFIXES = f"(?:{re.escape(VOLUME_ARCHIVE_SUFFIX)}|{re.escape(MAIN_KEY_ARCHIVE_SUFFIX)})"
+VOLUME_ARCHIVE_SUFFIX = ".tar.gz.enc"
 METADATA_SUFFIX = ".meta.json"
 ARCHIVE_NAME = rf"(\d{{8}}_\d{{6}})_{OPAQUE_ID}"
 PLATFORM_VERSIONS = r"_(\d+\.\d+\.\d+)_(\d+)"
@@ -103,7 +100,7 @@ def platform_versions(key: str) -> tuple[str, int] | None:
 def timestamp_from_key(key: str) -> str | None:
   """When the platform backup or volume archive at `key` was taken, as named; None for any other key."""
   match = re.fullmatch(rf"{ARCHIVE_NAME}(?:{PLATFORM_ENDING}|"
-                       rf"{VOLUME_ARCHIVE_SUFFIXES})", key.strip("/").split("/")[-1])
+                       rf"{re.escape(VOLUME_ARCHIVE_SUFFIX)})", key.strip("/").split("/")[-1])
   return match[1] if match and is_timestamp(match[1]) else None
 
 
@@ -173,13 +170,8 @@ def volume_archive_key(volume_id: str, container_id: str, name: str) -> str:
   return f"{APPLICATIONS_PREFIX}/{volume_id}/{container_id}/{name}{VOLUME_ARCHIVE_SUFFIX}"
 
 
-def under_main_key(key: str) -> bool:
-  """Whether the volume archive at `key` was encrypted with ENCRYPTION_KEY itself."""
-  return not key.endswith(VOLUME_ARCHIVE_SUFFIX)
-
-
 def parse_volume_archive(key: str, base_path: str) -> tuple[str, str, str] | None:
   """The volume id, container id and timestamp of a full key under `base_path`, or None for any other key."""
   match = re.fullmatch(rf"{re.escape(full_key(base_path, APPLICATIONS_PREFIX))}/({OPAQUE_ID})/({OPAQUE_ID})/"
-                       rf"{ARCHIVE_NAME}{VOLUME_ARCHIVE_SUFFIXES}", key)
+                       rf"{ARCHIVE_NAME}{re.escape(VOLUME_ARCHIVE_SUFFIX)}", key)
   return (match[1], match[2], match[3]) if match and is_timestamp(match[3]) else None

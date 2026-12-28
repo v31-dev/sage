@@ -763,7 +763,7 @@ class TestAlwaysKept:
     for place in ("backups/platform", f"{APPLICATIONS_PREFIX}/{volume.id}/{'c' * 16}", f"{APPLICATIONS_PREFIX}/{volume.id}/{'d' * 16}",
                   f"{APPLICATIONS_PREFIX}/{'e' * 16}/{'c' * 16}"):
       for age in range(5):
-        ending = "_0.2.0_1_auto.db.enc" if place == "backups/platform" else ".v2.tar.gz.enc"
+        ending = "_0.2.0_1_auto.db.enc" if place == "backups/platform" else ".tar.gz.enc"
         key = stores.a.put(f"{place}/{named(old + age)}{ending}")
         (kept if age < 3 else gone).update({key, stores.a.put(metadata_key(key), full=True)})
     await manager.prune_backups("sa")
@@ -771,7 +771,7 @@ class TestAlwaysKept:
 
   async def test_names_with_an_impossible_date_take_no_ones_place_and_hide_none(self, manager, stores, volume):
     odd = {stores.a.put(f"{key.rsplit('/', 1)[0]}/2025990{index}_000000_{'4' * 16}{ending}") for index in range(1, 4) for key, ending in (
-        ("backups/platform/x", "_0.2.0_1.db.enc"), (archive_key(volume), ".v2.tar.gz.enc"))}
+        ("backups/platform/x", "_0.2.0_1.db.enc"), (archive_key(volume), ".tar.gz.enc"))}
     kept = {stores.a.put(f"backups/platform/{named(config.BACKUP_RETENTION_DAYS + 1)}_0.2.0_1.db.enc"),
             stores.a.put(archive_key(volume, config.BACKUP_RETENTION_DAYS + 1))}
     await manager.discover_backups("sa")
