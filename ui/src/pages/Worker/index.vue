@@ -8,6 +8,7 @@ import { useWatchedState } from '@/composables/useWatchedState'
 import { fetchWorker as fetchWorkerByHostname, type Worker } from '@/services/api'
 import WorkerContainerCard from './WorkerContainerCard.vue'
 import WorkerHeader from './WorkerHeader.vue'
+import WorkerKeptData from './WorkerKeptData.vue'
 import WorkerRegistryCard from './WorkerRegistryCard.vue'
 import WorkerStackCard from './WorkerStackCard.vue'
 
@@ -79,6 +80,13 @@ const {
           />
         </div>
       </section>
+
+      <WorkerKeptData
+        v-if="worker.kept_folders?.length"
+        :worker="worker"
+        :folders="worker.kept_folders"
+        :loadWorkerStatus="loadWorkerStatus"
+      />
     </div>
   </PageShell>
 </template>

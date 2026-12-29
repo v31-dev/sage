@@ -24,6 +24,7 @@ from services.metrics import Metrics
 from services.tailscale import Tailscale
 from services.updates import UpdateSource
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
+from services.workers.state import KeptFolder, Workers
 from tests.services.containers.test_placement import runtime_labels
 from utils.errors import Conflict
 from utils.queue import Store, TaskQueue
@@ -773,9 +774,10 @@ class TestOrphans:
     await manager.observe_containers()
     assert cleanups(manager) == []
 
-  async def test_a_listing_finds_this_sages_orphan_records_and_bare_directories(self, manager, containers, caplog):
+  async def test_a_listing_asks_to_remove_this_sages_orphans_but_those_from_before_a_platform_restore(self, manager, containers, caplog):
     caplog.set_level("INFO")
-    for orphan, authority_ in (("0f0f0f0f0f0f0f0f", Authority(Instance.get().id, "1111111111111111", "0f0f0f0f0f0f0f0f")),
+    for orphan, authority_ in (("0f0f0f0f0f0f0f0f", Authority(Instance.get().id, Instance.get().state_generation, "0f0f0f0f0f0f0f0f")),
+                               ("0b0b0b0b0b0b0b0b", Authority(Instance.get().id, "1111111111111111", "0b0b0b0b0b0b0b0b")),
                                ("0e0e0e0e0e0e0e0e", Authority("ffffffffffffffff", "1111111111111111", "0e0e0e0e0e0e0e0e"))):
       place(SimpleNamespace(id=orphan, worker_id="w1"), TargetRecord(authority_))
     on_worker("w1", placement_dir(config.WORKER_HOME_DIR, "0d0d0d0d0d0d0d0d")).mkdir(parents=True)
@@ -785,7 +787,32 @@ class TestOrphans:
     await manager.list_records("w1")
     assert sorted(params["container_id"] for params, _, _ in cleanups(manager)) == sorted(
         ["0d0d0d0d0d0d0d0d", "0f0f0f0f0f0f0f0f"])
-    assert "5 placements on w1: 1 to read again, 2 orphans." in caplog.messages
+    assert "6 placements on w1: 1 to read again, 3 orphans, 1 of them kept." in caplog.messages
+
+
+class TestKeptFolderDeletion:
+  async def test_the_applications_page_is_told_as_a_volume_is_found_its_deletion_queued_and_ended(
+          self, manager, containers, hosts, signals):
+    application, page = containers[0].application_id, (UpdateSource.APPLICATION, "demo/web")
+    hosts.observed["w1"] = "reachable"
+    Workers().record_setup("w1", "succeeded")
+    signals.clear()
+    Workers().record_kept_folders("w1", (KeptFolder(containers[0].id, "0123456789abcdef", "/data", "demo-web"),), None)
+    assert signals.count(page) == 1
+    [task] = manager.request_kept_volume_deletion(application, "0123456789abcdef", [containers[0].id])
+    assert signals.count(page) == 2 and manager.kept_volumes(application)[0]["deleting"] is True
+    manager.cancel_task(task)
+    assert signals.count(page) == 3 and manager.kept_volumes(application)[0]["deleting"] is False
+
+  async def test_the_workers_page_is_told_as_a_deletion_is_queued_and_ended(self, manager, containers, hosts, signals):
+    hosts.observed["w1"] = "reachable"
+    Workers().record_setup("w1", "succeeded")
+    Workers().record_kept_folders("w1", (KeptFolder(ORPHAN, None, "/data", "demo-web"),), None)
+    signals.clear()
+    task = manager.request_kept_folder_deletion("w1", ORPHAN)
+    assert signals.count((UpdateSource.WORKER_ENTRY, "w1")) == 1 and manager.kept_folders("w1")[0]["deleting"] is True
+    manager.cancel_task(task)
+    assert signals.count((UpdateSource.WORKER_ENTRY, "w1")) == 2 and manager.kept_folders("w1")[0]["deleting"] is False
 
 
 class TestQueuedRequests:

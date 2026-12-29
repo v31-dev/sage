@@ -88,7 +88,8 @@ class WorkersMixin:
             "containers": self.container_payloads(containers),
             "removal_refusal": commands.removal_refusal(worker),
             "registry": self.worker_registry(worker),
-            "platform_backup": asdict(copy) if (copy := Workers().config_copy(hostname)) is not None else None}
+            "platform_backup": asdict(copy) if (copy := Workers().config_copy(hostname)) is not None else None,
+            "kept_folders": self.kept_folders(hostname)}
 
   def worker_events(self, hostname: str, limit: int, after_id: int = 0) -> list[dict]:
     """The worker's newest `limit` events (after the event `after_id`, if given), each with its task's times, running
@@ -746,7 +747,7 @@ class WorkersMixin:
   async def repair_worker(self, hostname: str, node_id: str):
     """Gives the worker the machine with that ID in Tailscale and sets it up there. The machine is recorded here, holding
     the worker, so that no work begun on the earlier one goes on on this one. First its tunnel goes, whose token the
-    earlier one has; and what was held of that one, its connection, its reports and its containers' records, is dropped,
+    earlier one has; and what was held of that one, its connection, its reports, its containers' records and the folders kept there, is dropped,
     so that nothing is decided from it. Once recorded, a setup that fails or is cut off is asked for again as any other
     is; before that the worker stays broken."""
     worker = Worker.get_or_none(Worker.hostname == hostname)
@@ -764,6 +765,7 @@ class WorkersMixin:
                              ("repair_worker", hostname))
       raise TaskFailed()
     WorkerReports().forget(hostname)
+    Workers().forget_kept_folders(hostname)
     for container in worker.containers:
       Containers().forget(container.id)
     await Tailscale().forget(hostname)

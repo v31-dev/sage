@@ -68,7 +68,7 @@ async function onConfirmForceDelete() {
         <ConfirmationButton
           triggerText="Force Delete"
           title="Delete Container"
-          body="The container is removed from Sage now. When its worker is back online, Sage deletes the container and its volumes' data there too. This can't be undone."
+          body="The container is removed from Sage now. When its worker is back online, Sage removes it there too, with its volumes' data unless that is from before a platform restore. This can't be undone."
           :description="`Delete ${props.container.application.label} from ${props.worker.view.status} worker ${props.worker.hostname}`"
           :icon="Trash"
           icon-only

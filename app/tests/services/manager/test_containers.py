@@ -27,7 +27,7 @@ from services.containers.placement import (UNIT_PREFIX, incident_path, placement
 from services.containers.record import Applied, Authority, Operation, Settled, TargetRead, TargetRecord, decode_record, encode_record
 from services.containers.rendering import deployment_hash
 from services.containers.targets import Containers
-from services.db.models import Application, BaseModel, Container, ContainerEvent, Domain, File, Instance, Task, Volume
+from services.db.models import Application, Backup, BaseModel, Container, ContainerEvent, Domain, File, Instance, Task, Volume
 from services.history import interrupt_tasks
 from services.logs import Logs
 from services.manager import lifecycle as lifecycle_module
@@ -37,8 +37,10 @@ from services.manager.lifecycle import NAMES, LifecycleMixin, mark
 from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.notification import Notifications
 from services.tailscale import EX_TEMPFAIL, CommandError, Tailscale
+from services.updates import UpdateSource
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from services.workers.rendering import BUILD_UNIT, PRUNE_UNIT, WORKER_UNIT, workload_scope
+from services.workers.state import KeptFolder, Workers
 from tests.services.containers.test_placement import runtime_labels
 from utils.cancel import TaskCancelled, cancellable_sleep, check_cancelled
 from utils.common import stop_unit_command
@@ -485,10 +487,13 @@ class TestDeploy:
 
   async def test_a_deploy_keeps_the_folder_of_a_volume_configured_since_its_request_and_prunes_a_deleted_ones(
           self, manager, worker_host, container, application):
+    old = Volume.create(application=application, name="old", path="/old")
+    await deploy(manager, container)
+    old.delete_instance()
     requested = capture_deploy_config(application.id)
     added = Volume.create(application=application, name="data", path="/data")
     restored = Path(volume_dir(config.WORKER_HOME_DIR, container.id, added.id)) / "restored"
-    deleted = Path(volume_dir(config.WORKER_HOME_DIR, container.id, "0123456789abcdef"))
+    deleted = Path(volume_dir(config.WORKER_HOME_DIR, container.id, old.id))
     for path in (restored, deleted / "old"):
       path.parent.mkdir(parents=True, exist_ok=True)
       path.write_text("data\n")
@@ -576,17 +581,73 @@ class TestDeploy:
     second = worker_record(container).operation.id
     assert first != second and worker_host.runtime(container) == f"running {second}"
 
-  async def test_a_deploy_keeps_its_volumes_and_prunes_the_others_of_sage(self, manager, worker_host, container, application,
-                                                                          caplog):
+  async def test_a_deploy_prunes_the_deleted_volumes_the_last_one_mounted_and_keeps_the_others(
+          self, manager, worker_host, container, application, caplog):
     caplog.set_level("INFO")
-    volume = Volume.create(application=application, name="data", path="/data")
-    volumes = placement_file(container, "volumes")
-    for name in (volume.id, "0123456789abcdef", "planted"):
-      (volumes / name).mkdir(parents=True)
+    volume, deleted = (Volume.create(application=application, name=name, path=f"/{name}") for name in ("data", "old"))
     await deploy(manager, container)
-    assert sorted(path.name for path in volumes.iterdir()) == sorted([volume.id, "planted"])
-    assert "Volume folders kept for /data; removed: 0123456789abcdef." in caplog.messages
+    volumes = placement_file(container, "volumes")
+    for name in ("0123456789abcdef", "planted"):
+      (volumes / name).mkdir()
+    deleted.delete_instance()
+    await deploy(manager, container)
+    assert sorted(path.name for path in volumes.iterdir()) == sorted([volume.id, "0123456789abcdef", "planted"])
+    assert (f"Volume folders kept for /data; removed: {deleted.id}; kept without an entry: 0123456789abcdef."
+            in caplog.messages)
     assert f"Running deployment {worker_record(container).operation.id}, verified." in caplog.messages
+
+  async def test_a_deleted_volume_that_a_deploy_fails_to_prune_is_left_to_the_next(self, manager, worker_host, container, application):
+    deleted = Volume.create(application=application, name="old", path="/old")
+    await deploy(manager, container)
+    folder = placement_file(container, f"volumes/{deleted.id}")
+    deleted.delete_instance()
+    worker_host.loses = "mv -T"
+    with pytest.raises(TaskFailed):
+      await deploy(manager, container)
+    assert folder.exists()
+    worker_host.loses = None
+    await deploy(manager, container)
+    assert not folder.exists()
+
+  async def test_a_deploy_fails_when_it_cannot_prune_one_of_several_deleted_volumes(self, manager, worker_host, container, application):
+    deleted = [Volume.create(application=application, name=name, path=f"/{name}") for name in ("one", "two")]
+    await deploy(manager, container)
+    first, second = sorted(placement_file(container, f"volumes/{volume.id}") for volume in deleted)
+    for volume in deleted:
+      volume.delete_instance()
+    mv = worker_host.state.parent / "bin" / "mv"
+    mv.write_text(f'#!/bin/sh\nif [ "$2" = "{first}" ]; then exit 1; fi\nexec /bin/mv "$@"\n')
+    mv.chmod(0o700)
+    with pytest.raises(TaskFailed):
+      await deploy(manager, container)
+    assert first.exists() and first.name in placement_file(container, "docker-compose.yml").read_text()
+    mv.unlink()
+    await deploy(manager, container)
+    assert not first.exists() and not second.exists()
+
+  async def test_a_deploy_does_not_prune_a_mounted_volume_that_is_configured_but_not_in_its_request(
+          self, manager, worker_host, container, application):
+    volume = Volume.create(application=application, name="data", path="/data")
+    await deploy(manager, container)
+    data = placement_file(container, f"volumes/{volume.id}/data")
+    data.write_text("x")
+    Volume.delete_by_id(volume.id)
+    requested = capture_deploy_config(application.id)
+    Volume.create(id=volume.id, application=application, name="data", path="/data")
+    await run_deploy(manager, container, requested)
+    assert data.read_text() == "x"
+
+  async def test_a_volume_a_platform_restore_took_from_the_configuration_keeps_its_data_through_every_later_deploy(
+          self, manager, worker_host, container, application):
+    unknown = Volume.create(application=application, name="new", path="/new")
+    await deploy(manager, container)
+    data = placement_file(container, f"volumes/{unknown.id}/data")
+    data.write_text("x")
+    unknown.delete_instance()
+    Instance.update(state_generation="1111111111111111").execute()
+    for _ in range(2):
+      await deploy(manager, container)
+      assert worker_record(container).operation.outcome == "succeeded" and data.read_text() == "x"
 
   async def test_a_docker_deploy_runs_and_records_the_image_by_the_digest_its_pull_got(self, manager, worker_host, container):
     await deploy(manager, container)
@@ -1099,8 +1160,8 @@ class TestDelete:
     worker_host.run(container, "running d0")
     worker_host.reachable = False
     await manager.delete_container(container.id, force=True)
-    assert notices() == [("warning", "Demo / Web on w1 deleted from Sage. Its worker could not be reached: the container and its "
-                          "volumes' data are deleted there once it is back online.",
+    assert notices() == [("warning", "Demo / Web on w1 deleted from Sage. Its worker could not be reached: the container is removed there once it is "
+                          "back online, with its volumes' data unless that is from before a platform restore: then it is kept.",
                           PAGE)]
     assert Container.get_or_none(Container.id == container.id) is None
     assert (worker_record(container), worker_host.runtime(container)) == (deployed(container), "running d0")
@@ -1122,7 +1183,7 @@ class TestDelete:
   async def test_unconfirmed_directory_removal_preserves_delete_intent_without_rewriting_the_record(
           self, manager, worker_host, container):
     place(container, deployed(container))
-    worker_host.loses = "rm -rf"
+    worker_host.loses = "mv -T"
     manager.request_delete(container.id)
     await manager.run()
     assert intent(container) == "delete"
@@ -1178,7 +1239,7 @@ class TestDomainApplies:
           self, manager, worker_host, container):
     place(container, deployed(container))
     worker_host.run(container, "running d0")
-    worker_host.loses = "rm -rf"
+    worker_host.loses = "mv -T"
     with pytest.raises(TaskFailed):
       await manager.delete_container(container.id)
     assert worker_host.runtime(container) is None and manager.reconciled_workers == ["w1"]
@@ -2492,10 +2553,12 @@ class TestOrphanCleanup:
 
   async def test_unconfirmed_orphan_removal_does_not_report_success(self, manager, worker_host, container, notices):
     directory = orphan_placement(worker_host, running=False)
-    worker_host.loses = "rm -rf"
+    worker_host.loses = "mv -T"
     with pytest.raises(TaskFailed):
       await manager.cleanup_orphan("w1", ORPHAN)
-    assert directory.exists() and notices() == []
+    [(level, text, _)] = notices()
+    assert directory.exists() and level == "error"
+    assert text.startswith("A container on worker w1, which Sage has no entry for, could not be removed: ")
 
   async def test_a_bare_directory_is_removed(self, manager, worker_host, container, notices):
     directory = orphan_placement(worker_host, running=False)
@@ -2555,9 +2618,37 @@ class TestOrphanCleanup:
     await manager.cleanup_orphan("w1", ORPHAN)
     assert directory.exists() and worker_host.runtime(SimpleNamespace(id=ORPHAN)) == "running d1"
 
-  @pytest.mark.parametrize("found", ["unsettled", "unreadable"])
-  async def test_old_work_on_an_orphan_is_stopped_and_the_orphan_removed_at_once(self, manager, worker_host, container, found):
-    directory = orphan_placement(worker_host, "not a record\n" if found == "unreadable" else TargetRecord(
+  @pytest.mark.parametrize("found", ["from before", "unreadable"])
+  async def test_an_orphan_that_may_be_from_before_a_platform_restore_is_stopped_once_and_keeps_its_data(
+          self, manager, worker_host, container, notices, found):
+    orphan = SimpleNamespace(id=ORPHAN)
+    before = authority(orphan, "1111111111111111")
+    directory = orphan_placement(worker_host, "not a record\n" if found == "unreadable" else TargetRecord(before), labelled=before)
+    (directory / ".env").write_text("KEY=value")
+    worker_host.leave_unit(ORPHAN)
+    await manager.cleanup_orphan("w1", ORPHAN, "demo-web")
+    assert worker_host.runtime(orphan) is None and worker_host.units() == []
+    assert (directory / "volumes" / "1111111111111111").exists() and (directory / ".env").exists()
+    told = [("warning", "demo-web on worker w1 was stopped, as Sage has no entry for it. Its files and volumes' data are "
+             f"kept there in {directory}.", f"{MANAGER}/workers/w1")]
+    assert notices() == told and manager.reconciled_workers == ["w1"]
+    assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["list_records"]
+    await manager.cleanup_orphan("w1", ORPHAN)
+    assert (directory / "volumes" / "1111111111111111").exists() and notices() == told
+
+  async def test_an_orphan_from_before_a_platform_restore_that_cannot_be_stopped_is_a_failure(
+          self, manager, worker_host, container, notices):
+    before = authority(SimpleNamespace(id=ORPHAN), "1111111111111111")
+    directory = orphan_placement(worker_host, TargetRecord(before), labelled=before)
+    worker_host.flag("down-is-ignored")
+    with pytest.raises(TaskFailed):
+      await manager.cleanup_orphan("w1", ORPHAN, "demo-web")
+    [(level, text, _)] = notices()
+    assert directory.exists() and level == "error"
+    assert text.startswith("demo-web on worker w1, which Sage has no entry for, could not be stopped: ")
+
+  async def test_old_work_on_an_orphan_is_stopped_and_the_orphan_removed_at_once(self, manager, worker_host, container):
+    directory = orphan_placement(worker_host, TargetRecord(
         authority(SimpleNamespace(id=ORPHAN)), operation=Operation("d9", "deploy", "executing")))
     worker_host.leave_unit(ORPHAN)
     await manager.cleanup_orphan("w1", ORPHAN)
@@ -2577,6 +2668,255 @@ class TestOrphanCleanup:
     with pytest.raises(TaskFailed):
       await manager.cleanup_orphan("w1", ORPHAN)
     assert directory.exists()
+
+
+class TestKeptFolders:
+  """What a platform restore took from the configuration while it is still on the worker."""
+
+  @pytest.fixture
+  async def kept(self, manager, worker_host, container, application):
+    """A container without its row and, in the one that has its row, a volume without one: their folders."""
+    Workers().record_setup("w1", "succeeded")
+    volume = Volume.create(application=application, name="new", path="/new")
+    await deploy(manager, container)
+    volume.delete_instance()
+    before = authority(SimpleNamespace(id=ORPHAN))
+    directory = orphan_placement(worker_host, TargetRecord(before), running=False)
+    (directory / "docker-compose.yml").write_text(
+        placement_file(container, "docker-compose.yml").read_text().replace(container.id, ORPHAN))
+    Instance.update(state_generation="1111111111111111").execute()
+    await manager.list_records("w1")
+    return directory, placement_file(container, f"volumes/{volume.id}")
+
+  def folders(self, manager):
+    return [(folder["container_id"], folder["path"], folder["application"], folder["deleting"]) for folder in manager.kept_folders("w1")]
+
+  def delete_volume(self, manager, application, volume):
+    """The deletion of the kept volume from all it is shown on."""
+    [shown] = [shown for shown in manager.kept_volumes(application.id) if shown["id"] == volume.name]
+    return manager.request_kept_volume_deletion(application.id, volume.name, [folder["container_id"] for folder in shown["folders"]])
+
+  def volumes(self, manager, application):
+    return [(volume["id"], [(folder["worker"], folder["path"]) for folder in volume["folders"]], volume["deleting"])
+            for volume in manager.kept_volumes(application.id)]
+
+  async def test_a_container_without_its_row_is_the_workers_and_a_volume_without_one_its_applications(
+          self, manager, container, application, kept):
+    orphan, volume = kept
+    other = Application.create(project=application.project, name="api", label="API", image="nginx")
+    assert self.folders(manager) == [(ORPHAN, str(orphan), "demo-web", False)]
+    assert self.volumes(manager, application) == [(volume.name, [("w1", str(volume))], False)]
+    assert self.volumes(manager, other) == []
+
+  async def test_a_volume_the_next_deploy_deletes_is_not_shown(self, manager, worker_host, container, application):
+    volume = Volume.create(application=application, name="old", path="/old")
+    assert manager.kept_folders("w1") is None and manager.kept_volumes(application.id) == []
+    await deploy(manager, container)
+    volume.delete_instance()
+    await manager.list_records("w1")
+    assert manager.kept_folders("w1") == [] and manager.kept_volumes(application.id) == []
+
+  async def test_deleting_a_kept_container_removes_its_folder_alone(self, manager, worker_host, application, kept, notices):
+    orphan, volume = kept
+    manager.request_kept_folder_deletion("w1", ORPHAN)
+    assert self.folders(manager)[0][3] is True and self.volumes(manager, application)[0][2] is False
+    await manager.run()
+    assert (orphan.exists(), volume.exists()) == (False, True)
+    assert self.folders(manager) == [] and len(self.volumes(manager, application)) == 1
+    assert notices()[-1] == ("success", "The data of demo-web kept on worker w1 is deleted.", f"{MANAGER}/workers/w1")
+
+  async def test_deleting_a_kept_volume_removes_its_folder_alone(self, manager, worker_host, application, kept, notices):
+    orphan, volume = kept
+    self.delete_volume(manager, application, volume)
+    assert self.volumes(manager, application)[0][2] is True
+    await manager.run()
+    assert (orphan.exists(), volume.exists(), volume.parent.exists()) == (True, False, True)
+    assert self.volumes(manager, application) == [] and len(self.folders(manager)) == 1
+    assert notices()[-1] == ("success", "Demo / Web on w1: the data of a volume that isn't in use is deleted.", PAGE)
+
+  async def test_a_volume_kept_on_several_workers_is_one_and_deleted_from_all_or_none(
+          self, manager, worker_host, container, application, kept, monkeypatch):
+    _, volume = kept
+    from services.db.models import Worker
+    second = Container.create(application=application, worker=Worker.create(hostname="w2", subdomain="w2"))
+    folder = Path(volume_dir(config.WORKER_HOME_DIR, second.id, volume.name))
+    folder.mkdir(parents=True)
+    Workers().record_kept_folders("w2", (KeptFolder(second.id, volume.name, str(folder), "demo-web"),), None)
+    assert self.volumes(manager, application) == [(volume.name, [("w1", str(volume)), ("w2", str(folder))], False)]
+    with pytest.raises(Conflict, match="^Worker w2 is not online.$"):
+      self.delete_volume(manager, application, volume)
+    assert self.volumes(manager, application)[0][2] is False
+    Workers().record_setup("w2", "succeeded")
+    with pytest.raises(Conflict, match="^The workers that have this volume's data have changed.$"):
+      manager.request_kept_volume_deletion(application.id, volume.name, [container.id])
+    assert len(self.delete_volume(manager, application, volume)) == 2
+    await manager.run()
+    assert not volume.exists() and not folder.exists() and self.volumes(manager, application) == []
+
+  async def test_a_volume_added_back_is_mounted_with_its_data_by_the_next_deploy(
+          self, manager, worker_host, container, application, kept):
+    _, volume = kept
+    (volume / "data").write_text("x")
+    [shown] = manager.kept_volumes(application.id)
+    assert (shown["name"], shown["path"]) == (None, "/new")
+    Backup.create(type="application", s3_path="a", storage_id="s1", source_volume_id=volume.name, source_volume_name="older")
+    Backup.create(type="application", s3_path="b", storage_id="s1", source_volume_id=volume.name, source_volume_name="new")
+    assert manager.kept_volumes(application.id)[0]["name"] == "new"
+    added = manager.add_back_volume(application.id, volume.name, {"name": "uploads", "path": "/uploads"})
+    assert (added.id, added.name, added.path) == (volume.name, "uploads", "/uploads")
+    assert manager.kept_volumes(application.id) == []
+    await deploy(manager, container)
+    assert (volume / "data").read_text() == "x"
+    assert f"{volume}:/uploads" in placement_file(container, "docker-compose.yml").read_text()
+
+  async def test_where_a_volume_was_mounted_is_not_known_after_the_next_deploy(self, manager, container, application, kept):
+    await deploy(manager, container)
+    await manager.list_records("w1")
+    assert [volume["path"] for volume in manager.kept_volumes(application.id)] == [None]
+
+  async def test_a_volume_is_added_back_under_the_rules_of_a_new_one_and_only_where_it_is_kept(
+          self, manager, container, application, kept):
+    _, volume = kept
+    other = Application.create(project=application.project, name="api", label="API", image="nginx")
+    Volume.create(application=application, name="new", path="/data")
+    for error, target, volume_id, fields in (
+            (Conflict, application, volume.name, {"name": "new", "path": "/new"}),
+            (ValueError, application, volume.name, {"name": "back", "path": "/data"}),
+            (ValueError, application, volume.name, {"name": "back"}),
+            (LookupError, application, "0123456789abcdef", {"name": "back", "path": "/new"}),
+            (LookupError, other, volume.name, {"name": "back", "path": "/new"})):
+      with pytest.raises(error):
+        manager.add_back_volume(target.id, volume_id, fields)
+    self.delete_volume(manager, application, volume)
+    with pytest.raises(Conflict, match="^This data is being deleted.$"):
+      manager.add_back_volume(application.id, volume.name, {"name": "back", "path": "/new"})
+    assert Volume.select().count() == 1
+
+  @pytest.mark.parametrize("which", ["container", "volume"])
+  async def test_what_has_its_entry_again_is_not_deleted(self, manager, worker_host, application, kept, notices, which):
+    orphan, volume = kept
+    if which == "container":
+      manager.request_kept_folder_deletion("w1", ORPHAN)
+      other = Application.create(project=application.project, name="api", label="API", image="nginx")
+      Container.create(id=ORPHAN, application=other, worker="w1")
+    else:
+      self.delete_volume(manager, application, volume)
+      Volume.create(id=volume.name, application=application, name="new", path="/new")
+    await manager.run()
+    assert orphan.exists() and volume.exists()
+    assert notices()[-1][0] == "error" and "could not be deleted: Sage has an entry for it" in notices()[-1][1]
+
+  async def test_a_deletion_that_fails_is_told_and_the_volume_stays_shown(self, manager, worker_host, application, kept, notices):
+    _, volume = kept
+    worker_host.loses = "mv -T"
+    self.delete_volume(manager, application, volume)
+    await manager.run()
+    assert notices()[-1][0] == "error" and len(self.volumes(manager, application)) == 1
+
+  async def test_a_deletion_whose_answer_is_lost_leaves_nothing_to_add_back(self, manager, worker_host, application, kept, monkeypatch):
+    _, volume = kept
+    run = worker_host.exec_command
+
+    async def lost(hostname, command, **options):
+      result = await run(hostname, command, **options)
+      if "mv -T" in command:
+        worker_host.reachable = False
+        raise CommandError("Error executing command on w1: gone")
+      return result
+
+    monkeypatch.setattr(worker_host, "exec_command", lost)
+    self.delete_volume(manager, application, volume)
+    await manager.run()
+    assert not volume.exists()
+    with pytest.raises(LookupError):
+      manager.add_back_volume(application.id, volume.name, {"name": "new", "path": "/new"})
+
+  @pytest.mark.parametrize("which", ["container", "volume"])
+  async def test_a_deletion_cut_off_half_way_leaves_nothing_that_passes_for_the_data(
+          self, manager, worker_host, application, kept, monkeypatch, which):
+    orphan, volume = kept
+    folder = orphan if which == "container" else volume
+    for name in ("a", "b"):
+      (folder / name).write_text("x")
+    run = worker_host.exec_command
+
+    async def half(hostname, command, **options):
+      if command.startswith("rm -rf "):
+        (Path(command.removeprefix("rm -rf ")) / "a").unlink()
+        raise CommandError("Error executing command on w1: timed out")
+      return await run(hostname, command, **options)
+
+    monkeypatch.setattr(worker_host, "exec_command", half)
+    if which == "container":
+      manager.request_kept_folder_deletion("w1", ORPHAN)
+    else:
+      self.delete_volume(manager, application, volume)
+    await manager.run()
+    await manager.list_records("w1")
+    assert not folder.exists() and [path.name for path in Path(config.WORKER_TMP_DIR).glob("removed-*/b")] == ["b"]
+    assert (self.folders(manager) if which == "container" else self.volumes(manager, application)) == []
+
+  async def test_a_listing_that_began_before_a_deletion_does_not_bring_it_back(
+          self, manager, worker_host, application, kept, monkeypatch):
+    _, volume = kept
+    run = worker_host.exec_command
+
+    async def overtaken(hostname, command, **options):
+      result = await run(hostname, command, **options)
+      if "--- records" in command and volume.exists():
+        monkeypatch.setattr(worker_host, "exec_command", run)
+        await manager.delete_kept_folder("w1", volume.parents[1].name, volume.name)
+      return result
+
+    monkeypatch.setattr(worker_host, "exec_command", overtaken)
+    await manager.list_records("w1")
+    assert not volume.exists() and self.volumes(manager, application) == []
+
+  async def test_a_volume_added_back_deployed_and_deleted_is_not_shown_again(self, manager, worker_host, container, application, kept):
+    _, volume = kept
+    manager.add_back_volume(application.id, volume.name, {"name": "new", "path": "/new"})
+    await deploy(manager, container)
+    Volume.delete_by_id(volume.name)
+    assert self.volumes(manager, application) == []
+    with pytest.raises(LookupError):
+      manager.add_back_volume(application.id, volume.name, {"name": "new", "path": "/new"})
+
+  async def test_adding_a_volume_back_tells_the_list_of_unknown_volumes_backups(self, manager, application, kept, signals):
+    signals.clear()
+    manager.add_back_volume(application.id, kept[1].name, {"name": "new", "path": "/new"})
+    assert (UpdateSource.UNKNOWN_BACKUPS, None) in signals
+
+  async def test_a_volumes_deletion_has_nothing_to_do_once_its_container_is_deleted(
+          self, manager, worker_host, container, application, kept, notices):
+    _, volume = kept
+    before = notices()
+    self.delete_volume(manager, application, volume)
+    container.delete_instance()
+    await manager.run()
+    assert notices() == before
+    assert volume.exists()
+
+  async def test_what_was_kept_is_forgotten_with_its_worker_and_by_a_platform_restore(self, manager, kept):
+    folders = Workers().kept_folders("w1")
+    assert folders
+    for forget in (lambda: Workers().forget("w1"), Workers().clear, lambda: Workers().retain([]),
+                   lambda: Workers().forget_kept_folders("w1")):
+      Workers().record_kept_folders("w1", folders, None)
+      forget()
+      assert manager.kept_folders("w1") is None
+
+  async def test_only_what_is_shown_on_a_worker_that_is_online_can_be_deleted(self, manager, worker_host, container, application, kept):
+    _, volume = kept
+    other = Application.create(project=application.project, name="api", label="API", image="nginx")
+    for refused in (lambda: manager.request_kept_folder_deletion("w9", ORPHAN),
+                    lambda: manager.request_kept_folder_deletion("w1", container.id),
+                    lambda: manager.request_kept_volume_deletion(application.id, "0123456789abcdef", [container.id]),
+                    lambda: manager.request_kept_volume_deletion(other.id, volume.name, [container.id])):
+      with pytest.raises(LookupError):
+        refused()
+    Workers().record_setup("w1", None)
+    with pytest.raises(Conflict, match="^This worker is not online.$"):
+      manager.request_kept_folder_deletion("w1", ORPHAN)
 
 
 class TestMark:

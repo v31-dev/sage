@@ -64,14 +64,17 @@ def test_a_listing_of_placements_is_their_directories_and_records(tmp_path):
   for name in ("0123456789abcdef", "fedcba9876543210", "not-an-id"):
     Path(placement_dir(home, name)).mkdir(parents=True)
   Path(record_path(home, "0123456789abcdef")).write_text("not a record\n")
+  for name in ("3333333333333333", "not-an-id"):
+    (Path(volume_dir(home, "0123456789abcdef", name)) / "4444444444444444").mkdir(parents=True)
   output = subprocess.run(["sh", "-c", placements_command(home)], capture_output=True, text=True, check=True).stdout
-  directories, records = parse_placements(output.splitlines())
-  assert (directories, records) == ({"0123456789abcdef", "fedcba9876543210"}, {"0123456789abcdef": TargetRead("invalid")})
+  directories, records, _ = parse_placements(output.splitlines())
+  assert (directories, records) == ({"0123456789abcdef": {"3333333333333333"},
+                                     "fedcba9876543210": set()}, {"0123456789abcdef": TargetRead("invalid")})
 
 
 def test_a_worker_without_placements_lists_none(tmp_path):
   output = subprocess.run(["sh", "-c", placements_command(str(tmp_path / "home"))], capture_output=True, text=True, check=True).stdout
-  assert parse_placements(output.splitlines()) == (set(), {})
+  assert parse_placements(output.splitlines()) == ({}, {}, {})
 
 
 def test_a_listing_of_placements_fails_when_the_directory_is_unreadable(tmp_path):
@@ -86,9 +89,37 @@ def test_a_listing_of_placements_fails_when_the_directory_is_unreadable(tmp_path
   assert result.returncode != 0
 
 
+def test_a_listing_has_each_compose_file_whole_by_container(tmp_path):
+  home, text = str(tmp_path), "services:\n  a: 'b:c'\n--- records\n\nlast"
+  for name in ("0123456789abcdef", "2222222222222222", "fedcba9876543210"):
+    Path(placement_dir(home, name)).mkdir(parents=True)
+    if name != "2222222222222222":
+      (Path(placement_dir(home, name)) / "docker-compose.yml").write_text(text)
+  output = subprocess.run(["sh", "-c", placements_command(home)], capture_output=True, text=True, check=True).stdout
+  assert parse_placements(output.splitlines())[2] == {"0123456789abcdef": text, "fedcba9876543210": text}
+
+
+def test_a_volume_that_a_deploy_prunes_during_a_listing_is_never_listed_beside_the_new_compose_file(tmp_path):
+  home, name = str(tmp_path / "home"), "0123456789abcdef"
+  folder, compose = Path(volume_dir(home, name, "3333333333333333")), Path(placement_dir(home, name)) / "docker-compose.yml"
+  folder.mkdir(parents=True)
+  compose.write_text("old")
+  Path(record_path(home, name)).write_text("record\n")
+  awk = tmp_path / "bin" / "awk"
+  awk.parent.mkdir()
+  awk.write_text(f'#!/bin/sh\n/usr/bin/awk "$@"\nrm -rf {folder}\nprintf new > {compose}\n')
+  awk.chmod(0o700)
+  output = subprocess.run(["sh", "-c", placements_command(home)], capture_output=True, text=True, check=True,
+                          env={**os.environ, "PATH": f"{awk.parent}:{os.environ['PATH']}"}).stdout
+  directories, _, files = parse_placements(output.splitlines())
+  assert (directories, files) == ({name: set()}, {name: "old"})
+
+
 def test_an_answer_that_is_not_a_listing_is_refused():
   with pytest.raises(ValueError):
     parse_placements(["0123456789abcdef"])
+  with pytest.raises(ValueError):
+    parse_placements(["0123456789abcdef", "--- records"])
 
 
 def test_a_placement_is_under_its_worker_and_workload_and_apart_from_other_placements_builds_and_control():

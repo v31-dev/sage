@@ -27,7 +27,7 @@ from services.workers import commands
 from services.workers.decisions import stack_services
 from services.workers.rendering import (BUILD_UNIT, PRUNE_UNIT, WORKER_UNIT, InfraInputs, build_scope, claim_command, control_scope,
                                         firewall_fingerprint, infra_fingerprint, remove_edge_network_command, render_firewall, worker_scope)
-from services.workers.state import Workers, is_workable
+from services.workers.state import KeptFolder, Workers, is_workable
 from tests.services.manager.test_containers import Worker as ShellWorker
 from utils.cancel import CancelToken, TaskCancelled, cancel_token, check_cancelled
 from utils.common import stop_unit_command
@@ -1454,7 +1454,9 @@ class TestRepair:
     Containers()._reads[container.id] = TargetRead("absent")
     report()
     hosts.answering.add("w1")
+    Workers().record_kept_folders("w1", (KeptFolder("c1", None, "/opt/sage/containers/c1", "demo-web"),), None)
     await manager.repair_worker("w1", "node-w1")
+    assert Workers().kept_folders("w1") is None
     assert (Workers().setup("w1"), hosts.stamp("w1", "owner")) == ("succeeded", f"{Instance.get().id} example.test w1 node-w1")
     assert (WorkerReports().latest("w1"), Containers().target(container.id).kind, hosts.forgotten) == (None, "unobserved", ["w1"])
     assert notices() == [("success", "Worker w1 is repaired: it is set up on its new machine.", WORKER_PAGE)]

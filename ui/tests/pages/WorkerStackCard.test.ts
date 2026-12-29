@@ -12,6 +12,7 @@ const worker = (subdomain: string | null, overrides: Partial<Worker> = {}): Work
   containers: [],
   removal_refusal: null,
   platform_backup: null,
+  kept_folders: [],
   registry: null,
   ...overrides,
 })

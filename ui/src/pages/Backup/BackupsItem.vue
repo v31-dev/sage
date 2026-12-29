@@ -44,7 +44,7 @@ const volume = computed(() => props.backup.type === 'application')
 const worker = computed(() => !volume.value && props.backup.worker_hostname)
 const restoreBody = computed(() => {
   const effects =
-    "All containers stop until you deploy them again. Containers and volumes that aren't in this backup are deleted with their data. This can't be undone."
+    "All containers stop until you deploy them again. Containers and volumes that aren't in this backup are no longer in Sage, but their data stays on the workers."
   if (!props.recovering && !worker.value) {
     return `Replaces the current configuration, which is backed up first. ${effects}`
   }

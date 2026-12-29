@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
-import { Plus } from '@lucide/vue'
+import { Plus, Undo2 } from '@lucide/vue'
 import {
   Dialog,
   DialogContent,
@@ -13,20 +13,36 @@ import {
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Field, FieldGroup, FieldLabel, FieldSet, FieldError } from '@/components/ui/field'
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+  FieldSet,
+  FieldError,
+} from '@/components/ui/field'
 import { Spinner } from '@/components/ui/spinner'
 
-import { type Application, type BackupSchedule, createVolume } from '@/services/api'
+import ActionButton from '@/components/ActionButton.vue'
+import {
+  addBackVolume,
+  type Application,
+  type BackupSchedule,
+  createVolume,
+  type KeptVolume,
+} from '@/services/api'
 import { useAppStore } from '@/stores/app'
 import BackupScheduleField from './BackupScheduleField.vue'
 import VolumeCommandFields from './VolumeCommandFields.vue'
 
 interface Props {
   application: Application
+  // The volume to add back, with the data still on its workers, rather than a new one.
+  kept?: KeptVolume
   loadApplication: () => Promise<void>
 }
 
-const props = withDefaults(defineProps<Props>(), {})
+const props = defineProps<Props>()
 const appStore = useAppStore()
 
 const isAddVolumeDialogOpen = ref(false)
@@ -39,13 +55,16 @@ const volume = ref({
 })
 const addVolumeErrorMessage = ref('')
 const isClickedAddVolumeConfirm = ref(false)
-const readOnly = computed(() => isClickedAddVolumeConfirm.value || !!appStore.changesRefusal)
+const refusal = computed(
+  () => appStore.changesRefusal || (props.kept?.deleting ? 'This data is being deleted.' : '')
+)
+const readOnly = computed(() => isClickedAddVolumeConfirm.value || !!refusal.value)
 
 function openAddVolumeDialog() {
   addVolumeErrorMessage.value = ''
   volume.value = {
-    name: '',
-    path: '',
+    name: props.kept?.name ?? '',
+    path: props.kept?.path ?? '',
     backup_schedule: null,
     backup_command: '',
     restore_command: '',
@@ -69,11 +88,14 @@ async function onClickAddVolumeConfirm() {
 
   try {
     isClickedAddVolumeConfirm.value = true
-    await createVolume(props.application.project.name, props.application.name, {
+    const { project, name } = props.application
+    const data = {
       ...volume.value,
       backup_command: volume.value.backup_command || null,
       restore_command: volume.value.restore_command || null,
-    })
+    }
+    if (props.kept) await addBackVolume(project.name, name, props.kept.id, data)
+    else await createVolume(project.name, name, data)
     await props.loadApplication()
     isAddVolumeDialogOpen.value = false
     toast.success('Volume added successfully')
@@ -88,14 +110,25 @@ async function onClickAddVolumeConfirm() {
 <template>
   <Dialog v-model:open="isAddVolumeDialogOpen">
     <DialogTrigger asChild>
-      <Button size="sm" class="gap-2" @click="openAddVolumeDialog">
+      <ActionButton
+        v-if="props.kept"
+        variant="outline"
+        class="w-full"
+        :disabled="props.kept.deleting"
+        :reason="props.kept.deleting ? 'This data is being deleted.' : undefined"
+        @click="openAddVolumeDialog"
+      >
+        <Undo2 />
+        Add back
+      </ActionButton>
+      <Button v-else size="sm" class="gap-2" @click="openAddVolumeDialog">
         <Plus />
         Add Volume
       </Button>
     </DialogTrigger>
     <DialogContent class="sm:max-w-[400px]">
       <DialogHeader>
-        <DialogTitle>Add Volume</DialogTitle>
+        <DialogTitle>{{ props.kept ? 'Add Back Volume' : 'Add Volume' }}</DialogTitle>
         <DialogDescription>
           {{ props.application.name }}
         </DialogDescription>
@@ -109,6 +142,13 @@ async function onClickAddVolumeConfirm() {
           <Field>
             <FieldLabel for="volume-path"> Path </FieldLabel>
             <Input id="volume-path" v-model="volume.path" placeholder="e.g. /var/lib/postgresql" />
+            <FieldDescription v-if="props.kept">
+              {{
+                props.kept.path
+                  ? 'Where it was mounted before.'
+                  : "Sage doesn't know where it was mounted. If you only want to back it up, enter a path the application doesn't use, such as /kept/data."
+              }}
+            </FieldDescription>
           </Field>
           <BackupScheduleField
             id="volume-backup"
@@ -120,10 +160,8 @@ async function onClickAddVolumeConfirm() {
             v-model:backup-command="volume.backup_command"
             v-model:restore-command="volume.restore_command"
           />
-          <Field
-            v-if="!isClickedAddVolumeConfirm && (appStore.changesRefusal || addVolumeErrorMessage)"
-          >
-            <FieldError>{{ appStore.changesRefusal || addVolumeErrorMessage }}</FieldError>
+          <Field v-if="!isClickedAddVolumeConfirm && (refusal || addVolumeErrorMessage)">
+            <FieldError>{{ refusal || addVolumeErrorMessage }}</FieldError>
           </Field>
         </FieldGroup>
       </FieldSet>

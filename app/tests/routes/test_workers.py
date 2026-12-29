@@ -87,6 +87,7 @@ class TestTasks:
       ("POST", "/reboot", "request_reboot", (("w1",), {})),
       ("POST", "/repair", "request_repair", (("w1",), {})),
       ("POST", "/resync", "request_resync", (("w1",), {})),
+      ("DELETE", "/kept-folders/c1", "request_kept_folder_deletion", (("w1", "c1"), {})),
       ("POST", "/registry/cleanup", "request_worker_registry_cleanup", (("w1",), {}))])
   def test_each_answers_the_task_it_asked_for(self, client, worker, manager, method, path, request_name, arguments):
     manager.answers[request_name] = "t1"

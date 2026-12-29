@@ -635,19 +635,25 @@ A restore puts a backup's configuration in place of the current one:
   the restored one, never one in between. A restore that fails before that still runs the startup checks to reconcile any
   follow-ups refused while waiting.
 - The database from before stays beside it as `data.db.restore-<time>` for 14 days, for safety only. There is no supported way to
-  put it back: a restore can't be undone.
+  put it back: to go back, restore the platform backup taken just before.
 - Each container with a record on its worker from before the restore, running or not, is stopped once its worker
   reports, and shows an error until it is deployed again. This includes recovering onto a new volume while the workers
   kept serving. The applications are down until they are deployed. A platform restore leaves the worker's volume
   data in place, so an [incomplete volume restore](volume-backups.md#if-a-restore-does-not-finish) still needs
   acknowledgement before deployment.
-- A container that isn't in the restored configuration is removed from its worker with its volumes' data, once an
-  operation it was in the middle of has had its time to end. The data of a volume that isn't in it is deleted when its
-  container is next deployed. A Domain that isn't in it has its route and DNS records removed.
+- A container that isn't in the restored configuration is stopped once its worker reports, with a notice, and its whole
+  folder stays on the worker, `.env` included: its values may be nowhere else. Restoring a backup that has the container brings
+  its entry back, and a Deploy then uses the data again. Sage deletes a container it has no entry for, with its data, only
+  if it was placed since the last platform restore, as one a Force Delete left. The folder of a volume that isn't in it stays
+  too: a Deploy deletes one it has no entry for only if the last Deploy, made since that restore, mounted it. From a look every
+  ten minutes, the worker's page lists the folders kept of such containers and the application's page such volumes, each to be deleted there; a volume can also be added back, as
+  a new one with its old ID, which the next Deploy mounts with its data. Deleting
+  the worker or the container deletes them too. A folder Sage deletes is first moved to the worker's temp folder (`/opt/sage/tmp`) in one step, so that a
+  deletion that is cut off never leaves a part of the data in its place; what is left there goes with the daily cleanup. A Domain that isn't in it has its route and DNS records removed.
 - Workers in the restored configuration keep their stack; each is set up again only where its stamps differ.
 - A worker that isn't in the restored configuration is left as it is: unmanaged, with its stack and containers still
   running, until it is cleaned up by hand. Added again, it is managed again, and the containers on it that aren't in the
-  configuration are removed with their volumes' data.
+  configuration are stopped, with their folders kept.
 
 ## Project And Application Export, Import And Clone
 

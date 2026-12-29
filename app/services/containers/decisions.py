@@ -316,6 +316,13 @@ def crash(settled: Settled, reading: RuntimeReading, docker_start: str | None, a
   return f"it exited with code {reading.exit_code}{', out of memory' if reading.oom_killed else ''}"
 
 
+def keeps_leftover(target: TargetRead, state_generation: str) -> bool:
+  """Whether the data of this Sage's container without a row stays on its worker: when its record is from before the last
+  platform restore, or can't be read, the restored database may just not know it. One without a record is what a removal
+  that was cut off left, since a record is written before anything else."""
+  return target.kind == "invalid" or (target.record is not None and target.record.authority.state_generation != state_generation)
+
+
 def correction(target: TargetRead, runtime: Runtime, live: str | None, expected: Authority,
                reporting: bool, docker_start: str | None = None, at: datetime | None = None) -> Correction | None:
   """What to do about a container no operation is running on, from its record as last read, its runtime, whether its

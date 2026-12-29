@@ -4,12 +4,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import AddVolumeButton from '@/pages/Application/AddVolumeButton.vue'
 import VolumeCard from '@/pages/Application/VolumeCard.vue'
-import { createVolume, updateVolume, type Application, type Volume } from '@/services/api'
+import {
+  addBackVolume,
+  createVolume,
+  updateVolume,
+  type Application,
+  type Volume,
+} from '@/services/api'
 import { setS3State } from '../helpers/app'
 
 vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/services/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
+  addBackVolume: vi.fn(),
   createVolume: vi.fn(),
   updateVolume: vi.fn(),
 }))
@@ -59,6 +66,65 @@ beforeEach(() => {
   setActivePinia(createPinia())
   vi.mocked(createVolume).mockReset()
   vi.mocked(updateVolume).mockReset()
+})
+
+describe('adding a volume back', () => {
+  const mountKept = (name: string | null, path: string | null, deleting = false) =>
+    mount(AddVolumeButton, {
+      props: {
+        application,
+        kept: { id: 'v1', name, path, folders: [], deleting },
+        loadApplication: vi.fn(async () => {}),
+      },
+      global: { stubs },
+    })
+
+  it('starts from what is known of it, which can be changed, and keeps its id', async () => {
+    vi.mocked(createVolume).mockClear()
+    vi.mocked(addBackVolume).mockResolvedValue(volume())
+    const wrapper = mountKept('data', '/data')
+    await click(wrapper, 'Add back')
+    expect(wrapper.find<HTMLInputElement>('#volume-name').element.value).toBe('data')
+    expect(wrapper.text()).toContain('Where it was mounted before.')
+    await wrapper.find('#volume-path').setValue('/uploads')
+
+    await click(wrapper, 'Add')
+
+    expect(addBackVolume).toHaveBeenCalledWith('demo', 'web', 'v1', {
+      name: 'data',
+      path: '/uploads',
+      backup_schedule: null,
+      backup_command: null,
+      restore_command: null,
+    })
+    expect(createVolume).not.toHaveBeenCalled()
+  })
+
+  it('says so when where it was mounted is not known', async () => {
+    const wrapper = mountKept(null, null)
+    await click(wrapper, 'Add back')
+    expect(wrapper.find<HTMLInputElement>('#volume-path').element.value).toBe('')
+    expect(wrapper.text()).toContain("Sage doesn't know where it was mounted.")
+  })
+
+  it('refuses to be sent once a deletion starts while it is open', async () => {
+    vi.mocked(addBackVolume).mockClear()
+    const wrapper = mountKept('data', '/data')
+    await click(wrapper, 'Add back')
+    await wrapper.setProps({
+      kept: { id: 'v1', name: 'data', path: '/data', folders: [], deleting: true },
+    })
+    await click(wrapper, 'Add')
+    expect(addBackVolume).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('This data is being deleted.')
+  })
+
+  it('is disabled while its data is being deleted', () => {
+    const button = mountKept('data', '/data', true)
+      .findAll('button')
+      .find(found => found.text().trim() === 'Add back')!
+    expect(button.attributes('disabled')).toBeDefined()
+  })
 })
 
 describe('adding a volume', () => {

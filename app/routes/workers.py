@@ -71,6 +71,12 @@ def clean_worker_registry(hostname: str):
   return {"task_id": Manager().request_worker_registry_cleanup(hostname)}
 
 
+@router.delete("/{hostname}/kept-folders/{container_id}")
+def delete_kept_folder(hostname: str, container_id: str):
+  """Deletes the data kept on the worker of a container Sage has no entry for."""
+  return {"task_id": Manager().request_kept_folder_deletion(hostname, container_id)}
+
+
 @router.get("/{hostname}/metrics", openapi_extra=NO_ACCESS_LOG)  # the graphs poll it every minute
 def get_metrics(hostname: str, period: Literal[tuple(PERIODS)] = "1h"):
   """The graphs of a worker, or of the manager under its own name."""

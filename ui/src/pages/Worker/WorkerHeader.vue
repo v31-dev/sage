@@ -88,7 +88,10 @@ const deleteBody = computed(() =>
     ? `This worker is ${status.value}, so Sage cannot clean it up: it is removed from Sage only, and its VM has to be cleaned up by hand.`
     : ['owned_elsewhere', 'other_worker'].includes(props.worker.view.reason ?? '')
       ? "This worker's machine belongs to another worker or another Sage, so Sage leaves it alone: it is removed from Sage only."
-      : 'Are you sure you want to delete this worker? Sage stops its services and removes its files from the VM; the VM itself is not deleted.'
+      : 'Are you sure you want to delete this worker? Sage stops its services and removes its files from the VM; the VM itself is not deleted.' +
+        (props.worker.kept_folders?.length === 0
+          ? ''
+          : ' Any data kept there of containers that are no longer in Sage is deleted too.')
 )
 
 const metrics = computed(() => workerMetricSummary(props.worker.metrics))

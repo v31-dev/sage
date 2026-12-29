@@ -3,46 +3,51 @@ and Stop all of an application's containers; the recovery of an operation that n
 state, with what tells its pages that it changed."""
 import logging
 import re
+import shlex
 from collections import Counter
 from dataclasses import replace
 
 import config
-from services.applications.commands import detach_container
+from services.applications.commands import VOLUME_FIELDS, create_volume, detach_container
 from services.applications.deploy_input import DeployConfig, capture_deploy_config
 from services.applications.lookup import find_application
 from services.applications.payload import application_payload, application_summary, project_payload
-from services.applications.updates import container_changed
+from services.applications.updates import container_changed, containers_changed
 from services.backups.commands import cancel_unfinished_backups
 from services.builds.commands import CANCELLED, INTERRUPTED
 from services.builds.decisions import build_hash, build_outcome, build_tag
 from services.builds.payload import active_builds, deployed_build
 from services.containers.commands import settle_intent
-from services.containers.decisions import (PROGRESS, Runtime, correction, cpu_limit_refusal, deploy_completed, deploy_details, health_change,
-                                           outranked, reconciliation, recovery_incident, restore_incident, runs_deployment)
-from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placement_unit,
-                                           placements_command, records_command, runtime_name, runtime_owner, volume_dir)
+from services.containers.decisions import (PROGRESS, Runtime, RuntimeReading, correction, cpu_limit_refusal, deploy_completed, deploy_details,
+                                           health_change, keeps_leftover, outranked, reconciliation, recovery_incident, restore_incident,
+                                           runs_deployment)
+from services.containers.placement import (LABEL_APPLICATION, labels_authority, move_away_command, parse_placements, placement_dir, placement_scope,
+                                           placement_unit, placements_command, records_command, runtime_name, runtime_owner, volume_dir)
 from services.containers.record import Applied, Authority, Operation, Settled, TargetRead, TargetRecord, parse_record_listing
-from services.containers.rendering import deployment_hash, docker_config, pinned_image, pull_command, render_placement
+from services.containers.rendering import deployment_hash, docker_config, pinned_image, pull_command, read_compose, render_placement
 from services.containers.state import ContainerState, QueuedRequest, container_payload, container_state
 from services.containers.targets import Containers
-from services.db.models import Application, Build, Container, Domain, File, Instance, Project, Task, Volume, Worker
+from services.db.models import Application, Backup, Build, Container, Domain, File, Instance, Project, Task, Volume, Worker
 from services.history import record_container_event
 from services.metrics import Metrics
 from services.notification import Notifications
 from services.tailscale import Tailscale
-from services.updates import Fact
+from services.updates import Fact, Updates, UpdateSource
 from services.worker_reports import WorkerReports
 from services.workers.rendering import LOCAL_REGISTRY, registry_host
-from services.workers.state import is_workable
+from services.workers.state import KeptFolder, Workers, is_workable
 from utils.cancel import finish_on_stop
 from utils.common import OPAQUE_ID, get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
+from values.names import qualified_name
 
 from .lifecycle import NAMES, REFUSALS, REQUESTS, Refused, mark, precedence
 
 logger = logging.getLogger(__name__)
 
+# Between a placement's volume folders and its Compose file in a Deploy's listing.
+VOLUMES_END = "--- compose"
 # Why a reset stopped a container, as its log marker says it.
 RESETS = {
     "restored": "Sage's settings were restored from a backup",
@@ -95,7 +100,8 @@ class ContainersMixin:
                   .switch(Container).join(Worker).where(Container.application == application.id).order_by(Container.worker))
     return {**application_payload(application, list(application.volumes.order_by(Volume.name)), list(application.files.order_by(File.path)),
                                   self.container_payloads(containers)),
-            "latest_build": self.latest_build(application)}
+            "latest_build": self.latest_build(application),
+            "kept_volumes": self.kept_volumes(application.id)}
 
   def project_pages(self, project: str | None = None) -> list[dict]:
     """Each project's payload with its applications' summaries, both by name; only `project`'s when given."""
@@ -145,7 +151,16 @@ class ContainersMixin:
       return frozenset((container_id, live.get(container_id), queued.get(container_id, ()))
                        for container_id in live.keys() | queued.keys())
 
-    return [Fact(tasks, on_change=changed)]
+    deleting = frozenset()
+
+    def deletions_changed(current):
+      nonlocal deleting
+      for hostname in {key[0] for key in current ^ deleting}:
+        Updates().changed(UpdateSource.WORKER_ENTRY, hostname)
+      containers_changed(key[1] for key in current ^ deleting)
+      deleting = current
+
+    return [Fact(tasks, on_change=changed), Fact(self._kept_folder_deletions, on_change=deletions_changed)]
 
   def containers_state_fact(self) -> Fact:
     """Every container's state, checked once a minute, at each report that changed a container and at the end of each
@@ -526,16 +541,20 @@ class ContainersMixin:
     """Queues, for each worker that reports, a listing of the container records on it."""
     for worker in Worker.select():
       if WorkerReports().current(worker.hostname) is not None:
-        self.add_task(task=self.list_records, key=("list_records", worker.hostname), scopes=set(), executor="main",
-                      params={"hostname": worker.hostname}, labels={"Worker": worker.hostname})
+        self.request_record_listing(worker.hostname)
+
+  def request_record_listing(self, hostname: str):
+    self.add_task(task=self.list_records, key=("list_records", hostname), scopes=set(), executor="main",
+                  params={"hostname": hostname}, labels={"Worker": hostname})
 
   async def list_records(self, hostname: str):
     """Lists every container record on the worker and asks for a read of each container whose listed record is not
     the one held; the listing itself never replaces what the `Containers` owner holds, since it is taken outside the
-    containers' scopes."""
+    containers' scopes. Asks for the cleanup of what has no row, and holds the folders that are kept for the worker's page."""
+    held = Workers().kept_folders(hostname)
     try:
       _, lines = await Tailscale().exec_command(hostname, placements_command(config.WORKER_HOME_DIR), timeout=30, listing=True)
-      directories, listed = parse_placements(lines)
+      directories, listed, files = parse_placements(lines)
     except Exception as error:
       logger.warning(f"Could not list the container placements on {hostname}: {error}")
       return
@@ -545,61 +564,260 @@ class ContainersMixin:
       if listed.get(container.id, TargetRead("absent")) != Containers().target(container.id):
         self.request_record_read(container)
         reads += 1
-    instance_id = Instance.get().id
+    instance = Instance.get()
     configured = {container.id for container in Container.select(Container.id)}
-    orphans = {container_id for container_id in (directories | listed.keys()) - configured
+    orphans = {container_id for container_id in (directories.keys() | listed.keys()) - configured
                if listed.get(container_id, TargetRead("absent")).record is None
-               or listed[container_id].record.authority.instance_id == instance_id}
-    logger.info(f"{len(directories | listed.keys())} placements on {hostname}: {reads} to read again, {len(orphans)} orphans.")
-    for container_id in orphans:
+               or listed[container_id].record.authority.instance_id == instance.id}
+    # One still running is found by its worker's report, and stopped then.
+    kept = {container_id for container_id in orphans
+            if keeps_leftover(listed.get(container_id, TargetRead("absent")), instance.state_generation)}
+    logger.info(f"{len(directories.keys() | listed.keys())} placements on {hostname}: {reads} to read again, {len(orphans)} orphans, "
+                f"{len(kept)} of them kept.")
+    for container_id in orphans - kept:
       self.request_orphan_cleanup(hostname, container_id)
+    Workers().record_kept_folders(hostname, self._find_kept_folders(hostname, directories, files, kept, instance), held)
+
+  @staticmethod
+  def _find_kept_folders(hostname: str, directories: dict[str, set[str]], files: dict[str, str], kept: set[str],
+                         instance: Instance) -> tuple[KeptFolder, ...]:
+    """The folders on the worker that Sage has no entry for and doesn't delete: those of the containers in `kept`, and in
+    those configured there, each volume's that the next Deploy won't delete either. `directories` and `files` are a
+    listing's (`parse_placements`)."""
+    home = config.WORKER_HOME_DIR
+    folders = [KeptFolder(container_id, None, placement_dir(home, container_id),
+                          read_compose(files.get(container_id, ""), container_id, home).application)
+               for container_id in kept]
+    for container in (Container.select(Container, Application, Project).join(Application).join(Project)
+                      .where(Container.worker == hostname, Container.id.in_(list(directories)))):
+      configured = {volume.id for volume in Volume.select(Volume.id).where(Volume.application == container.application_id)}
+      if not (volumes := directories[container.id] - configured):
+        continue
+      placed = read_compose(files.get(container.id, ""), container.id, home)
+      if placed.authority == Authority(instance.id, instance.state_generation, container.id):
+        volumes = volumes - placed.volumes.keys()
+      folders.extend(KeptFolder(container.id, volume_id, volume_dir(home, container.id, volume_id),
+                                qualified_name(container.application.project_id, container.application.name),
+                                placed.volumes.get(volume_id)) for volume_id in volumes)
+    return tuple(sorted(folders, key=lambda folder: folder.path))
 
   def request_orphan_cleanup(self, hostname: str, container_id: str, application: str | None = None):
-    """Queues the removal of what this Sage left on the worker for a container it has no row for."""
+    """Queues the cleanup of what this Sage left on the worker for a container it has no row for."""
     self.add_task(task=self.cleanup_orphan, key=("cleanup_orphan", hostname, container_id),
                   scopes={placement_scope(hostname, container_id)}, executor="main",
-                  params={"hostname": hostname, "container_id": container_id},
+                  params={"hostname": hostname, "container_id": container_id}, inputs={"application": application},
                   labels={"Worker": hostname, "Container": container_id, **({"Application": application} if application else {})})
 
-  async def cleanup_orphan(self, hostname: str, container_id: str):
+  async def cleanup_orphan(self, hostname: str, container_id: str, application: str | None = None):
     """Removes what this Sage left on the worker for a container it has no row for: its runtime and its placement,
-    volume data included, after what its runtime commands left running, which is stopped whatever is found. Nothing is
+    volume data included, after what its runtime commands left running, which is stopped whatever is found. One that
+    may be from before a platform restore (`keeps_leftover`) is only stopped, and its placement stays. Nothing is
     done while the row is there, whichever worker it names, once the worker's row is gone, or when its record or
     runtime is another Sage's, and nothing but that stop when nothing of it is left (what asked for it saw the worker
     before the container's Delete ended)."""
-    if not Worker.select().where(Worker.hostname == hostname).exists():
-      logger.info(f"Worker {hostname} is no longer configured; nothing to clean up.")
+    found = await self._read_orphan(hostname, container_id)
+    if found is None:
       return
-    if (container := Container.get_or_none(Container.id == container_id)) is not None:
-      logger.info(f"Container {container_id} is configured, on {container.worker_id}; what is on {hostname} is left alone.")
-      return
-    instance_id = Instance.get().id
-    _, lines = await Tailscale().exec_command(hostname, records_command(config.WORKER_HOME_DIR, container_id), timeout=30, listing=True)
-    target = parse_record_listing(lines).get(container_id, TargetRead("absent"))
-    reading, _, _ = await self.inspect_runtime(hostname, container_id)
-    if any(authority is not None and authority.instance_id != instance_id
-           for authority in (target.record.authority if target.record else None, reading.authority)):
-      logger.info(f"The placement of {container_id} on {hostname} is another Sage's; it is left alone.")
-      return
+    target, reading = found
     left = target.kind != "absent" or reading.state != "absent"
     directory = placement_dir(config.WORKER_HOME_DIR, container_id)
+    if keeps_leftover(target, Instance.get().state_generation):
+      try:
+        await Tailscale().stop_unit(hostname, placement_unit(container_id))
+        if reading.state != "absent":
+          await self.stop_runtime(hostname, container_id)
+      except Exception as error:
+        self._orphan_failed(hostname, container_id, application, "stopped", error)
+      logger.info(f"The placement of {container_id} on {hostname} may be from before a platform restore: {directory} is kept.")
+      if reading.state != "absent":
+        self.request_worker_reconcile(hostname)
+        self.request_record_listing(hostname)
+        Notifications().notify(
+            f"{application or 'A container'} on worker {hostname} was stopped, as Sage has no entry for it. Its files and "
+            f"volumes' data are kept there in {directory}.", "warning", f"/workers/{hostname}",
+            ("cleanup_orphan", hostname, container_id))
+      return
     logger.info(f"Removing the runtime and placement of {container_id} on {hostname}, volume data included.")
     try:
-      await Tailscale().stop_unit(hostname, placement_unit(container_id))
-      if left:
-        await self.stop_runtime(hostname, container_id, "--volumes --remove-orphans")
-      _, removed = await Tailscale().exec_command(
-          hostname, f"if [ -d {directory} ]; then rm -rf {directory} && echo removed; fi",
-          timeout=30, unit=placement_unit(container_id))
+      removed = await self._remove_orphan(hostname, container_id, left)
     except Exception as error:
-      logger.error(f"The orphan {container_id} on {hostname} could not be removed: {error}")
-      raise TaskFailed()
+      self._orphan_failed(hostname, container_id, application, "removed", error)
     self.request_worker_reconcile(hostname)
     if not left and not removed:
       logger.info(f"Nothing of container {container_id} is left on {hostname}; nothing to clean up.")
       return
     Notifications().notify(f"Removed a leftover container from worker {hostname}.", "warning", f"/workers/{hostname}",
                            ("cleanup_orphan", hostname, container_id))
+
+  @staticmethod
+  def _orphan_failed(hostname: str, container_id: str, application: str | None, action: str, error: Exception):
+    Notifications().notify(
+        f"{application or 'A container'} on worker {hostname}, which Sage has no entry for, could not be {action}: {error}. "
+        "Sage tries again in a few minutes.", "error", f"/workers/{hostname}", ("cleanup_orphan", hostname, container_id))
+    raise TaskFailed()
+
+  async def _read_orphan(self, hostname: str, container_id: str) -> tuple[TargetRead, RuntimeReading] | None:
+    """The record and the runtime on the worker of a container without a row, read now; None, with the reason logged, when it
+    isn't this Sage's to clean up."""
+    if not Worker.select().where(Worker.hostname == hostname).exists():
+      logger.info(f"Worker {hostname} is no longer configured; nothing to clean up.")
+      return None
+    if (container := Container.get_or_none(Container.id == container_id)) is not None:
+      logger.info(f"Container {container_id} is configured, on {container.worker_id}; what is on {hostname} is left alone.")
+      return None
+    _, lines = await Tailscale().exec_command(hostname, records_command(config.WORKER_HOME_DIR, container_id), timeout=30, listing=True)
+    target = parse_record_listing(lines).get(container_id, TargetRead("absent"))
+    reading, _, _ = await self.inspect_runtime(hostname, container_id)
+    instance_id = Instance.get().id
+    if any(authority is not None and authority.instance_id != instance_id
+           for authority in (target.record.authority if target.record else None, reading.authority)):
+      logger.info(f"The placement of {container_id} on {hostname} is another Sage's; it is left alone.")
+      return None
+    return target, reading
+
+  async def _remove_orphan(self, hostname: str, container_id: str, left: bool) -> bool:
+    """Stops what its runtime commands left running and, when something of it is `left`, its runtime, then removes its
+    placement, volume data included; whether there was one."""
+    await Tailscale().stop_unit(hostname, placement_unit(container_id))
+    if left:
+      await self.stop_runtime(hostname, container_id, "--volumes --remove-orphans")
+    return await self._remove_folders(hostname, container_id, [placement_dir(config.WORKER_HOME_DIR, container_id)])
+
+  async def _remove_folders(self, hostname: str, container_id: str, folders: list[str]) -> bool:
+    """Deletes these folders of the container's placement, each whole or not at all (`move_away_command`); whether there was
+    one. What can't be deleted once it is moved away goes with the daily cleanup of the worker's temp folder."""
+    moved = {folder: f"{config.WORKER_TMP_DIR.rstrip('/')}/removed-{new_id()}" for folder in folders}
+    unit = placement_unit(container_id)
+    _, found = await Tailscale().exec_command(
+        hostname, "; ".join(move_away_command(folder, removed) for folder, removed in moved.items()), timeout=30, unit=unit)
+    if found:
+      try:
+        await Tailscale().exec_command(hostname, "rm -rf " + " ".join(shlex.quote(removed) for removed in moved.values()),
+                                       timeout=60, unit=unit)
+      except Exception as error:
+        logger.warning(f"What was removed of {container_id} is still in {hostname}'s temp folder until its daily cleanup: {error}")
+    return bool(found)
+
+  def _kept_folder_deletions(self) -> frozenset[tuple[str, ...]]:
+    """The deletions of kept folders queued or running: each folder's worker, its container's id and, for one volume's, the
+    volume's."""
+    snapshot = self.task_snapshot()
+    return frozenset(tuple(task["key"][1:]) for task in (*snapshot["running"], *snapshot["queued"])
+                     if task["name"] == "delete_kept_folder")
+
+  def kept_folders(self, hostname: str) -> list[dict] | None:
+    """The folders kept on the worker of containers without a row, as its page shows them, each with whether it is being
+    deleted; None until a listing."""
+    folders = Workers().kept_folders(hostname)
+    if folders is None:
+      return None
+    deleting = self._kept_folder_deletions()
+    return [{"container_id": folder.container_id, "path": folder.path, "application": folder.application,
+             "deleting": (hostname, folder.container_id) in deleting} for folder in folders if folder.volume_id is None]
+
+  def _kept_volume_folders(self, application_id: int) -> dict[str, list[tuple[str, KeptFolder]]]:
+    """The folders kept in the application's containers of volumes without a row, each with its worker, by volume id."""
+    found = {}
+    for container in Container.select().where(Container.application == application_id).order_by(Container.worker):
+      for folder in Workers().kept_folders(container.worker_id) or ():
+        if folder.volume_id is not None and folder.container_id == container.id:
+          found.setdefault(folder.volume_id, []).append((container.worker_id, folder))
+    return found
+
+  def kept_volumes(self, application_id: int) -> list[dict]:
+    """The volumes without a row whose data is kept in the application's containers, as its page shows them: where each
+    one's folders are, whether one of them is being deleted, and its name and mount path when they are still known, from
+    its newest backup and its worker."""
+    deleting, volumes = self._kept_folder_deletions(), self._kept_volume_folders(application_id)
+    names = {backup.source_volume_id: backup.source_volume_name for backup in Backup.select().where(
+        Backup.source_volume_id.in_(list(volumes)), Backup.source_volume_name.is_null(False)).order_by(Backup.created_at)}
+    return [{"id": volume_id,
+             "name": names.get(volume_id),
+             "path": next((folder.mount for _, folder in folders if folder.mount), None),
+             "folders": [{"worker": hostname, "container_id": folder.container_id, "path": folder.path} for hostname, folder in folders],
+             "deleting": any((hostname, folder.container_id, volume_id) in deleting for hostname, folder in folders)}
+            for volume_id, folders in sorted(volumes.items())]
+
+  def request_kept_folder_deletion(self, hostname: str, container_id: str) -> str:
+    """Queues the deletion of the folder kept on the worker of a container without a row, as the newest listing found it;
+    refused while the worker isn't online. The task's id."""
+    if not Worker.select().where(Worker.hostname == hostname).exists():
+      raise LookupError("Worker not found.")
+    folder = next((folder for folder in Workers().kept_folders(hostname) or ()
+                   if (folder.container_id, folder.volume_id) == (container_id, None)), None)
+    if folder is None:
+      raise LookupError("This data is no longer kept on the worker.")
+    if not is_workable(hostname):
+      raise Conflict("This worker is not online.")
+    return self.add_task(**self._kept_folder_deletion(hostname, folder)).task_id
+
+  def request_kept_volume_deletion(self, application_id: int, volume_id: str, container_ids: list[str]) -> list[str]:
+    """Queues the deletion of the volume's folder in each of the application's containers that keeps one, together: all or
+    none, refused while one of their workers isn't online, and unless they are the `container_ids` that were confirmed,
+    since each holds data of its own. The ids of the tasks queued."""
+    folders = self._kept_volume_folders(application_id).get(volume_id)
+    if folders is None:
+      raise LookupError("This volume's data is no longer kept.")
+    if {folder.container_id for _, folder in folders} != set(container_ids):
+      raise Conflict("The workers that have this volume's data have changed.")
+    if offline := [hostname for hostname, _ in folders if not is_workable(hostname)]:
+      raise Conflict(f"Worker {offline[0]} is not online.")
+    return [added.task_id for added in self.add_tasks(*(self._kept_folder_deletion(hostname, folder) for hostname, folder in folders))]
+
+  def add_back_volume(self, application_id: int, volume_id: str, fields: dict) -> Volume:
+    """Adds a volume whose data is kept in the application's containers to it again, as a new one is (`create_volume`) but
+    with its id, so that the next Deploy mounts that data. Like the request to delete it, it runs on the event loop without
+    an await, so that neither slips in between the other's check and its effect."""
+    if (folders := self._kept_volume_folders(application_id).get(volume_id)) is None:
+      raise LookupError("This volume's data is no longer kept.")
+    if any((hostname, folder.container_id, volume_id) in self._kept_folder_deletions() for hostname, folder in folders):
+      raise Conflict("This data is being deleted.")
+    volume = create_volume(application_id, **{field: fields.get(field) for field in VOLUME_FIELDS}, volume_id=volume_id)
+    for hostname, folder in folders:
+      Workers().drop_kept_folder(hostname, folder.container_id, volume_id)
+    Updates().changed(UpdateSource.UNKNOWN_BACKUPS)
+    return volume
+
+  def _kept_folder_deletion(self, hostname: str, folder: KeptFolder) -> dict:
+    volume = (folder.volume_id,) if folder.volume_id is not None else ()
+    return {"task": self.delete_kept_folder, "key": ("delete_kept_folder", hostname, folder.container_id, *volume),
+            "scopes": {placement_scope(hostname, folder.container_id)}, "executor": "main",
+            "params": {"hostname": hostname, "container_id": folder.container_id, "volume_id": folder.volume_id},
+            "inputs": {"application": folder.application},
+            "labels": {"Worker": hostname, "Container": folder.container_id,
+                       **({"Application": folder.application} if folder.application else {})}}
+
+  async def delete_kept_folder(self, hostname: str, container_id: str, volume_id: str | None = None, application: str | None = None):
+    """Deletes a folder kept on the worker, as the user asked: a container's with its runtime, or one volume's, which is
+    nothing to do once its container is deleted. One that has its row again is left alone."""
+    kept, page = f"The data of {application or 'an unknown application'} kept on worker {hostname}", f"/workers/{hostname}"
+    key = ("delete_kept_folder", hostname, container_id, *((volume_id,) if volume_id is not None else ()))
+    if volume_id is not None:
+      if (container := Container.get_or_none(Container.id == container_id)) is None:
+        logger.info(f"Container {container_id} was deleted, and its volumes' folders with it; nothing to do.")
+        return
+      name, page = self.container_notice(container)
+      kept = f"{name}: the data of a volume that isn't in use"
+    try:
+      if volume_id is None:
+        found = await self._read_orphan(hostname, container_id)
+        if found is None:
+          raise Exception("Sage has an entry for it, or it isn't this Sage's")
+        target, reading = found
+        await self._remove_orphan(hostname, container_id, target.kind != "absent" or reading.state != "absent")
+        self.request_worker_reconcile(hostname)
+      else:
+        if Volume.select().where(Volume.id == volume_id).exists():
+          raise Exception("Sage has an entry for it")
+        await self._remove_folders(hostname, container_id, [volume_dir(config.WORKER_HOME_DIR, container_id, volume_id)])
+    except Exception as error:
+      # It may be gone all the same, when only the answer was lost: a new look tells.
+      Workers().drop_kept_folder(hostname, container_id, volume_id)
+      self.request_record_listing(hostname)
+      Notifications().notify(f"{kept} could not be deleted: {error}.", "error", page, key)
+      raise TaskFailed()
+    Workers().drop_kept_folder(hostname, container_id, volume_id)
+    Notifications().notify(f"{kept} is deleted.", "success", page, key)
 
   @staticmethod
   def _container_tasks(snapshot: dict) -> tuple[dict[str, str], dict[str, tuple[QueuedRequest, ...]]]:
@@ -768,22 +986,30 @@ class ContainersMixin:
     try:
       await self.stop_runtime(container.worker_id, container.id)
 
+      _, lines = await Tailscale().exec_command(
+          host, f"mkdir -p {directory}/volumes && ls -1 {directory}/volumes && echo '{VOLUMES_END}' "
+          f"&& {{ ! test -e {directory}/docker-compose.yml || cat {directory}/docker-compose.yml; }}", timeout=30, unit=unit, listing=True)
+      end = lines.index(VOLUMES_END)
+      # Those configured since the request stay too.
+      configured = {volume.id for volume in Volume.select(Volume.id).where(Volume.application == container.application_id)}
+      # Only Sage's own volume names, so a directory planted on the worker can't put text into the command.
+      unknown = {name for name in lines[:end] if re.fullmatch(OPAQUE_ID, name)} - configured - set(volume_ids)
+      # The user deleted those that the last Deploy mounted. After a platform restore, the database may just not know the others.
+      placed = read_compose("\n".join(lines[end + 1:]), container.id, home)
+      pruned = sorted(unknown & placed.volumes.keys()) if placed.authority == record.authority else []
+      logger.info(f"Volume folders kept for {', '.join(path for _, path in deploy.volumes) or 'none'}; "
+                  f"removed: {', '.join(pruned) or 'none'}; kept without an entry: {', '.join(sorted(unknown - set(pruned))) or 'none'}.")
+      # Before the new Compose file, which no longer names them: a Deploy that fails here leaves them to the next.
+      if pruned:
+        await self._remove_folders(host, container.id, [volume_dir(home, container.id, name) for name in pruned])
+      if volume_ids:
+        await Tailscale().exec_command(host, "mkdir -p " + " ".join(volume_dir(home, container.id, volume_id) for volume_id in volume_ids),
+                                       timeout=30, unit=unit)
+
       await Tailscale().exec_command(host, f"rm -rf {directory}/secrets {directory}/files", timeout=30, unit=unit)
       for file in files:
         await Tailscale().sync_file(host, config.TEMPLATES_DIR / "worker/file", f"{directory}/{file.path}",
                                     {"CONTENT": file.content}, mode=file.mode)
-      _, present = await Tailscale().exec_command(
-          host, f"mkdir -p {directory}/volumes && ls -1 {directory}/volumes", timeout=30, unit=unit, listing=True)
-      # A volume configured since the request may hold a restore made while this Deploy waited on its build.
-      configured = {volume.id for volume in Volume.select(Volume.id).where(Volume.application == container.application_id)}
-      # Only Sage's own volume names, so a directory planted on the worker can't put text into the command.
-      pruned = [name for name in present if re.fullmatch(OPAQUE_ID, name) and name not in configured | set(volume_ids)]
-      logger.info(f"Volume folders kept for {', '.join(path for _, path in deploy.volumes) or 'none'}; "
-                  f"removed: {', '.join(pruned) or 'none'}.")
-      changes = [f"mkdir -p {volume_dir(home, container.id, volume_id)}" for volume_id in volume_ids]
-      changes.extend(f"rm -rf {directory}/volumes/{name}" for name in pruned)
-      if changes:
-        await Tailscale().exec_command(host, " && ".join(changes), timeout=60, unit=unit)
 
       await Tailscale().exec_command(
           host, f"docker compose -f {directory}/docker-compose.yml up -d --wait --remove-orphans",
@@ -924,9 +1150,7 @@ class ContainersMixin:
       except Exception as error:
         await self.fail_lifecycle(container, record, error)
       try:
-        await Tailscale().exec_command(
-            container.worker_id, f"rm -rf {placement_dir(config.WORKER_HOME_DIR, container.id)}",
-            timeout=30, unit=placement_unit(container.id))
+        await self._remove_folders(container.worker_id, container.id, [placement_dir(config.WORKER_HOME_DIR, container.id)])
       except Exception as error:
         self.request_worker_reconcile(container.worker_id)
         await self.fail_lifecycle(container, record, error, write_record=False)
@@ -939,8 +1163,8 @@ class ContainersMixin:
     else:
       self.request_worker_reconcile(container.worker_id)
     if record is None:
-      Notifications().notify(f"{name} deleted from Sage. Its worker could not be reached: the container and its volumes' "
-                             "data are deleted there once it is back online.",
+      Notifications().notify(f"{name} deleted from Sage. Its worker could not be reached: the container is removed there once it is back "
+                             "online, with its volumes' data unless that is from before a platform restore: then it is kept.",
                              "warning", page, ("delete", container.id))
     else:
       Notifications().notify(f"{name} deleted.", "success", page, ("delete", container.id))

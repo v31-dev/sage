@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 
 import config
+from services.applications.updates import containers_changed
 from services.base import Base
 from services.certs import TEMPLATE_DIGEST, Certs
 from services.cloudflare import Cloudflare
@@ -38,6 +39,18 @@ class ConfigCopy:
   error: str | None = None
 
 
+@dataclass(frozen=True)
+class KeptFolder:
+  """A folder on a worker with the data of a container, or of one volume of a container, that Sage has no entry for and
+  deletes only when asked, and what the Compose file there says, if anything: the application it was of, and where a
+  volume was mounted, which is only there until the container's next Deploy."""
+  container_id: str
+  volume_id: str | None
+  path: str
+  application: str | None
+  mount: str | None = None
+
+
 class Workers(Base):
   """Each worker's setup outcome since the Manager started: succeeded, failed or refused (its machine is another Sage's
   or another worker's); None until a setup has run, and again once its SSH server stops answering, since it is set up
@@ -45,7 +58,8 @@ class Workers(Base):
   (`<instance id> <domain> <hostname> <node id>`) and the fingerprint of the infrastructure applied. And the proofs of the certificates it applied, by role, from its `certs` stamp at its
   setup and from each distribution; none until one of them. And its applications' networks as its newest listing
   found them; none until one. And its edge network's subnets as its newest setup or repair saw them; none until one.
-  And the copy of the platform's configuration there; none until a pass."""
+  And the copy of the platform's configuration there; none until a pass. And the folders kept there without an entry as
+  the newest listing found them; None until one."""
 
   def __init__(self):
     super().__init__()
@@ -56,6 +70,7 @@ class Workers(Base):
     self._networks: dict[str, dict[str, tuple[str, ...]]] = {}
     self._edge_subnets: dict[str, tuple[str, ...]] = {}
     self._config_copies: dict[str, ConfigCopy] = {}
+    self._kept_folders: dict[str, tuple[KeptFolder, ...]] = {}
 
   async def read_revisions(self, hostname: str) -> dict[str, str]:
     """The worker's stamps by name; none when it has none yet."""
@@ -151,6 +166,41 @@ class Workers(Base):
     if changed:
       Updates().changed(UpdateSource.WORKER_ENTRY, hostname)
 
+  def kept_folders(self, hostname: str) -> tuple[KeptFolder, ...] | None:
+    with self.lock:
+      return self._kept_folders.get(hostname)
+
+  def record_kept_folders(self, hostname: str, folders: tuple[KeptFolder, ...], held: tuple[KeptFolder, ...] | None):
+    """Holds the folders a listing found, unless what was `held` as it began has changed since: it may have looked before a
+    folder was deleted or its volume added back."""
+    with self.lock:
+      if self._kept_folders.get(hostname) != held:
+        return
+      self._kept_folders[hostname] = folders
+    self._kept_folders_changed(hostname, held, folders)
+
+  def drop_kept_folder(self, hostname: str, container_id: str, volume_id: str | None):
+    """Drops a folder that is deleted, or whose volume is added back."""
+    with self.lock:
+      if (held := self._kept_folders.get(hostname)) is None:
+        return
+      left = tuple(folder for folder in held if (folder.container_id, folder.volume_id) != (container_id, volume_id))
+      self._kept_folders[hostname] = left
+    self._kept_folders_changed(hostname, held, left)
+
+  def forget_kept_folders(self, hostname: str):
+    """Drops what was found on the worker's earlier machine."""
+    with self.lock:
+      held = self._kept_folders.pop(hostname, None)
+    self._kept_folders_changed(hostname, held, None)
+
+  @staticmethod
+  def _kept_folders_changed(hostname: str, before: tuple[KeptFolder, ...] | None, after: tuple[KeptFolder, ...] | None):
+    """Tells the worker's page and those of the applications whose containers keep a volume when they differ."""
+    if before != after:
+      Updates().changed(UpdateSource.WORKER_ENTRY, hostname)
+      containers_changed(folder.container_id for folder in set(before or ()) ^ set(after or ()))
+
   def ssh_observed(self, hostname: str, ssh: str, owned: bool = True):
     """Drops the worker's setup outcome once its SSH server stops answering (`unreachable`), since it is set up again
     when it returns, and a success once its machine isn't its own any more (`owned`), since its setup finds out why; any
@@ -190,12 +240,13 @@ class Workers(Base):
       self._networks.pop(hostname, None)
       self._edge_subnets.pop(hostname, None)
       self._config_copies.pop(hostname, None)
+      self._kept_folders.pop(hostname, None)
 
   def retain(self, hostnames):
     """Drops what is held of every worker but `hostnames`, the rows there are."""
     kept = set(hostnames)
     with self.lock:
-      for held in (self._setups, self._certificates, self._networks, self._edge_subnets, self._config_copies):
+      for held in (self._setups, self._certificates, self._networks, self._edge_subnets, self._config_copies, self._kept_folders):
         for hostname in held.keys() - kept:
           del held[hostname]
 
@@ -208,6 +259,7 @@ class Workers(Base):
       self._networks.clear()
       self._edge_subnets.clear()
       self._config_copies.clear()
+      self._kept_folders.clear()
 
 
 @dataclass(frozen=True)

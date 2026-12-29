@@ -57,6 +57,17 @@ export interface Application extends ApplicationSummary {
   // Its active build if queued or running (which a Deploy asked now cancels), else its newest finished build; null
   // for Docker apps or before any build.
   latest_build?: Build | null
+  kept_volumes: KeptVolume[]
+}
+
+// A volume that is no longer in the application, whose data its containers' workers still have.
+export interface KeptVolume {
+  id: string
+  // As it was last known: its newest backup's name for it, and where the worker's files say it was mounted.
+  name: string | null
+  path: string | null
+  folders: { worker: string; container_id: string; path: string }[]
+  deleting: boolean
 }
 
 export type ContainerHeadline =
@@ -429,6 +440,25 @@ export const deleteVolume = (
     'DELETE',
     `${applicationPath(project, application)}/volumes/${name}`,
     deleteBackups ? { query: { delete_backups: true } } : undefined
+  )
+
+// Adds it to the application again as a new volume is, but with its id, and so its data.
+export const addBackVolume = (project: string, application: string, id: string, data: Fields) =>
+  request<Volume>('POST', `${applicationPath(project, application)}/kept-volumes/${id}`, {
+    body: data,
+  })
+
+// Deletes its data in the containers given, which have to be all that keep it.
+export const deleteKeptVolume = (
+  project: string,
+  application: string,
+  id: string,
+  containerIds: string[]
+) =>
+  request<{ task_ids: string[] }>(
+    'DELETE',
+    `${applicationPath(project, application)}/kept-volumes/${id}`,
+    { query: { container: containerIds } }
   )
 
 export const createApplicationFile = (project: string, application: string, data: Fields) =>

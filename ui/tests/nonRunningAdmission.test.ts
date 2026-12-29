@@ -93,6 +93,7 @@ const COVERED_MUTATIONS: Record<string, string[]> = {
     'pages/Application/ContainerCard.vue:acknowledgeRestore',
     'pages/Application/DeleteContainerButton.vue:deleteContainer',
     'pages/Application/FileCard.vue:deleteApplicationFile',
+    'pages/Application/KeptVolumeCard.vue:deleteKeptVolume',
     'pages/Application/StopApplicationButton.vue:stopApplication',
     'pages/Application/StopApplicationButton.vue:stopContainer',
     'pages/Application/VolumeCard.vue:deleteVolume',
@@ -102,6 +103,7 @@ const COVERED_MUTATIONS: Record<string, string[]> = {
     'pages/Worker/WorkerHeader.vue:rebootWorker',
     'pages/Worker/WorkerHeader.vue:repairWorker',
     'pages/Worker/WorkerHeader.vue:resyncWorker',
+    'pages/Worker/WorkerKeptData.vue:deleteKeptFolder',
     'pages/Worker/WorkerRegistryCard.vue:cleanWorkerRegistry',
   ],
   BackupRow: [
@@ -127,7 +129,10 @@ const COVERED_MUTATIONS: Record<string, string[]> = {
   ],
   S3ActionsMenu: ['pages/Settings/S3Settings.vue:clearBackups'],
   AddContainerButton: ['pages/Application/AddContainerButton.vue:createContainer'],
-  AddVolumeButton: ['pages/Application/AddVolumeButton.vue:createVolume'],
+  AddVolumeButton: [
+    'pages/Application/AddVolumeButton.vue:addBackVolume',
+    'pages/Application/AddVolumeButton.vue:createVolume',
+  ],
   DeployApplicationButton: [
     'pages/Application/DeployApplicationButton.vue:deployApplication',
     'pages/Application/DeployApplicationButton.vue:deployContainer',
@@ -355,6 +360,7 @@ const sampleApplication: api.Application = {
   ],
   volumes: [sampleVolume],
   files: [],
+  kept_volumes: [],
   latest_build: null,
   active_count: 0,
   container_count: 1,

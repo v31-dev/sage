@@ -62,6 +62,7 @@ function mountCard(registry: WorkerRegistry, workerOverrides: Partial<Worker> = 
     containers: [],
     removal_refusal: null,
     platform_backup: null,
+    kept_folders: [],
     registry,
     ...workerOverrides,
   }

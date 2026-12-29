@@ -33,6 +33,7 @@ const worker = (subdomain: string | null, overrides: Partial<Worker> = {}): Work
   containers: [],
   removal_refusal: null,
   platform_backup: null,
+  kept_folders: [],
   registry: null,
   ...overrides,
 })
@@ -185,6 +186,22 @@ describe('the worker', () => {
     expect(wrapper.get('[data-removal-refusal]').text()).toBe(
       "A worker with containers can't be removed."
     )
+  })
+
+  it('says that data kept there goes too, unless there is known to be none', () => {
+    const body = (kept_folders: Worker['kept_folders']) =>
+      mountHeader(worker('eu1', { kept_folders }))
+        .wrapper.get('[data-action="Delete"]')
+        .attributes('data-body')
+    const kept = {
+      container_id: 'c1',
+      path: '/opt/sage/containers/c1',
+      application: 'demo-web',
+      deleting: false,
+    }
+    expect(body([])).not.toContain('data kept there')
+    expect(body([kept])).toContain('data kept there')
+    expect(body(null)).toContain('data kept there')
   })
 
   it('leaves Delete enabled, with no refusal shown, for a worker the manager would remove', () => {

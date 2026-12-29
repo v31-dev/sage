@@ -92,6 +92,9 @@ class Manager(WorkersMixin, QueueMixin):
   def container_payloads(self, containers):
     return [{"id": container.id} for container in containers]
 
+  def kept_folders(self, hostname):
+    return None
+
   def worker_registry(self, worker):
     return None if not worker.builds else {"host": f"registry.{worker.subdomain}.int.example.test", "cleaning": False,
                                            "active_builds": [], "images": []}

@@ -19,6 +19,11 @@ def applications_changed(application_ids: Iterable[int]):
     application_changed(application)
 
 
+def containers_changed(container_ids: Iterable[str]):
+  """What is kept on the worker of each container in `container_ids` changed: its application's page shows it."""
+  applications_changed(Container.select(Container.application).where(Container.id.in_(set(container_ids))).scalars())
+
+
 def build_hosts(application_id: int) -> set[str]:
   """The workers whose page shows builds of the application: those running and those their registry holds, with where
   each is deployed."""

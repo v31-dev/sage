@@ -40,6 +40,7 @@ const application = (overrides: Record<string, unknown> = {}) =>
     containers: [],
     volumes: [{ name: 'data' }],
     files: [{ id: 'f1', path: '/etc/app.conf' }],
+    kept_volumes: [],
     ...overrides,
   }) as unknown as ApplicationState
 
@@ -54,6 +55,7 @@ const stubs = {
   ContainerCard: list('data-container', 'view.headline'),
   VolumeCard: list('data-volume', 'name'),
   FileCard: list('data-file', 'path'),
+  KeptVolumeCard: { props: ['volume'], template: '<div data-kept>{{ volume.id }}</div>' },
 }
 
 async function mountPage() {

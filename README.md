@@ -244,9 +244,10 @@ Deleting a worker stops
 Sage's services on it and removes Sage's files from it, with any container a Force Delete left there. A worker with containers can't be deleted: delete its
 containers first, which deletes their domains, even when it is offline. A worker that is
 offline or broken is removed from Sage only; its VM has to be cleaned up by hand. A container deleted while its worker is
-offline (**Force Delete**) is deleted from the worker too, with its volumes' data, once the worker is back online.
+offline (**Force Delete**) is removed from the worker too once the worker is back online, with its volumes' data unless that is from
+before a platform restore: then it is listed under **Kept Data** on the worker's page.
 Adding a worker again that this Sage managed before deletes the containers still on it that Sage no longer has, with
-their volumes' data.
+their volumes' data, but for those from before a platform restore, which are only stopped.
 
 A worker records which Sage manages it, and which of its workers it is. A machine set up as one worker is refused under
 another name while the first is still in Sage, so that the first one's data isn't lost: give the machine its old name
@@ -311,9 +312,11 @@ them is usually newer than S3's. It works without S3. Volume backups whose sourc
 appear under **Backups → Unknown volumes**. Restore one from the destination volume's **Restore** dialog.
 A platform restore replaces the configuration with the backup's, keeps the S3 settings in use, if there are any, and starts the history empty. Containers are then
 stopped and show an error until they are deployed again, also when the workers kept serving while
-the manager was being recovered, and a container that isn't in the backup is removed from its worker
-with its volumes' data. The data of a volume that isn't in the backup is deleted when its
-container is next deployed, and a worker that isn't in it is no longer managed; see [Platform Backup And Restore](docs/architecture.md#platform-backup-and-restore).
+the manager was being recovered, and a container that isn't in the backup is stopped, with its
+files and volumes' data kept on its worker in `/opt/sage/containers/<id>`: restore a backup that has it and deploy it to
+use them again, or delete it under **Kept Data** on the worker's page. Deleting the worker deletes it too. The data of a volume that isn't in the backup stays in its
+container's folder there too, shown on the application's page as a volume not in use. **Add back** there makes it a volume of
+the application again, with its data from the next deploy. A worker that isn't in it is no longer managed; see [Platform Backup And Restore](docs/architecture.md#platform-backup-and-restore).
 Download a completed S3 backup from the Backups page (platform or unknown volumes) or a volume's Restore dialog.
 The link works for a minute, straight from S3. The files are encrypted; Settings → S3 shows how to open one.
 [Backing up volumes](docs/volume-backups.md) explains when a volume's backup stops its container and when a backup

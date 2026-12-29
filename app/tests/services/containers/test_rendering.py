@@ -9,7 +9,7 @@ from services.applications.deploy_input import DeployConfig
 from services.containers import rendering
 from services.containers.placement import LABELS
 from services.containers.record import Authority
-from services.containers.rendering import deployment_hash, docker_config, pinned_image, pull_command, render_placement
+from services.containers.rendering import Placed, deployment_hash, docker_config, pinned_image, pull_command, read_compose, render_placement
 
 RENDERED = Path(__file__).parent / "rendered"
 # Ids that YAML 1.2, which Compose reads, takes for numbers unless they are quoted.
@@ -235,3 +235,16 @@ def test_a_docker_config_puts_the_plugin_folders_before_its_own():
 def test_a_docker_config_rejects_non_list_plugin_folders(bad):
   with pytest.raises(ValueError, match="cliPluginsExtraDirs"):
     docker_config(bad, ("/root/.docker/cli-plugins",))
+
+
+def test_a_compose_file_is_read_back_with_its_authority_application_and_volumes():
+  deploy = dataclasses.replace(DOCKER, files=(("7777777777777777", "/f", "x"),),
+                               command="echo /opt/sage/containers/2222222222222222/volumes/8888888888888888:/x")
+  compose = render(deploy)["docker-compose.yml"][0]
+  assert read_compose(compose, AUTHORITY.container_id, "/opt/sage") == Placed(AUTHORITY, "shop-web", dict(DOCKER.volumes))
+
+
+@pytest.mark.parametrize("compose", ["", "a: [", "text", "services: {}", "services: {sage-2222222222222222: {labels: null}}",
+                                     "services: {sage-2222222222222222: {labels: null, volumes: null}}"])
+def test_a_compose_file_that_cannot_be_read_says_nothing(compose):
+  assert read_compose(compose, AUTHORITY.container_id, "/opt/sage") == Placed()

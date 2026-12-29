@@ -27,7 +27,11 @@ vi.mock('@/services/api', async importOriginal => ({
 
 const listed = (hostname: string, status: WorkerStatus) => worker(hostname, status)
 
-const application = { name: 'web', label: 'Web', project: { name: 'demo', label: 'Demo' } }
+const application = {
+  name: 'web',
+  label: 'Web',
+  project: { name: 'demo', label: 'Demo' },
+}
 
 // A domain, with its state's `status` and `error` given apart.
 const domain = ({

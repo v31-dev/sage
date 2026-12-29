@@ -8,6 +8,7 @@ from services.db.models import Application, Backup, Container, File, GlobalEnv, 
 from services.db.writes import get, merged, save_changes, trim, write
 from services.domains.callers import allowing
 from services.domains.updates import callers_changed
+from utils.common import new_id
 from utils.errors import Conflict
 from values.commands import validate_command
 from values.mounts import check_mounts, validate_file_content, validate_file_path, validate_volume_path
@@ -175,13 +176,16 @@ def delete_application(application_id: int):
 
 
 def create_volume(application_id: int, name: str, path: str, backup_schedule: dict | None = None,
-                  backup_command: str | None = None, restore_command: str | None = None) -> Volume:
+                  backup_command: str | None = None, restore_command: str | None = None, volume_id: str | None = None) -> Volume:
+  """A new volume; with `volume_id`, the one whose data is kept under that id, back in the configuration."""
   values = _volume_values(name, path, backup_schedule, backup_command, restore_command)
   with write():
     application = get(Application, Application.id == application_id)
     if application.volumes.where(Volume.name == values["name"]).exists():
       raise Conflict(f"A volume named '{values['name']}' already exists in this application.")
-    volume = Volume.create(application=application, **values)
+    if volume_id is not None and Volume.select().where(Volume.id == volume_id).exists():
+      raise Conflict("This volume is already part of an application.")
+    volume = Volume.create(application=application, id=volume_id or new_id(), **values)
     _check_mounts(application.id)
   hosts_changed(application)
   return volume

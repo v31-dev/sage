@@ -3,15 +3,16 @@ import hashlib
 import json
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from string import Template
 
 import yaml
 
 import config
 from services.applications.deploy_input import DeployConfig, parse_docker_auth_config
-from services.containers.placement import bridge_name, file_path, placement_dir, runtime_name, volume_dir
+from services.containers.placement import LABEL_APPLICATION, bridge_name, file_path, labels_authority, placement_dir, runtime_name, volume_dir
 from services.containers.record import Authority
+from utils.common import OPAQUE_ID
 from values.key_values import Pairs
 
 COMPOSE_TEMPLATE = config.TEMPLATES_DIR / "worker/application/compose.yml"
@@ -121,3 +122,26 @@ def render_placement(deploy: DeployConfig, authority: Authority, deployment_id: 
   yaml.safe_load(compose)
   return (PlacementFile(".env", env_file(deploy.env), 0o600), PlacementFile("docker-compose.yml", compose, 0o644),
           *(PlacementFile(file_path(file_id), content, 0o444) for file_id, _, content in deploy.files))
+
+
+@dataclass(frozen=True)
+class Placed:
+  """What a placement's Compose file says: the authority it was written under, its application, and where it mounts each
+  volume, by its id; nothing when it can't be read."""
+  authority: Authority | None = None
+  application: str | None = None
+  volumes: dict[str, str] = field(default_factory=dict)
+
+
+def read_compose(compose: str, container_id: str, home: str) -> Placed:
+  """`compose`, the Compose file of the container's placement, read back."""
+  try:
+    service = yaml.safe_load(compose)["services"][runtime_name(container_id)]
+    labels, mounts = service["labels"], service["volumes"]
+  except (yaml.YAMLError, KeyError, TypeError):
+    return Placed()
+  if not isinstance(labels, dict) or not isinstance(mounts, list):
+    return Placed()
+  folder = re.escape(volume_dir(home, container_id, ""))
+  matches = (re.fullmatch(rf"{folder}({OPAQUE_ID}):(.+)", str(mount)) for mount in mounts)
+  return Placed(labels_authority(labels), labels.get(LABEL_APPLICATION), {match[1]: match[2] for match in matches if match})

@@ -1,4 +1,5 @@
 """Where a container lives on its worker and how its runtime is named and labelled, all by its opaque id."""
+import posixpath
 import re
 import shlex
 
@@ -53,6 +54,12 @@ def file_path(file_id: str) -> str:
   return f"files/{file_id}"
 
 
+def move_away_command(folder: str, removed: str) -> str:
+  """Moves `folder` to `removed`, in the worker's temp folder, and prints that it did; nothing when it isn't there, and
+  the whole command ends when it can't. On one filesystem that is a single step, so what is deleted from there is never found half gone in its own place."""
+  return f"if test -d {folder}; then mkdir -p {posixpath.dirname(removed)} && mv -T {folder} {removed} && echo moved || exit 1; fi"
+
+
 def records_command(home: str, container_id: str = "*") -> str:
   """Lists the container's record and incident, or those of every container on the worker, for
   `record.parse_record_listing`."""
@@ -76,24 +83,39 @@ done"""
   return f"(set -e\n{enter_dir_or_absent(directory)}\nd=.\np={shlex.quote(directory)}\n{files})"
 
 
-# Between the directories and the records in a listing of placements.
-PLACEMENTS_END = "--- records"
+# In a listing of placements, between the Compose files and the directories, and between those and the records.
+FILES_END, PLACEMENTS_END = "--- directories", "--- records"
 
 
 def placements_command(home: str) -> str:
-  """Lists the worker's placement directories, then every record, for `parse_placements`."""
-  return (f"(set -e\n{enter_dir_or_absent(placements_dir(home))}\n"
-          'entries=$(find . -mindepth 1 -maxdepth 1 -print)\n'
+  """Lists every Compose file on the worker, then the placement directories and those of their volumes, then every record,
+  for `parse_placements`. In this order, since a Deploy removes a deleted volume's folder before it writes the Compose
+  file that no longer mounts it: a folder listed here was still there after the file was read."""
+  enter = enter_dir_or_absent(placements_dir(home))
+  return (f"(set -e\n{enter}\n"
+          'for f in ./*/docker-compose.yml; do\n'
+          '  if test -e "$f"; then p=${f#./}; awk -v p="${p%/*}" \'{ print p ":" $0 }\' "$f"; fi\n'
+          f"done) && echo '{FILES_END}' && (set -e\n{enter}\n"
+          'entries=$(find . -mindepth 1 -maxdepth 1 -print; for v in ./*/volumes/*; do if test -d "$v"; then echo "$v"; fi; done)\n'
           'test -z "$entries" || printf \'%s\\n\' "$entries" | sed \'s|^\\./||\') '
           f"&& echo '{PLACEMENTS_END}' && {records_command(home)}")
 
 
-def parse_placements(lines: list[str]) -> tuple[set[str], dict[str, TargetRead]]:
-  """The container ids of the placement directories and the records `placements_command` listed."""
-  if PLACEMENTS_END not in lines:
+def parse_placements(lines: list[str]) -> tuple[dict[str, set[str]], dict[str, TargetRead], dict[str, str]]:
+  """The volume ids of the folders in each placement directory, the records, and the Compose files' texts that
+  `placements_command` listed, each by container id."""
+  if FILES_END not in lines or PLACEMENTS_END not in lines:
     raise ValueError("Not a listing of placements.")
-  end = lines.index(PLACEMENTS_END)
-  return {name for name in lines[:end] if re.fullmatch(OPAQUE_ID, name)}, parse_record_listing(lines[end + 1:])
+  files_end, end = lines.index(FILES_END), lines.index(PLACEMENTS_END)
+  files: dict[str, list[str]] = {}
+  for container_id, _, text in (line.partition(":") for line in lines[:files_end]):
+    files.setdefault(container_id, []).append(text)
+  directories: dict[str, set[str]] = {name: set() for name in lines[files_end + 1:end] if re.fullmatch(OPAQUE_ID, name)}
+  for line in lines[files_end + 1:end]:
+    if (match := re.fullmatch(rf"({OPAQUE_ID})/volumes/({OPAQUE_ID})", line)) and match[1] in directories:
+      directories[match[1]].add(match[2])
+  return (directories, parse_record_listing(lines[end + 1:]),
+          {container_id: "\n".join(texts) for container_id, texts in files.items()})
 
 
 def runtime_name(container_id: str) -> str:

@@ -12,6 +12,7 @@ import AddVolumeButton from './AddVolumeButton.vue'
 import ApplicationHeader from './ApplicationHeader.vue'
 import ContainerCard from './ContainerCard.vue'
 import FileCard from './FileCard.vue'
+import KeptVolumeCard from './KeptVolumeCard.vue'
 import ResponseHeadersCard from './ResponseHeadersCard.vue'
 import VolumeCard from './VolumeCard.vue'
 
@@ -101,10 +102,20 @@ const {
           No volumes configured.
         </p>
 
-        <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+        <div
+          v-if="application.volumes.length > 0 || application.kept_volumes.length > 0"
+          class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3"
+        >
           <VolumeCard
             v-for="volume in application.volumes"
             :key="volume.name"
+            :application="application"
+            :volume="volume"
+            :loadApplication="loadApplication"
+          />
+          <KeptVolumeCard
+            v-for="volume in application.kept_volumes"
+            :key="volume.id"
             :application="application"
             :volume="volume"
             :loadApplication="loadApplication"

@@ -28,7 +28,7 @@ const deleting = computed(
 // The names that go with the container.
 const body = computed(() => {
   const names = props.container.domains.map(domain => domain.host ?? domain.name)
-  return `Are you sure you want to delete this container? This action cannot be undone.${
+  return `Are you sure you want to delete this container? The data of all its volumes on this worker is deleted with it, also of volumes no longer in the application. This action cannot be undone.${
     names.length ? ` Its domains are deleted with it: ${names.join(', ')}.` : ''
   }`
 })

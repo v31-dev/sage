@@ -497,13 +497,16 @@ describe('Delete', () => {
   })
 
   it.each([
-    [[], 'Are you sure you want to delete this container? This action cannot be undone.'],
+    [
+      [],
+      'Are you sure you want to delete this container? The data of all its volumes on this worker is deleted with it, also of volumes no longer in the application. This action cannot be undone.',
+    ],
     [
       [
         { host: 'shop.example.test', name: 'shop' },
         { host: null, name: 'db' },
       ],
-      'Are you sure you want to delete this container? This action cannot be undone. Its domains are deleted ' +
+      'Are you sure you want to delete this container? The data of all its volumes on this worker is deleted with it, also of volumes no longer in the application. This action cannot be undone. Its domains are deleted ' +
         'with it: shop.example.test, db.',
     ],
   ])('names the domains deleted with the container: %j', (domains, body) => {

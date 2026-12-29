@@ -125,6 +125,16 @@ export interface Worker extends WorkerListItem {
   // The copy of Sage's configuration it holds, as the manager last left it: when it was taken (null for none), and why it
   // isn't up to date; null until the manager has looked.
   platform_backup: PlatformCopy | null
+  // The folders on it of containers no longer in Sage, kept with their files and volumes; null until the manager has
+  // looked.
+  kept_folders: KeptFolder[] | null
+}
+
+export interface KeptFolder {
+  container_id: string
+  path: string
+  application: string | null
+  deleting: boolean
 }
 
 export interface PlatformCopy {
@@ -174,6 +184,9 @@ export const fetchWorkerEvents = (hostname: string, afterId?: number, limit?: nu
 
 export const cleanWorkerRegistry = (hostname: string) =>
   request<{ task_id: string }>('POST', `/workers/${hostname}/registry/cleanup`)
+
+export const deleteKeptFolder = (hostname: string, containerId: string) =>
+  request<{ task_id: string }>('DELETE', `/workers/${hostname}/kept-folders/${containerId}`)
 
 // Whether the manager can act on the worker (matches `workable` in `app/services/workers/decisions.py`):
 // SSH reachable, setup succeeded, and not being removed.
