@@ -355,6 +355,10 @@ it('shows the latest build banner with logs link and cancel when building, and h
   )
 })
 
+it('shows the name, which its label may not tell', () => {
+  expect(mountHeader(0).get('[data-name]').text()).toContain('web')
+})
+
 it('requires fresh consent to delete S3 backups after cancelling', async () => {
   setS3State('ok')
   const wrapper = mountHeader(0)

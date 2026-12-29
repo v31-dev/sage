@@ -8,7 +8,7 @@ and worker names, whether it was scheduled, how it was taken and any note in pla
 
 To restore, open **Restore** on the destination volume and pick the project, application and volume whose backups
 you want. Volumes that are gone, for example after restoring an older platform backup, are listed too, marked
-**(unknown)**. Select the backup, check the destination container and volume, then
+**(unknown)** and with their ID, which tells apart those that had the same name. Select the backup, check the destination container and volume, then
 choose **Restore here**. The destination's restore rules apply.
 
 Deleting a volume or application keeps its backups unless you select **Also delete the S3 backups**. Find retained

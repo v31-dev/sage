@@ -66,7 +66,7 @@ const stubs = {
   SelectTrigger: inline,
   SelectContent: inline,
   SelectValue: inline,
-  SelectItem: { template: '<div data-option><slot /></div>' },
+  SelectItem: { template: '<div data-option><slot /><slot name="trailing" /></div>' },
   ...menuStubs,
 }
 
@@ -694,6 +694,7 @@ describe('volumes no longer configured', () => {
       source_project_name: project,
       source_application_name: app,
       source_volume_name: volume,
+      source_volume_id: `${volume}-id`,
       ...fields,
     })
   const options = (wrapper: Wrapper, which: Parameters<typeof picker>[1]) =>
@@ -728,12 +729,18 @@ describe('volumes no longer configured', () => {
     ])
     expect(options(wrapper, 'project')).toEqual(['Demo', 'prod (unknown)'])
     expect(options(wrapper, 'application')).toEqual(['Web', 'gone (unknown)'])
-    expect(options(wrapper, 'volume')).toEqual(['data', 'logs', 'dump', 'loaded', 'data (unknown)'])
+    expect(options(wrapper, 'volume')).toEqual([
+      'data',
+      'logs',
+      'dump',
+      'loaded',
+      'data (unknown)ID: data-id',
+    ])
     expect(picker(wrapper, 'volume').props('modelValue')).toBe('data')
     expect(row(wrapper, 'b7').exists()).toBe(true)
     expect(row(wrapper, 'b1').exists()).toBe(false)
 
-    await pick(wrapper, 'volume', 'unknown:data')
+    await pick(wrapper, 'volume', 'unknown:data-id')
     expect(['b7', 'b1', 'b2', 'b3'].map(id => row(wrapper, id).exists())).toEqual([
       false,
       true,
@@ -741,9 +748,29 @@ describe('volumes no longer configured', () => {
       false,
     ])
     await pick(wrapper, 'application', 'gone')
-    expect(picker(wrapper, 'volume').props('modelValue')).toBe('unknown:cache')
+    expect(picker(wrapper, 'volume').props('modelValue')).toBe('unknown:cache-id')
     expect(row(wrapper, 'b3').exists()).toBe(true)
     expect(fetchApplication).not.toHaveBeenCalled()
+  })
+
+  it('are apart though they had the same name, each with all its backups', async () => {
+    const { wrapper } = await mountWithUnknown([
+      lost('b1', 'demo', 'web', 'uploads', { source_volume_id: 'new' }),
+      lost('b2', 'demo', 'web', 'uploads', { source_volume_id: 'old' }),
+      lost('b3', 'demo', 'web', 'media', { source_volume_id: 'new' }),
+    ])
+    expect(options(wrapper, 'volume').slice(4)).toEqual([
+      'uploads (unknown)ID: new',
+      'uploads (unknown)ID: old',
+    ])
+    const shown = () => ['b1', 'b2', 'b3'].filter(id => row(wrapper, id).exists())
+
+    await pick(wrapper, 'volume', 'unknown:new')
+    expect(shown()).toEqual(['b1', 'b3'])
+    expect(wrapper.get('[data-id]').text()).toBe('new')
+    await pick(wrapper, 'volume', 'unknown:old')
+    expect(shown()).toEqual(['b2'])
+    expect(wrapper.get('[data-id]').text()).toBe('old')
   })
 
   it('are not named while the projects that could have them are not loaded', async () => {
@@ -770,16 +797,16 @@ describe('volumes no longer configured', () => {
     settle.reject(new Error('Application not found.'))
     await flushPromises()
     expect(wrapper.text()).toContain('Application not found.')
-    await pick(wrapper, 'volume', 'unknown:old')
+    await pick(wrapper, 'volume', 'unknown:old-id')
     expect(wrapper.text()).not.toContain('Application not found.')
     expect(row(wrapper, 'b1').exists()).toBe(true)
 
     await pick(wrapper, 'application', 'db')
-    await pick(wrapper, 'volume', 'unknown:old')
+    await pick(wrapper, 'volume', 'unknown:old-id')
     expect(row(wrapper, 'b1').exists()).toBe(true)
     settle.resolve({ volumes: [{ id: 'v9', name: 'new' }] } as unknown as Application)
     await flushPromises()
-    expect(picker(wrapper, 'volume').props('modelValue')).toBe('unknown:old')
+    expect(picker(wrapper, 'volume').props('modelValue')).toBe('unknown:old-id')
   })
 
   it('say so when the projects cannot be loaded', async () => {

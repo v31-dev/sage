@@ -122,7 +122,7 @@ const stack = computed(() => {
               <span class="truncate font-mono text-muted-foreground" :title="tunnel.name">
                 {{ tunnel.name }}
               </span>
-              <CopyButton compact :text="tunnel.name" class="shrink-0" />
+              <CopyButton place="text" :text="tunnel.name" />
             </div>
           </div>
         </div>

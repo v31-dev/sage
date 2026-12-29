@@ -68,6 +68,14 @@ beforeEach(() => {
   vi.mocked(updateVolume).mockReset()
 })
 
+it('shows the ID of a volume', () => {
+  const wrapper = mount(VolumeCard, {
+    props: { application, volume: volume(), loadApplication: async () => {} },
+    global: { stubs },
+  })
+  expect(wrapper.get('[data-id]').text()).toBe('v2')
+})
+
 describe('adding a volume back', () => {
   const mountKept = (name: string | null, path: string | null, deleting = false) =>
     mount(AddVolumeButton, {

@@ -280,7 +280,7 @@ onUnmounted(() => {
                   <InputGroupAddon><Lock /></InputGroupAddon>
                   <InputGroupInput :id="fieldId(field.key)" :model-value="field.value" readonly />
                   <InputGroupAddon v-if="field.value" align="inline-end">
-                    <CopyButton compact :text="field.value" />
+                    <CopyButton place="input" :text="field.value" />
                   </InputGroupAddon>
                 </InputGroup>
                 <CustomInput

@@ -178,11 +178,11 @@ async function onConfirmResync() {
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div>
           <Label>IP</Label>
-          <div class="mt-0.5 flex items-center gap-1">
-            <p class="font-mono text-sm text-muted-foreground break-all">
+          <div class="mt-0.5 flex items-center gap-1.5 text-sm">
+            <p class="font-mono text-muted-foreground break-all">
               {{ props.worker.address || '-' }}
             </p>
-            <CopyButton v-if="props.worker.address" :text="props.worker.address" compact />
+            <CopyButton v-if="props.worker.address" :text="props.worker.address" place="text" />
           </div>
         </div>
 

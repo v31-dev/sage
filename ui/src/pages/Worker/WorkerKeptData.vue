@@ -49,9 +49,9 @@ async function onConfirmDelete(folder: KeptFolder) {
           <span class="font-medium">{{ applicationOf(folder) }}</span>
           <span class="ml-2 text-muted-foreground">App folder</span>
         </div>
-        <div class="flex min-w-0 items-center gap-1">
-          <p class="font-mono text-xs text-muted-foreground break-all">{{ folder.path }}</p>
-          <CopyButton :text="folder.path" compact />
+        <div class="flex min-w-0 items-center gap-1.5 text-xs">
+          <p class="font-mono text-muted-foreground break-all">{{ folder.path }}</p>
+          <CopyButton :text="folder.path" place="text" />
           <div class="ml-auto shrink-0">
             <ConfirmationButton
               triggerText="Delete"

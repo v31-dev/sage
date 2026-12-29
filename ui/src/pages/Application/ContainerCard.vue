@@ -31,6 +31,7 @@ import {
   refusal,
 } from '@/services/api'
 import ContainerStatus from '@/components/ContainerStatus.vue'
+import CopyableId from '@/components/CopyableId.vue'
 import DomainCard from '@/components/DomainCard.vue'
 import DomainDialog from '@/components/DomainDialog.vue'
 import ResourceEventsButton from '@/components/ResourceEventsButton.vue'
@@ -105,6 +106,8 @@ async function onAcknowledgeRestore() {
             </RouterLink>
             <StateIndicator v-if="workerIndicator" v-bind="workerIndicator" show-label />
           </dd>
+          <dt class="text-muted-foreground">ID</dt>
+          <dd class="flex min-w-0"><CopyableId :id="props.container.id" /></dd>
           <template v-if="props.application.type === 'git' && props.container.build">
             <dt class="text-muted-foreground">Build</dt>
             <dd class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">

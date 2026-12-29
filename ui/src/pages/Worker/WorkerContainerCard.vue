@@ -14,6 +14,7 @@ import {
 
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import ContainerStatus from '@/components/ContainerStatus.vue'
+import CopyableId from '@/components/CopyableId.vue'
 import { type Container, type Worker, deleteContainer } from '@/services/api'
 import SectionTitle from '@/components/SectionTitle.vue'
 
@@ -59,9 +60,7 @@ async function onConfirmForceDelete() {
     <CardHeader class="flex items-center justify-between">
       <CardTitle>
         <SectionTitle
-          :title="
-            props.container.application.project.name + '-' + props.container.application.label
-          "
+          :title="`${props.container.application.project.name}-${props.container.application.name}`"
         />
       </CardTitle>
       <CardAction v-if="showForceDelete">
@@ -80,7 +79,8 @@ async function onConfirmForceDelete() {
       </CardAction>
     </CardHeader>
 
-    <CardContent>
+    <CardContent class="space-y-2">
+      <CopyableId :id="props.container.id" labelled />
       <ContainerStatus :container="props.container" />
     </CardContent>
 

@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { ArchiveRestore } from '@lucide/vue'
+import CopyableId from '@/components/CopyableId.vue'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -40,7 +41,7 @@ import {
 import VolumeBackupRow from './VolumeBackupRow.vue'
 
 // Lists a volume's backups, newest first, defaulting to this volume and switching when another project, application
-// or volume is picked at the top. Volumes no longer configured are picked too, by the names their backups recorded.
+// or volume is picked at the top. Volumes no longer configured are picked too, each by its ID and the names its backups recorded.
 // One row's restore or note editor is open at a time.
 const props = defineProps<{
   application: Application
@@ -67,6 +68,7 @@ interface Option {
   value: string
   label: string
   unknown?: boolean
+  id?: string
 }
 
 // The usable backups of unknown volumes, followed while the dialog is open. A corrupted one can't be restored, so it is
@@ -131,12 +133,19 @@ const unknownHere = computed(() =>
 )
 // A volume name has no colon, so an unknown volume is told from a configured one of the same name.
 const UNKNOWN = 'unknown:'
+// The unknown volumes by ID, as their names can repeat, each under its newest backup's name for it.
+const unknownVolumes = computed<Option[]>(() => {
+  const names = new Map<string, string>()
+  for (const { source_volume_id: id, source_volume_name: name } of unknownHere.value) {
+    if (id && !names.has(id)) names.set(id, name ?? id)
+  }
+  return [...names]
+    .map(([id, label]) => ({ value: UNKNOWN + id, label, unknown: true, id }))
+    .sort((a, b) => a.label.localeCompare(b.label))
+})
 const volumeOptions = computed<Option[]>(() => [
   ...sourceVolumes.value.map(volume => ({ value: volume.name, label: volume.name })),
-  ...withUnknown(
-    [],
-    unknownHere.value.map(backup => backup.source_volume_name)
-  ).map(option => ({ ...option, value: UNKNOWN + option.value })),
+  ...unknownVolumes.value,
 ])
 const chosen = computed(
   () => volumeOptions.value.find(option => option.value === sourceVolume.value) ?? null
@@ -154,7 +163,7 @@ const followed = useWatchedState<Backup[]>({
 })
 const backups = computed(() =>
   unknown.value
-    ? unknownHere.value.filter(backup => backup.source_volume_name === chosen.value!.label)
+    ? unknownHere.value.filter(backup => backup.source_volume_id === chosen.value!.id)
     : (followed.data.value ?? [])
 )
 watch(backups, showBackups)
@@ -392,12 +401,16 @@ watch(isOpen, open => {
             <SelectContent>
               <SelectItem v-for="option in volumeOptions" :key="option.value" :value="option.value"
                 >{{ option.label
-                }}<span v-if="option.unknown" class="text-muted-foreground">
-                  (unknown)</span
+                }}<span v-if="option.unknown" class="text-muted-foreground"> (unknown)</span
+                ><template v-if="option.id" #trailing
+                  ><span class="text-xs text-muted-foreground"
+                    >ID: <span class="font-mono">{{ option.id }}</span></span
+                  ></template
                 ></SelectItem
               >
             </SelectContent>
           </Select>
+          <CopyableId v-if="chosen?.id" :id="chosen.id" labelled />
         </div>
       </div>
 

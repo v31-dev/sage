@@ -12,6 +12,7 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
+import CopyableId from '@/components/CopyableId.vue'
 import CopyButton from '@/components/CopyButton.vue'
 import SectionTitle from '@/components/SectionTitle.vue'
 import { TONES } from '@/lib/tone'
@@ -66,10 +67,15 @@ async function onConfirmDelete() {
           <TriangleAlert :class="['size-4', TONES.warning.text]" aria-hidden="true" />
         </SectionTitle>
       </CardTitle>
-      <CardDescription class="break-all font-mono text-xs">
-        <p v-if="known" data-known>{{ known }}</p>
-        <p>{{ props.volume.id }}</p>
-      </CardDescription>
+      <div class="space-y-1.5">
+        <CardDescription v-if="props.volume.name" class="text-xs" data-known>
+          Name: <span class="break-all font-mono">{{ props.volume.name }}</span>
+        </CardDescription>
+        <CardDescription v-if="props.volume.path" class="text-xs" data-known>
+          Path: <span class="break-all font-mono">{{ props.volume.path }}</span>
+        </CardDescription>
+        <CopyableId :id="props.volume.id" labelled />
+      </div>
       <CardAction>
         <ConfirmationButton
           triggerText="Delete"
@@ -93,9 +99,9 @@ async function onConfirmDelete() {
       </p>
       <div v-for="folder in props.volume.folders" :key="folder.path" data-kept-volume-folder>
         <p class="font-medium">{{ folder.worker }}</p>
-        <div class="flex items-center gap-1">
-          <p class="break-all font-mono text-xs text-muted-foreground">{{ folder.path }}</p>
-          <CopyButton :text="folder.path" compact />
+        <div class="flex items-center gap-1.5 text-xs">
+          <p class="break-all font-mono text-muted-foreground">{{ folder.path }}</p>
+          <CopyButton :text="folder.path" place="text" />
         </div>
       </div>
     </CardContent>

@@ -99,6 +99,10 @@ beforeEach(() => {
   setActivePinia(createPinia())
 })
 
+it('shows its ID', () => {
+  expect(mountCard().get('[data-id]').text()).toBe('c1')
+})
+
 describe('an incomplete restore', () => {
   it('binds the confirmation to one incident and follows changes to its eligibility', async () => {
     const loadApplication = vi.fn(async () => {})

@@ -158,13 +158,19 @@ const repoURL = computed(() => {
         </p>
       </div>
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div data-name>
+          <Label>Name</Label>
+          <p class="font-mono text-sm text-muted-foreground break-all">
+            {{ props.application.name }}
+          </p>
+        </div>
         <div>
           <Label>Type</Label>
           <p class="text-sm text-muted-foreground">
             {{ props.application.type || '-' }}
           </p>
         </div>
-        <div v-if="props.application.type === 'docker'" class="sm:col-span-2">
+        <div v-if="props.application.type === 'docker'" class="sm:col-span-2 lg:col-span-1">
           <Label>Image</Label>
           <p class="font-mono text-sm text-muted-foreground break-all">
             {{ props.application.image || '-' }}

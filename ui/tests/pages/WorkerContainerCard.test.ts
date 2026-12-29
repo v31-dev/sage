@@ -35,6 +35,13 @@ describe("the worker page's container card", () => {
   beforeEach(() => {
     setActivePinia(createPinia())
   })
+  it('is named as the kept data beside it is, with its ID', () => {
+    const application = { name: 'web', label: 'Shop', project: { name: 'demo', label: 'Demo' } }
+    const wrapper = mountCard('online', { application })
+    expect(wrapper.get('[data-slot=card-title]').text()).toBe('demo-web')
+    expect(wrapper.get('[data-id]').text()).toBe('c1')
+  })
+
   it.each(['offline', 'broken'] as const)(
     'offers Force Delete as an icon while the worker is %s',
     status => {

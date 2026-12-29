@@ -90,6 +90,7 @@ it('shows each project with its own applications, source, links, and active coun
 
   expect(shop).toContain('shop label')
   expect(shop).toContain('shop description')
+  expect(cards[0]!.get('[data-name]').text()).toBe('shop')
   expect(shop).toContain('WEB')
   expect(shop).toContain('nginx:latest')
   expect(shop).toContain('https://github.com/org/api')

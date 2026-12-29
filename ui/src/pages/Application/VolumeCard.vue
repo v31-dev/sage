@@ -35,6 +35,7 @@ import {
   updateVolume,
 } from '@/services/api'
 import SectionTitle from '@/components/SectionTitle.vue'
+import CopyableId from '@/components/CopyableId.vue'
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import EditButton from '@/components/EditButton.vue'
 import { useAppStore } from '@/stores/app'
@@ -158,9 +159,10 @@ async function onClickConfirmDelete() {
       <CardTitle>
         <SectionTitle :title="props.volume.name" />
       </CardTitle>
-      <CardDescription class="break-all font-mono text-xs" data-volume-path>
-        {{ props.volume.path }}
+      <CardDescription class="text-xs">
+        Path: <span class="break-all font-mono" data-volume-path>{{ props.volume.path }}</span>
       </CardDescription>
+      <CopyableId :id="props.volume.id" labelled />
       <CardAction>
         <div class="flex items-center gap-1">
           <EditButton :saving="isClickedEditVolumeConfirm" @click="openEditVolumeDialog" />

@@ -32,6 +32,9 @@ const visibleApplications = computed(() => props.applications ?? props.project.a
   <Card>
     <CardHeader class="border-b">
       <CardTitle><SectionTitle :title="props.project.label" :size="3" /></CardTitle>
+      <CardDescription class="text-xs">
+        Name: <span class="break-all font-mono" data-name>{{ props.project.name }}</span>
+      </CardDescription>
       <CardDescription v-if="props.project.description">
         {{ props.project.description }}
       </CardDescription>

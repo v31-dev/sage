@@ -63,17 +63,17 @@ describe('KeptVolumeCard', () => {
       expect.stringContaining('/opt/sage/containers/on-w1/volumes/v1'),
       expect.stringContaining('/opt/sage/containers/on-w2/volumes/v1'),
     ])
+    expect(wrapper.get('[data-id]').text()).toBe('v1')
     expect(button.attributes('data-body')).toContain('deleted from w1, w2.')
   })
 
   it.each([
-    ['uploads', '/app/uploads', 'uploads · /app/uploads'],
-    [null, '/app/uploads', '/app/uploads'],
-    [null, null, undefined],
+    ['uploads', '/app/uploads', ['Name: uploads', 'Path: /app/uploads']],
+    [null, '/app/uploads', ['Path: /app/uploads']],
+    [null, null, []],
   ])('names it by what is still known: %s, %s', (name, path, known) => {
     const { wrapper } = mountCard(kept({ name, path }))
-    expect(wrapper.find('[data-known]').exists()).toBe(known !== undefined)
-    if (known) expect(wrapper.get('[data-known]').text()).toBe(known)
+    expect(wrapper.findAll('[data-known]').map(line => line.text())).toEqual(known)
   })
 
   it('deletes it and loads the application again', async () => {

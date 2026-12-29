@@ -42,8 +42,8 @@ async function onConfirmDelete() {
       <CardTitle>
         <SectionTitle :title="name" />
       </CardTitle>
-      <CardDescription class="break-all font-mono text-xs" data-file-path>
-        {{ props.file.path }}
+      <CardDescription class="text-xs">
+        Path: <span class="break-all font-mono" data-file-path>{{ props.file.path }}</span>
       </CardDescription>
       <CardAction>
         <div class="flex items-center gap-1">
