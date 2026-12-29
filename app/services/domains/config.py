@@ -1,14 +1,15 @@
 import hashlib
 import json
 import re
-from dataclasses import asdict, dataclass
+import shlex
+from dataclasses import dataclass
 
 import config
-from services.applications.rules import response_headers
 from services.containers.placement import runtime_name
-from services.db.models import Container, Domain, DomainCaller
-from services.workers.rendering import REGISTRY_NAME, worker_scope
+from services.db.models import Container, Domain, DomainCaller, GlobalEnv
+from services.workers.rendering import REGISTRY_NAME
 from utils.common import OPAQUE_ID, enter_dir_or_absent, fill
+from values.headers import refers_to_env, resolve_response_headers, response_headers
 
 ROUTING_TEMPLATES = {
     "public": "service_public.yml",
@@ -25,18 +26,6 @@ ROUTE_HEADER = "# sage-domain"
 RESERVED_DOMAIN_NAMES = {"core", "int", "discovery"}
 # Sage's own names under a worker's subdomain, which no internal or TCP domain takes.
 RESERVED_INTERNAL_NAMES = {REGISTRY_NAME}
-# The fields of a Domain's application that its route carries (`DomainConfig.capture`).
-ROUTE_FIELDS = {"response_headers"}
-
-
-def domain_scope(domain_id: str | None = None) -> str:
-  """The queue's scope of the Domain and its DNS records; without an id, of every Domain."""
-  return f"domain:{domain_id}" if domain_id else "domain"
-
-
-def route_scope(hostname: str, domain_id: str) -> str:
-  """The queue's scope of the Domain's routing file on the worker."""
-  return f"{worker_scope(hostname)}:routing:{domain_id}"
 
 
 def domain_artifact_name(kind: str, domain_id: str) -> str:
@@ -75,6 +64,13 @@ def parse_route_listing(lines: list[str]) -> dict[str, str | None]:
   return routes
 
 
+def remove_unreadable_command(path: str) -> str:
+  """Removes the routing file at `path` if it holds what stops Traefik from loading any file (`values.routing`), a
+  `{{` or half of a character escaped as JSON does, and prints `removed` when it did."""
+  quoted = shlex.quote(path)
+  return (f"if test -f {quoted} && grep -qiE '\\{{\\{{|\\\\ud[89a-f]' {quoted}; then rm -f -- {quoted} && echo removed; fi")
+
+
 def validate_port(port) -> int:
   if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
     raise ValueError(f"Invalid port {port!r}: must be a number from 1 to 65535.")
@@ -107,7 +103,7 @@ def allowed_origins(domain: Domain, base_domain: str) -> tuple[str, ...]:
 class DomainConfig:
   """What a domain's routing and DNS are rendered from. `worker` is where its route goes, its container's; `callers`
   are the containers of the applications allowed to call an internal or TCP one, as (worker, container id,
-  application id)."""
+  application id); `refusal` is why its route can't be written, when its headers' references can't be filled in."""
   domain_id: str
   type: str
   host: str | None
@@ -118,24 +114,43 @@ class DomainConfig:
   headers: tuple[tuple[str, str], ...]
   callers: tuple[tuple[str, str, int], ...]
   templates: str
+  refusal: str | None = None
 
   @classmethod
   def capture(cls, domain: Domain, base_domain: str, templates: str = ROUTING_DIGEST):
     container = domain.container
+    if domain.type == "tcp":
+      headers, refusal = {}, None
+    elif refers_to_env(container.application.response_headers):
+      application = container.application
+      headers, refusal = resolve_response_headers(
+          application.response_headers, application.env or "", application.project.env or "",
+          GlobalEnv.get_by_id(1).env or "")
+    else:
+      headers, refusal = response_headers(container.application.response_headers), None
     return cls(
         domain_id=domain.id, type=domain.type, host=host(domain, base_domain), port=domain.port,
         worker=container.worker_id, container_id=domain.container_id, cors_origins=allowed_origins(domain, base_domain),
-        headers=tuple(sorted(response_headers(container.application.response_headers).items()))
-        if domain.type != "tcp" else (),
+        headers=tuple(sorted(headers.items())),
         callers=tuple(sorted((caller.worker_id, caller.id, caller.application_id) for caller in Container.select().join(
             DomainCaller, on=(DomainCaller.application == Container.application)).where(DomainCaller.domain == domain.id)))
         if domain.type != "public" else (),
-        templates=templates,
+        templates=templates, refusal=refusal,
     )
 
   @property
   def content_hash(self) -> str:
-    return hashlib.sha256(json.dumps(asdict(self), sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(json.dumps({
+        "domain_id": self.domain_id, "type": self.type, "host": self.host, "port": self.port,
+        "worker": self.worker, "container_id": self.container_id, "cors_origins": self.cors_origins,
+        "headers": self.headers, "templates": self.templates,
+    }, sort_keys=True).encode()).hexdigest()
+
+  @property
+  def dns_hash(self) -> str:
+    """Hash of everything `dns_records()` depends on, independent of route-only fields and callers."""
+    key = ("public", self.host, self.worker) if self.type == "public" else ("none",)
+    return hashlib.sha256(json.dumps(key).encode()).hexdigest()
 
   @property
   def workers(self) -> tuple[str, ...]:
@@ -156,7 +171,8 @@ class DomainConfig:
     template = (config.TEMPLATES_DIR / "worker/traefik" / ROUTING_TEMPLATES[self.type]).read_text()
     return fill(template, {"ID": self.domain_id, "FINGERPRINT": self.content_hash, "HOST": self.host,
                            "SERVICE": runtime_name(self.container_id), "PORT": self.port,
-                           "CORS_ORIGINS": json.dumps(list(self.cors_origins)), "HEADERS": json.dumps(dict(self.headers))})
+                           "CORS_ORIGINS": json.dumps(list(self.cors_origins), ensure_ascii=False),
+                           "HEADERS": json.dumps(dict(self.headers), ensure_ascii=False)})
 
   def dns_records(self, tunnel: dict | None) -> dict[str, str]:
     if self.type != "public":

@@ -9,7 +9,6 @@ from urllib.parse import urlparse
 
 from services.applications.deploy_input import DeployConfig
 from services.containers.rendering import DIGEST
-from values.key_values import without_keys
 
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 # The line of a build's metadata file (`buildx build --metadata-file`) that names the image it pushed.
@@ -23,7 +22,7 @@ TAG = re.compile(r"[0-9a-f]+-[0-9a-f]+")
 
 
 # A Git application's repository: `<url>.git[#<ref>][:<folder>]`.
-REPO = re.compile(r"(?P<url>https?://[\w.-]+/[\w.-]+/[\w.-]+\.git)(?:#(?P<ref>[\w.-]+))?(?::(?P<folder>[\w./-]+))?")
+REPO = re.compile(r"(?P<url>https?://[\w.-]+/[\w.-]+/[\w.-]+\.git)(?:#(?P<ref>[\w.-]+))?(?::(?P<folder>[\w./-]+))?", re.ASCII)
 
 
 def parse_repo(repo: str) -> tuple[str, str, str]:
@@ -58,7 +57,7 @@ def build_hash(deploy: DeployConfig) -> str:
   """What a build of the application's inputs takes besides its commit: the repository, the Dockerfile's path, the
   build args and the build secrets (only their hash) but its `GIT_AUTH_TOKEN`, which only lets it fetch, their
   references filled in."""
-  secrets = without_keys(deploy.build_secrets, ("GIT_AUTH_TOKEN",))
+  secrets = json.dumps([[name, value] for name, value in deploy.build_secrets if name != "GIT_AUTH_TOKEN"])
   return hashlib.sha256(json.dumps({"repo": deploy.repo, "path": deploy.path, "args": deploy.args,
                                     "secrets": hashlib.sha256(secrets.encode()).hexdigest()},
                                    sort_keys=True).encode()).hexdigest()
@@ -120,6 +119,17 @@ def vanished(answers: Mapping[str, str], probe: str, manifests: Mapping[str, str
   if answers.get(probe) != "200":
     return set()
   return {key for key, url in manifests.items() if answers.get(url) == "404"}
+
+
+def build_outcome(build: str | None, task: str | None) -> str:
+  """How a build that the queue doesn't hold ended, from the status of its row and of its task (None without one):
+  `succeeded`, `failed`, `cancelled`, `interrupted`, also when one is still stored as open, or `gone` when nothing tells.
+  Its own row comes first, since the end of its task may not have been stored."""
+  if build in ("succeeded", "failed", "cancelled"):
+    return build
+  if task in ("failed", "cancelled"):
+    return task
+  return "gone" if build is None and task in (None, "completed") else "interrupted"
 
 
 def build_worker(enabled: Sequence[str], online: set[str], targets: Sequence[str], load: Mapping[str, int]) -> str | None:

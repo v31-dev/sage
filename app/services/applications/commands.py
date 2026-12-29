@@ -1,6 +1,6 @@
-from services.applications.rules import (apply_type, check_mounts, validate_backup_schedule, validate_cpu_limit, validate_emergency_mode,
-                                         validate_file_content, validate_file_path, validate_health_check, validate_image, validate_memory_limit,
-                                         validate_repo, validate_response_headers, validate_volume_commands, validate_volume_path)
+from services.applications.rules import (apply_type, validate_backup_schedule, validate_cpu_limit, validate_dockerfile_path, validate_emergency_mode,
+                                         validate_health_check, validate_image, validate_memory_limit, validate_repo, validate_response_headers,
+                                         validate_volume_commands)
 from services.applications.transfer import application_export, project_export, read_file
 from services.applications.updates import application_changed, build_hosts, container_changed, hosts_changed
 from services.backups.catalog import UNFINISHED
@@ -8,7 +8,10 @@ from services.db.models import Application, Backup, Container, File, GlobalEnv, 
 from services.db.writes import get, merged, save_changes, trim, write
 from services.domains.callers import allowing
 from services.domains.updates import callers_changed
+from utils.common import new_id
 from utils.errors import Conflict
+from values.commands import validate_command
+from values.mounts import check_mounts, validate_file_content, validate_file_path, validate_volume_path
 from values.names import derive_name
 
 PROJECT_FIELDS = ("label", "description", "env")
@@ -41,10 +44,11 @@ def _count_containers(application_id: int):
 
 
 def _checked_type(config: dict):
-  """Clears in `config` what the other type uses and checks the image or repository left."""
+  """Clears in `config` what the other type uses and checks the image or repository and Dockerfile path left."""
   apply_type(config)
   validate_image(config["image"])
   validate_repo(config["repo"])
+  validate_dockerfile_path(config["path"])
 
 
 def _volume_values(name: str | None, path: str | None, backup_schedule: dict | None = None,
@@ -88,7 +92,7 @@ def patch_project(name: str, fields: dict) -> tuple[Project, set[str]]:
   return project, changed
 
 
-def patch_global_env(fields: dict) -> GlobalEnv:
+def patch_global_env(fields: dict) -> tuple[GlobalEnv, set[str]]:
   """Saves the global env (`env`); every application's inputs may read it, so their pages are sent again when it
   changed."""
   with write():
@@ -97,7 +101,7 @@ def patch_global_env(fields: dict) -> GlobalEnv:
     applications = list(Application.select()) if changed else []
   for application in applications:
     _shown_changed(application)
-  return global_env
+  return global_env, changed
 
 
 def delete_project(name: str):
@@ -135,6 +139,8 @@ def patch_application(application_id: int, fields: dict) -> set[str]:
     config = merged(application, fields, APPLICATION_FIELDS)
     if TYPE_FIELDS & set(fields):
       _checked_type(config)
+    if "command" in fields:
+      config["command"] = validate_command(config["command"])
     if "response_headers" in fields:
       config["response_headers"] = validate_response_headers(config["response_headers"])
     if "health_check" in fields:
@@ -160,8 +166,7 @@ def check_application_deletion(application_id: int) -> Application:
 
 
 def delete_application(application_id: int):
-  """Deletes the application, refused as `check_application_deletion` says, with its volumes, their backup rows and
-  its builds."""
+  """Deletes the application, refused as `check_application_deletion` says, with its volumes and builds."""
   with write():
     application = check_application_deletion(application_id)
     build_workers, callers = build_hosts(application_id), allowing(application_id)
@@ -171,13 +176,16 @@ def delete_application(application_id: int):
 
 
 def create_volume(application_id: int, name: str, path: str, backup_schedule: dict | None = None,
-                  backup_command: str | None = None, restore_command: str | None = None) -> Volume:
+                  backup_command: str | None = None, restore_command: str | None = None, volume_id: str | None = None) -> Volume:
+  """A new volume; with `volume_id`, the one whose data is kept under that id, back in the configuration."""
   values = _volume_values(name, path, backup_schedule, backup_command, restore_command)
   with write():
     application = get(Application, Application.id == application_id)
     if application.volumes.where(Volume.name == values["name"]).exists():
       raise Conflict(f"A volume named '{values['name']}' already exists in this application.")
-    volume = Volume.create(application=application, **values)
+    if volume_id is not None and Volume.select().where(Volume.id == volume_id).exists():
+      raise Conflict("This volume is already part of an application.")
+    volume = Volume.create(application=application, id=volume_id or new_id(), **values)
     _check_mounts(application.id)
   hosts_changed(application)
   return volume
@@ -187,7 +195,7 @@ def patch_volume(volume_id: str, fields: dict) -> Volume:
   with write():
     volume = get(Volume, Volume.id == volume_id)
     config = merged(volume, fields, VOLUME_FIELDS)
-    validate_volume_path(config["path"])
+    config["path"] = validate_volume_path(config["path"])
     config["backup_schedule"] = validate_backup_schedule(config["backup_schedule"])
     validate_volume_commands(config["backup_command"], config["restore_command"])
     if config["name"] != volume.name and Volume.select().where(
@@ -201,8 +209,8 @@ def patch_volume(volume_id: str, fields: dict) -> Volume:
 
 
 def delete_volume(volume_id: str):
-  """Deletes the volume; refused while one of its backups is running, or while a container of its application is being
-  deployed (its intent), whose Deploy checks its volumes once that intent is recorded."""
+  """Deletes the volume; refused while one of its backups is running, or while a Deploy asked of a container of its
+  application isn't done (its intent)."""
   with write():
     volume = get(Volume, Volume.id == volume_id)
     if Backup.select().where((Backup.source_volume_id == volume_id) & Backup.status.in_(UNFINISHED)).exists():
@@ -258,6 +266,7 @@ def _import_application(project: Project, name: str, label: str | None, descript
       raise ValueError("label is required.")
     config = {field: trim(content[field]) for field in IMPORTED_FIELDS}
     _checked_type(config)
+    validate_command(config["command"])
     application = Application.create(project=project, name=name, label=label, description=description,
                                      response_headers=validate_response_headers(content["response_headers"]),
                                      health_check=validate_health_check(content["health_check"]),

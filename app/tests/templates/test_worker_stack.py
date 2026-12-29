@@ -51,7 +51,7 @@ class TestVectorConfig:
   def test_it_posts_to_the_log_route_with_the_workers_name(self):
     sink = vector_sink()
     assert sink["uri"] == "http://${IP}:${INGEST_PORT}/api/vector/logs"
-    assert sink["request"]["headers"]["X-Node-Name"] == "${HOSTNAME}"
+    assert sink["request"]["headers"] == {"X-Node-Name": "${HOSTNAME}", "X-Node-ID": "${NODE_ID}"}
 
   def test_it_ships_the_containers_through_the_transform_that_picks_them(self):
     config_ = vector_config()
@@ -71,8 +71,9 @@ class TestTelegrafConfig:
   def test_it_is_toml_with_the_inputs_the_manager_reads(self):
     assert set(telegraf_config()["inputs"]) == {"cpu", "mem", "system", "disk", "net", "docker", "net_response", "file"}
 
-  def test_it_reads_the_workers_boot_id(self):
-    (boot,) = telegraf_config()["inputs"]["file"]
+  def test_it_reads_the_workers_boot_id_and_dockers_process(self):
+    boot, docker = telegraf_config()["inputs"]["file"]
+    assert docker == {**boot, "files": ["/host/run/docker.pid"], "name_override": "docker_pid"}
     assert boot == {"files": ["/proc/sys/kernel/random/boot_id"], "data_format": "value", "data_type": "string",
                     "name_override": "boot"}
 
@@ -92,7 +93,7 @@ class TestTelegrafConfig:
 
   def test_it_measures_the_filesystem_of_the_directory_it_has_mounted(self):
     (disk,) = telegraf_config()["inputs"]["disk"]
-    mounts = [v.split(":")[1] for v in telegraf_service()["volumes"] if v.endswith("/telegraf:/etc/telegraf:ro")]
+    mounts = [v.split(":")[1] for v in telegraf_service()["volumes"] if isinstance(v, str) and v.endswith("/telegraf:/etc/telegraf:ro")]
     assert disk["mount_points"] == ["/etc/telegraf"] and mounts == ["/etc/telegraf"]
 
   def test_every_label_of_a_placement_comes_through_as_a_tag_the_reports_keep(self):
@@ -142,7 +143,11 @@ class TestTelegrafService:
   def test_the_socket_and_the_configuration_are_read_only(self):
     volumes = telegraf_service()["volumes"]
     assert "/var/run/docker.sock:/var/run/docker.sock:ro" in volumes
-    assert all(v.endswith(":ro") for v in volumes)
+    assert all(v["read_only"] if isinstance(v, dict) else v.endswith(":ro") for v in volumes)
+
+  def test_it_sees_dockers_process_and_nothing_mounted_beside_it(self):
+    (run,) = [v for v in telegraf_service()["volumes"] if isinstance(v, dict)]
+    assert run == {"type": "bind", "source": "/run", "target": "/host/run", "read_only": True, "bind": {"recursive": "disabled"}}
 
   def test_it_runs_as_a_user_in_the_sockets_group_on_the_host_network(self):
     service = telegraf_service()

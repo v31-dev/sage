@@ -1,8 +1,9 @@
 """Encryption of backup files, one format for platform backups and volume archives.
 
 A backup is `openssl enc -aes-256-cbc -pbkdf2 -salt` of the file, followed by the 32 bytes
-of an HMAC-SHA256 of that ciphertext (encrypt-then-MAC), both from ENCRYPTION_KEY. The
-worker scripts `backup.sh` and `restore_stage.sh` write and read the same format for volumes.
+of an HMAC-SHA256 of that ciphertext (encrypt-then-MAC), both from one passphrase: ENCRYPTION_KEY
+for a platform backup, and for a volume archive a key derived from it (`volume_key`), since the
+worker scripts `backup.sh` and `restore_stage.sh`, which write and read that one, hold it.
 The files stream through openssl, so memory stays flat however large they are, and any
 machine with openssl can read one (see the commands on Settings → S3).
 """
@@ -23,6 +24,12 @@ _PASSPHRASE_ENV = "SAGE_BACKUP_PASSPHRASE"
 
 class BackupDecryptError(Exception):
   """The file can't be read with this key; the message completes "the backup …"."""
+
+
+def volume_key() -> str:
+  """The passphrase of volume archives. It can't be turned back into ENCRYPTION_KEY, so a worker that holds it can read
+  no platform backup, nor what the database encrypts."""
+  return hashlib.sha256(f"sage-volume-key:{get_env('ENCRYPTION_KEY')}\n".encode()).hexdigest()
 
 
 def _mac_key(passphrase: str) -> bytes:

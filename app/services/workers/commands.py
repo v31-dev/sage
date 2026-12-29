@@ -8,8 +8,15 @@ from utils.errors import Conflict
 WORKER_FIELDS = ("subdomain", "builds")
 
 
-def add_worker(hostname: str, subdomain: str | None) -> Worker:
-  """Adds the worker; the worker list is told."""
+def refuse_known_machine(node_id: str | None):
+  """Refuses a machine that is a worker already, under whatever name; each command that records one asks in its
+  transaction."""
+  if node_id is not None and (worker := Worker.get_or_none(Worker.node_id == node_id)) is not None:
+    raise Conflict(f"This machine is already worker {worker.hostname}.")
+
+
+def add_worker(hostname: str, subdomain: str | None, node_id: str | None = None) -> Worker:
+  """Adds the worker, on the machine with that ID in Tailscale; the worker list is told."""
   hostname, subdomain = trim(hostname), trim(subdomain) or None
   if not hostname:
     raise ValueError("hostname is required.")
@@ -18,11 +25,34 @@ def add_worker(hostname: str, subdomain: str | None) -> Worker:
   with write():
     if Worker.select().where(Worker.hostname == hostname).exists():
       raise Conflict(f"Worker {hostname} is already added.")
+    refuse_known_machine(node_id)
     if Worker.select().where(Worker.subdomain == subdomain).exists():
       raise Conflict(f"A worker with subdomain {subdomain} already exists.")
-    worker = Worker.create(hostname=hostname, subdomain=subdomain)
+    worker = Worker.create(hostname=hostname, subdomain=subdomain, node_id=node_id)
   Updates().changed(UpdateSource.WORKER_LIST)
   return worker
+
+
+def record_machine(hostname: str, node_id: str):
+  """Records the ID in Tailscale of the worker's machine, unless one is recorded already."""
+  with write():
+    worker = get(Worker, Worker.hostname == hostname)
+    if worker.node_id is None:
+      refuse_known_machine(node_id)
+      worker.node_id = node_id
+      worker.save()
+
+
+def replace_machine(hostname: str, node_id: str):
+  """Gives the worker another machine, by its ID in Tailscale; its pages are told."""
+  with write():
+    worker = get(Worker, Worker.hostname == hostname)
+    if worker.removing:
+      raise Conflict("A worker being removed can't be repaired.")
+    refuse_known_machine(node_id)
+    worker.node_id = node_id
+    worker.save()
+  Updates().changed(UpdateSource.WORKER_ENTRY, hostname)
 
 
 def update_worker(hostname: str, fields: dict) -> set[str]:

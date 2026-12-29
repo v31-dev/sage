@@ -1,6 +1,10 @@
 """The daily housekeeping of the workers' images and the build workers' registries, against a worker whose commands run
 in a local shell (`test_containers.Worker`), with Docker and the registries replaced."""
+import os
+import signal
 import stat
+import subprocess
+import time
 from datetime import timedelta
 from unittest.mock import MagicMock
 
@@ -8,6 +12,9 @@ import pytest
 
 import config
 from services.builds.commands import begin_build, settle_build
+from services.builds.rendering import collect_command
+from services.certs import certificate_scope
+from services.containers.placement import placement_scope
 from services.db.database import Database
 from services.db.models import Build, Worker
 from services.logs import Logs
@@ -15,10 +22,12 @@ from services.manager.platform import PlatformMixin
 from services.manager.workers import WorkersMixin
 from services.metrics import Metrics
 from services.tailscale import CommandError, Tailscale
-from services.workers.rendering import BUILD_UNIT, LOCAL_REGISTRY, REGISTRY_GC_CONTAINER, WORKER_UNIT, build_scope, stack_scope, worker_scope
+from services.workers.rendering import (BUILD_UNIT, LOCAL_REGISTRY, PRUNE_UNIT, REGISTRY_GC_CONTAINER, WORKER_UNIT, build_scope, control_scope,
+                                        workload_scope)
 from services.workers.state import Workers
 from tests.services.manager.test_containers import Lifecycle
 from tests.services.manager.test_containers import Worker as ShellWorker
+from utils.queue import _scope_conflict
 
 pytestmark = pytest.mark.usefixtures("thread_connections")
 
@@ -34,9 +43,18 @@ case "$1 $2" in
   "builder prune") echo "builder prune $*" >> "$state/pruned"; printf 'Total:\\t300MB\\n' ;;
   "inspect -f") echo "registry:3.1.3" ;;
   "stop registry") echo stop >> "$state/registry-log" ;;
-  "start registry") echo start >> "$state/registry-log" ;;
+  "start registry")
+    echo start >> "$state/registry-log"
+    [ -e "$state/start-fails" ] && exit 1 ;;
   "run --rm")
     echo "collect $*" >> "$state/registry-log"
+    touch "$state/gc-sage-registry-gc"
+    if [ -e "$state/collect-sleep" ]; then
+      echo $$ > "$state/collect-started"
+      sleep 300
+    fi
+    rm -f "$state/gc-sage-registry-gc"
+    if [ -e "$state/collect-exit" ]; then exit "$(cat "$state/collect-exit")"; fi
     [ -e "$state/collect-fails" ] && exit 1 ;;
   "ps -aq")
     [ -e "$state/gc-list-fails" ] && exit 1
@@ -45,6 +63,7 @@ case "$1 $2" in
     done ;;
   "rm -f")
     shift 2
+    echo "rm $*" >> "$state/rm-log"
     [ -e "$state/gc-stays" ] || for cid do rm -f "$state/gc-$cid"; done ;;
 esac
 exit 0
@@ -159,18 +178,20 @@ def built(application, task_id, digest, days_ago, clock, hostname="w1"):
 
 
 class TestWorkerPrune:
-  async def test_unused_images_and_build_cache_past_their_age_go_once_leftover_units_are_stopped(
+  async def test_unused_images_and_build_cache_past_their_age_go_once_leftover_workload_units_are_stopped(
           self, manager, hosts, worker, caplog):
     caplog.set_level("INFO")
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=WORKER_UNIT)
+    hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=PRUNE_UNIT)
     hosts.leave_unit("0f0f0f0f0f0f0f0f")
     hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=BUILD_UNIT)
     await manager.prune_worker("w1")
-    assert hosts.units() == []
+    # Stack/worker unit is untouched; prune, placement and build units are stopped.
+    assert hosts.units() == [WORKER_UNIT]
     assert hosts.log("pruned") == [f"image prune image prune -a -f --filter until={config.WORKER_PRUNE_AFTER_HOURS}h",
                                    f"builder prune builder prune -f --filter until={config.WORKER_PRUNE_AFTER_HOURS}h"]
-    assert [unit for unit in hosts.units_run if unit] == [WORKER_UNIT]
+    assert [unit for unit in hosts.units_run if unit] == [PRUNE_UNIT]
     assert "Images and build cache pruned: Total reclaimed space: 1.2GB; Total: 300MB." in caplog.messages
 
   @pytest.mark.parametrize("previous", [0, 2])
@@ -184,7 +205,7 @@ class TestWorkerPrune:
     async def lose_prune(hostname, command, **options):
       if "docker image prune" in command:
         delayed.append(command)
-        raise CommandError("lost", running=True)
+        raise CommandError("lost")
       return await execute(hostname, command, **options)
 
     monkeypatch.setattr(hosts, "exec_command", lose_prune)
@@ -195,7 +216,7 @@ class TestWorkerPrune:
     await execute(builder, delayed[0])
     assert hosts.units() == [restore]
 
-  @pytest.mark.parametrize("prefix", [WORKER_UNIT, None, BUILD_UNIT], ids=["worker", "placement", "build"])
+  @pytest.mark.parametrize("prefix", [PRUNE_UNIT, None, BUILD_UNIT], ids=["prune", "placement", "build"])
   async def test_nothing_is_pruned_while_a_leftover_unit_still_runs(self, manager, hosts, worker, prefix):
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=prefix)
@@ -208,12 +229,16 @@ class TestWorkerPrune:
     await manager.prune_worker("w1")
     assert hosts.units_run == []
 
-  def test_each_worker_reachable_and_set_up_is_pruned_holding_the_whole_worker(self, manager, hosts, worker):
+  def test_each_worker_reachable_and_set_up_is_pruned_holding_its_workload_scope(self, manager, hosts, worker):
     Worker.create(hostname="w2", subdomain="blue")
     Workers().record_setup("w1", "succeeded", "100.64.0.2")
     manager.request_worker_prune()
     assert [(task["name"], task["scopes"]) for task in manager.task_snapshot()["queued"]] == [
-        ("prune_worker", [worker_scope("w1")])]
+        ("prune_worker", [workload_scope("w1")])]
+    assert _scope_conflict(workload_scope("w1"), build_scope("w1"))
+    assert _scope_conflict(workload_scope("w1"), placement_scope("w1", "c1"))
+    assert not _scope_conflict(workload_scope("w1"), control_scope("w1"))
+    assert not _scope_conflict(workload_scope("w1"), certificate_scope())
 
 
 class TestRegistryCleanup:
@@ -243,7 +268,7 @@ class TestRegistryCleanup:
         "stop", True, "start")
     assert "registry:3.1.3 garbage-collect /etc/distribution/config.yml --delete-untagged" in log[1]
     assert f"{config.WORKER_HOME_DIR}/registry:/var/lib/registry" in log[1]
-    assert BUILD_UNIT in hosts.units_run and WORKER_UNIT in hosts.units_run
+    assert BUILD_UNIT in hosts.units_run and WORKER_UNIT not in hosts.units_run
 
   async def test_a_failed_delete_requests_build_discovery(self, manager, hosts, registry, monkeypatch):
     real_exec = hosts.exec_command
@@ -260,66 +285,13 @@ class TestRegistryCleanup:
     assert [(task["name"], task["scopes"]) for task in manager.task_snapshot()["queued"]] == [
         ("discover_builds", [build_scope("w1")])]
 
-  async def test_leftover_build_and_stack_units_are_stopped_first(self, manager, hosts, registry):
+  async def test_leftover_build_units_are_stopped_first_leaving_stack_units_alone(self, manager, hosts, registry):
     hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=BUILD_UNIT)
     hosts.leave_unit("0f0f0f0f0f0f0f0f", prefix=WORKER_UNIT)
-    hosts.leave_gc("aabbccddeeff")
+    hosts.leave_gc(REGISTRY_GC_CONTAINER)
     await manager.clean_registry("w1")
-    assert hosts.units() == []
+    assert hosts.units() == [WORKER_UNIT]
     assert hosts.gc_containers() == []
-
-  async def test_a_surviving_registry_gc_container_refuses_stack_and_worker_work(self, manager, hosts, registry):
-    hosts.leave_gc("aabbccddeeff")
-    hosts.flag("gc-stays")
-    with pytest.raises(CommandError) as error:
-      await manager.stop_leftovers("w1")
-    assert error.value.running
-    with pytest.raises(CommandError) as error:
-      await manager.stop_worker_leftovers("w1")
-    assert error.value.running
-
-  async def test_a_docker_error_listing_registry_gc_fails_closed(self, manager, hosts, registry):
-    hosts.flag("gc-list-fails")
-    with pytest.raises(CommandError) as error:
-      await manager.stop_leftovers("w1")
-    assert error.value.running
-
-  async def test_a_delayed_registry_gc_stop_leaves_a_newer_gc_container_running(self, manager, hosts, registry, monkeypatch):
-    old = hosts.leave_gc("111111111111")
-    execute = hosts.exec_command
-    delayed = []
-
-    async def lose_rm(hostname, command, **options):
-      if command.startswith("docker rm -f"):
-        delayed.append(command)
-        raise CommandError("lost")
-      return await execute(hostname, command, **options)
-
-    monkeypatch.setattr(hosts, "exec_command", lose_rm)
-    with pytest.raises(CommandError) as error:
-      await manager.stop_leftovers("w1")
-    assert error.value.running
-    newer = hosts.leave_gc("222222222222")
-    with pytest.raises(CommandError):
-      await execute("w1", delayed[0])
-    assert hosts.gc_containers() == [newer]
-    assert old not in hosts.gc_containers()
-
-  @pytest.mark.parametrize("unexpected", ["not-a-container-id", "aabbccddeeff; rm -rf /", "short"])
-  async def test_a_bad_registry_gc_listing_removes_nothing(self, manager, hosts, registry, monkeypatch, unexpected):
-    cid = hosts.leave_gc("aabbccddeeff")
-    execute = hosts.exec_command
-
-    async def bad_listing(hostname, command, **options):
-      status, lines = await execute(hostname, command, **options)
-      if command.startswith("docker ps -aq"):
-        return status, [*lines, unexpected]
-      return status, lines
-
-    monkeypatch.setattr(hosts, "exec_command", bad_listing)
-    with pytest.raises(CommandError, match="Unexpected registry GC container listing"):
-      await manager.stop_leftovers("w1")
-    assert hosts.gc_containers() == [cid]
 
   @pytest.mark.parametrize("unknown", ["offline", "unlisted"])
   async def test_nothing_is_deleted_while_a_workers_containers_are_not_known(self, manager, hosts, registry, unknown):
@@ -360,13 +332,14 @@ class TestRegistryCleanup:
     await manager.clean_registry("w1")
     assert hosts.units_run == []
 
-  def test_each_build_worker_reachable_and_set_up_is_cleaned_holding_its_build_lock_and_stack(self, manager, hosts, builder):
+  def test_each_build_worker_reachable_and_set_up_is_cleaned_holding_only_its_build_lock(self, manager, hosts, builder):
     Worker.create(hostname="w2", subdomain="blue", builds=True)
     Worker.create(hostname="w3", subdomain="green")
     Workers().record_setup("w3", "succeeded", "100.64.0.4")
     manager.request_registry_cleanup()
     assert [(task["name"], sorted(task["scopes"])) for task in manager.task_snapshot()["queued"]] == [
-        ("clean_registry", sorted([build_scope("w1"), stack_scope("w1")]))]
+        ("clean_registry", [build_scope("w1")])]
+    assert not _scope_conflict(build_scope("w1"), control_scope("w1"))
 
   def test_the_daily_cleanup_asks_for_both(self, manager, hosts, builder, register, monkeypatch):
     for service in (Metrics, Logs, Database):
@@ -384,3 +357,54 @@ async def test_an_image_built_again_recently_is_kept_by_its_newest_build(manager
   built(application, "b-again", OLD, 2, clock)
   await manager.clean_registry("w1")
   assert (hosts.log("deleted"), Build.select().count()) == ([], 2)
+
+
+class TestCollectCommand:
+  def test_cleans_leftover_gc_container_before_running(self, hosts):
+    hosts.leave_gc(REGISTRY_GC_CONTAINER)
+    result = subprocess.run(["sh", "-c", collect_command("registry", "/opt/sage/registry")],
+                            env=hosts.env, capture_output=True, text=True)
+    assert result.returncode == 0
+    assert hosts.log("rm-log") == [f"rm {REGISTRY_GC_CONTAINER}"]
+    assert hosts.gc_containers() == []
+    log = hosts.log("registry-log")
+    assert (log[0], log[1].startswith(f"collect run --rm --name {REGISTRY_GC_CONTAINER}"), log[2]) == ("stop", True, "start")
+
+  def test_handles_sigterm_by_removing_gc_and_restarting_registry(self, hosts):
+    hosts.flag("collect-sleep")
+    proc = subprocess.Popen(["sh", "-c", collect_command("registry", "/opt/sage/registry")],
+                            env=hosts.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    started = hosts.state / "collect-started"
+    try:
+      deadline = time.monotonic() + 5
+      while time.monotonic() < deadline and not started.exists():
+        time.sleep(0.05)
+      assert started.exists()
+      proc.send_signal(signal.SIGTERM)
+      assert proc.wait(timeout=5) != 0
+      assert hosts.gc_containers() == []
+      assert hosts.log("rm-log") == [f"rm {REGISTRY_GC_CONTAINER}", f"rm {REGISTRY_GC_CONTAINER}"]
+      assert hosts.log("registry-log")[-1] == "start"
+    finally:
+      if proc.poll() is None:
+        proc.kill()
+        proc.wait()
+      if started.exists():
+        gc_pid = int(started.read_text().strip())
+        try:
+          os.kill(gc_pid, signal.SIGKILL)
+        except ProcessLookupError:
+          pass
+
+  def test_preserves_gc_and_start_exit_codes(self, hosts):
+    (hosts.state / "collect-exit").write_text("7")
+    result = subprocess.run(["sh", "-c", collect_command("registry", "/opt/sage/registry")],
+                            env=hosts.env, capture_output=True, text=True)
+    assert result.returncode == 7
+    assert hosts.log("registry-log")[-1] == "start"
+
+    (hosts.state / "collect-exit").unlink()
+    hosts.flag("start-fails")
+    result = subprocess.run(["sh", "-c", collect_command("registry", "/opt/sage/registry")],
+                            env=hosts.env, capture_output=True, text=True)
+    assert result.returncode == 1

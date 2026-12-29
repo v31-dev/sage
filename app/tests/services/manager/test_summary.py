@@ -28,8 +28,7 @@ class Summarised(SummaryMixin, QueueMixin):
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=1)
     self.queue_facts = []
-    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool, "common": self.pool}, record=lambda task, status: None,
-                                notify=self._queue_changed)
+    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool, "common": self.pool}, notify=self._queue_changed)
     self.workers, self.containers, self.domains = ("online",), ("active",), ("synced",)
 
   def worker_states(self):
@@ -139,6 +138,7 @@ class TestDailyMessage:
       ({"containers": ("active", "error")}, "error"),
       ({"domains": ("synced", "error")}, "error"),
       ({"workers": ("online", "offline")}, "error"),
+      ({"workers": ("online", "broken")}, "error"),
       ({"workers": ("online", "not ready")}, "warning"),
       ({"workers": ("online", "checking")}, "warning"),
       ({"containers": ("active", "emergency")}, "warning"),
@@ -161,14 +161,14 @@ class TestDailyMessage:
 
   def test_it_is_queued_only_with_a_channel_to_send_it_to(self, summarised):
     assert summarised.request_summary() is None
-    Settings().set("notifications", {"discord_webhook": "https://discord.example.test/api/webhooks/1/x"})
+    Settings().set("notifications", {"discord_webhook": "https://discord.com/api/webhooks/1/x"})
     summarised.request_summary()
     [task] = summarised.task_queue.snapshot()["queued"]
     assert (tuple(task["key"]), task["scopes"], task["executor"], task["quiet"]) == (
         ("send_summary_notification",), [], "common", False)
 
   async def test_one_asked_for_while_one_runs_is_that_one(self, summarised, thread_connections):
-    Settings().set("notifications", {"discord_webhook": "https://discord.example.test/api/webhooks/1/x"})
+    Settings().set("notifications", {"discord_webhook": "https://discord.com/api/webhooks/1/x"})
     running_id = summarised.request_summary()
     summarised.task_queue.dispatch_tick()
     assert summarised.request_summary() == running_id

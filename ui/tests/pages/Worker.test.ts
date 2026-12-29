@@ -48,6 +48,7 @@ async function mountPage(options: { pending?: boolean } = {}) {
         WorkerStackCard: { template: '<div data-stack-card />' },
         WorkerRegistryCard: { template: '<div data-registry-card />' },
         WorkerContainerCard: containerCard,
+        WorkerKeptData: { template: '<div data-kept-data />' },
         SectionTitle: true,
       },
     },
@@ -130,6 +131,18 @@ describe('loading', () => {
     )
 
     expect(wrapper.find('[data-registry-card]').exists()).toBe(true)
+  })
+
+  it('shows the kept data only when there is some', async () => {
+    const { wrapper, topics } = await mountPage()
+    for (const [kept_folders, shown] of [
+      [null, false],
+      [[], false],
+      [[{ container_id: 'c1' }], true],
+    ] as const) {
+      await loaded(topics, worker({ kept_folders }))
+      expect(wrapper.find('[data-kept-data]').exists()).toBe(shown)
+    }
   })
 
   it('says a worker that is not there is not found', async () => {

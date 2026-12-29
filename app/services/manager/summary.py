@@ -91,7 +91,7 @@ class SummaryMixin:
         "last 24h",
         f"Notices in the last 24h: {notices['error']} errors, {notices['warning']} warnings",
     ]
-    if notices["error"] or containers["error"] or domains["error"] or workers["offline"]:
+    if notices["error"] or containers["error"] or domains["error"] or workers["offline"] or workers["broken"]:
       severity = "error"
     elif notices["warning"] or workers["online"] < workers["total"] or containers["emergency"]:
       severity = "warning"

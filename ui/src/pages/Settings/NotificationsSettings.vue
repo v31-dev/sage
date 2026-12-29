@@ -5,7 +5,7 @@ const fields = [
   {
     key: 'discord_webhook',
     label: 'Discord Webhook',
-    description: 'Saving sends a test message; leave empty to turn this channel off.',
+    description: 'Leave empty to turn this channel off.',
     secret: true,
     placeholder: 'e.g. https://discord.com/api/webhooks/...',
   },

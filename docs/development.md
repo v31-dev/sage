@@ -62,12 +62,12 @@ It builds the manager from `app/Dockerfile` (`ENV=development`, debugpy on `:567
 The manager container runs the API/UI (plain HTTP on `:80`; tailnet traffic is already
 encrypted by WireGuard), metrics and log capture.
 
-The container joins the tailnet as its own node: `app/entrypoint.sh` starts `tailscaled`
-in userspace networking mode (state in `/app/data/tailscale`, `TS_DEBUG_MTU=1230`), logs in
-with `TS_AUTH_KEY` only when the node has no tailnet identity yet, then starts the Python
-process. A node that can't join the tailnet (a bad key, or no address after 30 seconds)
-stops the container with a `[CRITICAL]` line in Sage's log format, after stopping
-`tailscaled` so that its output doesn't bury it. The container exits when either process does. No host Tailscale socket, TUN
+The container joins the tailnet as its own node: s6-overlay starts `tailscaled`
+in userspace networking mode (state in `/app/data/tailscale`, `TS_DEBUG_MTU=1230`),
+`app/join_tailnet.sh` logs in with `TS_AUTH_KEY` only when the node has no tailnet identity
+yet, and then the container's command, the Python process, starts. A node that can't join the tailnet (a bad key, or no address after 30 seconds)
+stops the container with a `[CRITICAL]` line in Sage's log format. The container exits when the
+Python process does, while s6 starts a `tailscaled` that died again. No host Tailscale socket, TUN
 device or published ports are needed; tailnet traffic to the node's ports reaches the
 container's listeners.
 
@@ -199,8 +199,8 @@ tests:
 Run them from that folder, then check the whole config without connecting to Docker or the sink:
 
 ```bash
-docker run --rm -e IP=127.0.0.1 -e INGEST_PORT=9001 -e HOSTNAME=w1 -v "$PWD":/etc/vector:ro timberio/vector:<tag> test /etc/vector/vector.yml
-docker run --rm -e IP=127.0.0.1 -e INGEST_PORT=9001 -e HOSTNAME=w1 -v "$PWD":/etc/vector:ro timberio/vector:<tag> validate --no-environment /etc/vector/vector.yml
+docker run --rm -e IP=127.0.0.1 -e INGEST_PORT=9001 -e HOSTNAME=w1 -e NODE_ID=n1 -v "$PWD":/etc/vector:ro timberio/vector:<tag> test /etc/vector/vector.yml
+docker run --rm -e IP=127.0.0.1 -e INGEST_PORT=9001 -e HOSTNAME=w1 -e NODE_ID=n1 -v "$PWD":/etc/vector:ro timberio/vector:<tag> validate --no-environment /etc/vector/vector.yml
 ```
 
 ## UI Tests
@@ -255,26 +255,28 @@ The top-level `Dockerfile` builds:
    only. Debian has no package for it, and asyncssh loads it at import to offer the workers post-quantum key exchange
    (`mlkem768x25519-sha256`, which their Tailscale SSH server offers). The build fails if asyncssh can't load it. To
    move the pin, change both values in both Dockerfiles; the checksum is that of the release's GitHub source tarball.
-3. the Python app image that serves the built frontend from `/app/static` and exposes it at `/` while leaving `/api` on the backend
+3. s6-overlay, pinned by `S6_OVERLAY_VERSION` and a checksum for each of its two archives at the top of both
+   Dockerfiles. The checksums are in the release's `.sha256` files.
+4. the Python app image that serves the built frontend from `/app/static` and exposes it at `/` while leaving `/api` on the backend
 
 `VITE_LOAD_DELAY` (milliseconds, 300 when unset) makes `request` (`ui/src/lib/api.ts`) wait before every call, so that development simulates a slow network: the instant status updates after an action and the protection against a second click can be seen and tried. Raise it (for example `VITE_LOAD_DELAY=2000`) to test them harder, and set it to 0 to judge how responsive the UI really is. The production UI build and the UI tests set it to 0.
 
 ## Migrations
 
 An install moves from any supported version to any later one by running the newer image on the same volume: the boot
-migrates what the older version left. The rules are in [app/AGENTS.md](../app/AGENTS.md#migrations).
+migrates its databases. The rules are in [app/AGENTS.md](../app/AGENTS.md#migrations).
 
 **Database.** `PRAGMA user_version` is the number of the last step applied, and the steps are one ordered list in
 `app/services/db/migrations/`, a module each beside the baseline's, run by the runner every SQLite file shares (`app/services/db/migrator.py`). A database at version 0 is the baseline, 0.1.3, and must have exactly its schema; an
 older one is refused, and running 0.1.3 on it once brings it to the baseline. A database at a version above the
-latest is refused too, so going back to an earlier release after an upgrade means restoring the backup taken before
-it, or putting back the copy below. At boot every pending step runs in order, then the schema is checked against the
+latest is refused too: going back to an earlier release is not supported. At boot every pending step runs in order, then the schema is checked against the
 models, all in one transaction: a failure anywhere leaves the database as it was, at its old version. Before a boot
 runs a step, the runner copies the database beside it as `data.db.migration-<its version>` (0 is the baseline),
-replacing a copy of that name, and the run's log names it; a copy that can't be written stops the boot. Put back as
-`data.db`, a copy is the database as the release that wrote it left it. Several migrations leave several copies, and
-the daily cleanup removes those older than `config.MIGRATION_COPY_RETENTION_DAYS` (90). A platform restore takes
-none: its backup in the store is the copy.
+replacing a copy of that name, and the run's log names it; a copy that can't be written stops the boot. A copy is
+only a safety net for a failed upgrade, with no supported way to put it back. Several migrations leave several copies, and
+the daily cleanup removes those older than `config.MIGRATION_COPY_RETENTION_DAYS` (90). A platform restore migrates
+the backup in a file of its own before it touches the database, so it takes no such copy, but
+[one of the whole database](architecture.md#platform-backup-and-restore).
 
 To change the schema, add the next step: SQL that takes the previous version's schema to the new one and carries the
 rows across, written without the models (they describe only the latest version). A step is a module whose name, and
@@ -323,34 +325,38 @@ cleanly. A file whose migration fails is recreated empty too, and so is one that
 is the only file that can stop it, before anything else has changed; files are migrated one at a time, since SQLite
 commits attached databases together only outside WAL mode.
 
-**Workers, the store and Cloudflare.** What Sage keeps outside its databases converges through its owner: a format
-change on a worker changes its stamp, so worker setup rewrites it, and an artifact an older version left is removed by
-its owner's convergence. Nothing outside the databases is converted: an artifact in a form the new version no longer
-reads (an S3 key, a file name, a DNS record) may be dropped, left behind or removed as an orphan, and the release notes
-name what is dropped.
+**Workers, the store and Cloudflare.** Nothing outside the databases is converted. A format change of a worker's
+stack files changes their stamp, so worker setup writes them afresh. Anything else in a form the new version doesn't
+read (an S3 key, a file name, a DNS record, a container's record on its worker) is treated as corrupted or as not
+Sage's. No code looks for what an older version left: it goes only where the owner's usual cleanup removes whatever
+it doesn't recognise, and is left behind otherwise. The release notes name what is dropped. A container whose record
+can't be read is stopped, with its volumes kept, until it is deployed again.
 
 **History.** Each run, a boot's or a platform restore's install, has a log of its own,
-`data/migrations/migration-<run>.log` (`app/services/db/migration_log.py`): a first line naming the run, its trigger
-and release, then a JSON line for each line logged, kept whole. It is outside the databases, since a refused run rolls
-its database back. While a file migrates, the runner keeps every line its thread logs (time, level, message, at the
-configured `LOG_LEVEL`), so each file's versions and outcome are in the log itself ("Migrated [...] from version [0] to
-[1]", "Recreating [...] empty: ...", "Refused [...]: ...") and a step tells what it did by logging it, with ids and
-names in `[]`. A step can also return the manual actions its change leaves, each with where to take it (a worker,
-Cloudflare, the store, Sage), the exact command when there is one and why; the step builds them while it has both the
-old rows and the new ids, and they go in the log as CRITICAL lines, its command between `###` lines. `GET
-/api/migrations` gives the runs, newest first, each with whether a file was refused, how many actions it left and its
-`lines`, the actions last. The Upgrade page shows them in its Migration Logs dialog, a log like a task's, with a note
-above it when a run left steps to do by hand, so a refused upgrade is visible once the previous release runs again. The manager also keeps the
-latest run of its own start in memory (`MigrationRuns`), a boot's or a platform restore's, and `GET /api` carries it as
-`migration`: a run that left steps to do by hand opens the Upgrade page on it once in each browser. Each such run is
-also a notification, sent once the Manager is set up or the restore is done, saying what it brought the data up to and
-how many steps it left, with a link to `/upgrade?migration=<run>`, which opens the Migration Logs on that run.
+`data/migrations/migration-<run>.log` (`app/services/db/migration_log.py`): a first line naming the run, its trigger and
+release, then a JSON line for each line logged, kept whole. It is outside the databases, since a refused run rolls its
+database back. The runner writes to it as a file starts its steps, and again as it ends: once the file is in place
+(committed at a boot, copied in by a restore) or refused. A run cut off in between is not finished, and has no manual
+actions, which are written only with the end. While a file migrates, the runner keeps every line its thread logs (time,
+level, message, at the configured `LOG_LEVEL`), so each file's versions and outcome are in the log itself ("Migrating
+[...] from version [0] to [1]", "Migrated [...] from version [0] to [1]", "Recreating [...] empty: ...", "Refused [...]:
+...") and a step tells what it did by logging it, with ids and names in `[]`. A step can also return the manual actions
+its change leaves, each with where to take it (a worker, Cloudflare, the store, Sage), the exact command when there is
+one and why; the step builds them while it has both the old rows and the new ids, and they go in the log as CRITICAL
+lines, its command between `###` lines. `GET /api/migrations` gives the runs, newest first, each with its outcome
+(`applied`, `refused` or `unfinished`), how many actions it left and its `lines`, the actions last. The Upgrade page
+shows them in its Migration Logs dialog, a log like a task's, with a note above it when a run left steps to do by hand,
+so a refused upgrade is visible once the previous release runs again. The manager also keeps the latest run of its own
+start in memory (`MigrationRuns`), a boot's or a platform restore's, and `GET /api` carries it as `migration`: a run
+that left steps to do by hand opens the Upgrade page on it once in each browser. Each such run is also a notification,
+sent once the Manager is set up or the restore is done, saying what it brought the data up to and how many steps it
+left, with a link to `/upgrade?migration=<run>`, which opens the Migration Logs on that run.
 
 **Release notes.** A manual upgrade step goes in the release notes only in an emergency the automatic migration can't
 solve; the boot's refusal links the release page, so its notes can be corrected without a new release.
 
-**Moving the baseline.** Raising the baseline to a later release removes the steps and convergence code that only
-older installs need; databases from before the new baseline are then refused, with the new baseline as their way
+**Moving the baseline.** Raising the baseline to a later release removes the steps that only older installs
+need; databases from before the new baseline are then refused, with the new baseline as their way
 forward.
 
 ## CI And Release Notes
@@ -387,4 +393,5 @@ The actions in all three workflows are pinned by commit SHA, with the version in
 
 ## Documentation Notes
 
-This documentation set is based on the current repository scan. If runtime behavior changes, update these docs together with the corresponding code.
+Docs cover high-level architecture and developer workflows rather than mirroring internal code tables or function
+logic. Update them when architecture, contracts, or developer workflows change.

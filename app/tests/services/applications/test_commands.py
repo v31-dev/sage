@@ -34,7 +34,7 @@ class TestGlobalEnv:
     assert "A=1" not in db.execute_sql('SELECT "env" FROM "globalenv"').fetchone()[0]
 
   def test_an_invalid_env_or_another_field_is_refused(self, db, signals):
-    with pytest.raises(ValueError, match="^Environment variables must contain lines in KEY=value format"):
+    with pytest.raises(ValueError, match="^Environment variables must contain KEY=value lines"):
       patch_global_env({"env": "9BAD=1"})
     with pytest.raises(ValueError, match="Unknown fields: id."):
       patch_global_env({"id": 2})
@@ -75,7 +75,7 @@ class TestProject:
     assert (stored(project).label, stored(project).description, signals) == ("Demo", None, [])
 
   def test_an_invalid_env_is_refused_and_nothing_of_the_patch_is_written(self, project, signals):
-    with pytest.raises(ValueError, match="^Environment variables must contain lines in KEY=value format"):
+    with pytest.raises(ValueError, match="^Environment variables must contain KEY=value lines"):
       patch_project("demo", {"label": "Renamed", "env": "9BAD=1"})
     assert (stored(project).label, stored(project).env) == ("Demo", None)
     assert signals == []

@@ -4,7 +4,7 @@ import logging
 import pytest
 
 from services.backups.keys import metadata_key
-from services.backups.metadata import (NOTE_MAX_LENGTH, BackupMetadata, decode_metadata, encode_metadata, note_from, validate_note,
+from services.backups.metadata import (NOTE_MAX_LENGTH, BackupMetadata, DecodedMetadata, decode_metadata, encode_metadata, note_from, validate_note,
                                        write_backup_metadata)
 
 
@@ -49,17 +49,32 @@ class TestNoteFrom:
 
 
 class TestCodec:
-  def test_blank_encodes_to_none_and_note_encodes_as_plain_json(self):
-    assert encode_metadata(None) is None
-    assert encode_metadata("   ") is None
-    raw = encode_metadata("  Before upgrade  ")
-    assert json.loads(raw.decode("utf-8")) == {"note": "Before upgrade"}
+  def test_encodes_platform_and_volume_metadata_as_json(self):
+    assert encode_metadata(BackupMetadata()) == b"{}"
+    assert encode_metadata(BackupMetadata(note="   ")) == b"{}"
+    assert json.loads(encode_metadata(BackupMetadata(note="  Before upgrade  ")).decode("utf-8")) == {"note": "Before upgrade"}
+    vol = BackupMetadata(note="Before upgrade", project="demo", application="web", volume="data", worker="w1", automatic=True, method="command")
+    assert json.loads(encode_metadata(vol).decode("utf-8")) == {
+        "project": "demo", "application": "web", "volume": "data", "worker": "w1", "automatic": True, "method": "command",
+        "note": "Before upgrade"}
 
-  def test_decode_reads_note_defaults_missing_and_ignores_unknown_keys(self):
-    assert decode_metadata(b'{"note": "Ready"}') == BackupMetadata(note="Ready")
-    assert decode_metadata(b'{}') == BackupMetadata(note=None)
-    assert decode_metadata(b'{"note": null}') == BackupMetadata(note=None)
-    assert decode_metadata(b'{"note": "Ready", "volume": "data", "extra": 42}') == BackupMetadata(note="Ready")
+  def test_decode_platform_reads_note_defaults_missing_and_preserves_unknown_keys(self):
+    assert decode_metadata(b'{"note": "Ready"}') == DecodedMetadata(BackupMetadata(note="Ready"))
+    assert decode_metadata(b'{}') == DecodedMetadata(BackupMetadata(note=None))
+    assert decode_metadata(b'{"note": null}') == DecodedMetadata(BackupMetadata(note=None))
+    assert decode_metadata(b'{"note": "Ready", "extra": 42}') == DecodedMetadata(BackupMetadata(note="Ready", extra={"extra": 42}))
+
+  def test_decode_volume_requires_its_origin_and_how_it_was_taken(self):
+    raw = json.dumps({"project": "demo", "application": "web", "volume": "data", "worker": "w1",
+                      "automatic": True, "method": "command", "note": "Ok"}).encode("utf-8")
+    assert decode_metadata(raw, is_volume=True) == DecodedMetadata(
+        BackupMetadata(note="Ok", project="demo", application="web", volume="data", worker="w1", automatic=True, method="command"))
+    whole = json.loads(raw)
+    broken = [{key: value for key, value in whole.items() if key != missing}
+              for missing in ("project", "application", "volume", "worker", "automatic", "method")]
+    for payload in (*broken, whole | {"automatic": "yes"}, whole | {"automatic": None}, whole | {"method": "disk"}, whole | {"method": []}):
+      result = decode_metadata(json.dumps(payload).encode("utf-8"), is_volume=True, source="v.meta.json")
+      assert result.metadata is None and result.error == "Metadata file is missing required fields."
 
   @pytest.mark.parametrize("raw", [
       b"not json",
@@ -70,26 +85,23 @@ class TestCodec:
       b'{"note": "a\\nb"}',
       json.dumps({"note": "x" * (NOTE_MAX_LENGTH + 1)}).encode("utf-8"),
   ])
-  def test_invalid_sidecar_logs_warning_and_falls_back_to_empty(self, raw, caplog):
+  def test_invalid_sidecar_logs_warning_and_returns_error(self, raw, caplog):
     caplog.set_level(logging.WARNING)
-    assert decode_metadata(raw, "archive.meta.json") == BackupMetadata(note=None)
+    result = decode_metadata(raw, source="archive.meta.json")
+    assert result.metadata is None and result.error is not None
     assert any(record.levelno == logging.WARNING for record in caplog.records)
 
 
 class TestWriteBackupMetadata:
-  async def test_no_note_writes_nothing(self):
-    calls = []
+  async def test_empty_metadata_writes_empty_json_object(self):
+    written = {}
 
     class FakeSession:
-      async def put_object(self, *args, **kwargs):
-        calls.append(("put", args, kwargs))
+      async def put_object(self, key, body, content_type="application/octet-stream", raw_path=False):
+        written[key] = (body, content_type, raw_path)
 
-      async def delete_object(self, *args, **kwargs):
-        calls.append(("delete", args, kwargs))
-
-    await write_backup_metadata(FakeSession(), "base/a.db.enc", None)
-    await write_backup_metadata(FakeSession(), "base/a.db.enc", "   ")
-    assert calls == []
+    await write_backup_metadata(FakeSession(), "base/a.db.enc", BackupMetadata())
+    assert written == {metadata_key("base/a.db.enc"): (b"{}", "application/json", True)}
 
   async def test_writes_sidecar_beside_archive(self):
     written = {}
@@ -98,7 +110,7 @@ class TestWriteBackupMetadata:
       async def put_object(self, key, body, content_type="application/octet-stream", raw_path=False):
         written[key] = (body, content_type, raw_path)
 
-    await write_backup_metadata(FakeSession(), "base/a.db.enc", "Before upgrade")
+    await write_backup_metadata(FakeSession(), "base/a.db.enc", BackupMetadata(note="Before upgrade"))
     assert written == {metadata_key("base/a.db.enc"): (b'{"note": "Before upgrade"}', "application/json", True)}
 
   async def test_sidecar_failure_rolls_back_archive_and_raises(self):
@@ -112,7 +124,7 @@ class TestWriteBackupMetadata:
         deleted.append((key, raw_path))
 
     with pytest.raises(Exception, match="metadata upload failed: AccessDenied"):
-      await write_backup_metadata(FakeSession(), "base/a.db.enc", "Before upgrade")
+      await write_backup_metadata(FakeSession(), "base/a.db.enc", BackupMetadata(note="Before upgrade"))
     assert deleted == [("base/a.db.enc", True)]
 
   async def test_rollback_failure_still_raises_metadata_error_and_warns(self, caplog):
@@ -126,5 +138,5 @@ class TestWriteBackupMetadata:
         raise Exception("DeleteFailed")
 
     with pytest.raises(Exception, match="metadata upload failed: PutFailed"):
-      await write_backup_metadata(FakeSession(), "base/a.db.enc", "Before upgrade")
+      await write_backup_metadata(FakeSession(), "base/a.db.enc", BackupMetadata(note="Before upgrade"))
     assert any("Could not remove base/a.db.enc" in record.message for record in caplog.records)

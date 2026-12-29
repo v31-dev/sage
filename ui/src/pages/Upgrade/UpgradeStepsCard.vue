@@ -29,7 +29,9 @@ const { data: queue, error: tasksError } = useWatchedState<QueueResponse>({
 
 const state = computed(() => appStore.info?.state ?? 'running')
 const running = computed(() => queue.value?.running ?? [])
-const queuedCount = computed(() => queue.value?.queued.length ?? 0)
+const dropped = computed(
+  () => queue.value?.queued.filter(task => task.dropped_by_restart).length ?? 0
+)
 const safeToStop = computed(
   () => state.value === 'paused' && queue.value !== null && running.value.length === 0
 )
@@ -81,8 +83,8 @@ async function onToggle() {
             <p v-if="safeToStop" class="flex items-center gap-2 font-medium">
               <CircleCheck :class="['h-4 w-4', TONES.success.text]" />
               Safe to stop.
-              <span v-if="queuedCount" class="font-normal text-muted-foreground">
-                {{ plural(queuedCount, 'waiting action') }} will be dropped.
+              <span v-if="dropped" class="font-normal text-muted-foreground" data-waiting>
+                {{ plural(dropped, 'waiting action') }} will be dropped.
               </span>
             </p>
             <p v-else-if="!queue && tasksError" class="text-destructive" data-tasks-error>
@@ -107,8 +109,8 @@ async function onToggle() {
         </li>
       </ol>
       <p class="text-sm text-muted-foreground">
-        Stopping without pausing also works if the container's stop grace period gives running
-        actions time to finish.
+        Stopping without pausing also works: Sage stops what is running first. Deploys continue
+        after the restart, but a backup may have to be taken again.
       </p>
     </CardContent>
   </Card>

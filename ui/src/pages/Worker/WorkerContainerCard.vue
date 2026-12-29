@@ -14,6 +14,7 @@ import {
 
 import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import ContainerStatus from '@/components/ContainerStatus.vue'
+import CopyableId from '@/components/CopyableId.vue'
 import { type Container, type Worker, deleteContainer } from '@/services/api'
 import SectionTitle from '@/components/SectionTitle.vue'
 
@@ -25,7 +26,19 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {})
 
-const showForceDelete = computed(() => props.worker.view.status === 'offline')
+// Sage does nothing on such a worker's machine: it can't reach it, or it isn't this worker's.
+const showForceDelete = computed(
+  () =>
+    ['offline', 'broken'].includes(props.worker.view.status) ||
+    ['owned_elsewhere', 'other_worker'].includes(props.worker.view.reason ?? '')
+)
+// A forced Delete already running or waiting takes the container away; a non-forced Delete on such a worker still
+// needs Force Delete to take it over.
+const forceDeleting = computed(
+  () =>
+    props.container.live === 'force_delete' ||
+    props.container.queued.some(request => request.operation === 'force_delete')
+)
 const applicationLabel = computed(
   () => `${props.container.application.project.label} / ${props.container.application.label}`
 )
@@ -47,26 +60,27 @@ async function onConfirmForceDelete() {
     <CardHeader class="flex items-center justify-between">
       <CardTitle>
         <SectionTitle
-          :title="
-            props.container.application.project.name + '-' + props.container.application.label
-          "
+          :title="`${props.container.application.project.name}-${props.container.application.name}`"
         />
       </CardTitle>
       <CardAction v-if="showForceDelete">
         <ConfirmationButton
           triggerText="Force Delete"
           title="Delete Container"
-          body="Are you sure you want to delete this container? This action cannot be undone."
-          :description="`Delete ${props.container.application.label} from offline worker ${props.worker.hostname}. Its files on the worker are left as they are.`"
+          body="The container is removed from Sage now. When its worker is back online, Sage removes it there too, with its volumes' data unless that is from before a platform restore. This can't be undone."
+          :description="`Delete ${props.container.application.label} from ${props.worker.view.status} worker ${props.worker.hostname}`"
           :icon="Trash"
           icon-only
           destructive
+          :disabled="forceDeleting"
+          disabledReason="This container is being deleted."
           :onConfirm="onConfirmForceDelete"
         />
       </CardAction>
     </CardHeader>
 
-    <CardContent>
+    <CardContent class="space-y-2">
+      <CopyableId :id="props.container.id" labelled />
       <ContainerStatus :container="props.container" />
     </CardContent>
 

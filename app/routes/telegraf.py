@@ -7,7 +7,7 @@ import config
 from services.manager import Manager
 from services.metrics import Metrics
 from services.worker_reports import WorkerReports, parse_batch
-from services.workers.state import is_configured
+from services.workers.state import may_report
 from utils.api import read_body
 from utils.logging import NO_ACCESS_LOG
 
@@ -22,10 +22,10 @@ async def telegraf_report(request: Request):
   # After the last await: a restore can't start between this check and the database work below.
   if Manager().is_restoring():
     raise HTTPException(status_code=503, detail="Sage is restoring a backup.")
-  if not is_configured(hostname):
+  if not may_report(hostname, request.headers.get("x-node-id", "")):
     if WorkerReports().first_unknown(hostname):
-      logger.warning(f"Ignoring reports from unknown worker {hostname!r}.")
-    raise HTTPException(status_code=404, detail="Unknown worker.")
+      logger.warning(f"Ignoring reports sent as {hostname!r}: they aren't from that worker's machine as last set up, or it is broken.")
+    raise HTTPException(status_code=404, detail="Not a worker's machine.")
 
   try:
     gathers = parse_batch(json.loads(body))

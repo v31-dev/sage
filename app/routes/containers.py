@@ -34,6 +34,12 @@ def stop_container(project: str, application: str, container: str):
   return {"task_id": Manager().request_stop(container)}
 
 
+@router.post("/{container}/acknowledge-restore")
+def acknowledge_restore(project: str, application: str, container: str, incident: Annotated[str, Body(embed=True, min_length=1)]):
+  find_container(find_application(project, application).id, container)
+  return {"task_id": Manager().request_acknowledge_restore(container, incident)}
+
+
 @router.get("/{container}/events")
 def get_container_events(project: str, application: str, container: str, after_id: int = 0,
                          limit: Annotated[int, Query(ge=1, le=config.LIST_MAX_ROWS)] = config.LIST_MAX_ROWS):

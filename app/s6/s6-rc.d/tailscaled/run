@@ -1,0 +1,12 @@
+#!/bin/sh
+# The manager's own Tailscale node in userspace networking mode: no TUN device or host socket needed.
+set -eu
+
+state_dir=/app/data/tailscale
+mkdir -p "$state_dir" /var/run/tailscale
+
+# Tailscale's default MTU plus WireGuard overhead exceeds some network paths, where
+# large transfers then stall while small ones succeed.
+export TS_DEBUG_MTU=1230
+
+exec tailscaled --tun=userspace-networking --statedir="$state_dir"

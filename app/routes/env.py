@@ -2,6 +2,7 @@ from fastapi import APIRouter, Body
 
 from services.applications import commands
 from services.applications.payload import global_env_payload
+from services.manager import Manager
 
 router = APIRouter()
 
@@ -13,4 +14,7 @@ def get_global_env():
 
 @router.put("/")
 def update_global_env(data: dict = Body(...)):
-  return global_env_payload(commands.patch_global_env(data))
+  global_env, changed = commands.patch_global_env(data)
+  if changed:
+    Manager().env_edited()
+  return global_env_payload(global_env)

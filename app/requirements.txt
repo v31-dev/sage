@@ -7,7 +7,6 @@ python-engineio==4.14.0
 pydantic<3.0.0
 APScheduler==3.11.3
 croniter==6.2.3
-requests== 2.32.5
 httpx==0.28.1
 peewee==4.0.1
 cryptography==46.0.5
@@ -17,3 +16,4 @@ dnspython==2.8.0
 boto3==1.40.61
 asyncssh==2.23.1
 PyYAML==6.0.3
+python-dotenv==1.2.5

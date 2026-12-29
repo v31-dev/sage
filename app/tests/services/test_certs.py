@@ -1,9 +1,11 @@
+import asyncio
 import logging
 import stat
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import dns.resolver
 import pytest
 from acme import messages
 from cryptography import x509
@@ -12,9 +14,10 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 import config
-from services.certs import Certificate, Certs, certificate_files_scope, certificate_scope
+from services.certs import Certificate, Certs, certificate_scope
 from services.updates import Updates
-from services.workers.rendering import stack_scope, worker_scope
+from services.workers.rendering import control_scope, worker_scope
+from utils.cancel import CancelToken, TaskCancelled, cancel_token
 from utils.queue import _scope_conflict
 
 NAMES = ["manager.core.example.test"]
@@ -393,17 +396,15 @@ class TestCertificateInventory:
     assert not current.is_valid() and not current.key_path.exists()
     assert [path.read_bytes() for path in current.retired_directory.glob("*.pem")] == [public]
 
-  def test_removed_workers_are_found_on_disk_and_a_shared_certificate_beside_them_is_no_workers(self, catalog):
+  def test_removed_workers_are_found_on_disk(self, catalog):
     orphan = Certificate(catalog.directory / "workers" / "gone", ["*.gone.int.example.test"])
     write_certificate(orphan.fullchain_path.parent, orphan.names)
-    write_certificate(catalog.directory / "workers", ["*.int.example.test"])
     restarted = Certs.__new__(Certs)
     Certs.__init__(restarted)
     inventory = restarted.stored()
     assert inventory["worker:gone"].names == ()
     assert inventory["worker:gone"].obsolete()
-    assert set(inventory) == {"manager", "discovery", "shared", "worker:gone"}
-    assert inventory["shared"].names == () and inventory["shared"].obsolete()
+    assert set(inventory) == {"manager", "discovery", "worker:gone"}
 
   def test_a_rename_while_the_ca_is_answering_retains_the_result_for_revocation(self, catalog, tmp_path, monkeypatch):
     catalog.set_workers({"w1": "red"})
@@ -440,6 +441,34 @@ class TestCertificateInventory:
     moved = catalog.worker_state("w1", "blue", {"worker": proof}, TEMPLATES)["worker"]
     assert moved == {"covered": False, "synced": False, "expiry": None, "error": None}
     assert certificate.fullchain_path.exists()
+
+  def test_wait_for_dns_checks_cancellation(self, catalog, monkeypatch):
+    loop = asyncio.new_event_loop()
+    token = CancelToken(loop)
+    calls = 0
+
+    class StubResolver:
+      lifetime = 10
+      nameservers = []
+
+      def resolve(self, name, record_type):
+        nonlocal calls
+        calls += 1
+        token.cancel(shutdown=True)
+        raise dns.resolver.NXDOMAIN()
+
+    monkeypatch.setattr(dns.resolver, "resolve", lambda *args, **kwargs: (_ for _ in ()).throw(dns.resolver.NXDOMAIN()))
+    monkeypatch.setattr(dns.resolver, "Resolver", lambda *args, **kwargs: StubResolver())
+    monkeypatch.setattr(config, "DNS_POLL_INTERVAL", 0)
+    var = cancel_token.set(token)
+    try:
+      with pytest.raises(TaskCancelled) as info:
+        catalog._wait_for_dns([("_acme-challenge.a.example.test", "v1"), ("_acme-challenge.b.example.test", "v2")])
+      assert info.value.shutdown is True
+      assert calls == 1
+    finally:
+      cancel_token.reset(var)
+      loop.close()
 
 
 class TestRetirement:
@@ -504,57 +533,6 @@ class TestRetirement:
     assert "w1" not in catalog.workers
 
 
-class TestSharedWorkerCertificate:
-  def started(self):
-    certs = Certs.__new__(Certs)
-    Certs.__init__(certs)
-    return certs
-
-  def test_none_is_listed_without_its_files(self, catalog):
-    assert catalog.shared is None and "shared" not in catalog.inventory()
-
-  def test_its_key_goes_its_leaf_is_revoked_and_it_leaves_the_inventory_and_the_workers_alone(self, catalog, monkeypatch):
-    workers = catalog.directory / "workers"
-    workers.mkdir()
-    leaf = write_certificate(workers, ["*.int.example.test"])
-    catalog.set_workers({"w1": "red"})
-    write_certificate(catalog.workers["w1"].fullchain_path.parent, catalog.workers["w1"].names)
-    certs = self.started()
-    certs.set_workers({"w1": "red"})
-    assert [entry["id"] for entry in certs.status()] == ["manager", "discovery", "shared", "worker:w1"]
-    revoked = []
-    monkeypatch.setattr(certs, "acme_client", lambda: (SimpleNamespace(revoke=lambda cert, reason: revoked.append(cert)), None))
-
-    certs.retire(certs.stored()["shared"])
-    assert [cert.serial_number for cert in revoked] == [leaf.serial_number]
-    assert not (workers / "fullchain.pem").exists() and not (workers / "key.pem").exists()
-    assert not (certs.directory / "shared-retired").exists()
-    assert certs.shared is None and set(certs.stored()) == {"manager", "discovery", "worker:w1"}
-    assert certs.workers["w1"].is_valid()
-
-  def test_a_failed_revocation_keeps_only_its_leaf_and_lists_it_again_after_a_restart(self, catalog, monkeypatch):
-    workers = catalog.directory / "workers"
-    workers.mkdir()
-    write_certificate(workers, ["*.int.example.test"])
-    certs = self.started()
-
-    def fail(*args):
-      raise RuntimeError("CA unavailable")
-
-    monkeypatch.setattr(certs, "acme_client", lambda: (SimpleNamespace(revoke=fail), None))
-    with pytest.raises(RuntimeError, match="CA unavailable"):
-      certs.retire(certs.shared)
-    assert not (workers / "fullchain.pem").exists() and not (workers / "key.pem").exists()
-    assert len(list((certs.directory / "shared-retired").glob("*.pem"))) == 1
-    assert "CA unavailable" in certs.status()[2]["error"]
-
-    restarted = self.started()
-    assert "shared" in restarted.stored()
-    monkeypatch.setattr(restarted, "acme_client", lambda: (SimpleNamespace(revoke=lambda cert, reason: None), None))
-    restarted.retire(restarted.shared)
-    assert restarted.shared is None and not (restarted.directory / "shared-retired").exists()
-
-
 @pytest.mark.parametrize("hostname", ["..", "a/b", "."])
 def test_a_hostname_that_is_not_one_directory_is_refused(catalog, hostname):
   with pytest.raises(ValueError, match="Invalid worker hostname."):
@@ -573,9 +551,60 @@ def test_the_same_names_again_keep_the_certificate_as_it_is(catalog):
   assert catalog.workers["w1"] is certificate
 
 
-def test_every_certificate_covers_each_workers_and_a_workers_certificate_files_are_under_the_worker():
-  assert _scope_conflict(certificate_scope(), certificate_scope("w1"))
-  assert not _scope_conflict(certificate_scope("w1"), certificate_scope("w2"))
-  assert _scope_conflict(worker_scope("w1"), certificate_files_scope("w1"))
-  assert not any(_scope_conflict(certificate_files_scope("w1"), scope)
-                 for scope in (stack_scope("w1"), certificate_scope("w1"), certificate_files_scope("w2")))
+def test_every_certificate_scope_is_apart_from_worker_control():
+  assert certificate_scope() == "certificate"
+  assert not _scope_conflict(certificate_scope(), control_scope("w1"))
+  assert not _scope_conflict(certificate_scope(), worker_scope("w1"))
+
+
+def test_worker_material_returns_atomic_in_memory_snapshots_of_valid_pairs(catalog):
+  catalog.set_workers({"w1": "red"})
+  for certificate in (catalog.discovery, catalog.workers["w1"]):
+    write_certificate(certificate.fullchain_path.parent, certificate.names)
+    catalog.reload(certificate)
+
+  snapshots = catalog.worker_material("w1", TEMPLATES)
+  assert set(snapshots) == {"discovery", "worker"}
+  for role, cert in (("discovery", catalog.discovery), ("worker", catalog.workers["w1"])):
+    snap = snapshots[role]
+    info = cert.info(TEMPLATES)
+    assert (snap.hash, snap.proof) == (info["hash"], info["proof"])
+    assert snap.fullchain == cert.fullchain_path.read_text()
+    assert snap.key == cert.key_path.read_text()
+
+  # Invalidating the worker certificate omits it from the snapshot while keeping discovery.
+  write_certificate(catalog.workers["w1"].fullchain_path.parent, catalog.workers["w1"].names, timedelta(days=-1))
+  catalog.reload(catalog.workers["w1"])
+  assert set(catalog.worker_material("w1", TEMPLATES)) == {"discovery"}
+
+
+def test_issue_reloads_material_under_lock_so_snapshots_never_mismatch(catalog, monkeypatch):
+  catalog.set_workers({"w1": "red"})
+  for certificate in (catalog.discovery, catalog.workers["w1"]):
+    write_certificate(certificate.fullchain_path.parent, certificate.names)
+    catalog.reload(certificate)
+  ca_key = ec.generate_private_key(ec.SECP256R1())
+
+  def order(csr, **kwargs):
+    request = x509.load_pem_x509_csr(csr)
+    now = datetime.now(timezone.utc)
+    leaf = (x509.CertificateBuilder().subject_name(request.subject).issuer_name(request.subject)
+            .public_key(request.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=45))
+            .add_extension(request.extensions.get_extension_for_class(x509.SubjectAlternativeName).value, critical=False)
+            .sign(ca_key, hashes.SHA256()))
+    return SimpleNamespace(authorizations=[], fullchain_pem=leaf.public_bytes(serialization.Encoding.PEM).decode())
+
+  ca = SimpleNamespace(new_order=order, poll_and_finalize=lambda order, **kwargs: order)
+  monkeypatch.setattr(catalog, "acme_client", lambda profile: (ca, None))
+  monkeypatch.setattr(catalog, "_wait_for_dns", lambda records: None)
+
+  before = catalog.worker_material("w1", TEMPLATES)["worker"]
+  catalog.issue(catalog.workers["w1"])
+  after = catalog.worker_material("w1", TEMPLATES)["worker"]
+  assert after.hash != before.hash
+  cert = x509.load_pem_x509_certificate(after.fullchain.encode())
+  key = serialization.load_pem_private_key(after.key.encode(), password=None)
+  assert cert.public_key().public_bytes(
+      serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) == key.public_key().public_bytes(
+      serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)

@@ -8,11 +8,21 @@ from fastapi.testclient import TestClient
 
 import config
 from services.metrics import Metrics
+from services.tailscale import Mismatch
 from services.worker_reports import WorkerReports, parse_batch, snapshot
 from tests.routes.fakes import MANAGER_IP
 
 BATCH = json.loads((Path(__file__).parent.parent / "data" / "telegraf_batch.json").read_text())
 URL = "/api/telegraf/report"
+SENDER = {"X-Node-Name": "w1", "X-Node-ID": "node-w1"}
+
+
+@pytest.fixture
+def worker(worker):
+  """Its machine recorded, as a setup leaves it."""
+  worker.node_id = SENDER["X-Node-ID"]
+  worker.save()
+  return worker
 
 
 @pytest.fixture
@@ -33,9 +43,9 @@ def ingested(register):
   return register(Metrics, Metric()).ingested
 
 
-def post(client, body, node="w1", encoding="gzip", chunked=True):
+def post(client, body, node="w1", encoding="gzip", chunked=True, node_id="node-w1"):
   """What Telegraf sends: a gzip body, chunked (no Content-Length)."""
-  headers = {"X-Node-Name": node, "Content-Type": "application/json"}
+  headers = {"X-Node-Name": node, "X-Node-ID": node_id, "Content-Type": "application/json"}
   if encoding:
     headers["Content-Encoding"] = encoding
     body = gzip.compress(body)
@@ -61,14 +71,14 @@ class TestReport:
 
   @pytest.mark.parametrize("host", ["rebound.example", "100.64.0.10", "localhost"])
   def test_a_report_sent_to_another_name_is_refused_and_not_kept(self, client, worker, ingested, host):
-    response = client.post(f"http://{host}:9001{URL}", content=json.dumps(BATCH).encode(), headers={"X-Node-Name": "w1"})
+    response = client.post(f"http://{host}:9001{URL}", content=json.dumps(BATCH).encode(), headers=SENDER)
     assert response.status_code == 421
     assert WorkerReports().latest("w1") is None
     assert ingested == []
 
   def test_a_report_a_browser_sends_is_refused_and_not_kept(self, client, worker, ingested):
     response = client.post(URL, content=json.dumps(BATCH).encode(),
-                           headers={"X-Node-Name": "w1", "Sec-Fetch-Site": "same-origin", "Origin": "http://rebound.example:9001"})
+                           headers={**SENDER, "Sec-Fetch-Site": "same-origin", "Origin": "http://rebound.example:9001"})
     assert response.status_code == 403
     assert WorkerReports().latest("w1") is None
     assert ingested == []
@@ -157,6 +167,20 @@ class TestRefused:
     worker.delete_instance()
     assert post(client, json.dumps(BATCH).encode()).status_code == 404
 
+  @pytest.mark.parametrize("sent, recorded", [("node-old", "node-w1"), ("", "node-w1"), ("node-w1", None), ("", None)],
+                           ids=["another machine", "no ID sent", "none recorded", "neither"])
+  def test_a_report_that_is_not_known_to_be_from_the_workers_machine_is_refused(
+          self, client, worker, ingested, manager, sent, recorded):
+    worker.node_id = recorded
+    worker.save()
+    assert post(client, json.dumps(BATCH).encode(), node_id=sent).status_code == 404
+    assert (WorkerReports().latest("w1"), ingested, manager.calls) == (None, [], [])
+
+  def test_a_broken_worker_is_refused_though_it_is_its_own_machine(self, client, worker, ingested, manager, tailscale):
+    tailscale.mismatch = lambda hostname: Mismatch("renamed", "w9")
+    assert post(client, json.dumps(BATCH).encode()).status_code == 404
+    assert (WorkerReports().latest("w1"), ingested, manager.calls) == (None, [], [])
+
   def test_an_unknown_name_is_logged_once(self, client, worker, caplog):
     with caplog.at_level(logging.WARNING, logger="routes.telegraf"):
       post(client, b"{}", node="stranger")
@@ -169,17 +193,17 @@ class TestRefused:
     assert (WorkerReports().latest("w1"), ingested, manager.calls) == (None, [], [])
 
   def test_a_gzip_header_over_a_body_that_is_not_gzip_is_a_400(self, client, worker):
-    response = client.post(URL, content=b"plainly not gzip", headers={"X-Node-Name": "w1", "Content-Encoding": "gzip"})
+    response = client.post(URL, content=b"plainly not gzip", headers={**SENDER, "Content-Encoding": "gzip"})
     assert response.status_code == 400
 
   def test_a_body_over_the_limit_is_refused_before_it_is_decompressed(self, client, worker, monkeypatch):
     monkeypatch.setattr(config, "REPORT_MAX_BYTES", 100)
-    assert client.post(URL, content=b"x" * 101, headers={"X-Node-Name": "w1"}).status_code == 413
+    assert client.post(URL, content=b"x" * 101, headers=SENDER).status_code == 413
 
   def test_a_small_body_that_inflates_over_the_limit_is_refused(self, client, worker, monkeypatch):
     monkeypatch.setattr(config, "REPORT_MAX_BYTES", 1000)
     bomb = gzip.compress(b"0" * 100_000)
     assert len(bomb) < 1000
-    response = client.post(URL, content=bomb, headers={"X-Node-Name": "w1", "Content-Encoding": "gzip"})
+    response = client.post(URL, content=bomb, headers={**SENDER, "Content-Encoding": "gzip"})
     assert response.status_code == 413
     assert WorkerReports().latest("w1") is None

@@ -72,10 +72,11 @@ function healthBarClass(errorCount: number, transitionCount: number, warningCoun
             class="h-1.5 bg-muted"
             :class="
               healthBarClass(
-                props.summary.workers.offline,
+                props.summary.workers.offline + props.summary.workers.broken,
                 props.summary.workers.total -
                   props.summary.workers.online -
                   props.summary.workers.offline -
+                  props.summary.workers.broken -
                   props.summary.workers['not ready'],
                 props.summary.workers['not ready']
               )

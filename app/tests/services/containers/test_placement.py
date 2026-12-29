@@ -5,11 +5,10 @@ from pathlib import Path
 import pytest
 
 from services.containers.placement import (LABEL_APPLICATION, LABEL_CONTAINER, LABEL_DEPLOYMENT, LABEL_GENERATION, LABEL_INSTANCE, LABELS,
-                                           bridge_name, labels_authority, list_volume_commands, parse_placements, placement_dir, placement_scope,
-                                           placements_command, record_path, runtime_name, runtime_owner, shell_command, stop_volume_commands,
-                                           volume_command_marker, volume_dir)
+                                           bridge_name, labels_authority, parse_placements, placement_dir, placement_scope, placements_command,
+                                           record_path, remove_runtimes_command, runtime_name, runtime_owner, shell_command, volume_dir)
 from services.containers.record import Authority, TargetRead
-from services.workers.rendering import APPLICATION_BRIDGE_PREFIX, stack_scope, worker_scope
+from services.workers.rendering import APPLICATION_BRIDGE_PREFIX, build_scope, control_scope, worker_scope, workload_scope
 from utils.common import new_id
 from utils.queue import _scope_conflict
 
@@ -65,14 +64,17 @@ def test_a_listing_of_placements_is_their_directories_and_records(tmp_path):
   for name in ("0123456789abcdef", "fedcba9876543210", "not-an-id"):
     Path(placement_dir(home, name)).mkdir(parents=True)
   Path(record_path(home, "0123456789abcdef")).write_text("not a record\n")
+  for name in ("3333333333333333", "not-an-id"):
+    (Path(volume_dir(home, "0123456789abcdef", name)) / "4444444444444444").mkdir(parents=True)
   output = subprocess.run(["sh", "-c", placements_command(home)], capture_output=True, text=True, check=True).stdout
-  directories, records = parse_placements(output.splitlines())
-  assert (directories, records) == ({"0123456789abcdef", "fedcba9876543210"}, {"0123456789abcdef": TargetRead("invalid")})
+  directories, records, _ = parse_placements(output.splitlines())
+  assert (directories, records) == ({"0123456789abcdef": {"3333333333333333"},
+                                     "fedcba9876543210": set()}, {"0123456789abcdef": TargetRead("invalid")})
 
 
 def test_a_worker_without_placements_lists_none(tmp_path):
   output = subprocess.run(["sh", "-c", placements_command(str(tmp_path / "home"))], capture_output=True, text=True, check=True).stdout
-  assert parse_placements(output.splitlines()) == (set(), {})
+  assert parse_placements(output.splitlines()) == ({}, {}, {})
 
 
 def test_a_listing_of_placements_fails_when_the_directory_is_unreadable(tmp_path):
@@ -87,16 +89,46 @@ def test_a_listing_of_placements_fails_when_the_directory_is_unreadable(tmp_path
   assert result.returncode != 0
 
 
+def test_a_listing_has_each_compose_file_whole_by_container(tmp_path):
+  home, text = str(tmp_path), "services:\n  a: 'b:c'\n--- records\n\nlast"
+  for name in ("0123456789abcdef", "2222222222222222", "fedcba9876543210"):
+    Path(placement_dir(home, name)).mkdir(parents=True)
+    if name != "2222222222222222":
+      (Path(placement_dir(home, name)) / "docker-compose.yml").write_text(text)
+  output = subprocess.run(["sh", "-c", placements_command(home)], capture_output=True, text=True, check=True).stdout
+  assert parse_placements(output.splitlines())[2] == {"0123456789abcdef": text, "fedcba9876543210": text}
+
+
+def test_a_volume_that_a_deploy_prunes_during_a_listing_is_never_listed_beside_the_new_compose_file(tmp_path):
+  home, name = str(tmp_path / "home"), "0123456789abcdef"
+  folder, compose = Path(volume_dir(home, name, "3333333333333333")), Path(placement_dir(home, name)) / "docker-compose.yml"
+  folder.mkdir(parents=True)
+  compose.write_text("old")
+  Path(record_path(home, name)).write_text("record\n")
+  awk = tmp_path / "bin" / "awk"
+  awk.parent.mkdir()
+  awk.write_text(f'#!/bin/sh\n/usr/bin/awk "$@"\nrm -rf {folder}\nprintf new > {compose}\n')
+  awk.chmod(0o700)
+  output = subprocess.run(["sh", "-c", placements_command(home)], capture_output=True, text=True, check=True,
+                          env={**os.environ, "PATH": f"{awk.parent}:{os.environ['PATH']}"}).stdout
+  directories, _, files = parse_placements(output.splitlines())
+  assert (directories, files) == ({name: set()}, {name: "old"})
+
+
 def test_an_answer_that_is_not_a_listing_is_refused():
   with pytest.raises(ValueError):
     parse_placements(["0123456789abcdef"])
+  with pytest.raises(ValueError):
+    parse_placements(["0123456789abcdef", "--- records"])
 
 
-def test_a_placement_is_under_its_worker_and_apart_from_the_workers_other_placements_and_stack():
+def test_a_placement_is_under_its_worker_and_workload_and_apart_from_other_placements_builds_and_control():
   first, second = new_id(), new_id()
   assert _scope_conflict(worker_scope("w1"), placement_scope("w1", first))
+  assert _scope_conflict(workload_scope("w1"), placement_scope("w1", first))
   assert not any(_scope_conflict(placement_scope("w1", first), other)
-                 for other in (placement_scope("w1", second), stack_scope("w1"), worker_scope("w2"), placement_scope("w2", first)))
+                 for other in (placement_scope("w1", second), build_scope("w1"), control_scope("w1"),
+                               worker_scope("w2"), workload_scope("w2"), placement_scope("w2", first)))
 
 
 @pytest.mark.parametrize("hostname", ["worker-red", "100.64.0.7"])
@@ -120,43 +152,20 @@ def test_a_shell_command_reaches_its_worker_as_root_and_opens_bash_in_the_runnin
   assert result.stdout == "bash\n"
 
 
-def test_an_unreadable_live_process_environment_blocks_cleanup():
-  shell = """
-docker() { echo PID; echo $$; }
-grep() {
-  case "$*" in
-    */environ) return 2 ;;
-    *) command grep "$@" ;;
-  esac
-}
-"""
-  for command in (list_volume_commands(new_id()), stop_volume_commands(new_id(), volume_command_marker())):
-    result = subprocess.run(["sh", "-c", shell + command], capture_output=True, text=True)
-    assert result.returncode != 0
-
-
-def test_failed_process_and_container_listings_cannot_confirm_absence():
-  shell = "docker() { return 1; }; "
-  for command in (list_volume_commands(new_id()), stop_volume_commands(new_id(), volume_command_marker())):
-    result = subprocess.run(["sh", "-c", shell + command], capture_output=True, text=True)
-    assert result.returncode != 0
-
-
-def test_list_volume_commands_emits_no_output_on_stopped_container_or_exited_process():
-  container_id = new_id()
-  name = runtime_name(container_id)
-  stopped = f"""
-docker() {{
-  if [ "$1" = top ]; then
-    echo "Error response from daemon: container {name} is not running" >&2
-    return 1
-  fi
-  echo "{name}|exited"
-}}
-"""
-  exited = "docker() { echo PID; echo 99999999; }; "
-  for shell in (stopped, exited):
-    result = subprocess.run(["sh", "-c", shell + list_volume_commands(container_id)],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    assert result.returncode == 0
-    assert result.stdout == ""
+@pytest.mark.parametrize("trouble, removed, ok", [
+    (None, "rm -f -v c1 c2", True), ("none there", "", True), ("ps fails", "", False), ("rm fails", "rm -f -v c1 c2", False)])
+def test_the_runtimes_of_one_sage_are_removed_and_a_failure_is_one(tmp_path, trouble, removed, ok):
+  docker, log = tmp_path / "docker", tmp_path / "removed"
+  docker.write_text(f"""#!/bin/sh
+if [ "$1" = ps ]; then
+  [ "$*" = "ps -aq --filter label={LABEL_INSTANCE}={AUTHORITY.instance_id}" ] || exit 9
+  {"exit 1" if trouble == "ps fails" else ":" if trouble == "none there" else "echo c1; echo c2"}
+else
+  echo "$*" > {log}
+  {"exit 1" if trouble == "rm fails" else ":"}
+fi
+""")
+  docker.chmod(0o755)
+  result = subprocess.run(["sh", "-c", remove_runtimes_command(AUTHORITY.instance_id)],
+                          env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"})
+  assert (result.returncode == 0, log.read_text().strip() if log.exists() else "") == (ok, removed)

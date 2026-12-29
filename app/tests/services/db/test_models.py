@@ -274,16 +274,19 @@ class TestBackup:
     with pytest.raises(IntegrityError, match="NOT NULL constraint failed: backup.storage_id"):
       Backup.create(type="platform", s3_path="backups/platform/x")
 
-  def test_backups_go_with_their_application(self, application):
-    Backup.create(storage_id="aaaaaaaaaaaaaaaa", type="application", s3_path="backups/applications/x.tar.gz.enc", application=application)
+  def test_backups_outlive_their_application(self, application):
+    backup = Backup.create(storage_id="aaaaaaaaaaaaaaaa", type="application", s3_path="backups/applications/x.tar.gz.enc",
+                           source_project_name=application.project_id, source_application_name=application.name)
 
     application.delete_instance()
 
-    assert Backup.select().count() == 0
+    stored = Backup.get_by_id(backup.id)
+    assert (stored.source_project_name, stored.source_application_name) == (application.project_id, application.name)
 
   def test_a_backup_keeps_its_source_volume_after_the_volume_is_deleted(self, application):
     volume = Volume.create(application=application, name="data", path="/data")
-    backup = Backup.create(storage_id="aaaaaaaaaaaaaaaa", type="application", s3_path="backups/x", application=application,
+    backup = Backup.create(storage_id="aaaaaaaaaaaaaaaa", type="application", s3_path="backups/x",
+                           source_project_name=application.project_id, source_application_name=application.name,
                            source_volume_id=volume.id, source_volume_name="data")
 
     volume.delete_instance()

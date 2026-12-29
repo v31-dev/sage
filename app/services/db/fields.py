@@ -2,7 +2,7 @@ import json
 
 from peewee import CharField, Check, NodeList, TextField
 
-from values.key_values import validate_multiline_kv
+from values.key_values import validate_env
 from values.names import normalize_origins, validate_alphanumeric_name, validate_label, validate_name
 
 from .encryption import decrypt, encrypt
@@ -18,7 +18,7 @@ class EncryptedTextField(TextField):
 
 class EncryptedKeyValueField(EncryptedTextField):
   def db_value(self, value):
-    validate_multiline_kv(value, self.verbose_name or "Value")
+    validate_env(value, self.verbose_name or "Value")
     return super().db_value(value)
 
 
@@ -30,10 +30,12 @@ class JSONField(TextField):
     if value is None:
       return None
     if isinstance(value, (dict, list)):
-      return json.dumps(value)
+      text = json.dumps(value, ensure_ascii=False)
+      text.encode()
+      return text
     if not isinstance(value, str):
       raise ValueError("JSON value must be a dict, list, or JSON text.")
-    json.loads(value)
+    json.dumps(json.loads(value), ensure_ascii=False).encode()
     return value
 
 

@@ -2,7 +2,7 @@ from datetime import datetime
 
 import pytest
 
-from services.backups.keys import (archive_key_of, archive_name, archive_scope, archive_write_scope, full_key, is_expired_backup_key,
+from services.backups.keys import (archive_key_of, archive_name, archive_scope, archive_write_scope, full_key, is_automatic, is_expired_backup_key,
                                    is_expired_timestamp, is_metadata_key, metadata_key, parse_platform_backup, parse_volume_archive,
                                    platform_backup_key, platform_versions, store_scope, taken_at, timestamp_from_key, volume_archive_key)
 from utils.common import new_id
@@ -102,7 +102,12 @@ class TestIsExpired:
       ("base", "base/backups/platform/readme.meta.json", False),
   ])
   def test_backup_key_is_judged_by_its_timestamp(self, base, key, expired):
-    assert is_expired_backup_key(key, base, self.cutoff) is expired
+    assert is_expired_backup_key(key, base, self.cutoff, self.cutoff) is expired
+
+  @pytest.mark.parametrize("ending, expired", [("_auto.db.enc", True), ("_auto.db.enc.meta.json", True), (".db.enc", False)])
+  def test_a_platform_backup_sage_took_by_itself_has_a_cutoff_of_its_own(self, ending, expired):
+    key = f"base/backups/platform/20260201_000000_{ARCHIVE}_0.2.0_1{ending}"
+    assert is_expired_backup_key(key, "base", self.cutoff, datetime(2026, 3, 1)) is expired
 
 
 class TestMetadataKey:
@@ -125,6 +130,12 @@ class TestPlatformBackupKey:
     assert parse_platform_backup(f"base/{key}", "/base/") == ("20260102_030405", "0.2.0", 3)
     assert parse_platform_backup(key, "/") == ("20260102_030405", "0.2.0", 3)
     assert parse_platform_backup(f"/{key}", "/") is None
+
+  def test_one_sage_took_by_itself_says_so_and_parses_alike(self):
+    key, automatic = platform_backup_key(NAME, "0.2.0", 3), platform_backup_key(NAME, "0.2.0", 3, automatic=True)
+    assert (is_automatic(key), is_automatic(automatic)) == (False, True)
+    assert parse_platform_backup(automatic, "/") == parse_platform_backup(key, "/")
+    assert (platform_versions(automatic), timestamp_from_key(automatic)) == (("0.2.0", 3), "20260102_030405")
 
   @pytest.mark.parametrize("key", [
       f"other/backups/platform/{NAME}_0.2.0_3.db.enc",
@@ -165,13 +176,13 @@ class TestVolumeArchiveKey:
     assert parse_volume_archive(key, "base") is None
 
 
-def test_a_store_covers_its_archives_writes_and_each_is_apart_from_the_others_and_another_stores():
-  parts = [archive_write_scope("sa", new_id()), archive_write_scope("sa", "platform"), archive_scope("sa", "base/backups/platform/a.db.enc"),
-           archive_scope("sa", "base/backups/platform/b.db.enc")]
-  assert all(_scope_conflict(store_scope("sa"), part) for part in parts)
+def test_store_scope_covers_all_writes_and_archives_while_siblings_do_not_conflict():
+  parts = [archive_write_scope(new_id()), archive_write_scope("platform"), archive_scope("base/backups/platform/a.db.enc"),
+           archive_scope("base/backups/platform/b.db.enc")]
+  assert store_scope() == "backup"
+  assert all(_scope_conflict(store_scope(), part) for part in parts)
   assert not any(_scope_conflict(one, other) for index, one in enumerate(parts) for other in parts[index + 1:])
-  assert not any(_scope_conflict(store_scope("sb"), part) for part in parts)
-  assert archive_scope("sa", "base/backups/platform/a.db.enc") == archive_scope("sa", "base/backups/platform/a.db.enc")
+  assert archive_scope("base/backups/platform/a.db.enc") == archive_scope("base/backups/platform/a.db.enc")
 
 
 class TestPlatformVersions:

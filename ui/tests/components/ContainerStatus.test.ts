@@ -50,7 +50,7 @@ describe('the state', () => {
   })
 
   it.each([
-    ['error', 'failed', 'boom', 'failed', 'The last operation failed: boom'],
+    ['error', 'failed', 'boom', 'failed', 'It failed: boom'],
     ['error', 'unreachable', null, 'unreachable', "Its worker can't be reached."],
     [
       'error',

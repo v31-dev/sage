@@ -121,6 +121,14 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ${SAGE_HOME}/telegraf:/etc/telegraf:ro
+      # For docker.pid. The folder, since a mount of the file alone makes a folder in its place while it is missing, and
+      # without what is mounted in it, such as the applications' networks.
+      - type: bind
+        source: /run
+        target: /host/run
+        read_only: true
+        bind:
+          recursive: disabled
 
 ${REGISTRY}
 networks:

@@ -18,7 +18,7 @@ cleanup() {
 }
 
 trap cleanup EXIT
-trap 'exit 1' INT TERM
+trap 'trap "" INT TERM; exit 1' INT TERM
 
 if ! command -v openssl >/dev/null 2>&1; then
   echo "openssl is required on worker for encrypted restores" >&2
@@ -37,7 +37,7 @@ PASSPHRASE_PATH="$TMP_DIR/passphrase"
 DOWNLOAD_CONFIG_PATH="$TMP_DIR/download.curl"
 
 cat <<'__SAGE_RESTORE_KEY__' > "$PASSPHRASE_PATH"
-${ENCRYPTION_KEY}
+${ARCHIVE_KEY}
 __SAGE_RESTORE_KEY__
 
 # The link is a curl config file, so it stays out of curl's command line (visible to ps).
@@ -49,6 +49,7 @@ HTTP_STATUS="$(
   curl \
     --silent \
     --show-error \
+    --connect-timeout 30 \
     --output "$DOWNLOADED_PATH" \
     --write-out "%{http_code}" \
     --request GET \
@@ -89,7 +90,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 \
   -pass file:"$PASSPHRASE_PATH"
 
 mkdir -m 700 "$RUN_DIR/unpacked"
-tar -C "$RUN_DIR/unpacked" -xzf "$ARCHIVE_PATH"
+tar -C "$RUN_DIR/unpacked" --numeric-owner -xzf "$ARCHIVE_PATH"
 if [ ! -d "$RUN_DIR/unpacked/$ARCHIVED_VOLUME_ID" ]; then
   echo "Backup archive does not hold the volume it was taken of" >&2
   exit 1

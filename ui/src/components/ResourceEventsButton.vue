@@ -17,7 +17,7 @@ import { useFeedList } from '@/composables/useFeedList'
 import { useNewRows } from '@/composables/useNewRows'
 import { dedupeEventRuns, eventRunKey, type EventDetail, type ResourceEvent } from '@/lib/events'
 import { eventIndicator } from '@/lib/indicators'
-import { taskTimeline } from '@/lib/tasks'
+import { taskRunTimes, taskTimeline } from '@/lib/tasks'
 import {
   fetchTaskHistory,
   matchesTaskHistoryQuery,
@@ -83,12 +83,7 @@ const finishedTasks = computed(() => new Map(finished.value.map(task => [task.ta
 const selectedTimes = computed((): TaskRunTimes | null => {
   const event = selectedEvent.value
   const done = event?.task_id ? finishedTasks.value.get(event.task_id) : undefined
-  if (done)
-    return {
-      queued_at: done.created_at,
-      started_at: done.started_at,
-      finished_at: done.finished_at,
-    }
+  if (done) return taskRunTimes(done)
   return event?.task ?? null
 })
 

@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'vue-sonner'
 import BackupRow from '@/components/BackupRow.vue'
+import FieldHelp from '@/components/FieldHelp.vue'
 import type { AppInfo, Backup } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 import { itWhileBlocked } from '../helpers/admission'
@@ -71,6 +72,17 @@ describe('a backup row', () => {
     expect(wrapper.get('[data-note]').text()).toBe('“Before upgrading”')
   })
 
+  it('keeps how it was taken in a tooltip, and leaves it out with the details of one that was not', async () => {
+    const { wrapper } = shown()
+    expect(wrapper.findComponent(FieldHelp).exists()).toBe(false)
+    await wrapper.setProps({ hint: 'Manual backup of data, taken as files' })
+    expect(wrapper.getComponent(FieldHelp).props('text')).toBe(
+      'Manual backup of data, taken as files'
+    )
+    await wrapper.setProps({ backup: backup({ status: 'corrupted', reason: 'Missing.' }) })
+    expect(wrapper.findComponent(FieldHelp).exists()).toBe(false)
+  })
+
   it('says why a backup was not taken in place of its details', () => {
     const { wrapper } = shown({ status: 'failed', reason: 'S3 upload timed out' })
 
@@ -128,14 +140,13 @@ describe('a backup row', () => {
     expect(onDelete).toHaveBeenCalledOnce()
   })
 
-  it('describes deleting a failed backup as removing the entry without an S3 archive', async () => {
+  it('describes deleting a failed backup as removing the entry and anything it left in S3', async () => {
     const { wrapper } = shown({ status: 'failed', reason: 'S3 upload timed out' })
 
     await menuItem(wrapper, 'Delete').trigger('click')
     const body = wrapper.get('[data-confirm]').attributes('data-body')
-    expect(body).toContain('failed backup entry')
-    expect(body).not.toContain('deleted from S3')
-    expect(body).not.toContain('deleted from the configured S3 store')
+    expect(body).toContain('This entry is removed, with anything the backup left')
+    expect(menu(wrapper)).toEqual(['Delete'])
   })
 
   it('edits its note below the row, and closes the editor once the backup is being deleted', async () => {
@@ -197,4 +208,14 @@ describe('a backup row', () => {
       }
     }
   )
+})
+
+it('only offers its S3 path and deletion on a corrupted archive and shows the reason', async () => {
+  const { wrapper } = shown({ status: 'corrupted', reason: 'Missing metadata file.' })
+  expect(wrapper.text()).toContain('Corrupted')
+  expect(wrapper.get('[data-reason]').text()).toBe('Missing metadata file.')
+  expect(wrapper.find('[data-action]').exists()).toBe(false)
+  expect(menu(wrapper)).toEqual(['Copy S3 path', 'Delete'])
+  await menuItem(wrapper, 'Delete').trigger('click')
+  expect(wrapper.get('[data-confirm]').attributes('data-body')).toContain('configured S3 store')
 })

@@ -4,8 +4,10 @@ import { ArchiveRestore, Download } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import ActionButton from '@/components/ActionButton.vue'
 import BackupRow from '@/components/BackupRow.vue'
 import ConfirmationDialog from '@/components/ConfirmationDialog.vue'
+import { backupDetails, backupHint, backupOrigin } from '@/lib/backups'
 import { formatDate } from '@/lib/utils'
 import {
   type Backup,
@@ -17,10 +19,12 @@ import {
 } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 
-// A platform backup: Download at hand, Restore (which replaces the whole configuration) in its menu.
+// Only platform backups offer Restore here. Volume restores start on the destination application. A copy found on a
+// worker has Restore alone. While `recovering`, nothing is known to be configured here, so a restore takes over from a lost Sage.
 const props = defineProps<{
   backup: Backup
   loadBackups: () => Promise<void>
+  recovering?: boolean
 }>()
 
 const appStore = useAppStore()
@@ -36,14 +40,30 @@ const restoreRefusal = computed(() => {
   )
 })
 
-const details = computed(() =>
-  [
-    props.backup.automatic ? 'Scheduled' : 'On request',
-    props.backup.release && `Sage ${props.backup.release}`,
-  ]
-    .filter(Boolean)
-    .join(' · ')
-)
+const volume = computed(() => props.backup.type === 'application')
+const worker = computed(() => !volume.value && props.backup.worker_hostname)
+const restoreBody = computed(() => {
+  const effects =
+    "All containers stop until you deploy them again. Containers and volumes that aren't in this backup are no longer in Sage, but their data stays on the workers."
+  if (!props.recovering && !worker.value) {
+    return `Replaces the current configuration, which is backed up first. ${effects}`
+  }
+  const newer = worker.value ? '' : ' A worker may hold a newer backup: look there first.'
+  return `Make sure the previous Sage is stopped for good: two at once can delete each other's data.${newer} ${effects}`
+})
+
+const details = computed(() => {
+  if (volume.value) return backupDetails(props.backup, backupOrigin(props.backup))
+  return backupDetails(
+    props.backup,
+    worker.value
+      ? `On worker ${worker.value}`
+      : props.backup.automatic
+        ? 'Scheduled'
+        : 'On request',
+    props.backup.release && `Sage ${props.backup.release}`
+  )
+})
 
 async function onClickDownload() {
   try {
@@ -60,8 +80,8 @@ async function onSaveNote(note: string | null) {
 
 async function onConfirmDelete() {
   try {
-    const { task_id } = await deleteBackup(props.backup.id)
-    toast.success(task_id ? 'Deleting the backup' : 'Backup deleted')
+    await deleteBackup(props.backup.id)
+    toast.success('Deleting the backup')
     await props.loadBackups()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Failed to delete backup')
@@ -85,13 +105,15 @@ async function onConfirmRestore() {
   <BackupRow
     :backup="props.backup"
     :details="details"
-    delete-description="Platform backup"
+    :hint="volume ? backupHint(props.backup) : undefined"
+    :delete-description="volume ? backupOrigin(props.backup) : 'Platform backup'"
+    :action-only="!!worker"
     :on-delete="onConfirmDelete"
     :on-save-note="onSaveNote"
   >
     <template #notice>
       <p
-        v-if="props.backup.restore_refusal"
+        v-if="!volume && props.backup.status === 'succeeded' && props.backup.restore_refusal"
         class="text-sm text-muted-foreground"
         data-restore-refusal
       >
@@ -99,9 +121,21 @@ async function onConfirmRestore() {
       </p>
     </template>
     <template #action>
-      <Button size="sm" variant="outline" @click="onClickDownload"><Download />Download</Button>
+      <ActionButton
+        v-if="worker"
+        variant="destructive"
+        :disabled="!!restoreRefusal"
+        :reason="restoreRefusal ?? undefined"
+        data-restore
+        @click="restoreOpen = true"
+      >
+        <ArchiveRestore />Restore
+      </ActionButton>
+      <Button v-else size="sm" variant="outline" @click="onClickDownload">
+        <Download />Download
+      </Button>
     </template>
-    <template #danger>
+    <template v-if="!volume" #danger>
       <DropdownMenuItem
         variant="destructive"
         :disabled="!!restoreRefusal"
@@ -120,10 +154,11 @@ async function onConfirmRestore() {
   </BackupRow>
 
   <ConfirmationDialog
+    v-if="!volume"
     v-model:open="restoreOpen"
     :title="`Restore backup ${formatDate(props.backup.created_at)}`"
     description="Restore platform backup"
-    body="The configuration is replaced by this backup's and the history (events, notifications, tasks) starts empty; the S3 settings stay as they are. Containers are stopped and show an error until they are deployed again, and containers that aren't in the backup are removed from their workers with their volumes' data. This can't be undone."
+    :body="restoreBody"
     confirm-text="Restore"
     :refusal="restoreRefusal"
     destructive

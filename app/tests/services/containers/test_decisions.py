@@ -1,38 +1,40 @@
 import itertools
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 
 from services.containers.decisions import (CONFIG, HEADLINES, KNOWLEDGE, RUNNING, ContainerFacts, ContainerView, Correction, Runtime, RuntimeReading,
-                                           applied_build, available, container_refusal, correction, cpu_limit_refusal, decide_container,
-                                           deploy_details, emergency_by_intent, health_change, inherited_failure, lifecycle_refusal,
-                                           maintenance_admission, maintenance_refusal, outranked, reconciliation, recovery_incident, restore_rule,
-                                           runs_deployment, stopped_by_intent, volume_deletion_refusal)
+                                           applied_build, available, container_refusal, correction, cpu_limit_refusal, crash, decide_container,
+                                           deploy_details, docker_restarted, emergency_by_intent, health_change, lifecycle_refusal,
+                                           maintenance_admission, maintenance_refusal, outranked, reconciliation, recovery_incident, restore_incident,
+                                           restore_rule, runs_deployment, stopped_by_intent, volume_deletion_refusal)
 from services.containers.record import CONTRACTS, PHASES, READS, Applied, Authority, Operation, Settled, TargetRead, TargetRecord
 
 AT = datetime(2026, 1, 1, 12)
 OURS = Authority("instance1", "generation1", "container1")
 RESTORED = Authority("instance1", "generation2", "container1")
 FOREIGN = Authority("instance2", "generation1", "container1")
-APPLIED = Applied("d1", "h1", AT)
-EMERGENCY = Applied("d1", "h1", AT, emergency_mode=True)
+APPLIED = Applied("d1", "h1", AT, "nginx")
+EMERGENCY = Applied("d1", "h1", AT, "nginx", emergency_mode=True)
 RUNNING_OK = Settled("d1", "running", "succeeded", AT)
-RUNNING_BOOT = Settled("d1", "running", "succeeded", AT, boot_id="boot-1")
+RUNNING_BOOT = Settled("d1", "running", "succeeded", AT, docker_start="boot-1")
+RUNNING_DOCKER = Settled("d1", "running", "succeeded", AT, docker_start="boot-1:1")
+EXITED_LONG_AGO = int((AT.replace(tzinfo=timezone.utc).timestamp() - 3600) * 1e9)
 STOPPED_OK = Settled("s1", "stopped", "succeeded", AT)
 FAILED = Settled("d2", "stopped", "failed", AT, "pull: timeout")
 PROGRESS = {"deploy": "deploying", "reboot_start": "starting", "stop": "stopping", "delete": "deleting", "force_delete": "deleting",
             "backup": "backup", "backup_automatic": "backup", "restore": "restoring"}
-REASONS = {None, "authority", "restored", "invalid_record", "interrupted", "backup_interrupted", "failed", "unreachable", "unexpected_running",
-           "unexpected_exit", "unexpected_deployment", "unhealthy"}
+REASONS = {None, "authority", "restored", "invalid_record", "interrupted", "backup_interrupted", "failed", "restore_incomplete", "unreachable",
+           "unexpected_running", "unexpected_exit", "unexpected_deployment", "unhealthy"}
 
 
 def record(**fields):
   return TargetRecord(**{"authority": OURS, **fields})
 
 
-def present(**fields):
-  return TargetRead("present", record(**fields))
+def present(incident=None, **fields):
+  return TargetRead("present", record(**fields), incident)
 
 
 def known(state="running", deployment="d1", authority=OURS, **fields):
@@ -54,7 +56,7 @@ SCENARIOS = {
     "a successful deploy running": (DEPLOYED, known(), None, "h1", "active", "current", None),
     "running with saved config drift": (DEPLOYED, known(), None, "h2", "active", "dirty", None),
     "another container still runs its own older deployment": (
-        present(applied=Applied("d0", "h0", AT), settled=Settled("d0", "running", "succeeded", AT)), known(deployment="d0"), None, "h1",
+        present(applied=Applied("d0", "h0", AT, "nginx"), settled=Settled("d0", "running", "succeeded", AT)), known(deployment="d0"), None, "h1",
         "active", "dirty", None),
     "a started deploy failed": (present(applied=APPLIED, settled=FAILED), known("exited"), None, "h1", "error", "current", "failed"),
     "a stop after the failed deploy succeeded": (present(applied=APPLIED, settled=STOPPED_OK), known("exited"), None, "h1", "inactive",
@@ -62,12 +64,12 @@ SCENARIOS = {
     "a manual backup or volume restore from stopped": (present(settled=STOPPED_OK), known("absent", None), None, "h1", "inactive",
                                                        "not_deployed", None),
     "an automatic backup cut off by a restart": (
-        present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("b1", "backup_preserve", "executing", AT)), known("exited"), None,
-        "h1", "checking", "current", "backup_interrupted"),
-    "a deploy cut off by a restart": (present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("d3", "deploy", "executing", AT)),
+        present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("b1", "backup_preserve", "executing")), known("exited"), None,
+        "h1", "recovering", "current", "backup_interrupted"),
+    "a deploy cut off by a restart": (present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("d3", "deploy", "executing")),
                                       known(), None, "h1", "recovering", "current", "interrupted"),
     "a live operation that owns its unfinished record": (
-        present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("d3", "deploy", "executing", AT)), known("exited"), "deploy", "h1",
+        present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("d3", "deploy", "executing")), known("exited"), "deploy", "h1",
         "deploying", "current", None),
     "a deployed container that exited by itself": (DEPLOYED, known("exited", exit_code=137, oom_killed=True), None, "h1", "error",
                                                    "current", "unexpected_exit"),
@@ -103,7 +105,7 @@ SCENARIOS = {
                                                         "unexpected_deployment"),
     "a running container without authority labels": (DEPLOYED, known(authority=None), None, "h1", "error", "current",
                                                      "unexpected_deployment"),
-    "a reset after a failure": (present(applied=APPLIED, settled=FAILED, operation=Operation("r1", "reset", "executing", AT)),
+    "a reset after a failure": (present(applied=APPLIED, settled=FAILED, operation=Operation("r1", "reset", "executing")),
                                 known("exited"), "reset", "h1", "error", "current", "failed"),
     "a live delete": (DEPLOYED, known(), "delete", "h1", "deleting", "current", None),
     "a live forced delete": (DEPLOYED, known(), "force_delete", "h1", "deleting", "current", None),
@@ -137,19 +139,22 @@ def test_a_known_runtime_needs_a_reading():
 
 
 def every_record():
-  operations = [None] + [Operation("o1", contract, phase, AT) for contract, phase in itertools.product(CONTRACTS, PHASES)]
+  operations = [None] + [Operation("o1", contract, phase) for contract, phase in itertools.product(CONTRACTS, PHASES)]
   for authority, applied, settled, operation in itertools.product(
           (OURS, RESTORED, FOREIGN), (None, APPLIED, EMERGENCY),
-          (None, RUNNING_OK, RUNNING_BOOT, STOPPED_OK, FAILED, Settled("d2", "running", "failed", AT)), operations):
+          (None, RUNNING_OK, RUNNING_BOOT, RUNNING_DOCKER, STOPPED_OK, FAILED, Settled("d2", "running", "failed", AT)), operations):
     yield TargetRecord(authority, applied, settled, operation)
 
 
 def every_target():
   for kind in ("unobserved", "absent", "invalid", "unreachable"):
     yield TargetRead(kind)
+    yield TargetRead(kind, None, "r1")
   for each in every_record():
     yield TargetRead("present", each)
     yield TargetRead("unreachable", each)
+    if each.operation is None or each.operation.contract == "stop":
+      yield TargetRead("present", each, "r1")
 
 
 def every_runtime():
@@ -158,6 +163,8 @@ def every_runtime():
     yield known(state, deployment, authority)
   yield known(health="unhealthy")
   yield known("exited", health="unhealthy")
+  for state, deployment, authority in itertools.product(("exited", "dead"), ("d1", "d0"), (OURS, FOREIGN)):
+    yield known(state, deployment, authority, exit_code=1, finished_at=EXITED_LONG_AGO)
   yield Runtime("stale", RuntimeReading("running", "d1"))
   yield Runtime("unreachable", RuntimeReading("running", "d1"))
   yield Runtime("unreachable")
@@ -192,9 +199,8 @@ def check_invariants(target, runtime, live, intent, queued) -> ContainerView:
   unknown = unoccupied.headline == "checking" or unoccupied.reason == "unreachable"
   assert available(ContainerFacts(OURS, target, runtime, live, "h1", intent, queued)) is (
       None if unknown else unoccupied.headline == "active"), facts
-  assert (view.reason is not None) == (view.headline in ("error", "recovering")) or view.reason == "backup_interrupted", facts
-  recovers = not others and live not in PROGRESS and not pending and (
-      target.kind == "invalid" or (orphaned and record.operation.contract != "backup_preserve"))
+  assert (view.reason is not None) == (view.headline in ("error", "recovering")), facts
+  recovers = not others and live not in PROGRESS and not pending and (target.kind == "invalid" or orphaned)
   assert (view.headline == "recovering") == recovers, facts
   if others:
     assert (view.headline, view.reason) == ("error", "authority" if FOREIGN in others else "restored"), facts
@@ -202,12 +208,14 @@ def check_invariants(target, runtime, live, intent, queued) -> ContainerView:
     assert (view.headline, view.reason) == (PROGRESS[live], None), facts
   elif pending:
     assert (view.headline, view.reason) == ("deleting" if asked & {"delete", "force_delete"} else "stopping", None), facts
+  elif target.kind != "invalid" and not orphaned and target.incident is not None:
+    assert (view.headline, view.reason) == ("error", "restore_incomplete"), facts
   elif target.kind != "invalid" and not orphaned and settled is not None and settled.result == "failed":
     assert (view.headline, view.reason) == ("error", "failed"), facts
   elif target.kind != "invalid" and not orphaned and runtime.knowledge == "unreachable":
     assert (view.headline, view.reason) == ("error", "unreachable"), facts
   if view.headline in ("active", "emergency"):
-    assert not others and live not in PROGRESS and not pending and not orphaned and settled in (RUNNING_OK, RUNNING_BOOT), facts
+    assert not others and live not in PROGRESS and not pending and not orphaned and settled in (RUNNING_OK, RUNNING_BOOT, RUNNING_DOCKER), facts
     assert runtime.knowledge == "known" and runtime.reading.state == "running", facts
     assert runtime.reading.authority == OURS and runtime.reading.deployment_id == record.applied.deployment_id, facts
     assert record.applied.emergency_mode is (view.headline == "emergency"), facts
@@ -285,7 +293,9 @@ def test_every_occupancy_keeps_the_invariants():
 @pytest.mark.parametrize("target, runtime, live, expected", [
     (DEPLOYED, known(), None, True),
     (DEPLOYED, known(), "deploy", True),
-    (present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("d3", "deploy", "executing", AT)), known(), "deploy", False),
+    (present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("d3", "deploy", "executing")), known(), "deploy", False),
+    (present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("b1", "backup_preserve", "executing")), known("exited"),
+     "backup_automatic", False),
     (present(applied=APPLIED, settled=STOPPED_OK), known("exited"), None, False),
     (present(applied=APPLIED, settled=FAILED), known("exited"), None, False),
     (DEPLOYED, known("exited"), None, False),
@@ -294,7 +304,7 @@ def test_every_occupancy_keeps_the_invariants():
     (TargetRead("unobserved"), Runtime("unobserved"), None, None),
     (DEPLOYED, known(health="unhealthy"), None, False),
     (IN_EMERGENCY, known(), None, False),
-], ids=["active", "a deploy before it records that it began", "a deploy that began", "stopped", "failed", "exited",
+], ids=["active", "a deploy before it records that it began", "a deploy that began", "paused for a backup", "stopped", "failed", "exited",
         "its worker unreachable", "its report stale", "never read", "unhealthy", "in emergency mode"])
 @pytest.mark.parametrize("intent, queued", [(None, ()), ("stop", ()), ("delete", ()), (None, ("stop",)), (None, ("force_delete",))])
 def test_a_container_serves_by_its_record_and_runtime_whatever_is_asked_of_it(target, runtime, live, expected, intent, queued):
@@ -328,7 +338,7 @@ class TestLifecycleRefusal:
 
   def test_every_read(self):
     records = [None, *(TargetRecord(authority, APPLIED, RUNNING_OK, operation) for authority in (OURS, RESTORED, FOREIGN)
-                       for operation in (None, *(Operation("o1", "deploy", phase, AT) for phase in PHASES)))]
+                       for operation in (None, *(Operation("o1", "deploy", phase) for phase in PHASES)))]
     seen = set()
     for kind in READS:
       for kept in records:
@@ -344,11 +354,11 @@ class TestLifecycleRefusal:
     assert seen == {None, "unreachable", "invalid_record", "authority", "interrupted"}
 
   def test_a_settled_record_from_before_a_restore_does_not_refuse(self):
-    settled = Operation("o1", "deploy", "settled", AT, AT, outcome="succeeded", verified_on_worker_at=AT)
+    settled = Operation("o1", "deploy", "settled", finished_at=AT, outcome="succeeded", verified_on_worker_at=AT)
     assert lifecycle_refusal(TargetRead("present", TargetRecord(RESTORED, APPLIED, RUNNING_OK, settled)), OURS, "deploy") is None
 
 
-UNSETTLED = Operation("d3", "deploy", "executing", AT)
+UNSETTLED = Operation("d3", "deploy", "executing")
 
 
 @pytest.mark.parametrize("target, incident", [
@@ -374,7 +384,7 @@ CORRECTIONS = {
     "a deploy from before a restore that never settled": (TargetRead("present", TargetRecord(RESTORED, operation=UNSETTLED)),
                                                           known(), True, Correction("recover", "interrupted")),
     "an automatic backup that never settled": (
-        present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("b1", "backup_preserve", "executing", AT)),
+        present(applied=APPLIED, settled=RUNNING_OK, operation=Operation("b1", "backup_preserve", "executing")),
         known("exited"), True, Correction("recover", "interrupted")),
     "another Sage's record": (TargetRead("present", TargetRecord(FOREIGN, APPLIED, RUNNING_OK)), known(authority=FOREIGN),
                               True, None),
@@ -400,15 +410,35 @@ def test_the_correction_table(target, runtime, reporting, expected):
   assert correction(target, runtime, None, OURS, reporting) == expected
 
 
+@pytest.mark.parametrize("settled, now, expected", [
+    ("b1:1", "b1:1", False), ("b1:1", "b1:2", True), ("b1:1", "b2:1", True), ("b1", "b1:1", False), ("b1:1", "b1", False),
+    ("b1", "b2", True), ("b1:1", "b2", True), ("b1:1", None, False)])
+def test_docker_restarted_when_its_worker_booted_or_its_process_is_another(settled, now, expected):
+  assert docker_restarted(settled, now) is expected
+
+
+@pytest.mark.parametrize("state, exited_for, settled, now, expected", [
+    ("exited", 60, "b1:1", "b1:1", "it exited with code 1, out of memory"), ("dead", 500, "b1:1", "b1:1", "it exited with code 1, out of memory"),
+    ("exited", 59, "b1:1", "b1:1", None), ("exited", 500, "b1:1", "b1:2", None), ("exited", 500, "b1", "b1", None),
+    ("exited", None, "b1:1", "b1:1", None), ("exited", 500, "b1:1", None, None), ("absent", 500, "b1:1", "b1:1", None),
+    ("restarting", 500, "b1:1", "b1:1", None)])
+def test_a_crash_is_an_exit_that_lasts_under_the_same_docker(state, exited_for, settled, now, expected):
+  finished = None if exited_for is None else int((AT.replace(tzinfo=timezone.utc).timestamp() - exited_for) * 1e9)
+  reading = RuntimeReading(state, "d1", exit_code=1, oom_killed=True, authority=OURS, finished_at=finished)
+  assert crash(Settled("d1", "running", "succeeded", AT, docker_start=settled), reading, now, AT) == expected
+
+
 DEPLOYED_BOOT = present(applied=APPLIED, settled=RUNNING_BOOT)
 REBOOT_CORRECTIONS = {
-    "exited after worker reboot": (DEPLOYED_BOOT, known("exited"), "boot-2", Correction("reboot_start", "worker_reboot")),
-    "absent after worker reboot": (DEPLOYED_BOOT, known("absent", None, None), "boot-2", Correction("reboot_start", "worker_reboot")),
+    "exited after worker reboot": (DEPLOYED_BOOT, known("exited"), "boot-2", Correction("reboot_start", "docker_restarted")),
+    "absent after worker reboot": (DEPLOYED_BOOT, known("absent", None, None), "boot-2", Correction("reboot_start", "docker_restarted")),
     "exited in Emergency mode after worker reboot": (present(applied=EMERGENCY, settled=RUNNING_BOOT), known("exited"), "boot-2",
-                                                     Correction("reboot_start", "worker_reboot")),
+                                                     Correction("reboot_start", "docker_restarted")),
     "exited on same boot (crash)": (DEPLOYED_BOOT, known("exited"), "boot-1", None),
-    "running on another boot": (DEPLOYED_BOOT, known("running"), "boot-2", None),
-    "exited without a settled boot id": (DEPLOYED, known("exited"), "boot-2", None),
+    "running on another boot": (DEPLOYED_BOOT, known("running"), "boot-2", Correction("reboot_start", "docker_restarted")),
+    "running on the same boot": (DEPLOYED_BOOT, known("running"), "boot-1", None),
+    "paused on another boot": (DEPLOYED_BOOT, known("paused"), "boot-2", None),
+    "running without a reported boot id": (DEPLOYED_BOOT, known("running"), None, None),
     "exited without a reported boot id": (DEPLOYED_BOOT, known("exited"), None, None),
     "stopped after worker reboot": (present(applied=APPLIED, settled=STOPPED_OK), known("exited"), "boot-2", None),
     "failed after worker reboot": (present(applied=APPLIED, settled=FAILED), known("exited"), "boot-2", None),
@@ -419,13 +449,13 @@ REBOOT_CORRECTIONS = {
 }
 
 
-@pytest.mark.parametrize("target, runtime, boot_id, expected", REBOOT_CORRECTIONS.values(), ids=REBOOT_CORRECTIONS.keys())
-def test_the_reboot_correction_table(target, runtime, boot_id, expected):
-  assert correction(target, runtime, None, OURS, True, boot_id) == expected
+@pytest.mark.parametrize("target, runtime, docker_start, expected", REBOOT_CORRECTIONS.values(), ids=REBOOT_CORRECTIONS.keys())
+def test_the_reboot_correction_table(target, runtime, docker_start, expected):
+  assert correction(target, runtime, None, OURS, True, docker_start) == expected
 
 
 READ, RECOVER, RESET, REBOOT = (Correction("read"), Correction("recover", "interrupted"), Correction("reset", "restored"),
-                                Correction("reboot_start", "worker_reboot"))
+                                Correction("reboot_start", "docker_restarted"))
 
 
 @pytest.mark.parametrize("found, intent, reporting, expected", [
@@ -437,7 +467,7 @@ READ, RECOVER, RESET, REBOOT = (Correction("read"), Correction("recover", "inter
     (READ, "deploy", True, READ),
     (RECOVER, "deploy", True, RECOVER),
     (RESET, "deploy", True, RESET),
-    (REBOOT, "deploy", True, Correction("resume", "deploy")),
+    (REBOOT, "deploy", True, REBOOT),
     (RESET, "stop", True, Correction("resume", "stop")),
     (REBOOT, "stop", True, Correction("resume", "stop")),
     (READ, "delete", True, Correction("resume", "delete")),
@@ -449,15 +479,16 @@ def test_the_reconciliation_table(found, intent, reporting, expected):
 
 def test_every_combination_of_facts_gets_the_correction_its_rules_give():
   seen = set()
-  for target, runtime, live, reporting, boot_id in itertools.product(
-          every_target(), every_runtime(), (None, *CONTRACTS), (True, False), (None, "boot-1", "boot-2")):
-    result = correction(target, runtime, live, OURS, reporting, boot_id)
+  for target, runtime, live, reporting, docker_start in itertools.product(
+          every_target(), every_runtime(), (None, *CONTRACTS), (True, False),
+          (None, "boot-1", "boot-2", "boot-1:1", "boot-1:2")):
+    result = correction(target, runtime, live, OURS, reporting, docker_start, AT)
     seen.add(result)
     record = target.record if target.kind == "present" else None
     reading = runtime.reading if runtime.knowledge == "known" else None
     labelled_ours = reading is not None and reading.authority is not None and reading.authority.instance_id == OURS.instance_id
     unsettled = record is not None and record.operation is not None and record.operation.phase != "settled"
-    facts = (target, runtime, live, reporting, boot_id)
+    facts = (target, runtime, live, reporting, docker_start)
 
     if live is not None:
       assert result is None, facts
@@ -477,15 +508,26 @@ def test_every_combination_of_facts_gets_the_correction_its_rules_give():
       rebooted = (record is not None and reading is not None and reading.state not in RUNNING
                   and reading.authority in (None, OURS) and record.settled is not None
                   and record.settled.runtime_goal == "running" and record.settled.result == "succeeded"
-                  and record.applied is not None and record.settled.boot_id is not None and boot_id is not None
-                  and record.settled.boot_id != boot_id)
-      assert result == (Correction("reboot_start", "worker_reboot") if rebooted else None), facts
+                  and record.applied is not None and docker_start is not None
+                  and docker_restarted(record.settled.docker_start or "", docker_start))
+      crashed = (record is not None and reading is not None and reading.finished_at is not None and reading.authority == OURS
+                 and record.settled == RUNNING_DOCKER and record.applied is not None and docker_start == "boot-1:1"
+                 and reading.deployment_id == record.applied.deployment_id)
+      assert result == (Correction("record_crash", "it exited with code 1") if crashed else
+                        Correction("reboot_start", "docker_restarted") if rebooted else None), facts
     else:
       agrees = (record is not None and reading.authority == OURS and record.settled is not None
                 and record.settled.runtime_goal == "running" and record.applied is not None
                 and reading.deployment_id == record.applied.deployment_id)
-      assert (result is None) == agrees and (result is None or result.kind == "reset"), facts
-  assert {result.kind for result in seen if result} == {"read", "recover", "reset", "reboot_start"}
+      old_boot = (agrees and record.settled.result == "succeeded" and reading.state == "running"
+                  and docker_start is not None and docker_restarted(record.settled.docker_start or "", docker_start))
+      runs_again = agrees and record.settled.result == "failed" and reading.state == "running"
+      if agrees:
+        assert result == (Correction("reboot_start", "runs_again") if runs_again else
+                          Correction("reboot_start", "docker_restarted") if old_boot else None), facts
+      else:
+        assert result.kind == "reset", facts
+  assert {result.kind for result in seen if result} == {"read", "recover", "reset", "reboot_start", "record_crash"}
   assert {result.cause for result in seen if result and result.kind == "reset"} == {
       "restored", "unexpected_running", "unexpected_deployment", "no_record"}
 
@@ -497,20 +539,6 @@ MAINTENANCE = {
     "a manual backup of one stopped by its record that runs": ("backup_stopped", STOPPED_OK, APPLIED, RuntimeReading("running", "d1"),
                                                                "running"),
     "a manual backup of one never deployed": ("backup_stopped", None, None, RuntimeReading("absent"), "not_deployed"),
-    "an automatic backup of one running its deployment": ("backup_preserve", RUNNING_OK, APPLIED, RuntimeReading("running", "d1", authority=OURS), None),
-    "an automatic backup of one stopped": ("backup_preserve", STOPPED_OK, APPLIED, RuntimeReading("absent"), None),
-    "an automatic backup after a failure": ("backup_preserve", FAILED, APPLIED, RuntimeReading("exited"), "failed"),
-    "an automatic backup of one that exited": ("backup_preserve", RUNNING_OK, APPLIED, RuntimeReading("exited", "d1", authority=OURS), "unexpected_runtime"),
-    "an automatic backup of one running another deployment": ("backup_preserve", RUNNING_OK, APPLIED, RuntimeReading("running", "d0", authority=OURS),
-                                                              "unexpected_runtime"),
-    "an automatic backup of one running without authority": ("backup_preserve", RUNNING_OK, APPLIED, RuntimeReading("running", "d1"),
-                                                             "unexpected_runtime"),
-    "an automatic backup of one running stale authority": ("backup_preserve", RUNNING_OK, APPLIED, RuntimeReading("running", "d1", authority=RESTORED),
-                                                           "unexpected_runtime"),
-    "an automatic backup of one stopped that runs": ("backup_preserve", STOPPED_OK, APPLIED, RuntimeReading("running", "d1", authority=OURS),
-                                                     "unexpected_runtime"),
-    "an automatic backup whose runtime is not known": ("backup_preserve", STOPPED_OK, APPLIED, None, "unexpected_runtime"),
-    "an automatic backup of one never deployed": ("backup_preserve", None, None, RuntimeReading("absent"), "not_deployed"),
     "a backup by commands of one running its deployment": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("running", "d1", authority=OURS), None),
     "a backup by commands of one stopped": ("backup_live", STOPPED_OK, APPLIED, RuntimeReading("absent"), "not_running"),
     "a backup by commands of one that exited": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("exited", "d1", authority=OURS), "not_running"),
@@ -520,6 +548,10 @@ MAINTENANCE = {
                                                         RuntimeReading("running", "d1", authority=OURS), "failed"),
     "a backup by commands of one running another deployment": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("running", "d0", authority=OURS),
                                                                "unexpected_runtime"),
+    "a backup by commands of one running without authority": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("running", "d1"),
+                                                              "unexpected_runtime"),
+    "a backup by commands of one running stale authority": ("backup_live", RUNNING_OK, APPLIED, RuntimeReading("running", "d1", authority=RESTORED),
+                                                            "unexpected_runtime"),
     "a backup by commands whose runtime is not known": ("backup_live", RUNNING_OK, APPLIED, None, "not_running"),
     "a backup by commands of one never deployed": ("backup_live", None, None, RuntimeReading("running", "d1", authority=OURS), "not_deployed"),
     "a restore into a stopped container": ("restore_stopped", STOPPED_OK, APPLIED, RuntimeReading("absent"), None),
@@ -538,8 +570,6 @@ MAINTENANCE = {
                                                                RuntimeReading("running", "d0", authority=OURS), "unexpected_runtime"),
     "a backup by commands of one in Emergency mode": ("backup_live", RUNNING_OK, EMERGENCY, RuntimeReading("running", "d1", authority=OURS),
                                                       "emergency"),
-    "an automatic backup of one in Emergency mode": ("backup_preserve", RUNNING_OK, EMERGENCY, RuntimeReading("running", "d1", authority=OURS),
-                                                     "emergency"),
     "a restore in place into one in Emergency mode": ("restore_live", RUNNING_OK, EMERGENCY, RuntimeReading("running", "d1", authority=OURS),
                                                       "emergency"),
     "a backup of one stopped after Emergency mode": ("backup_stopped", STOPPED_OK, EMERGENCY, RuntimeReading("absent"), None),
@@ -587,7 +617,7 @@ def test_every_combination_gets_the_backup_refusal_its_rules_give():
                       for deployment in (None, "d0", "d1")
                       for authority in (None, OURS, RESTORED, FOREIGN))]
   for contract, settled, applied, reading in itertools.product(
-          ("backup_stopped", "backup_live", "backup_preserve", "restore_stopped", "restore_live"),
+          ("backup_stopped", "backup_live", "restore_stopped", "restore_live"),
           (None, RUNNING_OK, STOPPED_OK, FAILED, Settled("d1", "running", "failed", AT)),
           (None, APPLIED, EMERGENCY), readings):
     result = maintenance_refusal(contract, settled, applied, reading, OURS)
@@ -604,9 +634,9 @@ def test_every_combination_gets_the_backup_refusal_its_rules_give():
       kept = applied is not None and reading.authority == OURS and reading.deployment_id == applied.deployment_id
       assert result == ("failed" if settled.result == "failed" else "emergency" if emergency
                         else None if kept else "unexpected_runtime"), facts
-    elif contract not in ("backup_preserve", "restore_live") and (settled.runtime_goal == "running" or running):
+    elif contract != "restore_live" and (settled.runtime_goal == "running" or running):
       assert result == "running", facts
-    elif contract not in ("backup_preserve", "restore_live"):
+    elif contract != "restore_live":
       assert result == ("failed" if settled.result == "failed" else None), facts
     elif settled.result == "failed":
       assert result == "failed", facts
@@ -620,7 +650,7 @@ def test_every_combination_gets_the_backup_refusal_its_rules_give():
 
 
 def test_applied_build_and_runs_deployment_require_matching_authority():
-  built = Applied("d1", "h1", AT, build="b1")
+  built = Applied("d1", "h1", AT, "nginx", build="b1")
   assert applied_build(TargetRead("present", TargetRecord(OURS, built, RUNNING_OK)), OURS) == "b1"
   assert applied_build(TargetRead("present", TargetRecord(RESTORED, built, RUNNING_OK)), OURS) is None
   assert applied_build(TargetRead("present", TargetRecord(FOREIGN, built, RUNNING_OK)), OURS) is None
@@ -635,7 +665,7 @@ def test_applied_build_and_runs_deployment_require_matching_authority():
   assert runs_deployment(None, OURS, "d1") is False
 
 
-INTERRUPTED = Operation("d3", "deploy", "executing", AT)
+INTERRUPTED = Operation("d3", "deploy", "executing")
 STOPPED_BY_INTENT = {
     "no record": (TargetRead("absent"), True),
     "stopped by an outcome that succeeded": (present(applied=APPLIED, settled=STOPPED_OK), True),
@@ -674,16 +704,42 @@ def test_a_container_is_meant_to_run_in_emergency_mode_only_by_its_own_current_r
   assert emergency_by_intent(target, OURS) is expected
 
 
-class TestInheritedFailure:
-  @pytest.mark.parametrize("contract, interrupted, expected", [
-      ("stop", "restore_stopped", "its restore was interrupted"),
-      ("stop", "restore_live", "its restore was interrupted"),
-      ("stop", "deploy", None), ("stop", "backup_stopped", None),
-      ("stop", "backup_preserve", None), ("stop", None, None),
-      ("delete", "restore_stopped", None), ("delete", "restore_live", None)])
-  def test_only_a_stop_over_an_interrupted_restore_inherits_a_failure(self, contract, interrupted, expected):
-    operation = Operation("o1", interrupted, "executing", AT) if interrupted else None
-    assert inherited_failure(contract, operation) == expected
+class TestIncompleteRestore:
+  STOP = Operation("s1", "stop", "settled", finished_at=AT, outcome="succeeded", verified_on_worker_at=AT)
+  FIELDS = {"applied": APPLIED, "settled": STOPPED_OK, "operation": STOP}
+  TARGET = present("r1", **FIELDS)
+  STOPPED = known("absent", None, None)
+
+  @pytest.mark.parametrize("operation_id, reason, expected", [
+      ("r1", "disk full", "disk full"),
+      ("s1", "its stop was interrupted", None),
+      ("s2", "it ran after it was stopped", None),
+  ])
+  def test_only_the_incidents_own_failure_explains_the_warning(self, operation_id, reason, expected):
+    settled = Settled(operation_id, "stopped", "failed", AT, reason)
+    view = decide(present("r1", settled=settled), self.STOPPED)
+    assert (view.reason, view.detail) == ("restore_incomplete", expected)
+
+  def test_it_refuses_all_but_a_stop_and_a_delete_whatever_the_state_generation(self):
+    for target in (self.TARGET, TargetRead("present", TargetRecord(RESTORED, **self.FIELDS), "r1"), TargetRead("absent", None, "r1")):
+      assert restore_incident(target, OURS) == "r1"
+      for contract in CONTRACTS:
+        assert lifecycle_refusal(target, OURS, contract) == (None if contract in ("stop", "delete") else "restore_incomplete")
+    assert restore_incident(TargetRead("present", TargetRecord(FOREIGN, **self.FIELDS), "r1"), OURS) is None
+
+  def test_it_outlasts_a_record_that_is_lost(self):
+    view = decide(TargetRead("absent", None, "r1"), self.STOPPED)
+    assert (view.headline, view.reason, view.config) == ("error", "restore_incomplete", "not_deployed")
+    assert restore_incident(TargetRead("invalid", None, "r1"), OURS) == "r1"
+
+  @pytest.mark.parametrize("runtime", [STOPPED, known("running"), Runtime("stale"), Runtime("unreachable")])
+  def test_it_is_shown_over_a_stop_that_succeeded_and_refuses_each_request(self, runtime):
+    view = decide(self.TARGET, runtime)
+    assert (view.headline, view.reason) == ("error", "restore_incomplete")
+    for contract in ("backup_stopped", "restore_stopped", "backup_live", "restore_live"):
+      assert maintenance_admission(contract, view, STOPPED_OK, APPLIED, runtime.reading, OURS) == "restore_incomplete"
+    for name in ("deploy", "backup", "restore", "stop"):
+      assert container_refusal(name, None, None, (), view, "r1") == (None if name == "stop" else "restore_incomplete")
 
 
 class TestContainerRefusal:
@@ -756,7 +812,7 @@ def test_a_cpu_limit_over_the_workers_cpus_refuses_a_deploy(cpu_limit, cores, re
     ([(ContainerView("error", "current", "failed"), ())], True),
 ])
 def test_a_volume_is_deleted_only_while_every_container_is_stopped_with_nothing_queued(containers, refused):
-  assert (volume_deletion_refusal(containers) is not None) == refused
+  assert (volume_deletion_refusal((view, queued, None) for view, queued in containers) is not None) == refused
 
 
 DIGEST = "sha256:" + "3f2a9c1b7d4e" + "0" * 52

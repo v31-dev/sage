@@ -12,6 +12,14 @@ def write():
     yield
 
 
+def check_writable():
+  """Raises when the database can't be written: writes its schema version again as it is, which changes nothing but reaches
+  the disk."""
+  with write():
+    version, = db.execute_sql("PRAGMA user_version").fetchone()
+    db.execute_sql(f"PRAGMA user_version = {version}")
+
+
 def trim(value):
   return value.strip() if isinstance(value, str) else value
 

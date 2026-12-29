@@ -107,3 +107,14 @@ class TestClone:
     assert (response.status_code, response.json()["name"], response.json()["application_count"]) == (200, "democopy", 1)
     assert client.post(f"{URL}/demo/clone", json={"label": "Demo"}).status_code == 409
     assert client.post(f"{URL}/missing/clone", json={"label": "Other"}).status_code == 404
+
+
+def test_an_edit_of_the_global_env_is_saved_and_told_to_the_manager(client, db, manager):
+  assert client.put("/api/env/", json={"env": "A=1"}).json()["env"] == "A=1"
+  assert client.put("/api/env/", json={"env": "A=1"}).json()["env"] == "A=1"
+  assert manager.called("env_edited") == [((), {})]
+
+
+def test_an_edit_of_a_projects_env_tells_the_manager(client, application, manager):
+  assert client.put(f"{URL}/demo", json={"env": "P=1"}).status_code == 200
+  assert manager.called("env_edited") == [(("demo",), {})]

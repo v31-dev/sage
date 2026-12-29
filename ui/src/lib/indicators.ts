@@ -11,6 +11,8 @@ import type {
   Indicator,
   IndicatorState,
   InfraContainer,
+  PlatformCopy,
+  MigrationRun,
   SettingState,
   TunnelStatus,
   WorkerCertificate,
@@ -30,8 +32,10 @@ const WORKER_INDICATORS: Record<WorkerStatus, Indicator> = {
   online: { state: 'ok', label: 'online' },
   'not ready': { state: 'warning', label: 'not ready' },
   offline: { state: 'error', label: 'offline' },
+  broken: { state: 'error', label: 'broken' },
   checking: { state: 'busy', label: 'checking' },
   adding: { state: 'busy', label: 'adding' },
+  repairing: { state: 'busy', label: 'repairing' },
   rebooting: { state: 'busy', label: 'rebooting' },
   removing: { state: 'busy', label: 'removing' },
 }
@@ -59,6 +63,7 @@ const CONTAINER_REASON_LABELS: Record<string, string> = {
   unexpected_running: 'running when stopped',
   unexpected_deployment: 'wrong deployment',
   restored: 'from before restore',
+  restore_incomplete: 'restore incomplete',
   authority: 'another Sage',
   backup_interrupted: 'resuming',
   unhealthy: 'unhealthy',
@@ -67,13 +72,14 @@ const CONTAINER_REASON_LABELS: Record<string, string> = {
 // What each container reason means; `detail` when the manager's detail reads as part of it.
 const CONTAINER_REASONS: Record<string, { text: string; detail?: boolean }> = {
   restored: { text: 'Its deployment is from before the platform was restored' },
+  restore_incomplete: { text: 'A volume restore may be incomplete', detail: true },
   authority: { text: 'Another Sage manages it' },
   invalid_record: { text: "Its state on its worker can't be read, so it is being stopped" },
   backup_interrupted: {
     text: 'An automatic backup was cut off; it is being started again as it was',
   },
   interrupted: { text: 'Its last action was cut off, so it is being stopped' },
-  failed: { text: 'The last operation failed', detail: true },
+  failed: { text: 'It failed', detail: true },
   unreachable: { text: "Its worker can't be reached" },
   unexpected_running: { text: 'It is running though it was stopped' },
   unexpected_exit: { text: 'It stopped unexpectedly' },
@@ -87,6 +93,7 @@ const WORKER_REASON_LABELS: Record<string, string> = {
   ssh_unreachable: 'SSH down',
   tailnet_unreachable: 'tunnel only',
   owned_elsewhere: 'another Sage',
+  other_worker: 'another worker',
   setup_failed: 'setup failed',
   not_reporting: 'no reports',
   stack_down: 'services down',
@@ -98,12 +105,15 @@ const WORKER_REASON_LABELS: Record<string, string> = {
 
 // What each reason of a worker's state means; `detail` when the manager's detail reads as part of it.
 const WORKER_REASONS: Record<string, { text: string; detail?: boolean }> = {
+  renamed: { text: 'Its machine has another name in Tailscale now', detail: true },
+  replaced: { text: 'Another machine has its name in Tailscale now' },
   unreachable: { text: "It can't be reached" },
   ssh_unreachable: { text: "Sage can't reach it to manage it" },
   tailnet_unreachable: { text: "Its public names work, but Sage can't reach it" },
   manager_offline: { text: 'The manager is not connected to the tailnet' },
   unobserved: { text: "It hasn't been checked yet" },
   owned_elsewhere: { text: 'Another Sage manages it' },
+  other_worker: { text: 'Its machine is set up as another worker', detail: true },
   setup_failed: { text: 'Its setup failed' },
   not_reporting: { text: "It isn't sending its status" },
   stack_down: { text: 'Part of what runs your applications there is down', detail: true },
@@ -142,6 +152,7 @@ export function settingIndicator(state: SettingState): Indicator {
 }
 
 const BACKUP_INDICATORS: Record<BackupState, Indicator> = {
+  corrupted: { state: 'error', label: 'Corrupted' },
   running: { state: 'busy', label: 'In progress' },
   succeeded: { state: 'ok', label: 'Completed' },
   failed: { state: 'error', label: 'Failed' },
@@ -170,6 +181,13 @@ export function certificateIndicator(certificate: WorkerCertificate): Indicator 
   if (!certificate.covered) return { state: 'busy', label: 'waiting' }
   if (!certificate.synced) return { state: 'busy', label: 'syncing' }
   return { state: certificate.error ? 'warning' : 'ok', label: 'ready' }
+}
+
+export function platformCopyIndicator(copy: PlatformCopy | null): Indicator {
+  if (!copy) return { state: 'idle', label: 'not checked yet' }
+  return copy.error
+    ? { state: 'warning', label: 'not up to date' }
+    : { state: 'ok', label: 'up to date' }
 }
 
 export function tunnelIndicator(status: TunnelStatus): Indicator {
@@ -278,7 +296,7 @@ export function taskIndicator(status: string): Indicator {
       ? 'ok'
       : status === 'failed'
         ? 'error'
-        : status === 'cancelled'
+        : status === 'cancelled' || status === 'interrupted'
           ? 'warning'
           : status === 'running'
             ? 'busy'
@@ -302,6 +320,12 @@ export function eventIndicator(transition: string): Indicator | undefined {
   return EVENT_INDICATORS[transition]
 }
 
-export function migrationIndicator(refused: boolean): Indicator {
-  return refused ? { state: 'error', label: 'refused' } : { state: 'ok', label: 'applied' }
+const MIGRATION_INDICATORS: Record<MigrationRun['outcome'], Indicator> = {
+  applied: { state: 'ok', label: 'applied' },
+  refused: { state: 'error', label: 'refused' },
+  unfinished: { state: 'warning', label: 'not finished' },
+}
+
+export function migrationIndicator(outcome: MigrationRun['outcome']): Indicator {
+  return MIGRATION_INDICATORS[outcome]
 }

@@ -20,7 +20,15 @@ export interface WorkerCertificate {
 }
 
 export type WorkerStatus =
-  'online' | 'not ready' | 'offline' | 'checking' | 'adding' | 'rebooting' | 'removing'
+  | 'online'
+  | 'not ready'
+  | 'offline'
+  | 'broken'
+  | 'checking'
+  | 'adding'
+  | 'repairing'
+  | 'rebooting'
+  | 'removing'
 
 // A worker's state as the manager decides it, with why it is not online; `ready` while its containers can be reached.
 export interface WorkerView {
@@ -114,6 +122,24 @@ export interface Worker extends WorkerListItem {
   removal_refusal: string | null
   // Present when `builds` is enabled on this worker; null otherwise.
   registry?: WorkerRegistry | null
+  // The copy of Sage's configuration it holds, as the manager last left it: when it was taken (null for none), and why it
+  // isn't up to date; null until the manager has looked.
+  platform_backup: PlatformCopy | null
+  // The folders on it of containers no longer in Sage, kept with their files and volumes; null until the manager has
+  // looked.
+  kept_folders: KeptFolder[] | null
+}
+
+export interface KeptFolder {
+  container_id: string
+  path: string
+  application: string | null
+  deleting: boolean
+}
+
+export interface PlatformCopy {
+  taken_at: string | null
+  error: string | null
 }
 
 // A worker's newest minute of metrics, as the worker list holds it while it is recent: the minute's peaks and the
@@ -128,7 +154,7 @@ export const fetchWorkers = () => request<WorkerListItem[]>('GET', '/workers/')
 
 export const fetchWorker = (hostname: string) => request<Worker>('GET', `/workers/${hostname}`)
 
-// Adds a machine of the tailnet, by `host` (its hostname or Tailscale IP), as a worker, with its `subdomain`. It is set
+// Adds a machine of the tailnet, by `host` (its name in Tailscale or its IP), as a worker, with its `subdomain`. It is set
 // up in the background; the answer names the worker under its hostname, in lowercase.
 export const addWorker = (data: Fields) =>
   request<{ task_id: string; hostname: string }>('POST', '/workers/', { body: data })
@@ -138,6 +164,10 @@ export const updateWorker = (hostname: string, data: Fields) =>
 
 export const rebootWorker = (hostname: string) =>
   request<{ task_id: string }>('POST', `/workers/${hostname}/reboot`)
+
+// Uses the machine that has the worker's name in Tailscale now in place of the one it had.
+export const repairWorker = (hostname: string) =>
+  request<{ task_id: string }>('POST', `/workers/${hostname}/repair`)
 
 // The worker's forced setup, which writes again everything Sage keeps on it.
 export const resyncWorker = (hostname: string) =>
@@ -155,7 +185,14 @@ export const fetchWorkerEvents = (hostname: string, afterId?: number, limit?: nu
 export const cleanWorkerRegistry = (hostname: string) =>
   request<{ task_id: string }>('POST', `/workers/${hostname}/registry/cleanup`)
 
+export const deleteKeptFolder = (hostname: string, containerId: string) =>
+  request<{ task_id: string }>('DELETE', `/workers/${hostname}/kept-folders/${containerId}`)
+
 // Whether the manager can act on the worker (matches `workable` in `app/services/workers/decisions.py`):
 // SSH reachable, setup succeeded, and not being removed.
 export const isWorkerWorkable = (worker: Pick<WorkerListItem, 'ssh' | 'setup' | 'view'>): boolean =>
   worker.ssh === 'reachable' && worker.setup === 'succeeded' && worker.view.status !== 'removing'
+
+// Whether the worker answers at an address in the tailnet (matches `addressable` in `app/services/workers/decisions.py`).
+export const isWorkerAddressable = (worker: Pick<WorkerListItem, 'ssh' | 'address'>): boolean =>
+  worker.ssh === 'reachable' && worker.address !== null

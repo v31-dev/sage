@@ -27,7 +27,6 @@ function expiry(value: string | null | undefined) {
 const certificateLabels: Record<string, string> = {
   manager: 'Manager certificate',
   discovery: 'Discovery certificate',
-  shared: 'Shared worker certificate',
 }
 
 const certificateLabel = (id: string) => certificateLabels[id] ?? `Worker ${id.slice(7)}`

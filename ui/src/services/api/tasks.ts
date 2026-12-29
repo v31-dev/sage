@@ -23,11 +23,14 @@ export interface TaskRunTimes {
 export interface QueueTask extends TaskFields {
   queued_at: string
   quiet: boolean
+  // Whether it is a one-time action that a restart now would lose.
+  dropped_by_restart: boolean
   // The task it waits for, which was queued with it.
   after: string | null
 }
 
-// A task that has finished: `created_at` is when it was queued, and it has no `started_at` if it was cancelled first.
+// A task that has finished: `created_at` is when it was queued, and it has no `started_at` if it ended before it
+// started. An interrupted one's `finished_at` is when Sage found it.
 export interface FinishedTask extends TaskFields {
   created_at: string
   updated_at: string

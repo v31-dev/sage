@@ -7,7 +7,7 @@ from services.manager import Manager
 from utils.common import utcnow
 
 # The platform's backup slots, which its trigger fires on and the catch-up after a start reads.
-PLATFORM_BACKUP_CRON = "0 */12 * * *"
+PLATFORM_BACKUP_CRON = "0 */3 * * *"
 
 _scheduler = AsyncIOScheduler(
     job_defaults={"coalesce": True, "max_instances": 1, "misfire_grace_time": 30}
@@ -16,6 +16,10 @@ _scheduler = AsyncIOScheduler(
 
 async def dispatch_tick():
   Manager().dispatch_tick()
+
+
+async def check_stored_tasks():
+  Manager().check_stored_tasks()
 
 
 async def observe_workers():
@@ -46,8 +50,12 @@ async def schedule_application_backups():
   Manager().request_automatic_backups(utcnow())
 
 
-async def reconcile_domains():
-  Manager().request_domain_reconciliation()
+async def reconcile_workers():
+  Manager().request_worker_reconcile(scheduled=True)
+
+
+async def reconcile_dns():
+  Manager().request_dns_reconcile(scheduled=True)
 
 
 async def flush_metrics():
@@ -89,6 +97,7 @@ async def check_settings():
 # Job scheduling
 _JOBS = [
     (dispatch_tick, IntervalTrigger(seconds=1)),
+    (check_stored_tasks, IntervalTrigger(seconds=60)),
     (observe_workers, IntervalTrigger(seconds=30)),
     (refresh_worker_paths, IntervalTrigger(seconds=60)),
     (list_tunnels, CronTrigger.from_crontab("* * * * *")),
@@ -103,7 +112,8 @@ _JOBS = [
     (cleanup, CronTrigger.from_crontab("0 4 * * *")),
     (renew_certificates, CronTrigger.from_crontab("0 3 * * *")),
     (check_settings, CronTrigger.from_crontab("*/5 * * * *")),
-    (reconcile_domains, CronTrigger.from_crontab("*/5 * * * *")),
+    (reconcile_workers, CronTrigger.from_crontab("*/2 * * * *")),
+    (reconcile_dns, CronTrigger.from_crontab("*/5 * * * *")),
 ]
 
 # Run once right after startup, as queued tasks, so the servers are already up: what runs when Sage starts

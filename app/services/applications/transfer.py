@@ -1,6 +1,6 @@
 """The file a project or an application is exported to and imported from: its configuration with its variables' keys
-and no values, its volumes and its files as written, without containers, Domains or volume data. A file is read in the shape this release
-writes, less the fields an older release didn't write."""
+and no values, its volumes and its files as written, without containers, Domains or volume data. An optional field a file lacks
+takes its default."""
 import config
 from services.applications.lookup import find_application
 from services.db.models import Application, File, Project, Volume, db
@@ -63,8 +63,8 @@ def application_export(project_name: str, application_name: str) -> dict:
 
 
 def _checked(level: str, value, where: str):
-  """A ValueError naming what of `value` isn't the level's: exactly its fields, each of its type. A field missing whose
-  type takes null is filled with null, its default, so an older release's file reads; any other missing is refused."""
+  """A ValueError naming what of `value` isn't the level's: exactly its fields, each of its type. One whose type takes
+  null is optional: missing, it is null; any other missing is refused."""
   if not isinstance(value, dict):
     raise ValueError(f"{where} must be an object.")
   fields = FIELDS[level]

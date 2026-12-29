@@ -1,4 +1,5 @@
 import logging
+import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -14,7 +15,7 @@ from utils.common import utcnow
 logger = logging.getLogger(__name__)
 
 # Setting key -> its fields. Every field is optional and is set from the UI. Tailscale
-# and Cloudflare are required env vars instead (entrypoint.sh).
+# and Cloudflare are required env vars instead (join_tailnet.sh).
 SETTING_DEFINITIONS = {
     "s3": ("access_key", "secret_key", "bucket", "endpoint", "path"),
     "notifications": tuple(CHANNELS),
@@ -57,13 +58,18 @@ def validate_section(key: str, values: dict):
   if unknown := set(values) - set(SETTING_DEFINITIONS[key]):
     raise ValueError(f"Unknown fields: {', '.join(sorted(unknown))}.")
   for field in SETTING_DEFINITIONS[key]:
-    if values.get(field) is not None and not isinstance(values[field], str):
-      raise ValueError(f"{field} must be text.")
+    if values.get(field) is not None:
+      if not isinstance(values[field], str):
+        raise ValueError(f"{field} must be text.")
+      if re.search(r"[\x00-\x1f\x7f]", values[field]):
+        raise ValueError(f"{field} must be on one line without control characters.")
   provided = [values.get(field) for field in SETTING_DEFINITIONS[key]]
   if key not in INDEPENDENT_FIELD_SECTIONS and any(provided) and not all(provided):
     raise ValueError("Fill in every field, or leave them all empty.")
   if key == "s3" and values.get("endpoint"):
     validate_s3_endpoint(values["endpoint"])
+  if key == "notifications" and values.get("discord_webhook"):
+    validate_discord_webhook(values["discord_webhook"])
 
 
 def validate_s3_endpoint(endpoint: str):
@@ -74,6 +80,12 @@ def validate_s3_endpoint(endpoint: str):
   except ValueError:
     pass
   raise ValueError("Enter an HTTP or HTTPS URL with a valid host and port for the S3 endpoint.")
+
+
+def validate_discord_webhook(url: str):
+  # `thread_id` sends to a thread of the webhook's channel, which a forum channel needs.
+  if not re.fullmatch(r"https://discord\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+(\?thread_id=[0-9]+)?", url):
+    raise ValueError("Enter a Discord webhook URL in the form https://discord.com/api/webhooks/ID/TOKEN.")
 
 
 def fields_set(key: str, values: dict) -> bool:

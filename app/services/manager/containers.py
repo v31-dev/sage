@@ -3,46 +3,51 @@ and Stop all of an application's containers; the recovery of an operation that n
 state, with what tells its pages that it changed."""
 import logging
 import re
+import shlex
 from collections import Counter
 from dataclasses import replace
 
 import config
-from services.applications.commands import detach_container
+from services.applications.commands import VOLUME_FIELDS, create_volume, detach_container
 from services.applications.deploy_input import DeployConfig, capture_deploy_config
 from services.applications.lookup import find_application
 from services.applications.payload import application_payload, application_summary, project_payload
-from services.applications.updates import container_changed
+from services.applications.updates import container_changed, containers_changed
 from services.backups.commands import cancel_unfinished_backups
-from services.builds.commands import INTERRUPTED
-from services.builds.decisions import build_hash, build_tag
-from services.builds.payload import deployed_build
+from services.builds.commands import CANCELLED, INTERRUPTED
+from services.builds.decisions import build_hash, build_outcome, build_tag
+from services.builds.payload import active_builds, deployed_build
 from services.containers.commands import settle_intent
-from services.containers.decisions import (PROGRESS, Runtime, correction, cpu_limit_refusal, deploy_details, health_change, outranked, reconciliation,
-                                           recovery_incident, runs_deployment)
-from services.containers.placement import (LABEL_APPLICATION, labels_authority, parse_placements, placement_dir, placement_scope, placement_unit,
-                                           placements_command, records_command, runtime_name, runtime_owner, volume_dir)
-from services.containers.record import Applied, Authority, Operation, Recovery, Settled, TargetRead, TargetRecord, parse_record_listing
-from services.containers.rendering import deployment_hash, docker_config, pinned_image, pull_command, render_placement
+from services.containers.decisions import (PROGRESS, Runtime, RuntimeReading, correction, cpu_limit_refusal, deploy_completed, deploy_details,
+                                           health_change, keeps_leftover, outranked, reconciliation, recovery_incident, restore_incident,
+                                           runs_deployment)
+from services.containers.placement import (LABEL_APPLICATION, labels_authority, move_away_command, parse_placements, placement_dir, placement_scope,
+                                           placement_unit, placements_command, records_command, runtime_name, runtime_owner, volume_dir)
+from services.containers.record import Applied, Authority, Operation, Settled, TargetRead, TargetRecord, parse_record_listing
+from services.containers.rendering import deployment_hash, docker_config, pinned_image, pull_command, read_compose, render_placement
 from services.containers.state import ContainerState, QueuedRequest, container_payload, container_state
 from services.containers.targets import Containers
-from services.db.models import Application, Build, Container, Domain, File, Instance, Project, Volume, Worker
-from services.domains.callers import allowing
+from services.db.models import Application, Backup, Build, Container, Domain, File, Instance, Project, Task, Volume, Worker
 from services.history import record_container_event
 from services.metrics import Metrics
 from services.notification import Notifications
-from services.tailscale import Tailscale, still_running
-from services.updates import Fact
+from services.tailscale import Tailscale
+from services.updates import Fact, Updates, UpdateSource
 from services.worker_reports import WorkerReports
 from services.workers.rendering import LOCAL_REGISTRY, registry_host
-from services.workers.state import is_workable
+from services.workers.state import KeptFolder, Workers, is_workable
+from utils.cancel import finish_on_stop
 from utils.common import OPAQUE_ID, get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
+from values.names import qualified_name
 
-from .lifecycle import NAMES, REQUESTS, Prepared, Refused, mark, precedence
+from .lifecycle import NAMES, REFUSALS, REQUESTS, Refused, mark, precedence
 
 logger = logging.getLogger(__name__)
 
+# Between a placement's volume folders and its Compose file in a Deploy's listing.
+VOLUMES_END = "--- compose"
 # Why a reset stopped a container, as its log marker says it.
 RESETS = {
     "restored": "Sage's settings were restored from a backup",
@@ -51,11 +56,15 @@ RESETS = {
     "no_record": "it was running without Sage having started it",
 }
 
+OTHER_RESTORE = "This is no longer the container's incomplete restore."
+
 
 class ContainersMixin:
   def container_states(self, containers) -> dict[str, ContainerState]:
     """The state of each of `containers` now, by id, each application's inputs read once."""
-    live, queued = self._container_tasks()
+    snapshot = self.task_snapshot()
+    live, queued = self._container_tasks(snapshot)
+    building = frozenset(build["task_id"] for build in active_builds(snapshot))
     instance = Instance.get()
     hashes, states = {}, {}
     for container in containers:
@@ -65,7 +74,7 @@ class ContainersMixin:
         except LookupError:
           hashes[container.application_id] = None
       states[container.id] = container_state(container, instance, live.get(container.id), queued.get(container.id, ()),
-                                             hashes[container.application_id])
+                                             hashes[container.application_id], building)
     return states
 
   def container_payloads(self, containers) -> list[dict]:
@@ -91,7 +100,8 @@ class ContainersMixin:
                   .switch(Container).join(Worker).where(Container.application == application.id).order_by(Container.worker))
     return {**application_payload(application, list(application.volumes.order_by(Volume.name)), list(application.files.order_by(File.path)),
                                   self.container_payloads(containers)),
-            "latest_build": self.latest_build(application)}
+            "latest_build": self.latest_build(application),
+            "kept_volumes": self.kept_volumes(application.id)}
 
   def project_pages(self, project: str | None = None) -> list[dict]:
     """Each project's payload with its applications' summaries, both by name; only `project`'s when given."""
@@ -137,17 +147,25 @@ class ContainersMixin:
       previous = current
 
     def tasks():
-      live, queued = self._container_tasks()
+      live, queued = self._container_tasks(self.task_snapshot())
       return frozenset((container_id, live.get(container_id), queued.get(container_id, ()))
                        for container_id in live.keys() | queued.keys())
 
-    return [Fact(tasks, on_change=changed)]
+    deleting = frozenset()
+
+    def deletions_changed(current):
+      nonlocal deleting
+      for hostname in {key[0] for key in current ^ deleting}:
+        Updates().changed(UpdateSource.WORKER_ENTRY, hostname)
+      containers_changed(key[1] for key in current ^ deleting)
+      deleting = current
+
+    return [Fact(tasks, on_change=changed), Fact(self._kept_folder_deletions, on_change=deletions_changed)]
 
   def containers_state_fact(self) -> Fact:
     """Every container's state, checked once a minute, at each report that changed a container and at the end of each
-    container operation: a container whose state changed is shown again, its health turning unhealthy or healthy again
-    (`health_change`) is recorded in its history with a notice, and discovery is published again when whether a
-    container with a service's domain serves changed (`available`), its becoming known included."""
+    container operation: a container whose state changed is shown again, and its health turning unhealthy or healthy
+    again (`health_change`) is recorded in its history with a notice."""
     previous, seen = {}, {}
 
     def changed(current):
@@ -160,7 +178,6 @@ class ContainersMixin:
         state = current[container.id]
         change, now = health_change(seen.get(container.id), state.view, state.runtime)
         if change is not None:
-          # The notice first: a repeat within its window is only logged, so a call that raises after it can run again.
           label, page = self.container_notice(container)
           streak = {None: "", 0: "", 1: " once"}.get(state.runtime.reading.failing_streak,
                                                      f" {state.runtime.reading.failing_streak} times in a row")
@@ -173,16 +190,25 @@ class ContainersMixin:
             reason = {"health": "healthy"}
           record_container_event(container, "health", "observed", reason=reason)
         seen[container.id] = now
-      # A container not seen before counts as not known, so one created and serving between two checks is a change.
-      availability = {container_id for container_id in affected & current.keys()
-                      if (previous[container_id].available if container_id in previous else None) != current[container_id].available}
       for container in Container.select().where(Container.id.in_(affected)):
         container_changed(container)
-      if Domain.select().where(Domain.container.in_(availability) & Domain.service.is_null(False)).exists():
-        self.request_discovery()
       previous = current
 
     return Fact(lambda: self.container_states(Container.select()), on_change=changed)
+
+  def check_container_state(self):
+    """Checks `container_state` and wakes worker reconciliation if any container with a service Domain changed availability."""
+    self.container_state.check()
+    availability = {container_id: state.available for container_id, state in self.container_state.last.items()}
+    changed = {container_id for container_id, avail in availability.items()
+               if self._container_availability.get(container_id) != avail}
+    try:
+      if changed and Domain.select().where(Domain.container.in_(changed) & Domain.service.is_null(False)).exists():
+        self.request_worker_reconcile()
+    except Exception:
+      logger.exception("Failed to wake worker reconciliation after container state change.")
+      return
+    self._container_availability = availability
 
   def containers_reported(self, hostname: str, names):
     """A report from the worker changed these runtimes: their containers are shown again, and the containers' state is
@@ -190,19 +216,21 @@ class ContainersMixin:
     ids = {runtime_owner(name) for name in names} - {None}
     for container in Container.select().where(Container.id.in_(ids) & (Container.worker == hostname)):
       container_changed(container)
-    self.container_state.check()
+    self.check_container_state()
 
   def request_container_observation(self):
     """Queues the minutely look at every container's state."""
-    self.add_task(task=self.observe_containers, key=("observe_containers",), scopes=set(), executor="main", quiet=True)
+    self.add_task(task=self.observe_containers, key=("observe_containers",), scopes=set(), executor="main")
 
   async def observe_containers(self):
     """Tells the pages of the containers whose state changed, then asks for what reconciliation does about each. A
     container on a worker that reports, with an intent and no request of its own queued or running, has that request
     asked again: one a restart cut off, once it needs nothing of reconciliation, or a Stop or Delete that hasn't
-    succeeded yet, before any correction, since it takes the record over. A Deploy whose inputs can no longer be
-    deployed is not, and its intent is cleared with a notice."""
-    self.container_state.check()
+    succeeded yet, before any correction, since it takes the record over. A Deploy that already reached its outcome
+    (`deploy_completed`) only has its intent cleared, whatever its inputs are now, and its outcome recorded if the exit
+    came first (`record_completed_deploy`); one that can't be resumed
+    (`resumable_deploy`) has it cleared with a notice."""
+    self.check_container_state()
     instance = Instance.get()
     containers = {container.id: container for container in
                   Container.select(Container, Application, Project).join(Application).join(Project)}
@@ -214,20 +242,27 @@ class ContainersMixin:
       if container.worker_id not in reporting:
         reporting[container.worker_id] = WorkerReports().current(container.worker_id)
       received = reporting[container.worker_id]
-      found = reconciliation(correction(state.target, state.runtime, state.live,
-                                        Authority(instance.id, instance.state_generation, container.id), received is not None,
-                                        received.snapshot.boot_id if received is not None else None),
+      authority = Authority(instance.id, instance.state_generation, container.id)
+      asked = container.intent is not None and any(self.has_task((slot, container.id)) for slot, _ in REQUESTS.values())
+      if container.intent == "deploy" and not asked and deploy_completed(state.target, authority, container.intent_params["task"]):
+        self.record_completed_deploy(container, state.target.record.operation)
+        settle_intent(container)
+        container.intent = container.intent_params = None
+        logger.info(f"The Deploy of container {container.id} had reached its outcome when Sage restarted; not asked again.")
+      found = reconciliation(correction(state.target, state.runtime, state.live, authority, received is not None,
+                                        received.snapshot.docker_start if received is not None else None,
+                                        received.snapshot.at if received is not None else None),
                              container.intent, received is not None)
       if found is None:
         continue
       if found.kind == "resume":
-        if not any(self.has_task((slot, container.id)) for slot, _ in REQUESTS.values()):
+        if not asked:
           resume = {"deploy": self.request_deploy, "stop": self.request_stop, "delete": self.request_delete}[container.intent]
           try:
             resume(container.id, resume=True)
             logger.info(f"Asked again for the {NAMES[container.intent]} of container {container.id}, not done yet.")
           except ValueError as refusal:
-            settle_intent(container.id, container.intent)
+            settle_intent(container)
             name, page = self.container_notice(container)
             Notifications().notify(f"{name}: the {NAMES[container.intent].lower()} interrupted when Sage restarted was not resumed: "
                                    f"{refusal}", "error", page, (container.intent, container.id))
@@ -239,18 +274,17 @@ class ContainersMixin:
         self.request_reset(container, found.cause)
       elif found.kind == "reboot_start":
         self.request_reboot_start(container)
+      elif found.kind == "record_crash":
+        self.request_crash_record(container, found.cause)
       else:
         self.request_recovery(container, recovery_incident(state.target, instance.id))
 
     # Runtimes of this Sage's that no container owns any more, on the workers that report.
-    placed = {}
-    for container in containers.values():
-      placed.setdefault(container.worker_id, set()).add(container.id)
     for worker in Worker.select():
       received = WorkerReports().current(worker.hostname)
       for name, reading in (received.snapshot.containers.items() if received is not None else ()):
         orphan, owner = runtime_owner(name), labels_authority(reading.labels)
-        if orphan and orphan not in placed.get(worker.hostname, ()) and owner is not None and owner.instance_id == instance.id:
+        if orphan and orphan not in containers and owner is not None and owner.instance_id == instance.id:
           self.request_orphan_cleanup(worker.hostname, orphan, reading.labels.get(LABEL_APPLICATION))
 
   def request_recovery(self, container: Container, incident: str):
@@ -266,21 +300,64 @@ class ContainersMixin:
                   params={"container_id": container.id, "cause": cause}, labels=self.container_labels(container))
 
   def request_reboot_start(self, container: Container):
-    """Queues the start of a container whose worker rebooted since its deployment ran."""
-    if outranked("reboot_start", container.intent) is not None:
-      return
+    """Queues the start of a container whose worker or its Docker restarted since its deployment ran."""
     self.add_task(task=self.reboot_start, key=("reboot_start", container.id),
                   scopes={placement_scope(container.worker_id, container.id)}, executor="main",
                   params={"container_id": container.id}, labels=self.container_labels(container),
                   **precedence("reboot_start", container))
 
+  def request_crash_record(self, container: Container, cause: str):
+    """Queues the record of a container that ended by itself."""
+    self.add_task(task=self.record_crash, key=("record_crash", container.id),
+                  scopes={placement_scope(container.worker_id, container.id)}, executor="main",
+                  params={"container_id": container.id, "cause": cause}, labels=self.container_labels(container))
+
+  async def record_crash(self, container_id: str, cause: str):
+    """Settles a container that ended by itself failed with its `cause`, so that it stays down whatever restarts, until the
+    user deploys, stops or deletes it. It is still meant to run, so its scheduled backups fail and say so. Nothing when its record or its runtime, read again now, no
+    longer says so. The container itself is left as it is."""
+    container = Container.get_or_none(Container.id == container_id)
+    if container is None:
+      logger.info(f"Container {container_id} was deleted before its crash was recorded; nothing to do.")
+      return
+    instance = Instance.get()
+    authority = Authority(instance.id, instance.state_generation, container.id)
+    target = await Containers().read(container)
+    reading, _, docker_start = await self.inspect_runtime(container.worker_id, container.id)
+    record = target.record if target.kind == "present" else None
+    settled = record.settled if record is not None and record.authority == authority else None
+    if (
+        settled is None or (
+            settled.runtime_goal,
+            settled.result) != (
+            "running",
+            "succeeded") or settled.docker_start != docker_start or record.applied is None or recovery_incident(
+            target,
+            instance.id) is not None or reading.state not in (
+            "exited",
+            "dead") or not runs_deployment(
+            reading,
+            authority,
+            record.applied.deployment_id)):
+      logger.info(f"Container {container.id} is no longer as when it ended; nothing to record.")
+      return
+    try:
+      await Containers().write(container, replace(
+          record, settled=Settled(task_id.get(), "running", "failed", utcnow(), cause, docker_start)))
+    except Exception as error:
+      logger.error(f"That it ended could not be recorded on its worker: {error}")
+      raise TaskFailed()
+    record_container_event(container, "health", "observed", reason={"health": "exited", "cause": cause})
+    await mark(container, f"Ended by itself: {cause}. It stays down until it is deployed")
+
   async def recover_container(self, container_id: str, incident: str):
     """Recovers from an operation on the container that never settled, or from its unreadable record, once no task
-    owns it: stops what its runtime commands left running, then the container, and settles the record stopped, failed
-    by the interruption. An operation that kept a baseline under this Sage's current authority (an automatic backup)
-    is brought back to that baseline instead, its last intentional outcome kept; when that fails it is stopped and
-    settled failed. A stop that fails, or a command that may still run, leaves the record recovering. Nothing is done
-    when the record no longer shows that incident."""
+    owns it. An automatic backup under this Sage's current authority has the container brought back once more
+    (`resume_runtime`), its last intentional outcome kept. When that fails, and for anything else, what runtime commands
+    left running is stopped, then the container, and the record is settled stopped and failed. A stop that fails leaves
+    the record as it was, to be recovered again. Nothing is done when the record no longer shows that incident. An
+    unreadable record may have held the outcome of the Deploy still in its intent, so that Deploy is not asked again,
+    unless it is still queued."""
     container = Container.get_or_none(Container.id == container_id)
     if container is None:
       logger.info(f"Container {container_id} was deleted before its recovery; nothing to do.")
@@ -295,51 +372,44 @@ class ContainersMixin:
       return
     logger.info("Found its record unreadable; recovering." if operation is None else
                 f"Found an unsettled {NAMES[operation.contract].lower()} ({operation.id}); recovering.")
-    baseline = operation.baseline if record is not None and record.authority == authority else None
+    kept = record if record is not None and record.authority == authority else None
     if operation is None:
-      operation = Operation(new_id(), "reset", "recovering", utcnow(), outcome="interrupted",
-                            reason="its record could not be read", recovery=Recovery("unresolved"),
-                            task_ref=task_id.get() or None)
+      operation = Operation(task_id.get(), "reset", "recovering", outcome="interrupted",
+                            reason="its worker record could not be read. A new Deploy is required")
     record_container_event(container, operation.contract, "interrupted", operation,
                            dedupe_key=f"{operation.id}:interrupted")
-    resumed_at = boot_id = resume_failure = None
+    reason = operation.reason or f"its {NAMES[operation.contract].lower()} was interrupted"
+    if operation.contract == "backup_preserve" and kept is not None and kept.settled is not None and kept.settled.result == "succeeded":
+      try:
+        resumed = await self.resume_runtime(container, record, "interrupted")
+      except Exception as error:
+        reason = f"it could not be brought back after its automatic backup: {error}"
+        logger.warning(f"Stopping it, since {reason}")
+      else:
+        await Containers().write(container, resumed)
+        record_container_event(container, operation.contract, "recovered", operation, dedupe_key=f"{operation.id}:recovered")
+        await mark(container, "Back as it was before an interrupted backup")
+        logger.info("Back as it was before the interrupted backup.")
+        return
     try:
-      await self.stop_leftovers(container.worker_id, container.id)
-      if baseline is not None:
-        try:
-          resumed_at, boot_id = await self.resume_runtime(container.worker_id, container.id, baseline, authority)
-        except Exception as error:
-          if still_running(error):
-            raise
-          resume_failure = f"it could not be started again as it was before the backup: {error}"
-      if resumed_at is None:
-        verified_at = await self.stop_runtime(container.worker_id, container.id)
+      await Tailscale().stop_unit(container.worker_id, placement_unit(container.id))
+      verified_at = await self.stop_runtime(container.worker_id, container.id)
     except Exception as error:
       record_container_event(container, operation.contract, "recovery_failed", operation, reason={"error": str(error)})
       logger.error(f"The recovery could not stop the container: {error}")
       raise TaskFailed()
-    if resumed_at is not None:
-      settled = (replace(record.settled, boot_id=boot_id)
-                 if baseline.runtime == "running" and record.settled is not None else record.settled)
-      await Containers().write(container, replace(record, settled=settled, operation=replace(
-          operation, phase="settled", outcome=operation.outcome or "interrupted", finished_at=utcnow(),
-          verified_on_worker_at=resumed_at, recovery=Recovery("verified"))))
-      record_container_event(container, operation.contract, "recovered", operation, dedupe_key=f"{operation.id}:recovered")
-      await mark(container, "Back as it was before an interrupted backup")
-      logger.info("Back as it was before the interrupted backup.")
-      return
     now = utcnow()
-    reason = resume_failure or operation.reason or f"its {NAMES[operation.contract].lower()} was interrupted"
-    kept = record if record is not None and record.authority == authority else None
+    # One still queued never ran, so the record held no outcome of it.
+    if record is None and container.intent == "deploy" and not self.has_task((REQUESTS["deploy"][0], container.id)):
+      settle_intent(container)
     await Containers().write(container, TargetRecord(
         authority, kept.applied if kept else None, Settled(operation.id, "stopped", "failed", now, reason),
         replace(operation, phase="settled", outcome=operation.outcome or "interrupted", finished_at=now,
-                verified_on_worker_at=verified_at, recovery=Recovery("verified"))))
+                verified_on_worker_at=verified_at)))
     record_container_event(container, operation.contract, "recovered", operation, dedupe_key=f"{operation.id}:recovered")
     await mark(container, "Stopped and settled after an interrupted operation")
     name, page = self.container_notice(container)
-    Notifications().notify(f"{name} was stopped: its {NAMES[operation.contract].lower()} did not finish.", "warning", page,
-                           ("recover", container.id))
+    Notifications().notify(f"{name} was stopped: {reason}.", "warning", page, ("recover", container.id))
 
   async def reset_container(self, container_id: str, cause: str):
     """Stops what earlier work on a container whose runtime contradicts its record left running and the container,
@@ -358,12 +428,12 @@ class ContainersMixin:
       return
     logger.info(f"Its runtime contradicts its record: {RESETS[found.cause]}; stopping it.")
     kept = target.record if target.record is not None and target.record.authority == authority else None
-    operation = Operation(new_id(), "reset", "executing", utcnow(), task_ref=task_id.get() or None)
+    operation = Operation(task_id.get(), "reset", "executing")
     record = TargetRecord(authority, kept.applied if kept else None, kept.settled if kept else None, operation)
     record_container_event(container, "reset", "admitted", operation, reason={"cause": found.cause},
                            dedupe_key=f"{operation.id}:admitted")
     try:
-      await self.stop_leftovers(container.worker_id, container.id)
+      await Tailscale().stop_unit(container.worker_id, placement_unit(container.id))
     except Exception as error:
       await self.fail_lifecycle(container, record, error, write_record=False)
     try:
@@ -383,59 +453,73 @@ class ContainersMixin:
     Notifications().notify(f"{name} was stopped: {RESETS[found.cause]}.", "warning", page, ("reset", container.id))
 
   async def reboot_start(self, container_id: str):
-    """Starts a container whose worker rebooted since its settled running outcome, keeping its applied deployment,
-    once its record and runtime, read again now, still call for it."""
+    """Starts a container whose worker or its Docker restarted since its settled running outcome, keeping its applied deployment,
+    once its record and runtime, read again now, still call for it. Its record is written only once it runs, since
+    starting it again is harmless: one cut off leaves the record calling for it still, and one that runs by then is only
+    recorded. A start that fails stops the container; one that can't be recorded leaves it running, and fails with a
+    notice to be done again."""
     container = Container.get_or_none(Container.id == container_id)
     if container is None:
-      logger.info(f"Container {container_id} was deleted before its start after reboot; nothing to do.")
-      return
-    if outranked("reboot_start", container.intent) is not None:
-      logger.info(f"Container {container.id} has a pending {NAMES[container.intent].lower()}; skipping start after reboot.")
+      logger.info(f"Container {container_id} was deleted before its start after a restart; nothing to do.")
       return
     instance = Instance.get()
     authority = Authority(instance.id, instance.state_generation, container.id)
     target = await Containers().read(container)
     if target.kind != "present":
-      logger.info(f"Container {container.id}'s record is {target.kind}; nothing to start after reboot.")
+      logger.info(f"Container {container.id}'s record is {target.kind}; nothing to start.")
       return
-    reading, _, boot_id = await self.inspect_runtime(container.worker_id, container.id)
-    found = correction(target, Runtime("known", reading), None, authority, True, boot_id)
+    reading, verified_at, docker_start = await self.inspect_runtime(container.worker_id, container.id)
+    found = correction(target, Runtime("known", reading), None, authority, True, docker_start)
     if found is None or found.kind != "reboot_start":
-      logger.info(f"Container {container.id} no longer needs a start after reboot; nothing to do.")
+      logger.info(f"Container {container.id} no longer needs a start after a restart; nothing to do.")
       return
     record = target.record
-    operation = Operation(new_id(), "reboot_start", "executing", utcnow(), task_ref=task_id.get() or None)
-    executing = replace(record, operation=operation)
-    record_container_event(container, "reboot_start", "admitted", operation, reason={"boot_id": boot_id},
-                           dedupe_key=f"{operation.id}:admitted")
-    logger.info(f"Worker rebooted ({record.settled.boot_id} -> {boot_id}); starting deployment {record.applied.deployment_id}.")
+    operation = Operation(task_id.get(), "reboot_start", "executing")
+    starts = reading.state != "running"
+    if starts:
+      record_container_event(container, "reboot_start", "admitted", operation, reason={"docker_start": docker_start},
+                             dedupe_key=f"{operation.id}:admitted")
+      logger.info(f"The worker or its Docker restarted ({record.settled.docker_start} -> {docker_start}); starting deployment "
+                  f"{record.applied.deployment_id}.")
+      try:
+        await Tailscale().stop_unit(container.worker_id, placement_unit(container.id))
+      except Exception as error:
+        await self.fail_lifecycle(container, replace(record, operation=operation), error, write_record=False)
+      try:
+        await Tailscale().exec_command(
+            container.worker_id, f"docker compose -p {runtime_name(container.id)} start",
+            timeout=config.CONTAINER_DOWN_TIMEOUT_SECONDS, unit=placement_unit(container.id))
+        reading, verified_at, docker_start = await self.inspect_runtime(container.worker_id, container.id)
+        if reading.state != "running":
+          raise Exception(f"The container is {reading.state} after it was started.")
+        if not runs_deployment(reading, authority, record.applied.deployment_id):
+          raise Exception(f"The container runs deployment {reading.deployment_id}, not {record.applied.deployment_id}.")
+      except Exception as error:
+        await self.fail_lifecycle(container, replace(record, operation=operation), error)
+    logger.info(f"Running deployment {record.applied.deployment_id} on Docker {docker_start}, verified.")
+    self.request_worker_reconcile(container.worker_id)
+    now = utcnow()
     try:
-      await self.stop_leftovers(container.worker_id, container.id)
-    except Exception as error:
-      await self.fail_lifecycle(container, executing, error, write_record=False)
-    try:
-      await Containers().write(container, executing)
-      await Tailscale().exec_command(
-          container.worker_id, f"docker compose -p {runtime_name(container.id)} start",
-          timeout=config.CONTAINER_DOWN_TIMEOUT_SECONDS, unit=placement_unit(container.id))
-      reading, verified_at, boot_id = await self.inspect_runtime(container.worker_id, container.id)
-      if reading.state != "running":
-        raise Exception(f"The container is {reading.state} after it was started.")
-      if not runs_deployment(reading, authority, record.applied.deployment_id):
-        raise Exception(f"The container runs deployment {reading.deployment_id}, not {record.applied.deployment_id}.")
-      logger.info(f"Running deployment {record.applied.deployment_id} on boot {boot_id}, verified.")
-      now = utcnow()
       await Containers().write(container, replace(
-          executing, settled=Settled(operation.id, "running", "succeeded", now, boot_id=boot_id),
+          record, settled=Settled(operation.id, "running", "succeeded", now, docker_start=docker_start),
           operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
                             verified_on_worker_at=verified_at)))
     except Exception as error:
-      await self.fail_lifecycle(container, executing, error)
-    record_container_event(container, "reboot_start", "succeeded", operation, reason={"boot_id": boot_id},
-                           dedupe_key=f"{operation.id}:succeeded")
-    await mark(container, "Started after worker reboot")
-    self.request_traefik_networks(container.worker_id)
-    self.container_state.check()
+      reason = f"it runs, but that could not be recorded on its worker: {error}"
+      record_container_event(container, "reboot_start", "failed", operation, reason={"error": reason},
+                             dedupe_key=f"{operation.id}:failed")
+      name, page = self.container_notice(container)
+      Notifications().notify(f"{name} runs again, but that could not be recorded on its worker. "
+                             f"Sage tries again until it is: {error}", "warning", page, ("reboot_start", container.id))
+      raise TaskFailed(reason)
+    if starts:
+      record_container_event(container, "reboot_start", "succeeded", operation, reason={"docker_start": docker_start},
+                             dedupe_key=f"{operation.id}:succeeded")
+      await mark(container, "Started after its worker or Docker restarted")
+    else:
+      record_container_event(container, "health", "observed", reason={"health": "running"})
+      await mark(container, "Found running, and recorded so")
+    self.check_container_state()
 
   def request_record_read(self, container: Container):
     """Queues a read of the container's record from its worker, under its scope so it never crosses a write."""
@@ -457,85 +541,288 @@ class ContainersMixin:
     """Queues, for each worker that reports, a listing of the container records on it."""
     for worker in Worker.select():
       if WorkerReports().current(worker.hostname) is not None:
-        self.add_task(task=self.list_records, key=("list_records", worker.hostname), scopes=set(), executor="main",
-                      params={"hostname": worker.hostname}, labels={"Worker": worker.hostname})
+        self.request_record_listing(worker.hostname)
+
+  def request_record_listing(self, hostname: str):
+    self.add_task(task=self.list_records, key=("list_records", hostname), scopes=set(), executor="main",
+                  params={"hostname": hostname}, labels={"Worker": hostname})
 
   async def list_records(self, hostname: str):
     """Lists every container record on the worker and asks for a read of each container whose listed record is not
     the one held; the listing itself never replaces what the `Containers` owner holds, since it is taken outside the
-    containers' scopes."""
+    containers' scopes. Asks for the cleanup of what has no row, and holds the folders that are kept for the worker's page."""
+    held = Workers().kept_folders(hostname)
     try:
       _, lines = await Tailscale().exec_command(hostname, placements_command(config.WORKER_HOME_DIR), timeout=30, listing=True)
-      directories, listed = parse_placements(lines)
+      directories, listed, files = parse_placements(lines)
     except Exception as error:
       logger.warning(f"Could not list the container placements on {hostname}: {error}")
       return
-    placed, reads = set(), 0
+    reads = 0
     for container in (Container.select(Container, Application, Project).join(Application).join(Project)
                       .where(Container.worker == hostname)):
-      placed.add(container.id)
       if listed.get(container.id, TargetRead("absent")) != Containers().target(container.id):
         self.request_record_read(container)
         reads += 1
-    instance_id = Instance.get().id
-    orphans = {container_id for container_id in (directories | listed.keys()) - placed
+    instance = Instance.get()
+    configured = {container.id for container in Container.select(Container.id)}
+    orphans = {container_id for container_id in (directories.keys() | listed.keys()) - configured
                if listed.get(container_id, TargetRead("absent")).record is None
-               or listed[container_id].record.authority.instance_id == instance_id}
-    logger.info(f"{len(directories | listed.keys())} placements on {hostname}: {reads} to read again, {len(orphans)} orphans.")
-    for container_id in orphans:
+               or listed[container_id].record.authority.instance_id == instance.id}
+    # One still running is found by its worker's report, and stopped then.
+    kept = {container_id for container_id in orphans
+            if keeps_leftover(listed.get(container_id, TargetRead("absent")), instance.state_generation)}
+    logger.info(f"{len(directories.keys() | listed.keys())} placements on {hostname}: {reads} to read again, {len(orphans)} orphans, "
+                f"{len(kept)} of them kept.")
+    for container_id in orphans - kept:
       self.request_orphan_cleanup(hostname, container_id)
+    Workers().record_kept_folders(hostname, self._find_kept_folders(hostname, directories, files, kept, instance), held)
+
+  @staticmethod
+  def _find_kept_folders(hostname: str, directories: dict[str, set[str]], files: dict[str, str], kept: set[str],
+                         instance: Instance) -> tuple[KeptFolder, ...]:
+    """The folders on the worker that Sage has no entry for and doesn't delete: those of the containers in `kept`, and in
+    those configured there, each volume's that the next Deploy won't delete either. `directories` and `files` are a
+    listing's (`parse_placements`)."""
+    home = config.WORKER_HOME_DIR
+    folders = [KeptFolder(container_id, None, placement_dir(home, container_id),
+                          read_compose(files.get(container_id, ""), container_id, home).application)
+               for container_id in kept]
+    for container in (Container.select(Container, Application, Project).join(Application).join(Project)
+                      .where(Container.worker == hostname, Container.id.in_(list(directories)))):
+      configured = {volume.id for volume in Volume.select(Volume.id).where(Volume.application == container.application_id)}
+      if not (volumes := directories[container.id] - configured):
+        continue
+      placed = read_compose(files.get(container.id, ""), container.id, home)
+      if placed.authority == Authority(instance.id, instance.state_generation, container.id):
+        volumes = volumes - placed.volumes.keys()
+      folders.extend(KeptFolder(container.id, volume_id, volume_dir(home, container.id, volume_id),
+                                qualified_name(container.application.project_id, container.application.name),
+                                placed.volumes.get(volume_id)) for volume_id in volumes)
+    return tuple(sorted(folders, key=lambda folder: folder.path))
 
   def request_orphan_cleanup(self, hostname: str, container_id: str, application: str | None = None):
-    """Queues the removal of what this Sage left on the worker for a container it has no row for."""
+    """Queues the cleanup of what this Sage left on the worker for a container it has no row for."""
     self.add_task(task=self.cleanup_orphan, key=("cleanup_orphan", hostname, container_id),
                   scopes={placement_scope(hostname, container_id)}, executor="main",
-                  params={"hostname": hostname, "container_id": container_id},
+                  params={"hostname": hostname, "container_id": container_id}, inputs={"application": application},
                   labels={"Worker": hostname, "Container": container_id, **({"Application": application} if application else {})})
 
-  async def cleanup_orphan(self, hostname: str, container_id: str):
+  async def cleanup_orphan(self, hostname: str, container_id: str, application: str | None = None):
     """Removes what this Sage left on the worker for a container it has no row for: its runtime and its placement,
-    volume data included, after what its runtime commands left running, which is stopped whatever is found. Nothing is
-    done while the row is there, once the worker's row is gone, or when its record or runtime is another Sage's, and
-    nothing but that stop when nothing of it is left (what asked for it saw the worker before the container's Delete
-    ended)."""
-    if not Worker.select().where(Worker.hostname == hostname).exists():
-      logger.info(f"Worker {hostname} is no longer configured; nothing to clean up.")
+    volume data included, after what its runtime commands left running, which is stopped whatever is found. One that
+    may be from before a platform restore (`keeps_leftover`) is only stopped, and its placement stays. Nothing is
+    done while the row is there, whichever worker it names, once the worker's row is gone, or when its record or
+    runtime is another Sage's, and nothing but that stop when nothing of it is left (what asked for it saw the worker
+    before the container's Delete ended)."""
+    found = await self._read_orphan(hostname, container_id)
+    if found is None:
       return
-    if Container.select().where((Container.id == container_id) & (Container.worker == hostname)).exists():
-      logger.info(f"Container {container_id} is on {hostname} again; nothing to clean up.")
-      return
-    instance_id = Instance.get().id
-    _, lines = await Tailscale().exec_command(hostname, records_command(config.WORKER_HOME_DIR, container_id), timeout=30, listing=True)
-    target = parse_record_listing(lines).get(container_id, TargetRead("absent"))
-    reading, _, _ = await self.inspect_runtime(hostname, container_id)
-    if any(authority is not None and authority.instance_id != instance_id
-           for authority in (target.record.authority if target.record else None, reading.authority)):
-      logger.info(f"The placement of {container_id} on {hostname} is another Sage's; it is left alone.")
-      return
+    target, reading = found
     left = target.kind != "absent" or reading.state != "absent"
     directory = placement_dir(config.WORKER_HOME_DIR, container_id)
+    if keeps_leftover(target, Instance.get().state_generation):
+      try:
+        await Tailscale().stop_unit(hostname, placement_unit(container_id))
+        if reading.state != "absent":
+          await self.stop_runtime(hostname, container_id)
+      except Exception as error:
+        self._orphan_failed(hostname, container_id, application, "stopped", error)
+      logger.info(f"The placement of {container_id} on {hostname} may be from before a platform restore: {directory} is kept.")
+      if reading.state != "absent":
+        self.request_worker_reconcile(hostname)
+        self.request_record_listing(hostname)
+        Notifications().notify(
+            f"{application or 'A container'} on worker {hostname} was stopped, as Sage has no entry for it. Its files and "
+            f"volumes' data are kept there in {directory}.", "warning", f"/workers/{hostname}",
+            ("cleanup_orphan", hostname, container_id))
+      return
     logger.info(f"Removing the runtime and placement of {container_id} on {hostname}, volume data included.")
     try:
-      await self.stop_leftovers(hostname, container_id)
-      if left:
-        await self.stop_runtime(hostname, container_id, "--volumes --remove-orphans")
-      _, removed = await Tailscale().exec_command(
-          hostname, f"if [ -d {directory} ]; then rm -rf {directory} && echo removed; fi",
-          timeout=30, unit=placement_unit(container_id))
+      removed = await self._remove_orphan(hostname, container_id, left)
     except Exception as error:
-      logger.error(f"The orphan {container_id} on {hostname} could not be removed: {error}")
-      raise TaskFailed()
-    self.request_traefik_networks(hostname)
+      self._orphan_failed(hostname, container_id, application, "removed", error)
+    self.request_worker_reconcile(hostname)
     if not left and not removed:
       logger.info(f"Nothing of container {container_id} is left on {hostname}; nothing to clean up.")
       return
     Notifications().notify(f"Removed a leftover container from worker {hostname}.", "warning", f"/workers/{hostname}",
                            ("cleanup_orphan", hostname, container_id))
 
-  def _container_tasks(self) -> tuple[dict[str, str], dict[str, tuple[QueuedRequest, ...]]]:
-    """By container id, from one look at the queue: the operation running on each container that shows its progress,
-    and the requests of that kind queued on it in their turn."""
+  @staticmethod
+  def _orphan_failed(hostname: str, container_id: str, application: str | None, action: str, error: Exception):
+    Notifications().notify(
+        f"{application or 'A container'} on worker {hostname}, which Sage has no entry for, could not be {action}: {error}. "
+        "Sage tries again in a few minutes.", "error", f"/workers/{hostname}", ("cleanup_orphan", hostname, container_id))
+    raise TaskFailed()
+
+  async def _read_orphan(self, hostname: str, container_id: str) -> tuple[TargetRead, RuntimeReading] | None:
+    """The record and the runtime on the worker of a container without a row, read now; None, with the reason logged, when it
+    isn't this Sage's to clean up."""
+    if not Worker.select().where(Worker.hostname == hostname).exists():
+      logger.info(f"Worker {hostname} is no longer configured; nothing to clean up.")
+      return None
+    if (container := Container.get_or_none(Container.id == container_id)) is not None:
+      logger.info(f"Container {container_id} is configured, on {container.worker_id}; what is on {hostname} is left alone.")
+      return None
+    _, lines = await Tailscale().exec_command(hostname, records_command(config.WORKER_HOME_DIR, container_id), timeout=30, listing=True)
+    target = parse_record_listing(lines).get(container_id, TargetRead("absent"))
+    reading, _, _ = await self.inspect_runtime(hostname, container_id)
+    instance_id = Instance.get().id
+    if any(authority is not None and authority.instance_id != instance_id
+           for authority in (target.record.authority if target.record else None, reading.authority)):
+      logger.info(f"The placement of {container_id} on {hostname} is another Sage's; it is left alone.")
+      return None
+    return target, reading
+
+  async def _remove_orphan(self, hostname: str, container_id: str, left: bool) -> bool:
+    """Stops what its runtime commands left running and, when something of it is `left`, its runtime, then removes its
+    placement, volume data included; whether there was one."""
+    await Tailscale().stop_unit(hostname, placement_unit(container_id))
+    if left:
+      await self.stop_runtime(hostname, container_id, "--volumes --remove-orphans")
+    return await self._remove_folders(hostname, container_id, [placement_dir(config.WORKER_HOME_DIR, container_id)])
+
+  async def _remove_folders(self, hostname: str, container_id: str, folders: list[str]) -> bool:
+    """Deletes these folders of the container's placement, each whole or not at all (`move_away_command`); whether there was
+    one. What can't be deleted once it is moved away goes with the daily cleanup of the worker's temp folder."""
+    moved = {folder: f"{config.WORKER_TMP_DIR.rstrip('/')}/removed-{new_id()}" for folder in folders}
+    unit = placement_unit(container_id)
+    _, found = await Tailscale().exec_command(
+        hostname, "; ".join(move_away_command(folder, removed) for folder, removed in moved.items()), timeout=30, unit=unit)
+    if found:
+      try:
+        await Tailscale().exec_command(hostname, "rm -rf " + " ".join(shlex.quote(removed) for removed in moved.values()),
+                                       timeout=60, unit=unit)
+      except Exception as error:
+        logger.warning(f"What was removed of {container_id} is still in {hostname}'s temp folder until its daily cleanup: {error}")
+    return bool(found)
+
+  def _kept_folder_deletions(self) -> frozenset[tuple[str, ...]]:
+    """The deletions of kept folders queued or running: each folder's worker, its container's id and, for one volume's, the
+    volume's."""
     snapshot = self.task_snapshot()
+    return frozenset(tuple(task["key"][1:]) for task in (*snapshot["running"], *snapshot["queued"])
+                     if task["name"] == "delete_kept_folder")
+
+  def kept_folders(self, hostname: str) -> list[dict] | None:
+    """The folders kept on the worker of containers without a row, as its page shows them, each with whether it is being
+    deleted; None until a listing."""
+    folders = Workers().kept_folders(hostname)
+    if folders is None:
+      return None
+    deleting = self._kept_folder_deletions()
+    return [{"container_id": folder.container_id, "path": folder.path, "application": folder.application,
+             "deleting": (hostname, folder.container_id) in deleting} for folder in folders if folder.volume_id is None]
+
+  def _kept_volume_folders(self, application_id: int) -> dict[str, list[tuple[str, KeptFolder]]]:
+    """The folders kept in the application's containers of volumes without a row, each with its worker, by volume id."""
+    found = {}
+    for container in Container.select().where(Container.application == application_id).order_by(Container.worker):
+      for folder in Workers().kept_folders(container.worker_id) or ():
+        if folder.volume_id is not None and folder.container_id == container.id:
+          found.setdefault(folder.volume_id, []).append((container.worker_id, folder))
+    return found
+
+  def kept_volumes(self, application_id: int) -> list[dict]:
+    """The volumes without a row whose data is kept in the application's containers, as its page shows them: where each
+    one's folders are, whether one of them is being deleted, and its name and mount path when they are still known, from
+    its newest backup and its worker."""
+    deleting, volumes = self._kept_folder_deletions(), self._kept_volume_folders(application_id)
+    names = {backup.source_volume_id: backup.source_volume_name for backup in Backup.select().where(
+        Backup.source_volume_id.in_(list(volumes)), Backup.source_volume_name.is_null(False)).order_by(Backup.created_at)}
+    return [{"id": volume_id,
+             "name": names.get(volume_id),
+             "path": next((folder.mount for _, folder in folders if folder.mount), None),
+             "folders": [{"worker": hostname, "container_id": folder.container_id, "path": folder.path} for hostname, folder in folders],
+             "deleting": any((hostname, folder.container_id, volume_id) in deleting for hostname, folder in folders)}
+            for volume_id, folders in sorted(volumes.items())]
+
+  def request_kept_folder_deletion(self, hostname: str, container_id: str) -> str:
+    """Queues the deletion of the folder kept on the worker of a container without a row, as the newest listing found it;
+    refused while the worker isn't online. The task's id."""
+    if not Worker.select().where(Worker.hostname == hostname).exists():
+      raise LookupError("Worker not found.")
+    folder = next((folder for folder in Workers().kept_folders(hostname) or ()
+                   if (folder.container_id, folder.volume_id) == (container_id, None)), None)
+    if folder is None:
+      raise LookupError("This data is no longer kept on the worker.")
+    if not is_workable(hostname):
+      raise Conflict("This worker is not online.")
+    return self.add_task(**self._kept_folder_deletion(hostname, folder)).task_id
+
+  def request_kept_volume_deletion(self, application_id: int, volume_id: str, container_ids: list[str]) -> list[str]:
+    """Queues the deletion of the volume's folder in each of the application's containers that keeps one, together: all or
+    none, refused while one of their workers isn't online, and unless they are the `container_ids` that were confirmed,
+    since each holds data of its own. The ids of the tasks queued."""
+    folders = self._kept_volume_folders(application_id).get(volume_id)
+    if folders is None:
+      raise LookupError("This volume's data is no longer kept.")
+    if {folder.container_id for _, folder in folders} != set(container_ids):
+      raise Conflict("The workers that have this volume's data have changed.")
+    if offline := [hostname for hostname, _ in folders if not is_workable(hostname)]:
+      raise Conflict(f"Worker {offline[0]} is not online.")
+    return [added.task_id for added in self.add_tasks(*(self._kept_folder_deletion(hostname, folder) for hostname, folder in folders))]
+
+  def add_back_volume(self, application_id: int, volume_id: str, fields: dict) -> Volume:
+    """Adds a volume whose data is kept in the application's containers to it again, as a new one is (`create_volume`) but
+    with its id, so that the next Deploy mounts that data. Like the request to delete it, it runs on the event loop without
+    an await, so that neither slips in between the other's check and its effect."""
+    if (folders := self._kept_volume_folders(application_id).get(volume_id)) is None:
+      raise LookupError("This volume's data is no longer kept.")
+    if any((hostname, folder.container_id, volume_id) in self._kept_folder_deletions() for hostname, folder in folders):
+      raise Conflict("This data is being deleted.")
+    volume = create_volume(application_id, **{field: fields.get(field) for field in VOLUME_FIELDS}, volume_id=volume_id)
+    for hostname, folder in folders:
+      Workers().drop_kept_folder(hostname, folder.container_id, volume_id)
+    Updates().changed(UpdateSource.UNKNOWN_BACKUPS)
+    return volume
+
+  def _kept_folder_deletion(self, hostname: str, folder: KeptFolder) -> dict:
+    volume = (folder.volume_id,) if folder.volume_id is not None else ()
+    return {"task": self.delete_kept_folder, "key": ("delete_kept_folder", hostname, folder.container_id, *volume),
+            "scopes": {placement_scope(hostname, folder.container_id)}, "executor": "main",
+            "params": {"hostname": hostname, "container_id": folder.container_id, "volume_id": folder.volume_id},
+            "inputs": {"application": folder.application},
+            "labels": {"Worker": hostname, "Container": folder.container_id,
+                       **({"Application": folder.application} if folder.application else {})}}
+
+  async def delete_kept_folder(self, hostname: str, container_id: str, volume_id: str | None = None, application: str | None = None):
+    """Deletes a folder kept on the worker, as the user asked: a container's with its runtime, or one volume's, which is
+    nothing to do once its container is deleted. One that has its row again is left alone."""
+    kept, page = f"The data of {application or 'an unknown application'} kept on worker {hostname}", f"/workers/{hostname}"
+    key = ("delete_kept_folder", hostname, container_id, *((volume_id,) if volume_id is not None else ()))
+    if volume_id is not None:
+      if (container := Container.get_or_none(Container.id == container_id)) is None:
+        logger.info(f"Container {container_id} was deleted, and its volumes' folders with it; nothing to do.")
+        return
+      name, page = self.container_notice(container)
+      kept = f"{name}: the data of a volume that isn't in use"
+    try:
+      if volume_id is None:
+        found = await self._read_orphan(hostname, container_id)
+        if found is None:
+          raise Exception("Sage has an entry for it, or it isn't this Sage's")
+        target, reading = found
+        await self._remove_orphan(hostname, container_id, target.kind != "absent" or reading.state != "absent")
+        self.request_worker_reconcile(hostname)
+      else:
+        if Volume.select().where(Volume.id == volume_id).exists():
+          raise Exception("Sage has an entry for it")
+        await self._remove_folders(hostname, container_id, [volume_dir(config.WORKER_HOME_DIR, container_id, volume_id)])
+    except Exception as error:
+      # It may be gone all the same, when only the answer was lost: a new look tells.
+      Workers().drop_kept_folder(hostname, container_id, volume_id)
+      self.request_record_listing(hostname)
+      Notifications().notify(f"{kept} could not be deleted: {error}.", "error", page, key)
+      raise TaskFailed()
+    Workers().drop_kept_folder(hostname, container_id, volume_id)
+    Notifications().notify(f"{kept} is deleted.", "success", page, key)
+
+  @staticmethod
+  def _container_tasks(snapshot: dict) -> tuple[dict[str, str], dict[str, tuple[QueuedRequest, ...]]]:
+    """By container id, from one `snapshot` of the queue: the operation running on each container that shows its progress,
+    and the requests of that kind queued on it in their turn."""
     live = {task["key"][1]: task["name"] for task in snapshot["running"] if task["name"] in PROGRESS}
     queued = {}
     for task in snapshot["queued"]:
@@ -545,42 +832,76 @@ class ContainersMixin:
     return live, queued
 
   def request_deploy(self, container_id: str, resume: bool = False) -> str:
-    """Queues a Deploy of the container with its application's inputs as they are now (`resume`: from its intent);
-    the task's id. A Git application's is queued after its image's build, admitted with it on a build worker
-    (`choose_build_worker`); resumed, it runs the build its intent recorded (`resumable_build`) and builds nothing."""
+    """Queues a Deploy of the container with its application's inputs as they are now (`resume`: from its intent, when
+    it can be, `resumable_deploy`); the task's id. A Git application's is queued after its image's build, admitted with
+    it on a build worker (`choose_build_worker`); resumed, it runs the build its intent recorded."""
     container = self.lifecycle_container(container_id)
     deploy = capture_deploy_config(container.application_id)
+    if resume:
+      params = self.resumable_deploy(container, deploy)
+      return self.admitted_task_id(self.add_task(**self.deploy_request(
+          container, deploy, params.get("build"), resume=True)))
     deploy.check_deployable()
     if deploy.type != "git":
-      return self.admitted_task_id(self.add_task(**self.lifecycle_request(
-          container, "deploy", self.deploy_container, {"deploy": deploy}, resume=resume)))
-    if resume:
-      build_id = self.resumable_build(container, deploy)
-      return self.admitted_task_id(self.add_task(**self.lifecycle_request(
-          container, "deploy", self.deploy_container, {"deploy": deploy}, {"build": build_id}, resume=True,
-          intent_params={"build": build_id})))
+      return self.admitted_task_id(self.add_task(**self.deploy_request(container, deploy)))
     build_id = new_id()
-    request = self.lifecycle_request(container, "deploy", self.deploy_container, {"deploy": deploy}, {"build": build_id},
-                                     after=build_id, intent_params={"build": build_id})
+    request = self.deploy_request(container, deploy, build_id, after=build_id)
     hostname = self.choose_build_worker([container.worker_id])
     return self.admitted_task_id(self.add_tasks(self.build_request(container.application, hostname, deploy, build_id), request)[1])
 
-  def resumable_build(self, container: Container, deploy: DeployConfig) -> str:
-    """The build the container's Deploy recorded with its intent, which its resume runs: a ValueError when there is none,
-    or it didn't succeed or was of other inputs than `deploy`, and a Conflict while its worker isn't online, since its
-    registry is where the Deploy pulls from."""
-    build_id = (container.intent_params or {}).get("build")
-    build = Build.get_or_none(Build.task_id == build_id) if build_id else None
-    if build is None or build.status != "succeeded" or build.build_hash != build_hash(deploy):
+  def deploy_request(self, container: Container, deploy: DeployConfig, build: str | None = None, **admission) -> dict:
+    """The arguments of `add_task` for a Deploy of the container with `deploy`, a Git application's running `build`
+    (`lifecycle_request`, which takes `admission`)."""
+    return self.lifecycle_request(container, "deploy", self.deploy_container, {"deploy": deploy},
+                                  {"build": build} if build is not None else {}, **admission)
+
+  def resumable_deploy(self, container: Container, deploy: DeployConfig) -> dict:
+    """The params of the container's intent, whose Deploy may be resumed with `deploy`, its application's inputs now: a
+    ValueError when they aren't the ones it was asked with, and a Conflict when a Stop or a Delete was accepted since. A Git
+    application's build has to have ended (`_check_resumed_build`)."""
+    if refusal := outranked("deploy", container.intent):
+      raise Conflict(f"This container can't take this request: {REFUSALS[refusal]}.")
+    params = container.intent_params
+    if params["inputs"] != deploy.content_hash:
+      raise ValueError("the application configuration changed. A new Deploy is required.")
+    deploy.check_deployable()
+    if deploy.type == "git":
+      self._check_resumed_build(container.application, params.get("build"), deploy)
+    return params
+
+  def _check_resumed_build(self, application: Application, build_id: str | None, deploy: DeployConfig):
+    """Whether a Deploy may be resumed with its build. One a restart cut off is asked again, once for all the Deploys
+    that wait for it. A Conflict while it isn't done, or while the worker whose registry holds its image isn't online; a
+    ValueError when it was cancelled or its image is gone. One that failed told so itself, and refuses the Deploy as
+    it starts."""
+    if any(build["task_id"] == build_id for build in active_builds(self.task_snapshot())):
+      raise Conflict("its build is not done yet")
+    build, task = Build.get_or_none(Build.task_id == build_id), Task.get_or_none(Task.task_id == build_id)
+    outcome = build_outcome(build.status if build is not None else None, task.status if task is not None else None)
+    if outcome == "interrupted":
+      self.request_build_again(application, build_id, deploy)
+      raise Conflict("its build was cut off and has to be done again")
+    if outcome == "cancelled":
+      raise ValueError("its build was cancelled")
+    if outcome == "gone" or (outcome == "succeeded" and build.build_hash != build_hash(deploy)):
       raise ValueError("no image of its current inputs was built for it")
-    if not is_workable(build.worker_id):
+    if outcome == "succeeded" and not is_workable(build.worker_id):
       raise Conflict(f"worker {build.worker_id}, which built its image, is not online")
-    return build_id
 
   def request_stop(self, container_id: str, resume: bool = False) -> str:
     """Queues a Stop of the container (`resume`: from its intent); the task's id."""
     return self.admitted_task_id(self.add_task(**self.lifecycle_request(
         self.lifecycle_container(container_id), "stop", self.stop_container, {}, resume=resume)))
+
+  def request_acknowledge_restore(self, container_id: str, incident: str) -> str:
+    """Queues a Stop of the container that also acknowledges its volume restore `incident`, which may be incomplete; the
+    task's id. Refused unless it is the one shown. A Stop already waiting doesn't stand in for it, and one asked again
+    from the container's intent acknowledges nothing."""
+    container = self.lifecycle_container(container_id)
+    if self.container_states([container])[container.id].restore_incident != incident:
+      raise Conflict(OTHER_RESTORE)
+    return self.admitted_task_id(self.add_task(**self.lifecycle_request(
+        container, "stop", self.stop_container, {}, {"acknowledge": incident}, intent=("acknowledge", incident))))
 
   def request_deploy_all(self, application_id: int) -> list[str]:
     """Queues a Deploy of each of the application's containers, all with its inputs as they are now, together: all or
@@ -590,14 +911,11 @@ class ContainersMixin:
     deploy.check_deployable()
     if deploy.type != "git":
       return self.admitted_task_ids(self.add_tasks(*(
-          self.lifecycle_request(container, "deploy", self.deploy_container, {"deploy": deploy}, checked=True)
-          for container in containers)))
+          self.deploy_request(container, deploy, checked=True) for container in containers)))
     build_id = new_id()
     hostname = self.choose_build_worker([container.worker_id for container in containers])
     return self.admitted_task_ids(self.add_tasks(self.build_request(containers[0].application, hostname, deploy, build_id), *(
-        self.lifecycle_request(container, "deploy", self.deploy_container, {"deploy": deploy}, {"build": build_id},
-                               checked=True, after=build_id, intent_params={"build": build_id})
-        for container in containers))[1:])
+        self.deploy_request(container, deploy, build_id, checked=True, after=build_id) for container in containers))[1:])
 
   def request_stop_all(self, application_id: int) -> list[str]:
     """Queues a Stop of each of the application's containers, together: all or none, cancelling the application's
@@ -616,15 +934,16 @@ class ContainersMixin:
 
   async def deploy_container(self, container_id: str, deploy: DeployConfig, build: str | None = None):
     """Gets the deployment's image while the container still runs, then stops it, writes the deployment's files,
-    starts it and verifies it runs this deployment. Refused when a volume of its input was deleted since its request,
-    when its CPU limit is more than its worker's CPUs in the worker's current report (Docker would refuse it after
-    the stop; without a current report Docker decides), or for a Git application unless its `build` succeeded with
-    these inputs (its failure noticed by the build); then, once what earlier work on it left running is stopped, when
-    its image can't be pulled: a Git application's from its build worker's registry, by the digest its build pushed."""
+    starts it and verifies it runs this deployment: a stop of Sage lets that finish. Refused when a volume of its
+    input was deleted since its request, when its CPU limit is more than its worker's CPUs in the worker's current
+    report (Docker would refuse it after the stop; without a current report Docker decides), or for a Git application
+    unless its `build` succeeded with these inputs (its failure noticed by the build); then, once what earlier work on
+    it left running is stopped, when its image can't be pulled: a Git application's from its build worker's registry,
+    by the digest its build pushed."""
     volume_ids = [volume_id for volume_id, _ in deploy.volumes]
     image = None
 
-    async def prepare(container: Container, kept) -> Prepared:
+    async def prepare(container: Container, kept) -> dict[str, str | bool]:
       nonlocal image
       if Volume.select().where((Volume.application == container.application_id)
                                & Volume.id.in_(volume_ids)).count() != len(volume_ids):
@@ -632,20 +951,24 @@ class ContainersMixin:
       received = WorkerReports().current(container.worker_id)
       if refusal := cpu_limit_refusal(deploy.cpu_limit, received.snapshot.host.cores if received is not None else None):
         raise Refused(refusal)
-      built = Build.get_or_none(Build.task_id == build) if deploy.type == "git" and build else None
-      if deploy.type == "git" and (built is None or (built.status == "succeeded" and built.build_hash != build_hash(deploy))):
-        raise Refused("build_missing")
-      if built is not None and built.status != "succeeded":
-        raise Refused("build_failed", built.reason or INTERRUPTED, notify=False)
-      try:
-        await self.stop_leftovers(container.worker_id, container.id)
-      except Exception as error:
-        raise Refused("leftovers", str(error.__cause__ or error)) from error
+      built = None
+      if deploy.type == "git":
+        built = Build.get_or_none(Build.task_id == build) if build else None
+        task = Task.get_or_none(Task.task_id == build) if build else None
+        outcome = build_outcome(built.status if built is not None else None, task.status if task is not None else None)
+        if outcome == "failed":
+          raise Refused("build_failed", built.reason if built is not None else None, notify=False)
+        if outcome == "cancelled":
+          raise Refused("build_failed", (built.reason if built is not None else None) or CANCELLED, notify=False)
+        if outcome == "interrupted":
+          raise Refused("build_failed", (built.reason if built is not None else None) or INTERRUPTED)
+        if outcome != "succeeded" or built is None or built.build_hash != build_hash(deploy):
+          raise Refused("build_missing")
       image = await (self.pull_build(container, built) if built is not None else self.pull_image(container, deploy))
-      return Prepared(details=deploy_details(image, deploy.image, build, built.ref, built.sha, emergency_mode=deploy.emergency_mode)
-                      if built is not None else deploy_details(image, deploy.image, emergency_mode=deploy.emergency_mode))
+      return (deploy_details(image, deploy.image, build, built.ref, built.sha, emergency_mode=deploy.emergency_mode)
+              if built is not None else deploy_details(image, deploy.image, emergency_mode=deploy.emergency_mode))
 
-    begun = await self.begin_lifecycle(container_id, "deploy", deployment_hash(deploy), prepare=prepare)
+    begun = await self.begin_lifecycle(container_id, "deploy", prepare=prepare)
     if begun is None:
       return
     container, record = begun
@@ -655,31 +978,43 @@ class ContainersMixin:
     if deploy.emergency_mode:
       logger.info("Deploys in Emergency mode: `sleep` runs in place of the application, with no health check.")
     try:
-      await Containers().write(container, record)
+      files = render_placement(deploy, record.authority, operation.id, home, image)
+      finish_on_stop()
+      await self.begin_effects(container, record)
+    except Exception as error:
+      await self.fail_lifecycle(container, record, error, write_record=False)
+    try:
       await self.stop_runtime(container.worker_id, container.id)
 
-      files = render_placement(deploy, record.authority, operation.id, home, image)
+      _, lines = await Tailscale().exec_command(
+          host, f"mkdir -p {directory}/volumes && ls -1 {directory}/volumes && echo '{VOLUMES_END}' "
+          f"&& {{ ! test -e {directory}/docker-compose.yml || cat {directory}/docker-compose.yml; }}", timeout=30, unit=unit, listing=True)
+      end = lines.index(VOLUMES_END)
+      # Those configured since the request stay too.
+      configured = {volume.id for volume in Volume.select(Volume.id).where(Volume.application == container.application_id)}
+      # Only Sage's own volume names, so a directory planted on the worker can't put text into the command.
+      unknown = {name for name in lines[:end] if re.fullmatch(OPAQUE_ID, name)} - configured - set(volume_ids)
+      # The user deleted those that the last Deploy mounted. After a platform restore, the database may just not know the others.
+      placed = read_compose("\n".join(lines[end + 1:]), container.id, home)
+      pruned = sorted(unknown & placed.volumes.keys()) if placed.authority == record.authority else []
+      logger.info(f"Volume folders kept for {', '.join(path for _, path in deploy.volumes) or 'none'}; "
+                  f"removed: {', '.join(pruned) or 'none'}; kept without an entry: {', '.join(sorted(unknown - set(pruned))) or 'none'}.")
+      # Before the new Compose file, which no longer names them: a Deploy that fails here leaves them to the next.
+      if pruned:
+        await self._remove_folders(host, container.id, [volume_dir(home, container.id, name) for name in pruned])
+      if volume_ids:
+        await Tailscale().exec_command(host, "mkdir -p " + " ".join(volume_dir(home, container.id, volume_id) for volume_id in volume_ids),
+                                       timeout=30, unit=unit)
+
       await Tailscale().exec_command(host, f"rm -rf {directory}/secrets {directory}/files", timeout=30, unit=unit)
       for file in files:
         await Tailscale().sync_file(host, config.TEMPLATES_DIR / "worker/file", f"{directory}/{file.path}",
                                     {"CONTENT": file.content}, mode=file.mode)
-      _, present = await Tailscale().exec_command(
-          host, f"mkdir -p {directory}/volumes && ls -1 {directory}/volumes", timeout=30, unit=unit, listing=True)
-      # A volume configured since the request may hold a restore made while this Deploy waited on its build.
-      configured = {volume.id for volume in Volume.select(Volume.id).where(Volume.application == container.application_id)}
-      # Only Sage's own volume names, so a directory planted on the worker can't put text into the command.
-      pruned = [name for name in present if re.fullmatch(OPAQUE_ID, name) and name not in configured | set(volume_ids)]
-      logger.info(f"Volume folders kept for {', '.join(path for _, path in deploy.volumes) or 'none'}; "
-                  f"removed: {', '.join(pruned) or 'none'}.")
-      changes = [f"mkdir -p {volume_dir(home, container.id, volume_id)}" for volume_id in volume_ids]
-      changes.extend(f"rm -rf {directory}/volumes/{name}" for name in pruned)
-      if changes:
-        await Tailscale().exec_command(host, " && ".join(changes), timeout=60, unit=unit)
 
       await Tailscale().exec_command(
           host, f"docker compose -f {directory}/docker-compose.yml up -d --wait --remove-orphans",
           timeout=config.CONTAINER_UP_TIMEOUT_SECONDS, unit=unit)
-      reading, verified_at, boot_id = await self.inspect_runtime(container.worker_id, container.id)
+      reading, verified_at, docker_start = await self.inspect_runtime(container.worker_id, container.id)
       if reading.state != "running":
         raise Exception(f"The container is {reading.state} after the deploy.")
       if not runs_deployment(reading, record.authority, operation.id):
@@ -687,19 +1022,16 @@ class ContainersMixin:
       logger.info(f"Running deployment {operation.id}, verified.")
       now = utcnow()
       await Containers().write(container, replace(
-          record, applied=Applied(operation.id, deployment_hash(deploy), now, deploy.emergency_mode, image, build),
-          settled=Settled(operation.id, "running", "succeeded", now, boot_id=boot_id),
+          record, applied=Applied(operation.id, deployment_hash(deploy), now, image, deploy.emergency_mode, build),
+          settled=Settled(operation.id, "running", "succeeded", now, docker_start=docker_start),
           operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
                             verified_on_worker_at=verified_at)))
     except Exception as error:
       await self.fail_lifecycle(container, record, error)
     record_container_event(container, "deploy", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
     await mark(container, "Deployed in Emergency mode" if deploy.emergency_mode else "Deployed")
-    self.request_domain_applies(allowing(container.application_id))
-    self.request_traefik_networks(container.worker_id)
-    name, page = self.container_notice(container)
-    mode = " in Emergency mode" if deploy.emergency_mode else ""
-    Notifications().notify(f"{name} deployed {operation.details['version']}{mode}.", "success", page, ("deploy", container.id))
+    self.request_worker_reconcile(container.worker_id)
+    self.notify_deployed(container, operation)
 
   async def pull_build(self, container: Container, build: Build) -> str:
     """Pulls the image the Git application's `build` pushed on the container's worker as one of its placement's units,
@@ -740,38 +1072,59 @@ class ContainersMixin:
     logger.info(f"Pulled {image}.")
     return image
 
-  async def stop_container(self, container_id: str):
+  @staticmethod
+  async def _announce(container: Container, record):
+    """Writes the record that a Stop or a Delete begins, which takes the container's names out of discovery before it
+    stops. Without it they go on: the container's intent has them asked again however they are cut off, and a Delete may
+    be what frees a full disk."""
+    try:
+      await Containers().write(container, record)
+    except Exception as error:
+      logger.warning(f"Goes on, though that it began could not be recorded on the worker: {error}")
+
+  async def stop_container(self, container_id: str, acknowledge: str | None = None):
     """Stops what earlier work on the container left running and the container, verifies nothing of it runs, and
-    settles it stopped: failed with the reason it inherited from the operation it interrupted, if any, else
-    succeeded. Its backups still running were cut off by it and are cancelled first, even when it is refused."""
+    settles it stopped. When that can't be recorded, it fails with a notice that says so, and is asked again. A volume
+    restore that may be incomplete stays so, and its notice says it, unless it is the one the operator has it
+    `acknowledge`. Its backups still running were cut off by it and are cancelled first, even when it is refused."""
     cancel_unfinished_backups(container_id)
     begun = await self.begin_lifecycle(container_id, "stop")
     if begun is None:
       return
     container, record = begun
     operation = record.operation
-    result = "failed" if operation.reason else "succeeded"
+    name, page = self.container_notice(container)
+    await self._announce(container, record)
     try:
-      await self.stop_leftovers(container.worker_id, container.id)
-    except Exception as error:
-      await self.fail_lifecycle(container, record, error, write_record=False)
-    try:
-      await Containers().write(container, record)
       verified_at = await self.stop_runtime(container.worker_id, container.id)
-      now = utcnow()
-      await Containers().write(container, replace(
-          record, settled=Settled(operation.id, "stopped", result, now, operation.reason),
-          operation=replace(operation, phase="settled", outcome=result, finished_at=now,
-                            verified_on_worker_at=verified_at)))
     except Exception as error:
       await self.fail_lifecycle(container, record, error)
-    record_container_event(container, "stop", result, operation, reason=operation.reason and {"error": operation.reason},
-                           dedupe_key=f"{operation.id}:{result}")
-    await mark(container, f"Stopped; {operation.reason}" if operation.reason else "Stopped")
-    self.request_domain_applies(allowing(container.application_id))
-    name, page = self.container_notice(container)
-    if operation.reason:
-      Notifications().notify(f"{name} stopped: {operation.reason}.", "error", page, ("stop", container.id))
+    now = utcnow()
+    incident = restore_incident(Containers().target(container.id), record.authority)
+    acknowledged = incident is not None and incident == acknowledge
+    try:
+      await Containers().write(container, replace(
+          record, settled=Settled(operation.id, "stopped", "succeeded", now),
+          operation=replace(operation, phase="settled", outcome="succeeded", finished_at=now,
+                            verified_on_worker_at=verified_at)))
+      if acknowledged:
+        await Containers().clear_incident(container)
+    except Exception as error:
+      reason = f"it is stopped, but recording that on its worker could not be finished: {error}"
+      left = " Its incomplete volume restore is still to be acknowledged." if acknowledged else ""
+      record_container_event(container, "stop", "failed", operation, reason={"error": reason}, dedupe_key=f"{operation.id}:failed")
+      Notifications().notify(f"{name} is stopped, but recording that on its worker could not be finished. Sage tries again until "
+                             f"it is.{left} The error: {error}", "warning", page, ("stop", container.id))
+      raise TaskFailed(reason)
+    record_container_event(container, "stop", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded",
+                           reason={"acknowledged_restore": acknowledge} if acknowledged else None)
+    await mark(container, "Stopped, and its incomplete restore acknowledged" if acknowledged else "Stopped")
+    self.request_worker_reconcile(container.worker_id)
+    if acknowledged:
+      Notifications().notify(f"{name} stopped, and its incomplete volume restore acknowledged.", "success", page, ("stop", container.id))
+    elif incident is not None:
+      Notifications().notify(f"{name} stopped. Its last volume restore may be incomplete and is still to be acknowledged.",
+                             "warning", page, ("stop", container.id))
     else:
       Notifications().notify(f"{name} stopped.", "success", page, ("stop", container.id))
 
@@ -791,38 +1144,27 @@ class ContainersMixin:
       await mark(container, "Removed from Sage; the worker was not cleaned up")
     else:
       operation = record.operation
+      await self._announce(container, record)
       try:
-        await self.stop_leftovers(container.worker_id, container.id)
-      except Exception as error:
-        await self.fail_lifecycle(container, record, error, write_record=False)
-      try:
-        await Containers().write(container, record)
         await self.stop_runtime(container.worker_id, container.id, "--volumes --remove-orphans")
       except Exception as error:
         await self.fail_lifecycle(container, record, error)
       try:
-        await Tailscale().exec_command(
-            container.worker_id, f"rm -rf {placement_dir(config.WORKER_HOME_DIR, container.id)}",
-            timeout=30, unit=placement_unit(container.id))
+        await self._remove_folders(container.worker_id, container.id, [placement_dir(config.WORKER_HOME_DIR, container.id)])
       except Exception as error:
-        # The record lives inside the directory this command may still be removing.
-        removing = still_running(error)
-        if removing:
-          self.request_domain_applies(allowing(container.application_id))
-        await self.fail_lifecycle(container, record, error, write_record=not removing)
+        self.request_worker_reconcile(container.worker_id)
+        await self.fail_lifecycle(container, record, error, write_record=False)
       record_container_event(container, "delete", "succeeded", operation, dedupe_key=f"{operation.id}:succeeded")
       await mark(container, "Removed from this worker")
     domains = detach_container(container.id)
     Containers().forget(container.id)
-    allowed = allowing(container.application_id)
-    self.request_domain_applies(allowed)
-    # Its domains went with it, so every worker's callers follow; else only its network goes.
-    self.request_traefik_networks(None if domains else container.worker_id)
-    # The allowing Domains' files on its worker go by binding, once no other container of its application is there.
-    if domains or allowed:
-      self.request_domain_reconciliation()
+    if domains:
+      self.wake_routing()
+    else:
+      self.request_worker_reconcile(container.worker_id)
     if record is None:
-      Notifications().notify(f"{name} deleted from Sage; the worker could not be reached, so its files stay there.",
+      Notifications().notify(f"{name} deleted from Sage. Its worker could not be reached: the container is removed there once it is back "
+                             "online, with its volumes' data unless that is from before a platform restore: then it is kept.",
                              "warning", page, ("delete", container.id))
     else:
       Notifications().notify(f"{name} deleted.", "success", page, ("delete", container.id))

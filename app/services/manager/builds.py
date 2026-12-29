@@ -1,6 +1,5 @@
 """Builds of Git applications' images on build workers, for their Deploys: which worker builds, the build task on its
 worker's build lock, and the discovery of the builds whose images a registry no longer holds."""
-import asyncio
 import logging
 from collections.abc import Iterable
 from datetime import timedelta
@@ -17,6 +16,7 @@ from services.builds.decisions import (build_context, build_failure, build_hash,
 from services.builds.payload import active_builds, application_reference, finished_build, queued_build, registry_active_builds, registry_images
 from services.builds.rendering import (catalog_command, collect_command, delete_command, digests_command, ls_remote_command, manifest_command,
                                        probe_command, registry_url, render_build, render_run_files, tags_command)
+from services.containers.commands import replace_build, waiting_for_build
 from services.containers.decisions import applied_build
 from services.containers.record import Authority
 from services.containers.targets import Containers
@@ -26,13 +26,13 @@ from services.notification import Notifications
 from services.tailscale import Tailscale
 from services.updates import Fact, Updates, UpdateSource
 from services.worker_reports import WorkerReports
-from services.workers.rendering import (BUILD_UNIT, LOCAL_REGISTRY, REGISTRY_CONTAINER, REGISTRY_DIR, WORKER_UNIT, build_scope, registry_host,
-                                        stack_scope)
+from services.workers.rendering import BUILD_UNIT, LOCAL_REGISTRY, REGISTRY_CONTAINER, REGISTRY_DIR, build_scope, registry_host
 from services.workers.state import is_workable
+from utils.cancel import TaskCancelled, shield_cancel
 from utils.common import get_env, new_id, utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
-from utils.queue import Cancelled, OnConflict
+from utils.queue import Cancelled, OnConflict, Outcome
 
 logger = logging.getLogger(__name__)
 
@@ -207,6 +207,19 @@ class BuildsMixin:
                 labels={"Application": f"{application.project.label} / {application.label}", "Worker": hostname},
                 task_id=build_id, on_conflict=OnConflict.REPLACE, cancels=(("build", key),))
 
+  def request_build_again(self, application: Application, lost: str, deploy: DeployConfig):
+    """Queues a new build in place of `lost`, which a restart cut off, and has every Deploy that waits for that one wait
+    for the new one. Nothing while another build of the application is queued or running, which it must not cancel. Raises
+    as `choose_build_worker` does."""
+    build_id = new_id()
+    hostname = self.choose_build_worker([container.worker_id for container in waiting_for_build(application.id, lost)])
+    added = self.add_task(**{**self.build_request(application, hostname, deploy, build_id),
+                             "on_conflict": OnConflict.DEDUP, "cancels": ()})
+    if added.outcome == Outcome.ACCEPTED:
+      # After it is queued: cut off in between, the lost build is still the one to ask again.
+      replace_build(application.id, lost, build_id)
+      logger.info(f"Builds {application.project.label} / {application.label} again: build {lost} was cut off.")
+
   async def build_application(self, application_id: int, hostname: str, deploy: DeployConfig):
     """Builds the application's image from its frozen inputs on its build worker and pushes it to that worker's
     registry, recording the build as it starts and ends: once what earlier builds there left running is stopped, its
@@ -225,7 +238,7 @@ class BuildsMixin:
     run, left = f"{config.WORKER_TMP_DIR}/build-{new_id()}", False
     try:
       files = render_run_files(deploy)
-      await self.stop_build_leftovers(hostname)
+      await Tailscale().stop_unit(hostname, BUILD_UNIT)
       left = True
       for file in files:
         await Tailscale().sync_file(hostname, config.TEMPLATES_DIR / "worker/file", f"{run}/{file.path}",
@@ -249,9 +262,9 @@ class BuildsMixin:
                                     # After the keys are filled, so a placeholder in an argument is never filled.
                                     formatter=lambda text: text.replace("${BUILD_COMMAND}", render_build(
                                         deploy, build_context(url, sha, folder), f"{LOCAL_REGISTRY}/{tag}", run)))
-        left = False
         _, lines = await Tailscale().exec_command(hostname, f"{run}/build.sh", timeout=config.BUILD_TIMEOUT_SECONDS,
                                                   unit=BUILD_UNIT)
+        left = False
         digest = pushed_digest(lines)
         logger.info(f"Built and pushed {tag} as {digest}.")
       if left:
@@ -259,8 +272,11 @@ class BuildsMixin:
         left = False
       # After every await, so a cancel always reaches the handler below while the row is running.
       commands.settle_build(build_id, "succeeded", digest=digest)
-    except asyncio.CancelledError:
-      commands.settle_build(build_id, "cancelled", commands.CANCELLED)
+    except TaskCancelled as cancelled:
+      if cancelled.shutdown:
+        commands.settle_build(build_id, "interrupted", commands.INTERRUPTED)
+      else:
+        commands.settle_build(build_id, "cancelled", commands.CANCELLED)
       raise
     except Exception as error:
       received = WorkerReports().current(hostname)
@@ -271,7 +287,8 @@ class BuildsMixin:
       self._build_failed(application_id, hostname, reason, build_id)
     finally:
       if left:
-        await self._remove_run(hostname, run)
+        with shield_cancel():
+          await self._remove_run(hostname, run)
 
   @staticmethod
   async def _remove_run(hostname: str, run: str):
@@ -308,7 +325,7 @@ class BuildsMixin:
       logger.info(f"Worker {hostname} doesn't run builds or isn't online; nothing to discover.")
       return
     builds = {build.task_id: build for build in Build.select().where((Build.worker == hostname) & (Build.status == "succeeded"))}
-    await self.stop_build_leftovers(hostname)
+    await Tailscale().stop_unit(hostname, BUILD_UNIT)
     if not builds:
       logger.info("No build to look for.")
       return
@@ -324,7 +341,7 @@ class BuildsMixin:
 
   def _queue_registry_cleanup(self, hostname: str):
     return self.add_task(task=self.clean_registry, key=("clean_registry", hostname),
-                         scopes={build_scope(hostname), stack_scope(hostname)}, executor="main",
+                         scopes={build_scope(hostname)}, executor="main",
                          params={"hostname": hostname}, labels={"Worker": hostname})
 
   def request_worker_registry_cleanup(self, hostname: str) -> str:
@@ -340,7 +357,7 @@ class BuildsMixin:
 
   def request_registry_cleanup(self):
     """Queues, for each worker that runs builds and is reachable and set up, the cleanup of its registry, holding its
-    build lock and its stack, so no build pushes and no stack repair starts the registry meanwhile."""
+    build lock, so no build pushes and no registry repair restarts the registry meanwhile."""
     for worker in Worker.select(Worker.hostname).where(Worker.builds):
       if is_workable(worker.hostname):
         self._queue_registry_cleanup(worker.hostname)
@@ -355,8 +372,7 @@ class BuildsMixin:
       logger.info(f"Worker {hostname} doesn't run builds or isn't online; nothing to clean up.")
       return
     try:
-      await self.stop_build_leftovers(hostname)
-      await self.stop_leftovers(hostname)
+      await Tailscale().stop_unit(hostname, BUILD_UNIT)
       in_use = set()
       for other in list(Worker.select(Worker.hostname).where(~Worker.removing)):
         if not is_workable(other.hostname):
@@ -411,7 +427,7 @@ class BuildsMixin:
                   + (f"; {len(unused - deleted)} could not be deleted" if unused - deleted else "") + ".")
       if deleted:
         await Tailscale().exec_command(hostname, collect_command(REGISTRY_CONTAINER, f"{config.WORKER_HOME_DIR}/{REGISTRY_DIR}"),
-                                       timeout=config.REGISTRY_COLLECT_TIMEOUT_SECONDS, unit=WORKER_UNIT)
+                                       timeout=config.REGISTRY_COLLECT_TIMEOUT_SECONDS, unit=BUILD_UNIT)
         logger.info("The registry's storage is collected.")
       record_worker_event(hostname, "registry_cleanup", "succeeded",
                           reason={"deleted": len(deleted), "kept": len(held) - len(deleted)})

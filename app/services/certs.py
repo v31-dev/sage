@@ -18,7 +18,7 @@ import config
 from services.base import Base
 from services.cloudflare import Cloudflare
 from services.updates import Fact, UpdateSource
-from services.workers.rendering import worker_scope
+from utils.cancel import check_cancelled
 from utils.common import get_env, utcnow
 from utils.retry import retry
 
@@ -30,14 +30,9 @@ def _aware_now():
   return utcnow().replace(tzinfo=timezone.utc)
 
 
-def certificate_scope(hostname: str | None = None) -> str:
-  """The queue's scope of the worker's certificate on the manager; without a hostname, of every certificate."""
-  return f"certificate:worker:{hostname}" if hostname else "certificate"
-
-
-def certificate_files_scope(hostname: str) -> str:
-  """The queue's scope of the certificate files on the worker."""
-  return f"{worker_scope(hostname)}:tls"
+def certificate_scope() -> str:
+  """The queue's scope of certificate issuance and retirement on the manager."""
+  return "certificate"
 
 
 CHALLENGE_COMMENT = "sage-acme-challenge"
@@ -52,26 +47,36 @@ class CertificateMaterial:
   covered: frozenset[str] = frozenset()
   fingerprint: str | None = None
   key_matches: bool = False
+  fullchain: str | None = None
+  key: str | None = None
+
+
+@dataclass(frozen=True)
+class CertificateSnapshot:
+  hash: str
+  proof: str
+  fullchain: str
+  key: str
 
 
 class Certificate:
   """One issued certificate: the names it must cover and its PEM files."""
 
-  def __init__(self, directory: Path, names: list[str], retired_directory: Path | None = None):
+  def __init__(self, directory: Path, names: list[str]):
     directory.mkdir(parents=True, exist_ok=True)
     self.names = tuple(names)
     self.fullchain_path = directory / "fullchain.pem"
     self.key_path = directory / "key.pem"
-    self.retired_directory = retired_directory or directory / "retired"
+    self.retired_directory = directory / "retired"
     # The latest issuance or retirement failure.
     self.error = None
     self.material = CertificateMaterial()
     self.load()
 
   def load(self):
-    """Read the certificate into memory, so checks and the status never touch the disk.
+    """Read the certificate into memory, so checks, status and distribution never touch the disk.
     At start, and after every write of the PEM file."""
-    certificate, covered, fingerprint, key_matches = None, frozenset(), None, False
+    certificate, covered, fingerprint, key_matches, fullchain, key_text = None, frozenset(), None, False, None, None
     if not self.fullchain_path.exists():
       self.material = CertificateMaterial()
       return
@@ -81,13 +86,16 @@ class Certificate:
       certificate = x509.load_pem_x509_certificate(pem)
       covered = frozenset(certificate.extensions.get_extension_for_class(
           x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName))
-      key = serialization.load_pem_private_key(self.key_path.read_bytes(), password=None)
+      key_bytes = self.key_path.read_bytes()
+      key = serialization.load_pem_private_key(key_bytes, password=None)
       key_matches = certificate.public_key().public_bytes(
           serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) == key.public_key().public_bytes(
           serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+      if key_matches:
+        fullchain, key_text = pem.decode(), key_bytes.decode()
     except (ValueError, TypeError, OSError, x509.ExtensionNotFound):
       pass
-    self.material = CertificateMaterial(certificate, covered, fingerprint, key_matches)
+    self.material = CertificateMaterial(certificate, covered, fingerprint, key_matches, fullchain, key_text)
 
   @property
   def covered(self):
@@ -145,11 +153,6 @@ class Certs(Base):
     self.manager = Certificate(self.directory / "manager", [Cloudflare().manager_hostname])
     self.discovery = Certificate(self.directory / "discovery", [f"discovery.int.{self.domain}"])
     self.workers: dict[str, Certificate] = {}
-    # A certificate shared by every worker, beside the workers' own folders, is used by none: with no names, the renewal
-    # retires it. Its retired leaf is kept apart, since every folder in `workers` is a worker's.
-    shared, shared_retired = self.directory / "workers", self.directory / "shared-retired"
-    self.shared = (Certificate(shared, (), shared_retired) if (shared / "fullchain.pem").exists()
-                   or (shared / "key.pem").exists() or any(shared_retired.glob("*.pem")) else None)
 
     # The uvicorn :443 SSLContext, set by main once the server is built. Holding
     # the reference lets renewal swap the cert in place (new handshakes get the
@@ -176,7 +179,7 @@ class Certs(Base):
 
   def inventory(self) -> dict[str, Certificate]:
     with self.lock:
-      return {"manager": self.manager, "discovery": self.discovery, **({"shared": self.shared} if self.shared else {}),
+      return {"manager": self.manager, "discovery": self.discovery,
               **{f"worker:{hostname}": certificate for hostname, certificate in sorted(self.workers.items())}}
 
   def stored(self) -> dict[str, Certificate]:
@@ -185,7 +188,7 @@ class Certs(Base):
         for directory in (self.directory / "workers").iterdir():
           if directory.is_dir() and not directory.is_symlink() and directory.name not in self.workers:
             self.workers[directory.name] = Certificate(directory, ())
-      certificates = {"manager": self.manager, "discovery": self.discovery, **({"shared": self.shared} if self.shared else {}),
+      certificates = {"manager": self.manager, "discovery": self.discovery,
                       **{f"worker:{hostname}": certificate for hostname, certificate in sorted(self.workers.items())}}
       for certificate in certificates.values():
         certificate.load()
@@ -200,6 +203,18 @@ class Certs(Base):
     with self.lock:
       return {"discovery": self.discovery,
               **({"worker": self.workers[hostname]} if hostname in self.workers and self.workers[hostname].names else {})}
+
+  def worker_material(self, hostname: str, template: str = TEMPLATE_DIGEST) -> dict[str, CertificateSnapshot]:
+    """A lock-atomic snapshot of every valid certificate for `hostname` (`discovery` and `worker`), with its PEM
+    chain and private key held in memory so distribution never races issuance on disk."""
+    with self.lock:
+      result = {}
+      for role, certificate in self.for_worker(hostname).items():
+        info = certificate.info(template)
+        material = certificate.material
+        if info["valid"] and material.fullchain is not None and material.key is not None:
+          result[role] = CertificateSnapshot(info["hash"], info["proof"], material.fullchain, material.key)
+      return result
 
   def worker_state(self, hostname: str, subdomain: str, applied: dict | None, template: str) -> dict:
     """Each of the worker's certificates against the names its current `subdomain` needs: covered, and synced when
@@ -274,8 +289,6 @@ class Certs(Base):
             if not current.names and current.fullchain_path == certificate.fullchain_path:
               current.fullchain_path.parent.rmdir()
               del self.workers[hostname]
-          if certificate is self.shared:
-            self.shared = None
       self.changed.check()
       return revoked
     except Exception as error:
@@ -368,7 +381,12 @@ class Certs(Base):
       certificate.fullchain_path.write_text(order.fullchain_pem)
       certificate.key_path.write_bytes(cert_key_pem)
       certificate.key_path.chmod(0o600)
-    self.reload(certificate)
+      certificate.load()
+      for other in (self.manager, self.discovery, *self.workers.values()):
+        if other is not certificate and other.fullchain_path == certificate.fullchain_path:
+          other.load()
+          other.error = certificate.error
+    self.changed.check()
     logger.info(f"Issued certificate for {', '.join(certificate.names)}; expires {certificate.expiry()}.")
 
   def _wait_for_dns(self, records):
@@ -401,8 +419,10 @@ class Certs(Base):
     deadline = time.monotonic() + config.DNS_PROPAGATION_TIMEOUT
     pending = list(records)
     while pending:
+      check_cancelled()
       remaining = []
       for name, value in pending:
+        check_cancelled()
         try:
           answers = resolver.resolve(name, "TXT")
           visible = any(value == txt.decode() for rdata in answers for txt in rdata.strings)

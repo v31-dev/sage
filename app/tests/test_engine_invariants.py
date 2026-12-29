@@ -1,4 +1,4 @@
-"""Structural invariants for Sage's operation engine, locks, facts, routes, and task catalog."""
+"""Structural invariants for Sage's operation engine, locks, facts, and routes."""
 import ast
 import importlib
 import logging
@@ -8,14 +8,8 @@ from functools import cache
 from pathlib import Path
 
 from services.containers.decisions import PRECEDENCE
-from services.manager.queue import TASK_NAMES
-from services.manager.settings import SETTING_SECTIONS
-from services.settings import SETTING_DEFINITIONS
-from services.updates import UpdateFeed, UpdateTopic
 
 APP_DIR = Path(__file__).resolve().parents[1]
-OPERATIONS_DOC = APP_DIR.parent / "docs" / "operations.md"
-BACKEND_DOC = APP_DIR.parent / "docs" / "backend.md"
 
 SKIP_PARTS = {"tests", ".venv", "__pycache__", "site-packages"}
 CLIENT_LIBS = {"httpx", "requests", "boto3", "asyncssh", "acme", "dns", "socket", "subprocess"}
@@ -26,8 +20,8 @@ CLIENT_FACTORIES = {
 SUBPROCESS_CALLS = {"create_subprocess_exec", "create_subprocess_shell"}
 ENQUEUE_CALLS = {"add_task", "add_tasks", "add_restore"}
 QUEUE_MUTATIONS = ENQUEUE_CALLS | {
-    "cancel_tasks", "cancel_task", "pause_tasks", "resume_tasks",
-    "end_restore", "stop_tasks", "dispatch_tick",
+    "cancel_task", "pause_tasks", "resume_tasks",
+    "end_restore", "stop_tasks", "dispatch_tick", "interrupt_lost_tasks", "check_stored_tasks",
 }
 LOCK_FORBIDDEN_CALLS = QUEUE_MUTATIONS | {"changed", "publish"}
 QUEUE_READERS = {"task_snapshot", "has_task", "is_busy"}
@@ -44,7 +38,7 @@ SYNC_IO_ALLOWLIST = {
 # frozen snapshots belong in `inputs` so they are never recorded in task history or pushed in queue snapshots.
 TASK_PARAM_KEYS = {
     "application_id", "backup_id", "build", "cause", "container_id", "container_ids", "domain_id", "force",
-    "hostname", "incident", "key", "requested_at", "s3_path", "section", "slot", "storage_id", "volume_id",
+    "hostname", "node_id", "acknowledge", "incident", "key", "requested_at", "s3_path", "section", "slot", "storage_id", "volume_id",
     "volume_ids", "worker", "workers",
 }
 # Dynamic `params` spreads that intentionally record non-secret operational summaries of what was tested.
@@ -355,40 +349,6 @@ def test_no_asyncio_to_thread_or_raw_run_in_executor():
   assert not violations, "Use utils/executor.py helpers and the task_id context:\n" + "\n".join(violations)
 
 
-def test_task_catalog_matches_task_names():
-  ops = OPERATIONS_DOC.read_text()
-  catalog = ops.split("## Task catalog", 1)[1].split("## Follow-up flows", 1)[0]
-  documented = set()
-  for line in catalog.splitlines():
-    if not line.startswith("| `"):
-      continue
-    first_col = line.split("|")[1]
-    head = re.split(r"\(|→|, as ", first_col)[0]
-    for name in re.findall(r"`([a-z0-9_<>]+)`", head):
-      if "<section>" in name:
-        # Every section is checked; only those saved in the UI (`SETTING_DEFINITIONS`) are tested there.
-        sections = SETTING_DEFINITIONS if name.startswith("test_") else SETTING_SECTIONS
-        documented.update(name.replace("<section>", sec) for sec in sections)
-      else:
-        documented.add(name)
-  assert documented == set(TASK_NAMES), (
-      f"docs/operations.md Task Catalog drifted from TASK_NAMES.\n"
-      f"  Missing from catalog: {sorted(TASK_NAMES - documented)}\n"
-      f"  Extra in catalog:     {sorted(documented - TASK_NAMES)}"
-  )
-
-
-def test_pushed_updates_doc_names_every_topic_and_feed():
-  """Every topic and feed is listed under Pushed Updates' Topics in docs/backend.md, by the name a page follows (a
-  source's name after `→` doesn't count)."""
-  section = BACKEND_DOC.read_text().split("## Pushed Updates", 1)[1]
-  listing = section.split("- **Topics**", 1)[1].split("- **Sources**", 1)[0]
-  documented = {name for line in listing.splitlines()
-                for name in re.findall(r"`([a-z][a-z-]*)(?::<[^`]+)?`", line.split("→", 1)[0])}
-  names = {str(name) for name in (*UpdateTopic, *UpdateFeed)}
-  assert names <= documented, f"docs/backend.md Pushed Updates misses: {sorted(names - documented)}"
-
-
 def test_scoped_tasks_use_main_lane():
   _, functions, *_ = _codebase()
   violations = []
@@ -553,10 +513,6 @@ def _fact_entries(codebase=None):
   each argument its enclosing function passes it."""
   _, functions, *_ = _codebase() if codebase is None else codebase
   for fn in functions:
-    top = fn
-    while top.parent is not None:
-      top = top.parent
-    queue_fact = top.node.name.endswith("_queue_facts")
     parameters = [arg.arg for arg in fn.node.args.args]
     for node in _own_nodes(fn.node):
       if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Fact"):
@@ -568,19 +524,19 @@ def _fact_entries(codebase=None):
                        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
                        and call.func.id == fn.node.name and len(call.args) > position]
           for argument in arguments:
-            yield (fn.parent, queue_fact, f"{fn.where} ({fn.name}: Fact {entry.id}={ast.unparse(argument)})",
+            yield (fn.parent, f"{fn.where} ({fn.name}: Fact {entry.id}={ast.unparse(argument)})",
                    [ast.Call(func=argument, args=[], keywords=[])])
           if arguments:
             continue
         nodes = list(ast.walk(entry.body)) if isinstance(entry, ast.Lambda) else [ast.Call(func=entry, args=[], keywords=[])]
-        yield fn, queue_fact, f"{fn.where} ({fn.name}: Fact {ast.unparse(entry)})", nodes
+        yield fn, f"{fn.where} ({fn.name}: Fact {ast.unparse(entry)})", nodes
 
 
 def test_fact_entries_resolve():
   """The Fact tests follow each computation and callback from where it is made; one they cannot resolve to a function
   would pass them unchecked."""
   _, _, _, resolve_calls, *_ = _codebase()
-  unresolved = [label for fn, _, label, nodes in _fact_entries()
+  unresolved = [label for fn, label, nodes in _fact_entries()
                 if len(nodes) == 1 and isinstance(nodes[0], ast.Call) and not resolve_calls(fn, nodes)]
   assert not unresolved, "Fact computations or callbacks the Fact tests cannot follow:\n" + "\n".join(unresolved)
 
@@ -589,7 +545,7 @@ def _fact_callback_violations(codebase) -> list[str]:
   _, _, _, resolve_calls, *_ = codebase
   violations = []
 
-  def misuse(nodes, is_queue_fact):
+  def misuse(nodes):
     for call in nodes:
       if not isinstance(call, ast.Call):
         continue
@@ -597,16 +553,16 @@ def _fact_callback_violations(codebase) -> list[str]:
       last = parts[-1] if parts else ""
       if last == "check" and isinstance(call.func, ast.Attribute) and not call.args and not call.keywords:
         yield f"checks '{'.'.join(parts)}()'"
-      if is_queue_fact and (last in QUEUE_MUTATIONS or last.startswith("request_")):
+      if last in QUEUE_MUTATIONS or last.startswith("request_") or last == "wake_routing":
         yield f"mutates queue via '{'.'.join(parts)}'"
 
-  for fn, is_queue_fact, label, nodes in _fact_entries(codebase):
-    violations.extend(f"{label}: {hit}" for hit in misuse(nodes, is_queue_fact))
+  for fn, label, nodes in _fact_entries(codebase):
+    violations.extend(f"{label}: {hit}" for hit in misuse(nodes))
     stack = [(callee, [callee.name]) for callee in resolve_calls(fn, nodes)]
     seen = {callee for callee, _ in stack}
     while stack:
       cur, path = stack.pop()
-      if hits := list(misuse(_own_nodes(cur.node), is_queue_fact)):
+      if hits := list(misuse(_own_nodes(cur.node))):
         violations.extend(f"{label} -> {' -> '.join(path)}: {hit}" for hit in hits)
         continue
       for callee in resolve_calls(cur):
@@ -616,16 +572,16 @@ def _fact_callback_violations(codebase) -> list[str]:
   return violations
 
 
-def test_fact_callbacks_respect_lock_order_and_queue_facts_publish_only():
-  """A Fact's computation and callback run under its lock: through all they call, they never check a Fact, and a queue
-  fact's never mutate the queue or request either, only publish."""
+def test_fact_callbacks_respect_lock_order_and_never_enqueue():
+  """A Fact's computation and callback run under its lock: through all they call, they never check another Fact,
+  mutate the queue, call `request_*`, or call `wake_routing`."""
   violations = _fact_callback_violations(_codebase())
   assert not violations, "Fact callback invariant violation:\n" + "\n".join(violations)
 
 
 def test_queue_mutations_cover_every_emitting_queue_method():
   """Every QueueMixin method that calls a TaskQueue method reaching `_emit` must be in QUEUE_MUTATIONS so lock and
-  queue-Fact checks never miss a new queue mutator."""
+  Fact checks never miss a new queue mutator."""
   modules, *_ = _codebase()
   by_path = {module.path: module for module in modules}
   task_queue_cls = next(node for node in by_path["utils/queue.py"].tree.body
@@ -669,7 +625,7 @@ class Probe:
 
   def sample_queue_facts(self):
     def bad_cancel(current):
-      self.cancel_tasks(key=("probe",))
+      self.cancel_task("probe")
 
     def bad_dispatch(current):
       self.dispatch_tick()
@@ -680,6 +636,16 @@ class Probe:
     return [Fact(self.task_snapshot, on_change=bad_cancel),
             Fact(self.task_snapshot, on_change=bad_dispatch),
             Fact(self.task_snapshot, on_change=ok_publish)]
+
+  def sample_state_fact(self):
+    def bad_request(current):
+      self.request_worker_reconcile()
+
+    def bad_wake(current):
+      self.wake_routing()
+
+    return [Fact(self.state, on_change=bad_request),
+            Fact(self.state, on_change=bad_wake)]
 """)
   analyzed = _analyze([module])
   lock_hits = _lock_violations(analyzed)
@@ -687,8 +653,10 @@ class Probe:
   assert any("(Probe.locked_pause)" in hit and "'pause_tasks'" in hit for hit in lock_hits)
 
   fact_hits = _fact_callback_violations(analyzed)
-  assert any("bad_cancel" in hit and "self.cancel_tasks" in hit for hit in fact_hits)
+  assert any("bad_cancel" in hit and "self.cancel_task" in hit for hit in fact_hits)
   assert any("bad_dispatch" in hit and "self.dispatch_tick" in hit for hit in fact_hits)
+  assert any("bad_request" in hit and "self.request_worker_reconcile" in hit for hit in fact_hits)
+  assert any("bad_wake" in hit and "self.wake_routing" in hit for hit in fact_hits)
   assert not any("ok_publish" in hit for hit in fact_hits)
 
 
@@ -696,7 +664,7 @@ def test_fact_computations_and_callbacks_reach_no_external_io():
   _, functions, direct_io_calls, resolve_calls, *_ = _codebase()
   io_by_fn = {fn: hits for fn in functions if (hits := direct_io_calls(fn))}
   violations = []
-  for fn, _, label, nodes in _fact_entries():
+  for fn, label, nodes in _fact_entries():
     if hits := direct_io_calls(fn, nodes):
       violations.append(f"{label}: {', '.join(sorted(set(hits)))}")
     stack = [(callee, [callee.name]) for callee in resolve_calls(fn, nodes)]
@@ -731,11 +699,18 @@ def _task_name(keywords: dict[str, ast.AST]) -> set[str]:
   return _constant_names(key.elts[0]) if isinstance(key, ast.Tuple) and key.elts else set()
 
 
-# The builders of the worker's scopes a task can hold, and the scope that owns each prefix of the units a task stops: a
-# unit of a placement its placement, all of them the whole worker, the builds' the build lock, the stack's the stack.
-SCOPE_BUILDERS = ("placement_scope", "worker_scope", "stack_scope", "build_scope")
-UNIT_OWNERS = {"placement": "placement_scope", "UNIT_PREFIX": "worker_scope", "BUILD_UNIT": "build_scope",
-               "WORKER_UNIT": "stack_scope"}
+# The builders of the worker's scopes a task can hold, the scope that owns each prefix of the units a task stops, and
+# every scope that encloses (is equal to or an ancestor of) each owning scope.
+SCOPE_BUILDERS = ("placement_scope", "worker_scope", "workload_scope", "control_scope", "build_scope")
+UNIT_OWNERS = {"placement": "placement_scope", "UNIT_PREFIX": "workload_scope", "PRUNE_UNIT": "workload_scope",
+               "BUILD_UNIT": "build_scope", "WORKER_UNIT": "control_scope"}
+SCOPE_ANCESTORS = {
+    "worker_scope": {"worker_scope"},
+    "control_scope": {"control_scope", "worker_scope"},
+    "workload_scope": {"workload_scope", "worker_scope"},
+    "build_scope": {"build_scope", "workload_scope", "worker_scope"},
+    "placement_scope": {"placement_scope", "workload_scope", "worker_scope"},
+}
 
 
 def _scope_builders(expr: ast.AST | None) -> frozenset[str]:
@@ -1107,16 +1082,16 @@ def sync():
   assert {hit.split(" ")[1] for hit in violations} == {"(chain):", "(bound):", "(backref):"}
 
 
-def _unit_stops(body: _Function) -> tuple[list[str], set[str], bool]:
+def _unit_stops(body: _Function) -> tuple[list[str], set[str]]:
   """What a task body reaches, through the manager's calls and `begin_lifecycle`'s `prepare`: its commands on a worker
-  that are not listings, the prefixes of the units it stops (`UNIT_OWNERS`' keys: `stop_leftovers` with a container
-  stops its placement's, without one the stack's; `stop_worker_leftovers` stops stack, placement and build units) and
-  whether it reaches `_attach_traefik`."""
+  that are not listings, and the prefixes of the units it stops (`UNIT_OWNERS`' keys: `stop_unit` stops the unit its
+  second argument names; `stop_workload_units` stops prune, build and placement units; `stop_worker_units` stops stack,
+  prune, build and placement units)."""
   _, _, _, resolve_calls, nested = _codebase()
-  commands, stopped, attaches, seen, stack = [], set(), False, set(), [body]
+  commands, stopped, seen, stack = [], set(), set(), [body]
   while stack:
     fn = stack.pop()
-    if fn in seen or fn.module.path == "services/tailscale.py" or fn.node.name in ("stop_leftovers", "stop_worker_leftovers"):
+    if fn in seen or fn.module.path == "services/tailscale.py":
       continue
     seen.add(fn)
     for node in _own_nodes(fn.node):
@@ -1130,36 +1105,36 @@ def _unit_stops(body: _Function) -> tuple[list[str], set[str], bool]:
             stack.append(nested[(scope, keyword.value.id)])
             break
           scope = scope.parent
-      if called == "stop_leftovers":
-        stopped.add("placement" if len(node.args) >= 2 or any(k.arg == "container_id" for k in node.keywords) else "WORKER_UNIT")
-      elif called == "stop_worker_leftovers":
-        stopped.update(("WORKER_UNIT", "UNIT_PREFIX", "BUILD_UNIT"))
-      elif called == "_attach_traefik":
-        attaches = True
-      elif called == "stop_units":
-        prefix = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "prefix"), None)
-        if isinstance(prefix, ast.Name) and prefix.id in UNIT_OWNERS:
-          stopped.add(prefix.id)
+      if called == "stop_unit":
+        unit = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "unit"), None)
+        if isinstance(unit, ast.Call) and (_dotted(unit.func) or [""])[-1] == "placement_unit":
+          stopped.add("placement")
+        elif isinstance(unit, ast.Name) and unit.id in UNIT_OWNERS:
+          stopped.add(unit.id)
+      elif called == "stop_worker_units":
+        stopped.update(("WORKER_UNIT", "PRUNE_UNIT", "UNIT_PREFIX", "BUILD_UNIT"))
+      elif called == "stop_workload_units":
+        stopped.update(("PRUNE_UNIT", "UNIT_PREFIX", "BUILD_UNIT"))
       elif called == "exec_command" and not (
               any(k.arg == "listing" and isinstance(k.value, ast.Constant) and k.value.value is True for k in node.keywords)
               and not any(k.arg == "unit" and not (isinstance(k.value, ast.Constant) and k.value.value is None)
                           for k in node.keywords)):
         commands.append(f"{fn.module.path}:{node.lineno}")
     stack.extend(resolve_calls(fn))
-  return commands, stopped, attaches
+  return commands, stopped
 
 
 def test_tasks_stop_only_the_units_their_scopes_own():
   """Stopping a unit stops the work in it, so a task stops only the units of a prefix whose owning scope it holds, or
-  an ancestor of it (`worker_scope`): a placement's its placement, every placement's the whole worker, the builds' the
-  worker's build lock, the stack's the stack. Otherwise it could stop the work of a task running beside it."""
+  an ancestor of it (`worker_scope` > `workload_scope` > `build_scope`/`placement_scope`, `worker_scope` >
+  `control_scope`). Otherwise it could stop the work of a task running beside it."""
   checked, violations = set(), []
   for where, names, task, scopes, bodies in _task_sites():
     for body in bodies:
-      _, stopped, _ = _unit_stops(body)
+      _, stopped = _unit_stops(body)
       for prefix in stopped:
         checked.add(prefix)
-        if not {UNIT_OWNERS[prefix], "worker_scope"} & scopes:
+        if not SCOPE_ANCESTORS[UNIT_OWNERS[prefix]] & scopes:
           violations.append(f"{where}: {body.name} ({body.where}) stops {prefix} units holding {sorted(scopes) or 'no scope'}")
   assert checked == set(UNIT_OWNERS), f"No task found stopping {sorted(set(UNIT_OWNERS) - checked)} units."
   assert not violations, "Tasks must hold the scope that owns the units they stop:\n" + "\n".join(violations)
@@ -1167,18 +1142,19 @@ def test_tasks_stop_only_the_units_their_scopes_own():
 
 def test_placement_writers_stop_their_leftovers():
   """A unit a cancel couldn't stop is contained only by the next writer of its placement stopping what earlier work
-  there left running (`stop_leftovers` with the container) before its runtime, volume or network steps, by every
-  `worker_scope` writer stopping all leftover worker, placement and build units (`stop_worker_leftovers`), and by every
-  writer holding a worker's build lock stopping its leftover build units (`stop_units(hostname, BUILD_UNIT)`). Reached,
-  not ordered: where the stop comes in the body is the body's, `begin_lifecycle`'s `prepare` included."""
-  checked, checked_worker, checked_build, violations = set(), set(), set(), []
+  there left running (`stop_unit` with `placement_unit(...)`, including through `begin_lifecycle`) before its runtime,
+  volume or network steps, by every `worker_scope` writer stopping all leftover worker, prune, placement and build
+  units (`stop_worker_units`), by every `workload_scope` writer stopping all leftover prune, placement and build units
+  (`stop_workload_units`), and by every writer holding a worker's build lock stopping its leftover build unit
+  (`stop_unit(hostname, BUILD_UNIT)`)."""
+  checked, checked_worker, checked_workload, checked_build, violations = set(), set(), set(), set(), []
   for where, names, task, scopes, bodies in _task_sites():
     if not scopes:
       continue
     if not bodies:
       violations.append(f"{where}: task of {sorted(names)} not resolved: {ast.unparse(task) if task else None}")
     for body in bodies:
-      commands, stopped, _ = _unit_stops(body)
+      commands, stopped = _unit_stops(body)
       stops = "placement" in stopped
       if "build_scope" in scopes:
         checked_build.add(body.name)
@@ -1190,27 +1166,39 @@ def test_placement_writers_stop_their_leftovers():
         if commands and not stops:
           violations.append(f"{where}: {body.name} ({body.where}) runs {', '.join(sorted(set(commands)))} without stopping "
                             "its containers' leftovers")
+      if "workload_scope" in scopes and commands:
+        checked_workload.add(body.name)
+        missing_workload = {"PRUNE_UNIT", "UNIT_PREFIX", "BUILD_UNIT"} - stopped
+        if missing_workload:
+          violations.append(f"{where}: {body.name} ({body.where}) runs {', '.join(sorted(set(commands)))} without stopping "
+                            f"workload leftovers ({', '.join(sorted(missing_workload))})")
       if "worker_scope" in scopes and commands:
         checked_worker.add(body.name)
-        missing_worker = {"WORKER_UNIT", "UNIT_PREFIX", "BUILD_UNIT"} - stopped
+        missing_worker = {"WORKER_UNIT", "PRUNE_UNIT", "UNIT_PREFIX", "BUILD_UNIT"} - stopped
         if missing_worker:
           violations.append(f"{where}: {body.name} ({body.where}) runs {', '.join(sorted(set(commands)))} without stopping "
                             f"whole-worker leftovers ({', '.join(sorted(missing_worker))})")
   assert checked, "No task holding a placement_scope was found."
   assert checked_worker, "No task holding a worker_scope was found."
+  assert checked_workload, "No task holding a workload_scope was found."
   assert checked_build, "No task holding a build_scope was found."
   assert not violations, "Placement writers must stop their leftovers:\n" + "\n".join(violations)
 
 
 def test_no_queue_readers_read_identity_from_params():
   """Queue readers identify a task by its key, scopes or name, never its `params`, which only its body reads (as
-  arguments): nothing outside `utils/queue.py` reads a task's `params`."""
+  arguments): nothing outside `utils/queue.py` reads a task's `params`. `_ask_again` may: what it reads is the stored row
+  of a task that ended, whose params it gives to a new one."""
   modules, *_ = _codebase()
   violations = []
   for m in modules:
     if m.path == "utils/queue.py":
       continue
+    allowed = {inner for node in ast.walk(m.tree) if m.path == "services/manager/queue.py"
+               and isinstance(node, ast.FunctionDef) and node.name == "_ask_again" for inner in ast.walk(node)}
     for node in ast.walk(m.tree):
+      if node in allowed:
+        continue
       if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and node.slice.value == "params":
         violations.append(f"{m.path}:{node.lineno}: reads ['params']")
       elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get"
@@ -1267,57 +1255,6 @@ def test_no_sync_external_io_in_routes_middleware_or_info():
           stack.append((callee, [*path, callee.name]))
   assert not violations, "Sync external I/O reachable from routes, middleware, GET /api, or request_* admission:\n" \
       + "\n".join(violations)
-
-
-def _raises_running(nodes) -> bool:
-  for node in nodes:
-    if not isinstance(node, ast.Call):
-      continue
-    called = (_dotted(node.func) or [""])[-1]
-    if called == "exec_command" and any(
-            k.arg == "unit" and not (isinstance(k.value, ast.Constant) and k.value.value is None)
-            for k in node.keywords):
-      return True
-    if called == "CommandError" and any(
-            k.arg == "running" and not (isinstance(k.value, ast.Constant) and k.value.value is False)
-            for k in node.keywords):
-      return True
-  return False
-
-
-def test_still_running_guards_cover_a_unit_command():
-  """`still_running(error)` is only True for a `CommandError(..., running=True)` (raised by `exec_command` with
-  `unit=` or by a helper that marks `running=True`). An `except` block checking `still_running(...)` whose `try` body
-  reaches none is dead code and silently swallows failures of uncontained commands."""
-  _, functions, _, resolve_calls, *_ = _codebase()
-  checked, violations = 0, []
-  for fn in functions:
-    for node in _own_nodes(fn.node):
-      if not isinstance(node, ast.Try):
-        continue
-      checks_running = any(
-          isinstance(n, ast.Call) and ((_dotted(n.func) or [""])[-1] == "still_running")
-          for handler in node.handlers for n in ast.walk(handler))
-      if not checks_running:
-        continue
-      checked += 1
-      try_nodes = [n for stmt in node.body for n in ast.walk(stmt)]
-      if _raises_running(try_nodes):
-        continue
-      seen, stack, found = set(), resolve_calls(fn, try_nodes), False
-      while stack:
-        callee = stack.pop()
-        if callee in seen:
-          continue
-        seen.add(callee)
-        if _raises_running(_own_nodes(callee.node)):
-          found = True
-          break
-        stack.extend(resolve_calls(callee))
-      if not found:
-        violations.append(f"{fn.module.path}:{node.lineno} ({fn.name}): except checks still_running() but try reaches no unit command")
-  assert checked > 0, "No try/except blocks checking still_running() were found."
-  assert not violations, "Dead still_running() guards (try block reaches no unit-bearing exec_command):\n" + "\n".join(violations)
 
 
 def _served_apps() -> list[tuple[str, object]]:
@@ -1381,20 +1318,20 @@ def test_pure_modules_reach_no_client_singleton_queue_or_updates():
   assert not violations, "Pure modules must stay pure:\n" + "\n".join(violations)
 
 
-MODEL_IMPORTS = re.compile(r"(peewee|playhouse/sqlite_ext|services/db/fields|utils/common)/[A-Za-z_]+")
+MODEL_IMPORTS = re.compile(r"(peewee|playhouse/sqlite_ext|services/db/fields|utils/common)/[A-Za-z_]+|utils/db/SqliteFile")
 
 
 def test_models_declare_schema_codecs_and_constraints_only():
-  """`services/db/models.py` declares the schema, its codecs and constraints: it imports only Peewee, the field codecs
-  and the clock, opens no database at import (`SqliteDatabase(None)`), and holds no method but `BaseModel.save`'s
+  """`services/db/models.py` declares the schema, its codecs and constraints: it imports only Peewee, the field codecs,
+  the database's class and the clock, opens no database at import (`SqliteFile(None)`), and holds no method but `BaseModel.save`'s
   timestamp, so no save hook or signal reaches another resource."""
   modules, functions, *_ = _codebase()
   [models] = [module for module in modules if module.name == "services/db/models"]
   violations = [f"imports {target.replace('/', '.')}" for target in models.imports.values() if not MODEL_IMPORTS.fullmatch(target)]
   violations += [f"{fn.where}: {fn.name}" for fn in functions if fn.module is models and fn.name != "BaseModel.save"]
   violations += [f"{models.path}:{node.lineno}: {ast.unparse(node)}" for node in ast.walk(models.tree)
-                 if isinstance(node, ast.Call) and _dotted(node.func)[-1:] == ["SqliteDatabase"]
-                 and ast.unparse(node) != "SqliteDatabase(None)"]
+                 if isinstance(node, ast.Call) and _dotted(node.func)[-1:] in (["SqliteDatabase"], ["SqliteFile"])
+                 and ast.unparse(node) != "SqliteFile(None)"]
   assert not violations, "Models declare schema, codecs and constraints only:\n" + "\n".join(violations)
 
 
@@ -1451,11 +1388,11 @@ def _in_write(fn: _Function, node: ast.AST) -> bool:
   return False
 
 
-def test_commands_write_in_their_transaction_and_intent_is_recorded_by_the_task():
+def test_commands_write_in_a_transaction_and_only_the_stored_task_sets_an_intent():
   """A resource command writes in its own transaction: a Peewee write in `services/*/commands.py` is inside `with
-  write():`, or in a private helper (`_name`) that is only called inside one. Task-lifetime intent is recorded by the
-  task as its first step: `record_intent` is never reached from a `request_*` or a function that enqueues."""
-  _, functions, _, resolve_calls, _ = _codebase()
+  write():`, or in a private helper (`_name`) that is only called inside one, or in `follow_task`, a step of the
+  transaction that stores a task (`save_tasks`), which alone sets a container's intent."""
+  _, functions, *_ = _codebase()
   commands = [fn for fn in functions if re.fullmatch(r"services/[a-z_]+/commands", fn.module.name) and fn.parent is None]
   helpers = {(fn.module.name, fn.node.name) for fn in commands if fn.node.name.startswith("_") and any(
       isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in PEEWEE_WRITES
@@ -1467,32 +1404,28 @@ def test_commands_write_in_their_transaction_and_intent_is_recorded_by_the_task(
         continue
       called = (_dotted(node.func) or [""])[-1]
       if called in PEEWEE_WRITES and isinstance(node.func, ast.Attribute) and not fn.node.name.startswith("_") \
-              and not _in_write(fn, node):
+              and fn.node.name != "follow_task" and not _in_write(fn, node):
         violations.append(f"{fn.where} ({fn.name}): {ast.unparse(node.func)} outside `with write():`")
       if ((fn.module.name, called) in helpers and isinstance(node.func, ast.Name) and not fn.node.name.startswith("_")
-              and not _in_write(fn, node)):
+              and fn.node.name != "follow_task" and not _in_write(fn, node)):
         violations.append(f"{fn.where} ({fn.name}): calls the writing helper {called} outside `with write():`")
 
-  def records_intent(fn):
-    return any(isinstance(node, ast.Call) and (_dotted(node.func) or [""])[-1] == "record_intent"
-               for node in _own_nodes(fn.node))
-
+  followers = 0
   for fn in functions:
-    own = [node for node in _own_nodes(fn.node) if isinstance(node, ast.Call)]
-    if not (fn.node.name.startswith("request_") or any((_dotted(node.func) or [""])[-1] in ENQUEUE_CALLS for node in own)):
-      continue
-    seen, stack = {fn}, [(fn, [fn.name])]
-    while stack:
-      cur, path = stack.pop()
-      if records_intent(cur):
-        violations.append(f"{fn.where} ({' -> '.join(path)}): records intent where a task is requested")
+    for node in _own_nodes(fn.node):
+      if not isinstance(node, ast.Call):
         continue
-      for callee in resolve_calls(cur):
-        if callee not in seen:
-          seen.add(callee)
-          stack.append((callee, [*path, callee.name]))
+      called = (_dotted(node.func) or [""])[-1]
+      if called == "follow_task":
+        followers += 1
+        if fn.name != "save_tasks" or not _in_write(fn, node):
+          violations.append(f"{fn.where} ({fn.name}): follow_task outside the transaction of save_tasks")
+      if fn.node.name != "follow_task" and called in PEEWEE_WRITES and any(
+              keyword.arg == "intent" and ast.unparse(keyword.value) != "None" for keyword in node.keywords):
+        violations.append(f"{fn.where} ({fn.name}): sets an intent")
   assert helpers, "No writing command helper found."
-  assert not violations, "Commands must write in their transaction, and intent is the task's:\n" + "\n".join(violations)
+  assert followers == 1, "save_tasks no longer keeps the intent in step."
+  assert not violations, "Commands must write in a transaction, and an intent follows its task:\n" + "\n".join(violations)
 
 
 def _reads_config(expr: ast.AST | None) -> bool:
@@ -1791,7 +1724,8 @@ def test_random_ids_are_not_sliced():
 
 def test_deployment_authority_is_checked_by_the_container_owner():
   """Manager reads applied builds through the container owner (never `applied.build` directly), and runtime
-  `deployment_id` equality checks go through `runs_deployment` in `services/containers/decisions.py`."""
+  `deployment_id` equality checks go through `runs_deployment` in `services/containers/decisions.py`, whose
+  `deploy_completed` alone compares the applied one with the Deploy that was asked."""
   modules, *_ = _codebase()
   violations = []
   for m in modules:
@@ -1800,7 +1734,8 @@ def test_deployment_authority_is_checked_by_the_container_owner():
         if isinstance(node, ast.Attribute) and node.attr == "build" and isinstance(node.value, ast.Attribute) and node.value.attr == "applied":
           violations.append(f"{m.path}:{node.lineno}: {ast.unparse(node)}")
     for item in m.tree.body:
-      if m.path == "services/containers/decisions.py" and isinstance(item, ast.FunctionDef) and item.name == "runs_deployment":
+      if m.path == "services/containers/decisions.py" and isinstance(item, ast.FunctionDef) and item.name in (
+              "runs_deployment", "deploy_completed"):
         continue
       for node in ast.walk(item):
         if isinstance(node, ast.Compare) and any(isinstance(op, (ast.Eq, ast.NotEq)) for op in node.ops):
@@ -1826,10 +1761,11 @@ SUPPRESSED_SHELL_ERROR = re.compile(r"2>/dev/null|\|\|\s*true\b|;\s*true\b|\|\|\
 # Cleanup, optional stray-file listings, and probes whose exit code is checked and falls back to explicit absence
 # verification (suppressing stderr only so `exec_command`'s merged stdout listing stays clean).
 SUPPRESSED_SHELL_ALLOWED = {
-    ("services/containers/placement.py", "_scan_volume_commands"),
-    ("services/containers/placement.py", "list_volume_commands"),
+    ("services/builds/rendering.py", "collect_command"),
     ("services/manager/workers.py", "WorkersMixin._attach_traefik"),
+    ("services/tailscale.py", "Tailscale.exec_command"),
     ("services/workers/rendering.py", "traefik_files_command"),
+    ("utils/common.py", "stop_unit_command"),
 }
 
 

@@ -35,9 +35,17 @@ DEV_API_PORT = 9000
 # that the process runs.
 HEALTHCHECK_PORT = int(os.getenv("HEALTHCHECK_PORT") or 8080)
 
-# How long history is kept: logs, metrics, events, notifications, task history, restore
-# safety copies, and S3 platform and volume backups (the daily cleanup).
+# How long what Sage keeps on its host and the workers is kept: logs, metrics, events, notifications, task history,
+# restore safety copies and unused images (the daily cleanup).
 RETENTION_DAYS = 14
+# How long the platform and volume backups in S3 are kept; the UI, the README and the docs name it.
+BACKUP_RETENTION_DAYS = 60
+# How many of the newest platform backups, and of each volume's from each container, stay in S3 however old they are.
+BACKUPS_ALWAYS_KEPT = 3
+# How long S3 keeps the platform backups the schedule takes, several a day.
+AUTOMATIC_PLATFORM_BACKUP_RETENTION_DAYS = 14
+# A schedule's slot takes a platform backup though nothing changed once the newest is this old, so that one is always kept.
+PLATFORM_BACKUP_MAX_AGE_HOURS = 24
 # How long the copy of `data.db` a boot takes before migrating it (`data.db.migration-<version>`) is kept.
 MIGRATION_COPY_RETENTION_DAYS = 90
 
@@ -52,7 +60,8 @@ UPDATES_PING_TIMEOUT_SECONDS = 10
 # LOG_SHARD_MAX_BYTES, and all the logs when together they pass the smaller of LOG_TOTAL_MAX_BYTES and
 # LOG_TOTAL_MAX_DISK_SHARE of the data volume. A trim leaves LOG_TRIM_TO_SHARE of the limit and keeps each file's newest
 # LOG_KEEP_NEWEST_ROWS lines. Sizes are checked after a write at most every LOG_SIZE_CHECK_SECONDS, and lines go
-# LOG_TRIM_BATCH_ROWS at a time. A file bigger than LOG_SHARD_VACUUM_RATIO times its limit is rewritten.
+# LOG_TRIM_BATCH_ROWS at a time. After lines are deleted, a file bigger than LOG_SHARD_VACUUM_RATIO times
+# the data left in it is rewritten: merging the full-text index alone leaves one up to 1.6 times its data.
 LOG_SHARD_MAX_BYTES = 256 * 1024 * 1024
 LOG_TOTAL_MAX_BYTES = 2 * 1024 * 1024 * 1024
 LOG_TOTAL_MAX_DISK_SHARE = 0.10
@@ -60,7 +69,7 @@ LOG_TRIM_TO_SHARE = 0.9
 LOG_KEEP_NEWEST_ROWS = 1000
 LOG_SIZE_CHECK_SECONDS = 30
 LOG_TRIM_BATCH_ROWS = 10000
-LOG_SHARD_VACUUM_RATIO = 1.25
+LOG_SHARD_VACUUM_RATIO = 2
 
 # The most rows a list route (an application's logs, the requests, the finished tasks) returns, and what it returns
 # when a view does not ask for fewer.
@@ -68,14 +77,18 @@ LIST_MAX_ROWS = 1000
 
 # Cloudflare network errors, rate limits and server errors are retried after these delays (seconds).
 CLOUDFLARE_RETRY_DELAYS = (1, 2)
-# S3 deletes are retried after these delays (seconds).
+# S3 deletes are retried after these delays (seconds), and S3 requests wait at most these connect/read timeouts.
 S3_RETRY_DELAYS = (1, 2)
+S3_CONNECT_TIMEOUT_SECONDS = 15
+S3_READ_TIMEOUT_SECONDS = 60
 # A settings section's checks against its provider, an explicit Test's and the scheduled one's: each call waits at most
 # this long (seconds) and is retried after these delays.
 SETTINGS_TEST_TIMEOUT_SECONDS = 5
 SETTINGS_TEST_RETRY_DELAYS = (1,)
-# A notice is sent to each channel's webhook within this long (seconds), once.
+# A notice is sent to each channel's webhook within this long (seconds), and once more after each of these delays when
+# that fails in a way that clears by itself.
 NOTIFICATION_TIMEOUT_SECONDS = 5
+NOTIFICATION_RETRY_DELAYS = (2,)
 # A cold start without a certificate retries before giving up (seconds).
 STARTUP_RETRY_DELAYS = (60, 240, 960)
 # A schedule's slot is taken by any backup of the same container's volume, or of the platform, this close to it (seconds).
@@ -83,6 +96,9 @@ BACKUP_SLOT_BUFFER_SECONDS = 300
 # An error or warning notice the same as one sent this recently (seconds) is held back from every channel, its row
 # included, unless a success of its key was sent after it.
 NOTIFICATION_REPEAT_WINDOW_SECONDS = 900
+# How long a container has to have been exited, with the same Docker running, to have crashed: as Docker or the worker
+# shuts down, a last report can list what they stopped. Docker gives each container 10 seconds to end.
+CRASH_SETTLE_SECONDS = 60
 RENEWAL_THRESHOLD_DAYS = 7
 DNS_PROPAGATION_TIMEOUT = 180
 DNS_POLL_INTERVAL = 5
@@ -141,6 +157,8 @@ OFFLINE_AFTER_MISSED_CHECKS = 2
 # How long to wait for a worker's SSH banner.
 SSH_BANNER_TIMEOUT_SECONDS = 3
 PING_TIMEOUT_SECONDS = 3
+# How long to look on one machine for a copy of the platform's configuration.
+CONFIG_COPY_LOOK_SECONDS = 60
 
 # A requested reboot is verified (a new boot of the worker, set up again and ready) within this, its boot looked at this
 # often.
@@ -185,4 +203,4 @@ SSH_CLOSE_WAIT_SECONDS = 5
 # UI download presigned link expiry
 BROWSER_LINK_SECONDS = 60
 # A worker's upload or download presigned link expiry
-WORKER_LINK_SECONDS = 1200
+WORKER_LINK_SECONDS = BACKUP_TIMEOUT_SECONDS + 60

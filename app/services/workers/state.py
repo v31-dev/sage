@@ -5,12 +5,14 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 
 import config
+from services.applications.updates import containers_changed
 from services.base import Base
 from services.certs import TEMPLATE_DIGEST, Certs
 from services.cloudflare import Cloudflare
 from services.db.models import Worker
 from services.domains.updates import callers_observed
-from services.tailscale import Tailscale
+from services.tailscale import Tailscale, unclaimed
+from services.updates import Updates, UpdateSource
 from services.worker_reports import WorkerReports
 from services.workers.decisions import WorkerFacts, WorkerReport, WorkerView, addressable, decide_worker, report_of, workable
 from services.workers.rendering import applications_memory_mb
@@ -26,24 +28,49 @@ class SetupRecord:
   subdomain: str | None = None
   builds: bool | None = None
   edge_subnets: tuple[str, ...] | None = None
+  set_up_as: str | None = None
+
+
+@dataclass(frozen=True)
+class ConfigCopy:
+  """The copy of the platform's configuration on a worker as the last pass left it: when it was taken (None for none), and why
+  it isn't of the configuration as it is now (None when it is)."""
+  taken_at: datetime | None
+  error: str | None = None
+
+
+@dataclass(frozen=True)
+class KeptFolder:
+  """A folder on a worker with the data of a container, or of one volume of a container, that Sage has no entry for and
+  deletes only when asked, and what the Compose file there says, if anything: the application it was of, and where a
+  volume was mounted, which is only there until the container's next Deploy."""
+  container_id: str
+  volume_id: str | None
+  path: str
+  application: str | None
+  mount: str | None = None
 
 
 class Workers(Base):
-  """Each worker's setup outcome since the Manager started: succeeded, failed or refused (another Sage owns it); None
-  until a setup has run, and again once its SSH server stops answering, since it is set up again when it returns. And
-  the stamps on the worker: one line each under `revisions/`, its owner (`<instance id> <domain>`) and the fingerprint
-  of the infrastructure applied. And the proofs of the certificates it applied, by role, from its `certs` stamp at its
+  """Each worker's setup outcome since the Manager started: succeeded, failed or refused (its machine is another Sage's
+  or another worker's); None until a setup has run, and again once its SSH server stops answering, since it is set up
+  again when it returns. And the stamps on the worker: one line each under `revisions/`, its owner
+  (`<instance id> <domain> <hostname> <node id>`) and the fingerprint of the infrastructure applied. And the proofs of the certificates it applied, by role, from its `certs` stamp at its
   setup and from each distribution; none until one of them. And its applications' networks as its newest listing
-  found them; none until one. And its edge network's subnets as its newest setup or repair saw them; none until one."""
+  found them; none until one. And its edge network's subnets as its newest setup or repair saw them; none until one.
+  And the copy of the platform's configuration there; none until a pass. And the folders kept there without an entry as
+  the newest listing found them; None until one."""
 
   def __init__(self):
     super().__init__()
     self.observing_since = utcnow()
     self._setups: dict[str, SetupRecord] = {}
     self._certificates: dict[str, dict[str, str]] = {}
-    # By hostname: when the newest listing of its applications' networks started, and their subnets by container id.
-    self._networks: dict[str, tuple[datetime, dict[str, tuple[str, ...]]]] = {}
+    # By hostname: the newest listing of its applications' networks' subnets, by container id.
+    self._networks: dict[str, dict[str, tuple[str, ...]]] = {}
     self._edge_subnets: dict[str, tuple[str, ...]] = {}
+    self._config_copies: dict[str, ConfigCopy] = {}
+    self._kept_folders: dict[str, tuple[KeptFolder, ...]] = {}
 
   async def read_revisions(self, hostname: str) -> dict[str, str]:
     """The worker's stamps by name; none when it has none yet."""
@@ -55,7 +82,8 @@ class Workers(Base):
                '  value=$(cat "$stamp")\n'
                '  printf \'%s:%s\\n\' "$stamp" "$value"\n'
                'done')
-    _, lines = await Tailscale().exec_command(hostname, command, timeout=30, listing=True)
+    with unclaimed():
+      _, lines = await Tailscale().exec_command(hostname, command, timeout=30, listing=True)
     revisions = {}
     for line in lines:
       path, separator, value = line.partition(":")
@@ -102,15 +130,20 @@ class Workers(Base):
     with self.lock:
       return record.edge_subnets if (record := self._setups.get(hostname)) is not None else None
 
+  def set_up_as(self, hostname: str) -> str | None:
+    """The worker its machine is set up as, when its last setup was refused for that."""
+    with self.lock:
+      return record.set_up_as if (record := self._setups.get(hostname)) is not None else None
+
   def record_setup(self, hostname: str, outcome: str | None, address: str | None = None,
                    platform_tunnel: str | None = None, subdomain: str | None = None,
-                   builds: bool | None = None, edge_subnets: tuple[str, ...] | None = None):
+                   builds: bool | None = None, edge_subnets: tuple[str, ...] | None = None, set_up_as: str | None = None):
     with self.lock:
       if outcome is None:
         self._setups.pop(hostname, None)
       else:
         self._setups[hostname] = SetupRecord(outcome, address, platform_tunnel, subdomain, builds,
-                                             None if edge_subnets is None else tuple(edge_subnets))
+                                             None if edge_subnets is None else tuple(edge_subnets), set_up_as)
 
   def edge_subnets(self, hostname: str) -> tuple[str, ...] | None:
     """The edge network's subnets as its newest setup or repair saw them; None until one."""
@@ -121,10 +154,58 @@ class Workers(Base):
     with self.lock:
       self._edge_subnets[hostname] = tuple(subnets)
 
-  def ssh_observed(self, hostname: str, ssh: str):
+  def config_copy(self, hostname: str) -> ConfigCopy | None:
+    with self.lock:
+      return self._config_copies.get(hostname)
+
+  def record_config_copy(self, hostname: str, copy: ConfigCopy):
+    """Holds what the last pass left of the copy there, and tells the worker's page when it differs."""
+    with self.lock:
+      changed = self._config_copies.get(hostname) != copy
+      self._config_copies[hostname] = copy
+    if changed:
+      Updates().changed(UpdateSource.WORKER_ENTRY, hostname)
+
+  def kept_folders(self, hostname: str) -> tuple[KeptFolder, ...] | None:
+    with self.lock:
+      return self._kept_folders.get(hostname)
+
+  def record_kept_folders(self, hostname: str, folders: tuple[KeptFolder, ...], held: tuple[KeptFolder, ...] | None):
+    """Holds the folders a listing found, unless what was `held` as it began has changed since: it may have looked before a
+    folder was deleted or its volume added back."""
+    with self.lock:
+      if self._kept_folders.get(hostname) != held:
+        return
+      self._kept_folders[hostname] = folders
+    self._kept_folders_changed(hostname, held, folders)
+
+  def drop_kept_folder(self, hostname: str, container_id: str, volume_id: str | None):
+    """Drops a folder that is deleted, or whose volume is added back."""
+    with self.lock:
+      if (held := self._kept_folders.get(hostname)) is None:
+        return
+      left = tuple(folder for folder in held if (folder.container_id, folder.volume_id) != (container_id, volume_id))
+      self._kept_folders[hostname] = left
+    self._kept_folders_changed(hostname, held, left)
+
+  def forget_kept_folders(self, hostname: str):
+    """Drops what was found on the worker's earlier machine."""
+    with self.lock:
+      held = self._kept_folders.pop(hostname, None)
+    self._kept_folders_changed(hostname, held, None)
+
+  @staticmethod
+  def _kept_folders_changed(hostname: str, before: tuple[KeptFolder, ...] | None, after: tuple[KeptFolder, ...] | None):
+    """Tells the worker's page and those of the applications whose containers keep a volume when they differ."""
+    if before != after:
+      Updates().changed(UpdateSource.WORKER_ENTRY, hostname)
+      containers_changed(folder.container_id for folder in set(before or ()) ^ set(after or ()))
+
+  def ssh_observed(self, hostname: str, ssh: str, owned: bool = True):
     """Drops the worker's setup outcome once its SSH server stops answering (`unreachable`), since it is set up again
-    when it returns; any other answer keeps it."""
-    if ssh == "unreachable":
+    when it returns, and a success once its machine isn't its own any more (`owned`), since its setup finds out why; any
+    other answer keeps it."""
+    if ssh == "unreachable" or (not owned and self.setup(hostname) == "succeeded"):
       self.record_setup(hostname, None)
 
   def certificates(self, hostname: str) -> dict[str, str] | None:
@@ -139,17 +220,15 @@ class Workers(Base):
     """The subnets of each of the worker's applications' networks, by its container's id; None until a listing."""
     with self.lock:
       held = self._networks.get(hostname)
-    return dict(held[1]) if held is not None else None
+    return dict(held) if held is not None else None
 
-  def record_networks(self, hostname: str, subnets: dict[str, tuple[str, ...]], listed_at: datetime):
-    """Holds a listing of the worker's applications' networks that started at `listed_at`, unless a newer one is held,
-    since its recorders share no scope; tells the pages of the Domains they concern when they changed."""
+  def record_networks(self, hostname: str, subnets: dict[str, tuple[str, ...]]):
+    """Holds the latest listing of the worker's applications' networks; tells the pages of the Domains they concern
+    when they changed."""
     with self.lock:
       held = self._networks.get(hostname)
-      if held is not None and held[0] > listed_at:
-        return
-      changed = held is None or held[1] != subnets
-      self._networks[hostname] = (listed_at, dict(subnets))
+      changed = held is None or held != subnets
+      self._networks[hostname] = dict(subnets)
     if changed:
       callers_observed(hostname)
 
@@ -160,12 +239,14 @@ class Workers(Base):
       self._certificates.pop(hostname, None)
       self._networks.pop(hostname, None)
       self._edge_subnets.pop(hostname, None)
+      self._config_copies.pop(hostname, None)
+      self._kept_folders.pop(hostname, None)
 
   def retain(self, hostnames):
     """Drops what is held of every worker but `hostnames`, the rows there are."""
     kept = set(hostnames)
     with self.lock:
-      for held in (self._setups, self._certificates, self._networks, self._edge_subnets):
+      for held in (self._setups, self._certificates, self._networks, self._edge_subnets, self._config_copies, self._kept_folders):
         for hostname in held.keys() - kept:
           del held[hostname]
 
@@ -177,6 +258,8 @@ class Workers(Base):
       self._certificates.clear()
       self._networks.clear()
       self._edge_subnets.clear()
+      self._config_copies.clear()
+      self._kept_folders.clear()
 
 
 @dataclass(frozen=True)
@@ -205,12 +288,20 @@ class WorkerState:
     return addressable(self.ssh, self.address)
 
 
-def is_configured(hostname: str) -> bool:
-  """Whether `hostname` names a configured worker; a name no worker can have names none."""
+def sent_by_worker(hostname: str, node_id: str) -> bool:
+  """Whether what arrived with that name and machine ID, as each setup has the worker's Telegraf and Vector send them, is
+  from a configured worker's own machine."""
   try:
-    return Worker.get_or_none(Worker.hostname == hostname) is not None
-  except ValueError:
+    worker = Worker.get_or_none(Worker.hostname == hostname)
+  except ValueError:  # a name no worker can have
     return False
+  return worker is not None and worker.node_id == node_id
+
+
+def may_report(hostname: str, node_id: str) -> bool:
+  """Whether the worker's report counts: from its own machine, and not while it is broken, since what a report says is
+  acted on."""
+  return sent_by_worker(hostname, node_id) and Tailscale().mismatch(hostname) is None
 
 
 def is_workable(hostname: str) -> bool:
@@ -232,7 +323,7 @@ def worker_state(hostname: str, subdomain: str, builds: bool, tasks: frozenset[s
   tunnel = Cloudflare().tunnel(Cloudflare().worker_tunnel_name(hostname))
   report = report_of(WorkerReports().latest(hostname), now, builds)
   view = decide_worker(WorkerFacts(ssh, setup, report, tasks, (now - WorkerReports().started).total_seconds(), tunnel,
-                                   removing))
+                                   removing, Workers().set_up_as(hostname), Tailscale().mismatch(hostname)))
   address = Tailscale().address(hostname)
   return WorkerState(view, ssh, setup, report, tasks, address, Tailscale().path(address) if address else None,
                      Certs().worker_state(hostname, subdomain, Workers().certificates(hostname), TEMPLATE_DIGEST),

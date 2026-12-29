@@ -11,6 +11,8 @@ import {
 import { RouterLink } from 'vue-router'
 import { ExternalLink } from '@lucide/vue'
 
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import ConfirmationButton from '@/components/ConfirmationButton.vue'
 import { containerEventDetails, formatContainerEventOption } from '@/lib/events'
 import { workerIndicator as toWorkerIndicator } from '@/lib/indicators'
 import { ENTITY_LINK_CLASS } from '@/lib/tone'
@@ -20,13 +22,16 @@ import ContainerMenu from './ContainerMenu.vue'
 import DeployApplicationButton from './DeployApplicationButton.vue'
 import StopApplicationButton from './StopApplicationButton.vue'
 import {
+  acknowledgeRestore,
   type Application,
   buildCommitLabel,
   type Container,
   type Domain,
   fetchContainerEvents,
+  refusal,
 } from '@/services/api'
 import ContainerStatus from '@/components/ContainerStatus.vue'
+import CopyableId from '@/components/CopyableId.vue'
 import DomainCard from '@/components/DomainCard.vue'
 import DomainDialog from '@/components/DomainDialog.vue'
 import ResourceEventsButton from '@/components/ResourceEventsButton.vue'
@@ -67,6 +72,19 @@ const workerIndicator = computed(() => {
 const buildCommit = computed(() =>
   props.container.build ? buildCommitLabel(props.container.build) : ''
 )
+
+// Why the restore can't be acknowledged now, which its container's Stop does; empty when it can.
+const acknowledgeRefusal = computed(() => {
+  const refused = refusal(props.container, 'stop')
+  return refused ? `This container is ${refused}.` : ''
+})
+
+async function onAcknowledgeRestore() {
+  const { application, id, restore_incident } = props.container
+  if (!restore_incident) return
+  await acknowledgeRestore(application.project.name, application.name, id, restore_incident)
+  await props.loadApplication()
+}
 </script>
 
 <template>
@@ -88,6 +106,8 @@ const buildCommit = computed(() =>
             </RouterLink>
             <StateIndicator v-if="workerIndicator" v-bind="workerIndicator" show-label />
           </dd>
+          <dt class="text-muted-foreground">ID</dt>
+          <dd class="flex min-w-0"><CopyableId :id="props.container.id" /></dd>
           <template v-if="props.application.type === 'git' && props.container.build">
             <dt class="text-muted-foreground">Build</dt>
             <dd class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
@@ -138,6 +158,28 @@ const buildCommit = computed(() =>
       </CardAction>
     </CardHeader>
     <CardFooter class="flex-col space-y-4">
+      <Alert v-if="props.container.restore_incident" variant="destructive">
+        <AlertDescription class="gap-3">
+          <p>
+            A volume restore did not finish. Check the data before allowing deployments and backups
+            again.
+          </p>
+          <ConfirmationButton
+            :key="props.container.restore_incident"
+            triggerText="Acknowledge restore"
+            triggerVariant="outline"
+            triggerClass="w-full text-foreground"
+            title="Acknowledge incomplete restore?"
+            :description="`${props.container.application.label} on ${props.container.worker.hostname}`"
+            body="The volume may contain only part of its data. Acknowledging stops the container if it still runs, and allows deployments, restores and scheduled or manual backups again. It does not repair the data."
+            confirmText="Acknowledge"
+            destructive
+            :disabled="!!acknowledgeRefusal"
+            :disabledReason="acknowledgeRefusal"
+            :onConfirm="onAcknowledgeRestore"
+          />
+        </AlertDescription>
+      </Alert>
       <div class="grid w-full grid-cols-2 gap-1">
         <DeployApplicationButton
           :application="props.application"
@@ -154,7 +196,7 @@ const buildCommit = computed(() =>
         :key="props.container.id"
         :title="`Event Logs · ${props.container.application.label} · ${props.container.worker.hostname}`"
         :topic="`container-events:${props.container.id}`"
-        :scope="`worker:${props.container.worker.hostname}:container:${props.container.id}`"
+        :scope="props.container.scope"
         :load="loadEvents"
         :format-option="formatContainerEventOption"
         :details="containerEventDetails"

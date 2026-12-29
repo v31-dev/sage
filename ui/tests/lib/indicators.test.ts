@@ -81,6 +81,9 @@ describe('indicators', () => {
       { reason: 'stack_down', detail: 'vector, telegraf' },
       'Part of what runs your applications there is down: vector, telegraf',
     ],
+    [{ reason: 'renamed', detail: 'w2' }, 'Its machine has another name in Tailscale now: w2'],
+    [{ reason: 'replaced', detail: null }, 'Another machine has its name in Tailscale now.'],
+    [{ reason: 'other_worker', detail: 'w1' }, 'Its machine is set up as another worker: w1'],
     [{ reason: 'traefik_down', detail: 'ignored' }, "It isn't serving its names."],
     [{ reason: 'something_new', detail: null }, 'something_new'],
   ])('workerReason: %o reads %s', (fields, text) => {
@@ -91,8 +94,12 @@ describe('indicators', () => {
   it.each([
     [{ reason: null, detail: null }, ''],
     [{ reason: 'unhealthy', detail: null }, 'Its health check is failing.'],
-    [{ reason: 'failed', detail: 'pull timed out' }, 'The last operation failed: pull timed out'],
-    [{ reason: 'failed', detail: null }, 'The last operation failed.'],
+    [{ reason: 'failed', detail: 'pull timed out' }, 'It failed: pull timed out'],
+    [{ reason: 'failed', detail: null }, 'It failed.'],
+    [
+      { reason: 'restore_incomplete', detail: 'disk full' },
+      'A volume restore may be incomplete: disk full',
+    ],
     [{ reason: 'unreachable', detail: 'ignored' }, "Its worker can't be reached."],
     [{ reason: 'something_new', detail: null }, 'something_new'],
   ])('containerReason: %o reads %s', (fields, text) => {
@@ -117,9 +124,10 @@ describe('indicators', () => {
 
   it.each([
     ['error', 'failed', 'error', 'failed'],
+    ['error', 'restore_incomplete', 'error', 'restore incomplete'],
     ['error', 'unexpected_running', 'error', 'running when stopped'],
     ['recovering', 'interrupted', 'busy', 'recovering'],
-    ['checking', 'backup_interrupted', 'busy', 'resuming'],
+    ['recovering', 'backup_interrupted', 'busy', 'resuming'],
     ['error', 'something_new', 'error', 'error'],
   ] as const)('containerIndicator: %s for %s reads %s %s', (headline, reason, state, label) => {
     expect(containerIndicator(headline, reason)).toEqual({ state, label })
@@ -144,6 +152,7 @@ describe('indicators', () => {
     ['offline', 'error'],
     ['checking', 'busy'],
     ['adding', 'busy'],
+    ['repairing', 'busy'],
     ['rebooting', 'busy'],
     ['removing', 'busy'],
   ] as const)('workerIndicator: %s is %s', (status, state) => {
@@ -153,6 +162,8 @@ describe('indicators', () => {
   it.each([
     ['offline', 'ssh_unreachable', 'error', 'SSH down'],
     ['not ready', 'tailnet_unreachable', 'warning', 'tunnel only'],
+    ['not ready', 'other_worker', 'warning', 'another worker'],
+    ['broken', 'renamed', 'error', 'broken'],
     ['checking', 'manager_offline', 'busy', 'manager offline'],
     ['not ready', 'something_new', 'warning', 'not ready'],
   ] as const)('workerIndicator: %s for %s reads %s %s', (status, reason, state, label) => {
@@ -205,6 +216,7 @@ describe('indicators', () => {
     ['completed', 'ok'],
     ['failed', 'error'],
     ['cancelled', 'warning'],
+    ['interrupted', 'warning'],
     ['running', 'busy'],
     ['queued', 'idle'],
     ['anything else', 'idle'],
@@ -223,9 +235,10 @@ describe('indicators', () => {
     expect(eventIndicator(transition)).toEqual(expected)
   })
 
-  it('migrationIndicator says whether a run was applied or refused', () => {
-    expect(migrationIndicator(false)).toEqual({ state: 'ok', label: 'applied' })
-    expect(migrationIndicator(true)).toEqual({ state: 'error', label: 'refused' })
+  it('migrationIndicator says whether a run was applied, refused or not finished', () => {
+    expect(migrationIndicator('applied')).toEqual({ state: 'ok', label: 'applied' })
+    expect(migrationIndicator('refused')).toEqual({ state: 'error', label: 'refused' })
+    expect(migrationIndicator('unfinished')).toEqual({ state: 'warning', label: 'not finished' })
   })
 
   it.each([

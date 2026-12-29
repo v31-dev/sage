@@ -91,11 +91,11 @@ async function onConfirmCleanup() {
     <CardContent class="space-y-5">
       <div>
         <Label>Registry Address</Label>
-        <div class="mt-0.5 flex items-center gap-1">
-          <p class="font-mono text-sm text-muted-foreground break-all" data-registry-host>
+        <div class="mt-0.5 flex items-center gap-1.5 text-sm">
+          <p class="font-mono text-muted-foreground break-all" data-registry-host>
             {{ props.registry.host }}
           </p>
-          <CopyButton :text="props.registry.host" compact />
+          <CopyButton :text="props.registry.host" place="text" />
         </div>
       </div>
 
@@ -120,7 +120,9 @@ async function onConfirmCleanup() {
                 {{ buildCommitLabel(build) }}
               </span>
             </div>
-            <span class="font-mono text-muted-foreground">{{ build.task_id }}</span>
+            <span class="text-muted-foreground"
+              >Build ID: <span class="font-mono">{{ build.task_id }}</span></span
+            >
           </div>
         </div>
       </div>
@@ -167,8 +169,11 @@ async function onConfirmCleanup() {
               </Badge>
             </div>
             <div class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
-              <span v-if="image.digest" class="font-mono" :title="image.digest">
-                {{ image.digest.replace('sha256:', '').slice(0, 12) }}
+              <span v-if="image.digest" :title="image.digest">
+                Digest:
+                <span class="font-mono">{{
+                  image.digest.replace('sha256:', '').slice(0, 12)
+                }}</span>
               </span>
               <span v-if="image.finished_at" class="tabular-nums">
                 {{ formatDate(image.finished_at) }}

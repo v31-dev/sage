@@ -7,8 +7,10 @@ import DomainCard from '@/components/DomainCard.vue'
 import DomainDialog from '@/components/DomainDialog.vue'
 import ResourceEventsButton from '@/components/ResourceEventsButton.vue'
 import {
+  acknowledgeRestore,
   fetchContainerEvents,
   type Application,
+  type Container,
   type Domain,
   type DomainStatus,
   type WorkerStatus,
@@ -20,11 +22,16 @@ import { useAppStore } from '@/stores/app'
 vi.mock('@/services/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
   fetchContainerEvents: vi.fn(async () => []),
+  acknowledgeRestore: vi.fn(async () => ({ task_id: 't1' })),
 }))
 
 const listed = (hostname: string, status: WorkerStatus) => worker(hostname, status)
 
-const application = { name: 'web', label: 'Web', project: { name: 'demo', label: 'Demo' } }
+const application = {
+  name: 'web',
+  label: 'Web',
+  project: { name: 'demo', label: 'Demo' },
+}
 
 // A domain, with its state's `status` and `error` given apart.
 const domain = ({
@@ -90,6 +97,69 @@ type EventsProps = {
 
 beforeEach(() => {
   setActivePinia(createPinia())
+})
+
+it('shows its ID', () => {
+  expect(mountCard().get('[data-id]').text()).toBe('c1')
+})
+
+describe('an incomplete restore', () => {
+  it('binds the confirmation to one incident and follows changes to its eligibility', async () => {
+    const loadApplication = vi.fn(async () => {})
+    const affected = container({
+      view: { headline: 'error', reason: 'restore_incomplete', detail: null, config: 'current' },
+      restore_incident: 'r1',
+    })
+    const wrapper = mount(ContainerCard, {
+      props: { application: application as Application, container: affected, loadApplication },
+      attachTo: document.body,
+      global: {
+        stubs: {
+          ContainerMenu: true,
+          DeleteContainerButton: true,
+          DeployApplicationButton: true,
+          StopApplicationButton: true,
+          ResourceEventsButton: true,
+          DomainDialog: true,
+          RouterLink: RouterLinkStub,
+        },
+      },
+    })
+    const dialog = () => document.body.querySelector('[role=dialog]')
+    const confirm = () =>
+      [...dialog()!.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Acknowledge')!
+    const open = async () => {
+      await wrapper.get('[role=alert] button').trigger('click')
+      await flushPromises()
+    }
+    try {
+      await open()
+      expect(dialog()!.textContent).toContain('Web on w1')
+      expect(dialog()!.textContent).toContain('scheduled')
+      expect(dialog()!.textContent).toContain('does not repair')
+      const stop = { operation: 'stop' as const, task_id: 't0', after: null }
+      await wrapper.setProps({ container: { ...affected, queued: [stop] } as Container })
+      expect(confirm().disabled).toBe(false)
+      await wrapper.setProps({ container: { ...affected, live: 'delete' } as Container })
+      expect(confirm().disabled).toBe(true)
+      expect(dialog()!.textContent).toContain('This container is being deleted.')
+      await wrapper.setProps({ container: affected })
+      expect(confirm().disabled).toBe(false)
+      await wrapper.setProps({ container: { ...affected, restore_incident: 'r2' } })
+      await flushPromises()
+      expect(dialog()).toBeNull()
+      expect(acknowledgeRestore).not.toHaveBeenCalled()
+      await open()
+      confirm().click()
+      await flushPromises()
+      expect(acknowledgeRestore).toHaveBeenCalledWith('demo', 'web', 'c1', 'r2')
+      expect(loadApplication).toHaveBeenCalledOnce()
+      await wrapper.setProps({ container: container() })
+      expect(wrapper.find('[role=alert]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })
 
 describe('the worker of the container', () => {
@@ -364,7 +434,7 @@ describe('the event logs of the container', () => {
     expect([events.title, events.topic, events.scope]).toEqual([
       'Event Logs · Web · w2',
       'container-events:c1',
-      'worker:w2:container:c1',
+      'worker:w2:workload:container:c1',
     ])
     await events.load(7)
     expect(fetchContainerEvents).toHaveBeenCalledWith('demo', 'web', 'c1', 7)

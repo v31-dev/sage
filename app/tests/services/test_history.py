@@ -1,16 +1,22 @@
 from datetime import datetime, timedelta
 
 import pytest
+from peewee import OperationalError
 
 import config
 from services.builds.commands import begin_build, settle_build
 from services.containers.record import Operation
 from services.db.models import Build, Container, ContainerEvent, Notification, Task, Worker, WorkerEvent
-from services.history import (container_events, purge_history, record_container_event, record_task, record_worker_event, task_history,
+from services.history import (container_events, purge_history, record_container_event, record_worker_event, save_tasks, task_history,
                               task_history_filters, worker_events)
 from services.updates import UpdateFeed, Updates
 from utils.logging import task_id, task_times
 from utils.queue import QueuedTask
+
+
+def record_task(task, status):
+  [row] = save_tasks([(task, status)])
+  return row
 
 
 @pytest.fixture
@@ -19,7 +25,7 @@ def container(application, worker):
 
 
 def operation(operation_id, details=None):
-  return Operation(operation_id, "deploy", "executing", datetime(2026, 1, 1), input_hash="a" * 64, details=details)
+  return Operation(operation_id, "deploy", "executing", details=details)
 
 
 @pytest.fixture
@@ -104,6 +110,12 @@ class TestEventTaskTimes:
                    "finished_at": datetime(2026, 1, 1, 12, 0)},
     }
 
+  def test_an_interrupted_task_has_no_end(self, container, in_task, clock):
+    record_container_event(container, "deploy", "admitted")
+    queued = datetime(2026, 1, 1, 11, 0)
+    record_task(finished("t1", queued_at=queued, started_at=queued), "interrupted")
+    assert container_events(container.id)[0]["task"] == {"queued_at": queued, "started_at": queued, "finished_at": None}
+
   def test_a_task_still_in_the_queue_takes_its_times_from_there(self, worker, in_task):
     record_worker_event("w1", "reboot", "admitted")
     queued = datetime(2026, 1, 1, 11, 0)
@@ -153,6 +165,29 @@ class TestEventFeeds:
     assert (row["task_id"], row["task"]) == (None, None)
 
 
+class TestUnwritableDatabase:
+  @pytest.fixture(params=["container", "worker"])
+  def record(self, request, container, worker, db):
+    db.execute_sql("PRAGMA query_only = 1")
+    if request.param == "container":
+      return lambda transition: record_container_event(container, "health", transition)
+    return lambda transition: record_worker_event(worker.hostname, "readiness", transition)
+
+  def test_an_observation_is_left_out_with_a_line_in_the_log(self, record, published, caplog):
+    assert record("observed") is False
+    assert published == []
+    assert caplog.messages == ["An observed change is left out of the history: Sage can't write to its database: it is read-only."]
+
+  def test_an_event_of_an_operation_is_an_error(self, record):
+    with pytest.raises(OperationalError, match="readonly"):
+      record("admitted")
+
+  def test_another_error_of_an_observation_is_an_error(self, container, db):
+    db.drop_tables([ContainerEvent], safe=False)
+    with pytest.raises(OperationalError, match="no such table"):
+      record_container_event(container, "health", "observed")
+
+
 class TestReadingAfter:
   def test_the_events_after_one_are_the_newer_ones_newest_first(self, container, worker):
     for transition in ("admitted", "succeeded", "failed"):
@@ -200,6 +235,9 @@ def test_purging_deletes_the_history_older_than_its_days_and_keeps_the_rest(cont
   record_worker_event("w1", "reboot", "succeeded")
   Notification.create(content="Deployed.")
   record_task(finished("t-old"), "completed")
+  record_task(finished("t-interrupted"), "interrupted")
+  open_task("t-queued", "queued")
+  open_task("t-running", "running")
   clock.advance(timedelta(days=14))
   record_container_event(container, "stop", "succeeded")
   record_worker_event("w1", "repair", "succeeded")
@@ -209,14 +247,14 @@ def test_purging_deletes_the_history_older_than_its_days_and_keeps_the_rest(cont
   settle_build("b-new", "cancelled", "it was cancelled")
   clock.advance(timedelta(seconds=1))
 
-  assert purge_history(14) == 5
+  assert purge_history(14) == 6
 
   assert sorted(build.task_id for build in Build.select()) == ["b-new", "b-running", "b-succeeded"]
 
   assert [event.action for event in ContainerEvent.select()] == ["stop"]
   assert [event.action for event in WorkerEvent.select()] == ["repair"]
   assert [notification.content for notification in Notification.select()] == ["Stopped."]
-  assert [task.task_id for task in Task.select()] == ["t-new"]
+  assert sorted(task.task_id for task in Task.select()) == ["t-new", "t-queued", "t-running"]
 
 
 def test_purging_without_days_keeps_the_configured_retention(container, clock, monkeypatch):
@@ -226,6 +264,10 @@ def test_purging_without_days_keeps_the_configured_retention(container, clock, m
   record_container_event(container, "stop", "succeeded")
   assert purge_history() == 1
   assert [event.action for event in ContainerEvent.select()] == ["stop"]
+
+
+def open_task(task_id_, status):
+  Task.create(task_id=task_id_, name="deploy", scopes=["worker:w1"], labels={}, executor="app", status=status)
 
 
 def finished(task_id_="t1", key=("lifecycle", "c1"), labels=None, scopes=("worker:w1:container:c1",), name="deploy",
@@ -287,10 +329,20 @@ class TestTaskHistory:
     result = task_history(label="shop", limit=1)
     assert ([task["task_id"] for task in result["tasks"]], result["total"]) == (["t1"], 2)
 
+  def test_only_ended_tasks_are_listed_and_counted(self, tasks):
+    open_task("t-queued", "queued")
+    open_task("t-running", "running")
+    record_task(finished("t-interrupted", scopes=["worker:w1"]), "interrupted")
+    result = task_history(scope="worker:w1")
+    assert (sorted(task["task_id"] for task in result["tasks"]), result["total"]) == (["old", "t-interrupted", "t0"], 3)
+    assert self.ids(status="interrupted") == ["t-interrupted"]
+    assert self.ids(status="running") == []
+
   def test_the_filters_offer_the_stored_names_and_executors(self, tasks):
     assert task_history_filters() == {"names": ["deploy"], "executors": ["app"],
-                                      "statuses": ["completed", "failed", "cancelled"]}
+                                      "statuses": ["completed", "failed", "cancelled", "interrupted"]}
 
   def test_the_filters_offer_the_given_names_and_executors_with_the_stored_ones_once_each(self, tasks):
     assert task_history_filters(["stop", "deploy"], {"platform": None, "app": None}) == {
-        "names": ["deploy", "stop"], "executors": ["app", "platform"], "statuses": ["completed", "failed", "cancelled"]}
+        "names": ["deploy", "stop"], "executors": ["app", "platform"],
+        "statuses": ["completed", "failed", "cancelled", "interrupted"]}

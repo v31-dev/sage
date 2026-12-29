@@ -99,9 +99,9 @@ const times = computed(() => {
         </div>
         <div data-build-id>
           <dt class="text-muted-foreground">Build ID</dt>
-          <dd class="mt-0.5 inline-flex items-center gap-1 font-mono text-muted-foreground">
+          <dd class="mt-0.5 inline-flex items-center gap-1.5 font-mono text-muted-foreground">
             <span>{{ props.build.task_id }}</span>
-            <CopyButton :text="props.build.task_id" compact />
+            <CopyButton :text="props.build.task_id" place="text" />
           </dd>
         </div>
       </dl>

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import config
-from services.workers.rendering import worker_scope
+from services.domains.decisions import route_conforms
 from utils.common import enter_dir_or_absent, fill
 
 TEMPLATES = {"public": "discovery_public.yml", "internal": "discovery_internal.yml"}
@@ -20,15 +20,6 @@ HEADER = "# sage-discovery"
 ENDPOINTS = "Sage-Endpoints"
 
 
-def discovery_files_scope(hostname: str) -> str:
-  return f"{worker_scope(hostname)}:discovery"
-
-
-def discovery_scope() -> str:
-  """The queue's scope of discovery's DNS records."""
-  return "discovery"
-
-
 @dataclass(frozen=True)
 class Published:
   """A discovery file on a worker: the fingerprint its first line names (None when that is not its header) and the
@@ -38,15 +29,19 @@ class Published:
 
 
 def endpoint_availability(state, now: datetime, started_at: datetime) -> bool | None:
-  """Whether a Domain's endpoint can be used now: true while its Domain is synced, its container serves (`available`)
-  and its worker is ready; false once one of those is known not to hold (not serving, not ready, its Domain in error or
-  drifted), or once it has not been known for UNKNOWN_HOLD_SECONDS (from when an apply of it was queued, else from when
-  observations began at startup or platform restore); None while not known yet and still within that hold."""
-  facts, view = state.facts, state.view
-  if (facts.available is False or facts.worker_ready is False or view.status == "error"
-          or (view.status == "pending" and view.reason == "drifted")):
+  """Whether a Domain's endpoint can be used now: true while its serving path conforms (its own worker's route and DNS),
+  its container serves (`available`) and its own worker is ready; false once one of those is known not to hold (not
+  serving, not ready, its own route or DNS failed or drifted), or once it has not been known for UNKNOWN_HOLD_SECONDS
+  (from when a reconciliation of it was queued, else from when observations began at startup or platform restore); None
+  while not known yet and still within that hold. Caller workers' routes never affect serving availability."""
+  facts = state.facts
+  own_route = next((route for route in facts.routes if route.worker == state.config.worker), None)
+  own_conforms = route_conforms(own_route) if own_route is not None else None
+  own_error = (own_route is not None and own_route.error is not None) or facts.dns_error is not None
+  if (facts.available is False or facts.worker_ready is False or own_error
+          or own_conforms is False or facts.dns_conforms is False):
     return False
-  if view.status == "synced" and facts.available is True and facts.worker_ready is True:
+  if own_conforms is True and facts.dns_conforms is True and facts.available is True and facts.worker_ready is True:
     return True
   return None if (now - (facts.syncing_since or started_at)).total_seconds() < config.UNKNOWN_HOLD_SECONDS else False
 

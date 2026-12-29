@@ -169,7 +169,7 @@ describe('the event logs', () => {
 
     expect(wrapper.findAll('[data-item]').map(item => item.text())).toEqual([
       expect.stringContaining('Deploy succeeded'),
-      expect.stringContaining('Start after reboot succeeded'),
+      expect.stringContaining('Start after restart succeeded'),
       expect.stringContaining('Automatic backup failed'),
       expect.stringContaining('Deploy interrupted'),
     ])

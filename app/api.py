@@ -1,9 +1,11 @@
+import logging
 import os
 
 import socketio
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, RedirectResponse
+from peewee import PeeweeException
 from starlette.applications import Starlette
 from starlette.datastructures import URL
 from starlette.exceptions import HTTPException
@@ -26,8 +28,11 @@ from services.cloudflare import Cloudflare
 from services.manager import Manager
 from services.updates import Updates
 from utils.api import CHANGES, RefuseOtherSites
+from utils.db import unwritable
 from utils.errors import Conflict
 from values.headers import SECURITY_HEADERS
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
 
@@ -77,6 +82,15 @@ async def lookup_error_handler(request: Request, exc: LookupError):
 @app.exception_handler(Conflict)
 async def conflict_handler(request: Request, exc: Conflict):
   return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+
+@app.exception_handler(PeeweeException)
+async def database_error_handler(request: Request, exc: PeeweeException):
+  # Any other database error is a bug: it stays a 500.
+  if (message := unwritable(exc)) is None:
+    raise exc
+  logger.error(f"{request.method} {request.url.path}: {message}")
+  return JSONResponse(status_code=503, content={"detail": message})
 
 
 class SpaStaticFiles(StaticFiles):

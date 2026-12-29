@@ -25,5 +25,5 @@ def test_one_backup_within_the_buffer_among_others_outside_holds_it():
     ("base/backups/platform/20260102_030405_4444444444444444_0.2.0_3.db.enc", None),
     ("base/backups/platform/20260102_030405_4444444444444444_0.1.3_0.db.enc", None),
 ], ids=["a later schema", "this one", "an earlier one"])
-def test_a_platform_backup_restores_unless_a_later_sage_took_it(key, refusal):
+def test_only_a_later_schema_is_refused_by_name(key, refusal):
   assert platform_restore_refusal(key, 3) == refusal

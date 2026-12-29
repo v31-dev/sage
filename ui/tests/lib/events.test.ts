@@ -62,8 +62,31 @@ describe('event helpers', () => {
       )
     ).toBe('Health: unhealthy, failed 3 times in a row')
     expect(
+      formatContainerEventSummary(
+        containerEvent({
+          action: 'health',
+          transition: 'observed',
+          reason: { health: 'exited', cause: 'it exited with code 1' },
+        })
+      )
+    ).toBe('Ended by itself: it exited with code 1')
+    expect(
+      formatContainerEventSummary(
+        containerEvent({ action: 'health', transition: 'observed', reason: { health: 'running' } })
+      )
+    ).toBe('Found running')
+    expect(
       formatContainerEventSummary(containerEvent({ action: 'reboot_start', transition: 'failed' }))
-    ).toBe('Start after reboot failed')
+    ).toBe('Start after restart failed')
+    expect(
+      formatContainerEventSummary(
+        containerEvent({
+          action: 'stop',
+          transition: 'verified',
+          reason: { acknowledged_restore: 'r1' },
+        })
+      )
+    ).toBe('Incomplete restore acknowledged')
   })
 
   it('names the version a deploy event records, and leaves it and the ref out of its details', () => {

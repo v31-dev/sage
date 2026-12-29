@@ -21,4 +21,4 @@ def client(manager, thread_connections):
 
 @pytest.fixture
 def tailscale(register):
-  return register(Tailscale, SimpleNamespace(ip=lambda: MANAGER_IP))
+  return register(Tailscale, SimpleNamespace(ip=lambda: MANAGER_IP, mismatch=lambda hostname: None))

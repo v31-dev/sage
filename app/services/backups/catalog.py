@@ -1,10 +1,12 @@
-"""The Backup table as a mirror of the configured store: what to add, settle and drop after listing it."""
+"""The Backup table as a mirror of the configured store: what to add, update and drop after listing it."""
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from services.backups.keys import BACKUP_TIMESTAMP_FORMAT, parse_platform_backup, parse_volume_archive
+from services.backups.keys import BACKUP_TIMESTAMP_FORMAT, is_automatic, parse_platform_backup, parse_volume_archive
+from services.backups.metadata import DecodedMetadata
 
 UNFINISHED = ("running",)
+ARCHIVED = ("succeeded", "corrupted")
 
 
 @dataclass(frozen=True)
@@ -16,60 +18,72 @@ class CatalogRow:
   deleted: bool
   updated_at: datetime
   note: str | None = None
+  reason: str | None = None
+  source_project_name: str | None = None
+  source_application_name: str | None = None
+  source_volume_name: str | None = None
+  worker_hostname: str | None = None
+  automatic: bool = False
+  method: str | None = None
+  size: int | None = None
 
 
 @dataclass(frozen=True)
 class CatalogPlan:
-  """Rows to insert, as Backup fields; statuses to set, by id; notes to update, by id; ids to delete; and how many
-  archives name no volume here."""
+  """Rows to insert, as Backup fields; rows to update, by id to changed fields; and ids to delete."""
   inserts: list[dict] = field(default_factory=list)
-  settles: dict[str, str] = field(default_factory=dict)
+  updates: dict[str, dict] = field(default_factory=dict)
   deletes: list[str] = field(default_factory=list)
-  unmatched: int = 0
-  notes: dict[str, str | None] = field(default_factory=dict)
 
 
-def reconcile_catalog(identity: str, base_path: str, platform_keys: set[str], volume_keys: set[str],
-                      rows: list[CatalogRow], volumes: dict[str, tuple[int, str]], started_at: datetime,
-                      workers: dict[str, str], notes: dict[str, str | None] | None = None) -> CatalogPlan:
-  """What makes the table mirror the store `identity` names, from its listing (full keys): rows of another store are
-  dropped; of this store, a succeeded backup whose object is gone is dropped, and one left unfinished by an earlier run
-  of the Manager (last written before `started_at`) is settled, succeeded when its object is there, else interrupted; listed
-  keys no row records, deleted or not, are added, a volume archive only while its Volume (`volumes`, id to application
-  id and name) is configured here, with its container's worker while that container is (`workers`, by container
-  id). `notes`, when given, maps archive keys whose sidecar state is known to their note (or None when absent)."""
-  valid_platform = {key: parsed for key in platform_keys if (parsed := parse_platform_backup(key, base_path))}
-  valid_volume = {key: parsed for key in volume_keys if (parsed := parse_volume_archive(key, base_path))}
-  listed = valid_platform.keys() | valid_volume.keys()
-  resolved = notes or {}
-  ours = [row for row in rows if row.storage_id == identity]
-  recorded = {row.s3_path for row in ours}
-  deletes = [row.id for row in rows if (
-      row.storage_id != identity and not (row.status in UNFINISHED and row.updated_at >= started_at)
-  ) or (row.storage_id == identity and row.status == "succeeded" and not row.deleted and row.s3_path not in listed)]
-  settles = {row.id: "succeeded" if row.s3_path in listed else "interrupted"
-             for row in ours if row.status in UNFINISHED and row.updated_at < started_at}
-  note_updates = {
-      row.id: resolved[row.s3_path]
-      for row in ours
-      if not row.deleted and row.s3_path in resolved and resolved[row.s3_path] != row.note
-      and (row.status == "succeeded" or settles.get(row.id) == "succeeded")
-      and row.id not in deletes
-  }
-  inserts, unmatched = [], 0
-  for key in sorted(valid_platform.keys() - recorded):
-    taken = datetime.strptime(valid_platform[key][0], BACKUP_TIMESTAMP_FORMAT)
-    inserts.append(dict(s3_path=key, storage_id=identity, type="platform", created_at=taken, slot_at=taken,
-                        note=resolved.get(key)))
-  for key in sorted(valid_volume.keys() - recorded):
-    volume_id, container_id, timestamp = valid_volume[key]
-    if volume_id not in volumes:
-      unmatched += 1
+def reconcile_catalog(identity: str, base_path: str, archives: dict[str, DecodedMetadata | None],
+                      sizes: dict[str, int], rows: list[CatalogRow], started_at: datetime) -> CatalogPlan:
+  """Mirror every listed archive, with its listed size, even if a failed upload left it behind. A read failure (None) gives no
+  evidence about its metadata. A running row from this process still belongs to its writer."""
+  plan = CatalogPlan()
+  recorded = set()
+  for row in rows:
+    if row.storage_id != identity:
+      plan.deletes.append(row.id)
       continue
-    application_id, volume_name = volumes[volume_id]
+    recorded.add(row.s3_path)
+    if row.deleted or (row.status in UNFINISHED and row.updated_at >= started_at):
+      continue
+    if row.s3_path not in archives and row.status in ARCHIVED:
+      plan.deletes.append(row.id)
+    elif (decoded := archives.get(row.s3_path)) is not None:
+      desired = _archive_fields(decoded, sizes[row.s3_path])
+      changes = {key: value for key, value in desired.items() if getattr(row, key) != value}
+      if changes:
+        plan.updates[row.id] = changes
+    elif row.status in UNFINISHED:
+      plan.updates[row.id] = {"status": "interrupted"}
+
+  for key in sorted(archives.keys() - recorded):
+    decoded = archives[key]
+    if decoded is None:
+      continue
+    if platform := parse_platform_backup(key, base_path):
+      timestamp = platform[0]
+      fields = dict(type="platform", automatic=is_automatic(key))
+    elif volume := parse_volume_archive(key, base_path):
+      volume_id, container_id, timestamp = volume
+      fields = dict(type="application", source_volume_id=volume_id, container_id=container_id)
+    else:
+      continue
     taken = datetime.strptime(timestamp, BACKUP_TIMESTAMP_FORMAT)
-    inserts.append(dict(s3_path=key, storage_id=identity, type="application", application=application_id,
-                        source_volume_id=volume_id, source_volume_name=volume_name, container_id=container_id,
-                        worker_hostname=workers.get(container_id), created_at=taken, slot_at=taken,
-                        note=resolved.get(key)))
-  return CatalogPlan(inserts, settles, deletes, unmatched, note_updates)
+    plan.inserts.append(dict(s3_path=key, storage_id=identity, created_at=taken, slot_at=taken,
+                             **fields, **_archive_fields(decoded, sizes[key])))
+  return plan
+
+
+def _archive_fields(decoded: DecodedMetadata, size: int) -> dict:
+  meta = decoded.metadata
+  if meta is None:
+    return dict(status="corrupted", reason=decoded.error, note=None, size=size)
+  fields = dict(status="succeeded", reason=None, note=meta.note, size=size)
+  if meta.volume is not None:
+    fields.update(source_project_name=meta.project, source_application_name=meta.application,
+                  source_volume_name=meta.volume, worker_hostname=meta.worker, automatic=meta.automatic,
+                  method=meta.method)
+  return fields

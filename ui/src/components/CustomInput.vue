@@ -43,7 +43,7 @@ const revealed = ref<boolean>(!props.secret || false)
     />
     <InputGroupAddon align="inline-end">
       <!-- The masking is only painted, so selecting the text and copying it takes the bullets. -->
-      <CopyButton v-if="props.secret && modelValue" compact :text="String(modelValue)" />
+      <CopyButton v-if="props.secret && modelValue" place="input" :text="String(modelValue)" />
       <InputGroupButton
         v-if="props.secret"
         size="icon-xs"

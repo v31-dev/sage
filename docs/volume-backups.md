@@ -2,10 +2,23 @@
 
 A volume's backup is an encrypted archive of everything in it, uploaded to the S3 store set in Settings. Each
 container of the application has its own copy of the volume, so a backup makes one archive per container. A backup
-runs from the volume's **Backup** button (with an optional note stored beside each archive as plain JSON,
-`<archive>.meta.json`, editable later from the Restore dialog), or on the volume's schedule (in UTC). The volume's **Restore** dialog lists
-its backups — or any other configured volume's, through the Project / Application / Volume picker at the top — and puts
-one into a container and volume of this application.
+runs from the volume's **Backup** button or on its schedule (in UTC). Sage stores the project, application, volume
+and worker names, whether it was scheduled, how it was taken and any note in plain JSON beside each archive
+(`<archive>.meta.json`). You can edit the note later.
+
+To restore, open **Restore** on the destination volume and pick the project, application and volume whose backups
+you want. Volumes that are gone, for example after restoring an older platform backup, are listed too, marked
+**(unknown)** and with their ID, which tells apart those that had the same name. Select the backup, check the destination container and volume, then
+choose **Restore here**. The destination's restore rules apply.
+
+Deleting a volume or application keeps its backups unless you select **Also delete the S3 backups**. Find retained
+archives under **Backups → Unknown volumes** to download them, edit notes or delete them. Recreating a volume
+with the same name gives it a new identity. Its predecessor's backups stay listed as unknown.
+
+Sage keeps volume backups for 60 days and protects the newest 3 usable backups per volume and container until
+you delete them. Discovery marks an archive with missing or invalid metadata **Corrupted** and shows why.
+You can delete it. Restore, download and note editing are unavailable. Corrupted archives expire normally and
+do not count towards the newest 3. After correcting the metadata in S3, run **Discover backups** to check it again.
 
 A volume is backed up in one of two ways, decided by whether it has a **backup command**.
 
@@ -22,12 +35,36 @@ applies to it. One made once it has started fails that volume's backup, unless t
 and the other volumes of the same backup carry on; it fails a restore unless the files are already being put back.
 Deleting the volume while it is restored fails the restore too. Run it again after the edit.
 
+## If a restore does not finish
+
+Sage downloads, verifies and unpacks the backup before replacing files. If that preparation fails, the volume
+and container stay as they were. Once replacement can begin, a failure or interruption may leave the volume
+partly replaced. A restore command can also leave the application's database partly updated.
+
+Sage stops the container and shows **restore incomplete**. The warning survives Stop, Stop all and restarts.
+Deployments, further volume restores and backups of this container are blocked, including scheduled backups.
+Until you acknowledge the restore, you also cannot delete any volume of the application, even if every
+container is stopped. You can still stop or delete the affected container.
+
+Check the data and the restore's logs, then choose **Acknowledge restore** on its card on the Application page. This
+stops the container if it still runs, leaves it stopped, and allows those actions again. If Sage can't finish it, for
+example because the worker can't be reached, the warning stays: acknowledge it again.
+Acknowledgement does not repair the data. If you need to repeat the restore, consider disabling the volume's
+schedule first so a scheduled backup cannot capture incomplete data in the meantime.
+
 ## Without a backup command
 
 Sage archives the volume's folder on the worker, so the image needs nothing. The container must not write while the
 archive is made: the Backup button needs it stopped, and a scheduled backup of a running container stops it, archives
 and uploads the volume, then starts the same container again, running the deployment it ran before. The downtime
 lasts as long as the archive and the upload; a stopped container is archived as it is and stays stopped.
+A volume added since the last Deploy isn't on the worker yet: its scheduled backups fail with a notice, without stopping
+the container, until you deploy it.
+
+If Sage cannot confirm that the container is back, it notifies you, says whether the volume was backed up, and tries
+once more within a few minutes, or once it reaches the worker again. The container shows as **resuming** until then. If
+that fails too, Sage stops the container and notifies you: check the reason and deploy it again. A finished backup is
+kept either way.
 
 This is the right backup for an application that keeps its data in files or an embedded database: SQLite apps such as
 Pocket ID, Vaultwarden, Uptime Kuma or Gitea on SQLite, and Redis. Give the data volume a schedule and no commands.
@@ -68,9 +105,9 @@ runs or is stopped. Its optional **restore command** then runs in the running co
 reading the dump back into the database. With a restore command, the container must be running; without one, the
 files are only put back.
 
-The restore command has the backup command's environment; the download, putting the files back and the command
-together have 15 minutes. When it fails, the files are already back
-and the container is left as it was; the failure is reported with a notification. Applications that use the database
+The restore command has the backup command's environment. The download, putting the files back and the command
+together have 15 minutes. If the command fails, the files are already back and Sage
+[stops the container](#if-a-restore-does-not-finish). Applications that use the database
 keep their connections during a restore and see its tables replaced, so stop them first if a half-restored database
 would harm them.
 

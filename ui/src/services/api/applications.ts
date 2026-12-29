@@ -57,6 +57,17 @@ export interface Application extends ApplicationSummary {
   // Its active build if queued or running (which a Deploy asked now cancels), else its newest finished build; null
   // for Docker apps or before any build.
   latest_build?: Build | null
+  kept_volumes: KeptVolume[]
+}
+
+// A volume that is no longer in the application, whose data its containers' workers still have.
+export interface KeptVolume {
+  id: string
+  // As it was last known: its newest backup's name for it, and where the worker's files say it was mounted.
+  name: string | null
+  path: string | null
+  folders: { worker: string; container_id: string; path: string }[]
+  deleting: boolean
 }
 
 export type ContainerHeadline =
@@ -125,7 +136,7 @@ type HistoryAction =
 // What people call each operation on a container and each action of its history.
 export const OPERATION_LABELS: Record<ContainerOperation | HistoryAction, string> = {
   deploy: 'Deploy',
-  reboot_start: 'Start after reboot',
+  reboot_start: 'Start after restart',
   stop: 'Stop',
   delete: 'Delete',
   force_delete: 'Delete',
@@ -189,9 +200,12 @@ export interface ContainerTarget {
 export interface Container extends ContainerReference {
   target: ContainerTarget
   runtime: Runtime
+  restore_incident: string | null
   live: ContainerOperation | null
   queued: QueuedRequest[]
   domains: Domain[]
+  // Queue scope of this container's tasks, owned by the backend.
+  scope: string
   // The command a user runs in their own terminal for a shell in the running container.
   shell_command: string
   // The build a Git container's last deployment ran; null for Docker apps or containers never deployed.
@@ -228,6 +242,7 @@ export function refusal(
   if (pending(container, 'delete')) return 'being deleted'
   if (request === 'stop') return null
   if (pending(container, 'stop')) return 'being stopped'
+  if (container.restore_incident) return 'awaiting acknowledgement of an incomplete restore'
   if (container.view.headline === 'recovering') return 'being recovered'
   if (
     container.live !== null &&
@@ -328,8 +343,12 @@ export const createApplication = (project: string, data: Fields) =>
 export const updateApplication = (project: string, name: string, data: Fields) =>
   request<Application>('PUT', applicationPath(project, name), { body: data })
 
-export const deleteApplication = (project: string, name: string) =>
-  request<unknown>('DELETE', applicationPath(project, name))
+export const deleteApplication = (project: string, name: string, deleteBackups = false) =>
+  request<unknown>(
+    'DELETE',
+    applicationPath(project, name),
+    deleteBackups ? { query: { delete_backups: true } } : undefined
+  )
 
 // A new application named from `label`, a copy of this one in the project named.
 export const cloneApplication = (
@@ -370,6 +389,21 @@ export const deployContainer = (project: string, application: string, id: string
 export const stopContainer = (project: string, application: string, id: string) =>
   request<{ task_id: string }>('POST', `${containerPath(project, application, id)}/stop`)
 
+// A Stop that also acknowledges the container's incomplete restore `incident`.
+export const acknowledgeRestore = (
+  project: string,
+  application: string,
+  id: string,
+  incident: string
+) =>
+  request<{ task_id: string }>(
+    'POST',
+    `${containerPath(project, application, id)}/acknowledge-restore`,
+    {
+      body: { incident },
+    }
+  )
+
 // `force` removes the container from Sage without cleaning up after it on a worker that can't be reached.
 export const deleteContainer = (project: string, application: string, id: string, force = false) =>
   request<{ task_id: string }>('DELETE', containerPath(project, application, id), {
@@ -396,8 +430,36 @@ export const updateVolume = (project: string, application: string, name: string,
     body: data,
   })
 
-export const deleteVolume = (project: string, application: string, name: string) =>
-  request<unknown>('DELETE', `${applicationPath(project, application)}/volumes/${name}`)
+export const deleteVolume = (
+  project: string,
+  application: string,
+  name: string,
+  deleteBackups = false
+) =>
+  request<unknown>(
+    'DELETE',
+    `${applicationPath(project, application)}/volumes/${name}`,
+    deleteBackups ? { query: { delete_backups: true } } : undefined
+  )
+
+// Adds it to the application again as a new volume is, but with its id, and so its data.
+export const addBackVolume = (project: string, application: string, id: string, data: Fields) =>
+  request<Volume>('POST', `${applicationPath(project, application)}/kept-volumes/${id}`, {
+    body: data,
+  })
+
+// Deletes its data in the containers given, which have to be all that keep it.
+export const deleteKeptVolume = (
+  project: string,
+  application: string,
+  id: string,
+  containerIds: string[]
+) =>
+  request<{ task_ids: string[] }>(
+    'DELETE',
+    `${applicationPath(project, application)}/kept-volumes/${id}`,
+    { query: { container: containerIds } }
+  )
 
 export const createApplicationFile = (project: string, application: string, data: Fields) =>
   request<ApplicationFile>('POST', `${applicationPath(project, application)}/files/`, {

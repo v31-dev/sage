@@ -16,6 +16,7 @@ interface Props {
   confirmText?: string
   // The confirm button stays disabled until this is typed exactly.
   confirmPhrase?: string
+  checkboxLabel?: string
   destructive?: boolean
   // The trigger's own look, in place of the one `destructive` gives it.
   triggerVariant?: ButtonVariants['variant']
@@ -37,6 +38,7 @@ const props = withDefaults(defineProps<Props>(), {
   loading: false,
 })
 
+const checked = defineModel<boolean>('checked', { default: false })
 const appStore = useAppStore()
 const confirmLabel = computed(() => props.confirmText ?? props.triggerText)
 const effectiveDisabled = computed(() => props.disabled || !!appStore.changesRefusal)
@@ -47,12 +49,14 @@ const effectiveReason = computed(
 
 <template>
   <ConfirmationDialog
+    v-model:checked="checked"
     :title="title"
     :body="body"
     :description="description"
     :confirm-text="confirmLabel"
     :refusal="effectiveDisabled ? effectiveReason || 'This action is unavailable.' : undefined"
     :confirm-phrase="confirmPhrase"
+    :checkbox-label="checkboxLabel"
     :destructive="destructive"
     :on-confirm="onConfirm"
   >

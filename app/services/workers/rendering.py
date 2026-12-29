@@ -9,19 +9,55 @@ from dataclasses import asdict, dataclass
 import config
 from utils.common import fill
 
+# What `owner_check_command` prints and exits with on a machine that isn't the worker's.
+NOT_OWNED = "sage: this machine is not set up as this worker"
+NOT_OWNED_STATUS = 86
+
+
+def owner_check_command(home: str, instance_id: str, hostname: str, node_id: str | None) -> str:
+  """Ends the shell it runs in unless the machine's owner stamp names this Sage, this worker and the machine recorded for it
+  (`node_id`, None while none is)."""
+  machine = f' && [ "$sage_node" = {shlex.quote(node_id)} ]' if node_id is not None else ""
+  return (f"sage_id= sage_name= sage_node=; read -r sage_id _ sage_name sage_node _ < {home}/revisions/owner; "
+          f'{{ [ "$sage_id" = {shlex.quote(instance_id)} ] && [ "$sage_name" = {shlex.quote(hostname)} ]{machine}; }} '
+          f"|| {{ echo {shlex.quote(NOT_OWNED)}; exit {NOT_OWNED_STATUS}; }}")
+
+
+def claim_command(home: str, tmp_dir: str, read: str, stamp: str) -> str:
+  """Writes the owner stamp, only over the one that was `read` (empty for none), so that a claim of another Sage since
+  stays: a link is never made over a file."""
+  owner, new = shlex.quote(f"{home}/revisions/owner"), '"$new"'
+  put = (f"ln {new} {owner}" if not read
+         else f'{{ [ "$(cat {owner})" = {shlex.quote(read)} ] || {{ echo "Its owner stamp changed meanwhile."; exit 1; }}; }} && mv {new} {owner}')
+  return (f"mkdir -p {home}/revisions {tmp_dir} && new=$(mktemp {tmp_dir}/owner.XXXXXX) && trap 'rm -f \"$new\"' EXIT "
+          f"&& printf %s {shlex.quote(stamp)} > {new} && chmod 644 {new} && {put}")
+
+
+def list_config_copies_command(home: str) -> str:
+  """Prints the machine's owner stamp on a line, then the names in its folder of the copy of the platform's configuration;
+  nothing on a machine without either."""
+  return (f"[ -f {home}/revisions/owner ] && [ -d {home}/{CONFIG_COPY_DIR} ] || exit 0; "
+          f"cat {home}/revisions/owner && echo && ls {home}/{CONFIG_COPY_DIR}")
+
 
 def worker_scope(hostname: str) -> str:
   """The queue's scope of the worker, over all it holds: its containers, stack, routes, discovery and certificate files."""
   return f"worker:{hostname}"
 
 
-def stack_scope(hostname: str) -> str:
-  return f"{worker_scope(hostname)}:stack"
+def control_scope(hostname: str) -> str:
+  """The queue's scope of the worker's control plane: stack repairs, Traefik networks, certificates, routes and discovery files."""
+  return f"{worker_scope(hostname)}:control"
+
+
+def workload_scope(hostname: str) -> str:
+  """The queue's scope of the worker's workloads: its builds, its containers and its image/cache prunes."""
+  return f"{worker_scope(hostname)}:workload"
 
 
 def build_scope(hostname: str) -> str:
-  """The queue's scope of the worker's builds: one at a time, a sibling of its stack and its containers."""
-  return f"{worker_scope(hostname)}:build"
+  """The queue's scope of the worker's builds: one at a time, under its workloads and a sibling of its containers."""
+  return f"{workload_scope(hostname)}:build"
 
 
 # The network of the stack's tunnels and Traefik, named in the Compose template.
@@ -78,17 +114,11 @@ BUILD_BRIDGE = "docker0"
 PRIVATE_RANGES = ("100.64.0.0/10", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7",
                   "fe80::/10")
 FIREWALL_TABLE = "sage"
-# The name prefix of the systemd units the stack's starts and a removal's cleanup run as.
+# The name of the systemd unit the stack's starts and a removal's cleanup run as.
 WORKER_UNIT = "sage-worker"
-
-
-def worker_network_unit(container_id: str) -> str:
-  """The name prefix of the systemd units changing Traefik's attachment to one container's network: under `WORKER_UNIT`
-  so stack writers stop it, and carrying the container id so the placement's own writers stop it too."""
-  return f"{WORKER_UNIT}-network-{container_id}"
-
-
-# The name prefix of the systemd units a build's commands run as.
+# The name of the systemd unit a prune command runs as.
+PRUNE_UNIT = "sage-prune"
+# The name of the systemd unit a build's commands run as.
 BUILD_UNIT = "sage-build"
 FIREWALL_UNIT = "sage-firewall.service"
 # Where the unit is installed: systemd reads it from there before any other filesystem is mounted.
@@ -98,20 +128,6 @@ DEFAULT_DNS_CONTAINER = "cloudflared"
 TRAEFIK_CONTAINER = "traefik"
 REGISTRY_CONTAINER = "registry"
 REGISTRY_GC_CONTAINER = "sage-registry-gc"
-
-
-def list_registry_gc_command() -> str:
-  """Lists the container ids of any `REGISTRY_GC_CONTAINER` left on the worker."""
-  return f"docker ps -aq --no-trunc --filter 'name=^/{REGISTRY_GC_CONTAINER}$'"
-
-
-def stop_registry_gc_command(*container_ids: str) -> str:
-  """Removes the frozen `container_ids` and verifies no `REGISTRY_GC_CONTAINER` remains."""
-  if not container_ids:
-    raise ValueError("stop_registry_gc_command requires at least one container id.")
-  ids = " ".join(shlex.quote(container_id) for container_id in container_ids)
-  return f"docker rm -f {ids} >/dev/null 2>&1; left=$({list_registry_gc_command()}) && [ -z \"$left\" ]"
-
 
 # The firewall's files under the worker's home, and the templates they come from under the worker templates.
 FIREWALL_FILES = ("firewall/sage.nft", f"firewall/{FIREWALL_UNIT}")
@@ -129,6 +145,8 @@ REGISTRY_ROUTE = "registry.yml"
 LOCAL_REGISTRY = "127.0.0.1:5000"
 # The registry's storage, under the worker's home.
 REGISTRY_DIR = "registry"
+# The folder, relative to the worker's home, of the copy of the platform's configuration.
+CONFIG_COPY_DIR = "backup"
 
 
 def registry_host(subdomain: str, domain: str) -> str:
@@ -150,6 +168,7 @@ class InfraInputs:
   edge_subnets: tuple[str, ...]
   subdomain: str
   builds: bool
+  node_id: str
 
 
 @dataclass(frozen=True)
@@ -194,10 +213,10 @@ def render_infrastructure(inputs: InfraInputs, tunnel_token: str, discovery_tunn
       *registry,
       StackFile("vector/config/vector.yml", fill(template("vector/vector.yml"),
                                                  {"IP": inputs.manager_address, "INGEST_PORT": config.INGEST_PORT,
-                                                  "HOSTNAME": inputs.hostname}), 0o644),
+                                                  "HOSTNAME": inputs.hostname, "NODE_ID": inputs.node_id}), 0o644),
       StackFile("telegraf/telegraf.conf", fill(template("telegraf/telegraf.conf"), {
           "IP": inputs.manager_address, "INGEST_PORT": config.INGEST_PORT, "HOSTNAME": inputs.hostname,
-          "TS_IP": inputs.address, "INTERVAL": inputs.report_interval}), 0o644),
+          "NODE_ID": inputs.node_id, "TS_IP": inputs.address, "INTERVAL": inputs.report_interval}), 0o644),
   )
 
 

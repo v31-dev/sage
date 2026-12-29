@@ -700,6 +700,13 @@ class TestDnsRecords:
     assert [body(request)["name"] for request in api.sent("POST")] == ["*.eu1.int.example.test"]
     assert [request.url.path for request in api.sent("DELETE")] == [f"{RECORDS}/1"] * 2
 
+  def test_a_record_already_gone_is_deleted_and_any_other_error_is_raised(self, connected, api):
+    record = {"id": "1", "name": "*.blue.int.example.test", "comment": "sage-worker-w2"}
+    api.on("DELETE", f"{RECORDS}/1", fail(404, "Record does not exist."), fail(403, "No access"))
+    connected.delete_record(record)
+    with pytest.raises(CloudflareError, match="No access"):
+      connected.delete_record(record)
+
   def test_delete_all_removes_every_record_at_the_name(self, connected, api):
     api.on("GET", RECORDS, ok([{"id": "1", "name": "a.example.test", "type": "A"},
                                {"id": "2", "name": "a.example.test", "type": "TXT"}]))

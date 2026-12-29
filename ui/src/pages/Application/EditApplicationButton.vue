@@ -75,7 +75,8 @@ const buildSecretsTooltip =
   '\nGIT_AUTH_TOKEN=<token>, e.g. ${global.GITHUB_TOKEN}, builds a private repository'
 const healthCommandTooltip =
   'Runs in a shell inside the container, e.g. curl -f http://localhost:8000/health || exit 1\n' +
-  "Exits 0 when healthy\n$KEY reads the container's environment"
+  "Exits 0 when healthy\n$KEY reads the container's environment\n" +
+  referencesTooltip
 const memoryTooltip = 'The most memory the container may use, with no swap\nBlank for no limit'
 const cpuTooltip = 'The CPUs the container may use, e.g. 0.5 for half of one\nBlank for no limit'
 const isEditDialogOpen = ref(false)

@@ -28,6 +28,11 @@ following, by design:
   tags and git refs: deploying an older tag or ref is how to go back.
 - **A highly available manager.** Workers keep serving their applications while the manager is down; only changes
   wait for it.
+- **Keeping applications up at all costs.** Sage recovers by itself from a restart of the manager, a reboot of a worker,
+  a restart of its Docker or a brief loss of connection. An application that ends by itself stays down until you deploy it. When its own work on an application (a deploy, a backup, a restore) is cut off and
+  the result can't be confirmed, it may stop the application, show why and notify you, and you deploy it again. Losing
+  contact with a worker is never a reason to stop anything: its applications keep running, the page
+  shows that it can't be reached, and Sage looks again once the worker is back ([Recovery](backend.md#recovery)).
 - **Kubernetes.** Applications run as Docker containers, with volumes and their S3 backups.
 - **Compose stacks or workloads that need the host.** An application is one image, run as containers of its own: no
   Compose projects or sidecars, no volume shared between containers, and no host network, devices, privileged mode,
@@ -47,9 +52,13 @@ following, by design:
 
 ## Manager Runtime
 
-The container entrypoint (`app/entrypoint.sh`) first brings up the manager's own tailnet
-node — `tailscaled` in userspace networking mode, state under `/app/data/tailscale` — and
-then starts the manager process once the node has its tailnet address. The manager reads that address once as it
+The container runs two processes under [s6-overlay](https://github.com/just-containers/s6-overlay) (`app/s6/`). It
+first starts the manager's own tailnet node, `tailscaled` in userspace networking mode with its state under
+`/app/data/tailscale`, then joins the tailnet (`app/join_tailnet.sh`), and starts the manager process, the image's
+command, once the node has its tailnet address. s6 starts `tailscaled` again when it dies, while the manager runs on and
+reconnects. When the manager ends, the container does too, with its exit code. A stop signal goes to the manager alone,
+and `tailscaled` stops once the manager has ended. s6 has to be the container's process 1, so it can't run under another
+init (`docker run --init`). The manager reads that address once as it
 starts (`Tailscale`), before anything serves, and a failure stops the start; it can't change while the manager runs.
 Tailnet connections to the node's IP are delivered to
 the same port on `127.0.0.1` inside the container, so `:443`, `:80` and `:9001` need no published
@@ -101,7 +110,7 @@ The manager process starts these concurrent services from `app/main.py`:
 Startup is service-driven:
 
 - `Manager()` initializes the platform services.
-- Before serving, with only the health check up, startup sets up the domain (`Manager.setup_domain`, on the `main` lane): connect to Cloudflare (zone, tunnel, the manager's record) and get the manager's certificate, retrying a failure that clears by itself (a network error, HTTP 5xx or 429) after 1, 4 and 16 minutes and then exiting; any other failure, such as a rejected token, and a rate limit exit at once, and a still-valid certificate lets startup continue. The `connect_cloudflare` task then connects every 2 minutes; until it has, every call to Cloudflare fails at once. Once connected, it repairs the platform tunnel, its ingress and the manager's record when they drift; a changed id requests certificate renewal and Domain reconciliation, and worker observation converges every worker whose applied platform tunnel id differs. Other startup work that touches the network (release check, worker and discovery certificates, S3 backup discovery, settings checks, each reachable worker's setup, by its stamps) runs as queued tasks once the servers are up. S3 and notifications are optional.
+- Before serving, with only the health check up, startup sets up the domain (`Manager.setup_domain`, on the `main` lane): connect to Cloudflare (zone, tunnel, the manager's record) and get the manager's certificate, retrying a failure that clears by itself (a network error, HTTP 5xx or 429) after 1, 4 and 16 minutes and then exiting; any other failure, such as a rejected token, and a rate limit exit at once, and a still-valid certificate lets startup continue. The `connect_cloudflare` task then connects every 2 minutes; until it has, every call to Cloudflare fails at once. Once connected, it repairs the platform tunnel, its ingress and the manager's record when they drift; a changed id requests certificate renewal and global DNS reconciliation (`reconcile_dns`), and worker observation converges every worker whose applied platform tunnel id differs. Other startup work that touches the network (release check, worker and discovery certificates, S3 backup discovery, settings checks, each reachable worker's setup, by its stamps) runs as queued tasks once the servers are up. S3 and notifications are optional.
 - If service initialization fails, the process exits.
 
 ## Worker Runtime
@@ -157,9 +166,9 @@ while unhealthy get neither.
 An application can have a **memory limit** and a **CPU limit** (`memory_limit_mb`, `cpu_limit`; blank for none), which
 a container takes at its next Deploy: memory with no swap (Compose's `mem_limit` with an equal `memswap_limit`), so an
 application that runs past it is killed alone, inside its own limit; CPUs as a share of the worker's (`cpus`, 0.5 for
-half of one). Without a limit, a container is capped only by the applications' slice its worker's setup sets
-([Backend](backend.md)). A Deploy whose CPU limit is more than its worker's CPUs, by the worker's current report, is
-refused before it stops anything; without a current report, Docker refuses it.
+half of one). Without a limit, a container is capped only by the applications' slice its worker's setup sets. A Deploy
+whose CPU limit is more than its worker's CPUs, by the worker's current report, is refused before it stops anything;
+without a current report, Docker refuses it.
 
 `vector` and `telegraf` run with a 128 MiB memory limit, swap included: their executables are large, and the kernel keeps the pages it has read in the container's memory, which on a small worker the applications could use.
 
@@ -171,7 +180,7 @@ Each container runs on a network of its own, `sage-<container id>`, whose bridge
 first 11 characters, a prefix no other interface on a worker uses. Only Traefik joins it beside the container: Traefik
 reaches the container there by its name, also `sage-<container id>`, and keeps its own default route on the stack's
 network. The network is the container's Compose project's: a Stop or a Deploy keeps it while Traefik is on it, and it
-goes once the container is deleted ([backend](backend.md)).
+goes once the container is deleted.
 
 From its network an application reaches the Internet, Traefik on that same network and its DNS resolvers, and nothing
 private: Sage's own nftables table on the worker (`inet sage`) drops what it sends to the
@@ -218,12 +227,12 @@ before issuance of the replacement; other workers' leaves and the shared discove
 Deleting a worker also retires its leaf. Revocation can run while a worker is offline; its next setup repairs the
 remote certificate inventory. An offline removed VM still needs manual decommissioning.
 
-Renewal takes one certificate at a time under `certificate`, on the `main` lane. Each worker's copy holds that
-worker's `certificate:worker:<host>` and `worker:<host>:tls`, so the workers' copies go on in parallel.
+Renewal takes one certificate at a time under `certificate`, on the `main` lane. Each worker's copy reads a
+lock-atomic PEM and key snapshot from memory during worker control reconciliation under `worker:<host>:control`, so
+renewal and each worker's reconciliation go on in parallel.
 An individual failure is reported while other certificate owners continue. A valid leaf stays in use if ordinary
 renewal fails. Retired public leaves survive restart until revocation succeeds or they expire; their private keys
-are removed. [Certificate state and worker application](backend.md)
-are described in the backend guide.
+are removed.
 
 Let's Encrypt's [rate limits](https://letsencrypt.org/docs/rate-limits/) apply across worker certificates:
 new names share the registered-domain allowance, and repeated issuance for one exact name set has its own limit.
@@ -238,6 +247,15 @@ Current traffic and naming patterns are driven by Cloudflare, Traefik, and Tails
 - A domain is a name linked to one container, and the worker that runs it routes it to that container with its own
   Traefik: there is no hop between workers. Domains are managed on the Domains page; an application's page lists the
   linked names on each container's card.
+- A worker goes by its machine's name in Tailscale. Sage also records the machine's ID there, which a new name or address
+  leaves as it is, so that one machine can't be added as two workers. A worker is **broken** while its name is another
+  machine's or its machine has another name: Sage connects only to the machine with both, by its address, so it does
+  nothing on a broken worker, whose applications run on. It works again once its own machine has the name back, or after a **Repair**, which
+  takes the machine that has the name now. The worker's tunnel is made anew then, so that the old one
+  no longer serves its public names.
+  Every command and file Sage sends to a worker also checks first, on the machine, that its owner stamp
+  (`/opt/sage/revisions/owner`) names this Sage, this worker and this machine, and does nothing otherwise.
+  Its reports and logs carry the ID too: another machine's are refused, and a broken worker's reports, but not its logs.
 - A worker has a **subdomain** (one DNS label, unique, given when it is added) that its internal names are under.
 - Public names are proxied CNAMEs to the tunnel of the worker their container is on. Every worker's tunnel carries the
   same ingress (`*.<domain>` to Traefik, then 404), so the record alone decides the worker.
@@ -258,9 +276,15 @@ Current traffic and naming patterns are driven by Cloudflare, Traefik, and Tails
   available names to choose, which Traefik answers while the container is active (GET still reaches the application).
 
 Each Domain record owns its DNS and Traefik synchronization result. A record is synced once both effects have
-completed for its desired configuration. A parent pass on demand and every five minutes cleans orphan/old-placement
-artifacts, queues record repairs and generates discovery. A container's availability changing requests its Domains'
-applies and discovery's publication; a worker's readiness changing requests discovery's publication. Domain sync status remains separate from the derived discovery availability flag.
+completed for its desired configuration. Per-worker control reconciliation (`reconcile_worker`, on demand and every
+two minutes under `worker:<host>:control`) converges Traefik networks, certificates, domain routing files (including
+orphan removal) and discovery files in one ordered pass. Traefik loads all its files or none, and runs each as a
+template, so a Domain's file it couldn't read is never written: that Domain shows the error and keeps its last file,
+unless that one can't be read either and is removed. Global DNS reconciliation (`reconcile_dns`, on demand and
+every five minutes under `cloudflare`) cleans orphaned domain DNS records, syncs drifted public domain CNAMEs and
+discovery DNS records, and checks workable workers for Cloudflare drift. A container's availability changing wakes
+reconciliation; a worker's readiness changing wakes reconciliation. Domain sync status remains separate from the
+derived discovery availability flag.
 
 ### Cloudflare Resources
 
@@ -273,11 +297,11 @@ characters on Cloudflare's Free plan, which has no record tags.
 | --- | --- |
 | The platform's tunnel, run by `cloudflared-discovery` on every worker: created at start, and never deleted with a worker | `sage-<domain>` |
 | Each worker's own tunnel, run by its `cloudflared`: created when the worker is set up, deleted when it is removed | `sage-<domain>-<hostname>` |
-| `discovery.<domain>`, a proxied CNAME to the platform's tunnel, its one record (any other with its comment is deleted), written by `publish_discovery_dns` | `sage-tunnel` |
+| `discovery.<domain>`, a proxied CNAME to the platform's tunnel, its one record (any other with its comment is deleted), written by `reconcile_dns` | `sage-tunnel` |
 | `<TS_NAME>.core.<domain>`, an A record to the manager's tailnet IP | `sage-manager` |
-| `*.<subdomain>.int.<domain>`, an A record to the worker's tailnet IP: kept while the worker is offline, so its names work again as soon as it is back, and deleted when it is removed | `sage-worker-<hostname>` |
-| `discovery.int.<domain>`, an A record to the tailnet IP of each worker reachable and set up, written by `publish_discovery_dns`: kept while that is not known yet: for two minutes after the manager starts, and while it is cut off from the tailnet; kept too while the worker answers only through its tunnel | `sage-discovery-<hostname>` |
-| Each public name linked to a container, a proxied CNAME to its worker's tunnel, written by its Domain's `apply_domain` | `sage-domain-<id>` |
+| `*.<subdomain>.int.<domain>`, an A record to the worker's tailnet IP: kept while the worker is offline, so its names work again as soon as it is back, unless another worker has its subdomain by then; deleted when it is removed | `sage-worker-<hostname>` |
+| `discovery.int.<domain>`, an A record to the tailnet IP of each worker reachable and set up, written by `reconcile_dns`: kept while that is not known yet: for two minutes after the manager starts, and while it is cut off from the tailnet; kept too while the worker answers only through its tunnel | `sage-discovery-<hostname>` |
+| Each public name linked to a container, a proxied CNAME to its worker's tunnel, written by `reconcile_dns` | `sage-domain-<id>` |
 | `_acme-challenge.<name>`, a TXT record while a certificate is issued | `sage-acme-challenge` |
 
 After a change of domain, account or `TS_NAME`, the previous domain's or name's resources stay in Cloudflare until
@@ -295,17 +319,16 @@ Cloudflare's Free quota is 200 records per zone; some Free zones have a 1,000-re
 not by itself increase the API allowance. See [Cloudflare's DNS quotas](https://developers.cloudflare.com/dns/manage-dns-records/#dns-records-quota).
 
 The API allows 1,200 requests per five minutes per user, shared across tokens and dashboard activity. Exceeding it
-can block calls for five minutes with HTTP 429. The Domain pass lists the zone and the account's tunnels once each
-and reuses them for its cleanup and its comparison: two calls with one page per list, every five minutes. Discovery's
-DNS publication lists the zone once; a Domain's apply lists the zone and looks up its worker's tunnel. Writes happen
-only on drift; record repairs, worker setup, certificates and other operations add calls. Sage applies no proactive rate limiter.
+can block calls for five minutes with HTTP 429. Global DNS reconciliation (`reconcile_dns`, on demand and every five
+minutes under `cloudflare`) lists the zone and the account's tunnels once each and reuses them for orphan cleanup,
+domain CNAMEs, discovery DNS and worker Cloudflare drift: two calls with one page per list per pass. Writes happen
+only on drift; worker setup, certificates and other operations add calls. Sage applies no proactive rate limiter.
 See [Cloudflare's API limits](https://developers.cloudflare.com/fundamentals/api/reference/limits/).
 
 Retryable requests use bounded retries and honor a valid `Retry-After` minimum wait when supplied. Long provider
-delays extend the operation. A final Domain apply failure appears in its sync error, task history and an error
-notification; a failed discovery pass reports its error in task history and a notification without overwriting
-successful Domain proofs. Record quota failures also surface as errors. Scheduled or manual synchronization can
-retry once capacity is available; Sage does not increase the provider's quotas.
+delays extend the operation. A DNS or route write failure appears in the Domain's sync error, task history and an error
+notification without overwriting conforming proofs on unaffected domains. Record quota failures also surface as errors.
+Scheduled or manual reconciliation retries once capacity is available; Sage does not increase the provider's quotas.
 
 ### Domain Types
 
@@ -370,7 +393,7 @@ which its network can't reach, so the call times out.
 
 Inside an allowed application's network the name is an alias of Traefik's attachment there, so Docker's DNS answers
 it with Traefik on that same network. Traefik tells the caller by its network's subnet, from the Domain's own file on
-the caller's worker (`traefik/dynamic/domain-<id>.yml`, which the Domain's apply writes on its own worker and on each
+the caller's worker (`traefik/dynamic/domain-<id>.yml`, which `reconcile_worker` writes on its own worker and on each
 worker with a container of an application it allows):
 
 - A name routed on that worker goes to the Domain's own service, with its headers and allowed origins. The application
@@ -379,8 +402,8 @@ worker with a container of an application it allows):
   Domain's route admits it as the tailnet and ends TLS. The application sees the calling worker's tailnet address.
 
 Those files are the Domain's, so a change to what it allows, to its name, to where its callers run or to a caller's
-subnet shows it syncing and then synced like any edit, a failure to write one is its apply's error, and the Domain pass
-retries it within five minutes. Rewriting a file can interrupt the name's routes for a moment. A change to the names
+subnet shows it syncing and then synced like any edit, a failure to write one is its route error, and `reconcile_worker`
+retries it within two minutes. Rewriting a file can interrupt the name's routes for a moment. A change to the names
 an application may call attaches Traefik to its network again, so that application's own names pause for about a
 second on that worker.
 
@@ -415,7 +438,7 @@ it. For Pocket ID that is `TRUST_PROXY` with those ranges. Two settings look rig
 Each HTTP Domain has an optional **Allowed origins** field, one origin per line. Blank allows its own current
 HTTPS origin. Use full origins such as `https://app.example.com` or `http://localhost:5173`, without a path; `*`
 allows any origin. The standard `null` origin token is also accepted. Names, default ports and root URLs are
-normalized when saved. Clearing an override restores the implicit own origin.
+normalized when saved, and a host with `{` or `}` is refused. Clearing an override restores the implicit own origin.
 
 For a frontend at `https://app.example.com` calling service `app-api`, assign that service to backend Domains
 `app-api-1.example.com` and `app-api-2.example.com` and put `https://app.example.com` in each backend's allowed
@@ -443,8 +466,15 @@ browser, or none if it sends none. `X-Frame-Options` stays Sage's; browsers igno
 `frame-ancestors`. A change holds only header names and values: another name, or a value that is empty or the
 default, is dropped without an error, so every other security header always sends at least its default; a header Sage
 can't send (an `X-` name that isn't a header token, a
-value over one line or too long, a name given twice) is refused. Sage's headers replace the application's own ones of
-the same name. They are part of each Domain's route and its fingerprint, so an edit that changes them applies its
+value over one line, too long, not plain ASCII or with a `{{`, a name given twice) is refused. Sage's headers replace the application's own ones of
+the same name.
+
+A value can hold [env references](#env-references), whose values anyone who gets a response can read. They are filled in
+as the route is written, from the env saved now rather than the one deployed, so an env edit applies again the routes
+that refer to env values, without a Deploy. A reference that isn't set, or one that leaves a header blank or with text
+that can't be sent, puts the application's HTTP Domains in error with why, and their last routing files stay.
+
+The headers are part of each Domain's route and its fingerprint, so an edit that changes them applies its
 Domains, and a changed default reaches every Domain through the Domain pass. TCP names send none.
 
 Discovery remains readable from any origin. A Domain's `HEAD /ping` latency probe also allows any origin, exposes
@@ -479,8 +509,9 @@ Core entities:
 Its sensitive fields are encrypted with `ENCRYPTION_KEY` (Fernet, `services/db/encryption.py`).
 Bootstrap initializes the cipher explicitly before encrypted storage access; importing value rules or
 DB fields does not read the key or open storage. The
-same key encrypts every backup, platform and volume alike, in one format (`utils/archive.py`
-on the manager, `backup.sh` and `restore_stage.sh` on workers): `openssl enc -aes-256-cbc
+same key encrypts platform backups, and one derived from it volume backups (`volume_key`): their workers hold that one
+while a backup or restore runs, and it can't be turned back into `ENCRYPTION_KEY`. Both have one format
+(`utils/archive.py` on the manager, `backup.sh` and `restore_stage.sh` on workers): `openssl enc -aes-256-cbc
 -pbkdf2`, then a 32-byte HMAC-SHA256 trailer that is checked before anything is decrypted.
 Files stream through the `openssl` in the image, so memory stays flat however large a
 backup is. The key can't change after the first boot: the settings rows are written on the first boot and decrypted on every
@@ -494,25 +525,36 @@ Relationships are centered on:
 - domain -> the applications allowed to call it
 - worker -> containers, internal/TCP domains, events
 
-The [model writer index](operations.md#model-writer-index) lists every model's direct, queued and implicit
-writers. The [flow diagrams](operations.md) show how scheduler, route and startup work reach them.
-
 ### Env References
 
-An application's env, build args, build secrets, command and [files](#application-files) can refer to env values by level: `${global.KEY}` (the
+An application's env, build args, build secrets, command, health check command, [files](#application-files) and [response headers](#response-headers) can refer to env values by level: `${global.KEY}` (the
 global env, set from the Applications page), `${project.KEY}` (its project's env) and `${app.KEY}` (the application's
-own env). The level's name is read in any case (`${APP.KEY}`), the key as written. Any other `${…}` is plain text, so
-shell, Compose and config syntaxes pass through (`values/references.py`).
+own env). The level's name is read in any case (`${APP.KEY}`), the key as written. Any other `$` is plain text, so
+shell, Compose and config syntaxes pass through (`values/references.py`), and Sage escapes it in what Compose reads
+(`services/containers/rendering.py`).
 
-Each level's lines are read top to bottom, a line able to refer to the levels above its own and to its own lines above
-it:
+An env, build args and build secrets are read as `python-dotenv` reads a `.env` file (`values/key_values.py`), and text
+it can't read, such as an open quote, is refused when it is saved:
+
+| Written | Value |
+| --- | --- |
+| `A=abc #def` | `abc`: a `#` after a space starts a comment |
+| `A=abc#def`, `A="abc #def"`, `A='abc #def'` | the `#` is kept |
+| `A="a\nb"`, `A="a\"b"` | a line break, a `"`: double quotes resolve these escapes, single quotes only `\'` and `\\` |
+| a quoted value over several lines | all its lines |
+
+The text is read before its references are filled in, so what a reference gives is never read as a quote, a comment or
+another line of it.
+
+Each level is read top to bottom, a value able to refer to the levels above its own and to the keys above it in its
+own:
 
 | Text | Refers to |
 | --- | --- |
 | The global env | its lines above |
 | A project's env | the global env, its lines above |
 | An application's env | the global and project envs, its lines above |
-| Build args, build secrets, command, files | all three |
+| Build args, build secrets, command, health check command, files, response headers | all three |
 
 A value is used without its surrounding quotes. A reference that isn't set (a key its level lacks, a line below, a
 level the text can't refer to) refuses the Deploy, naming it, while a missing reference inside the global or project
@@ -552,37 +594,66 @@ They stay read-only because a single-file mount can't serve an application that 
 application saves by writing a new file and renaming it over the old one, which fails over a mounted file. It keeps
 that config in a volume instead.
 
-A file's path is absolute and written as it resolves (no `.` or `..` part, doubled or trailing `/`), one file to a
-path. A file can't share a volume's path and nothing can be mounted under a file's path, while a file under a
+A file's or a volume's path is absolute and made of letters, digits, `.`, `_` and `-` between single `/`, without a `.`
+or `..` part, and each path is used once in an application. A file can't share a volume's path and nothing can be mounted under a file's path, while a file under a
 volume's path is mounted over it (leaving an empty file of that name in the volume). A file holds at most 256 KiB of
-UTF-8 text and an application's files 1 MiB together (`services/applications/rules.py`).
+UTF-8 text and an application's files 1 MiB together (`values/mounts.py`).
 
 ## Platform Backup And Restore
 
 A platform backup is the configuration: the database without its history (container and worker events,
-notifications, tasks) and without the Backup rows, whose completed backups are rebuilt from the store's listing. It is
-taken twice a day and from the Backups page, while other work goes on, and is encrypted into the configured S3 store.
-An optional single-line note (entered with a manual backup or edited on a completed one) is stored beside the archive as
-plain JSON (`<archive>.meta.json`), omitted when blank, so it survives platform restores and store discovery.
+notifications, tasks), without the builds, whose images are found again in their registry or built again, and without
+the Backup rows, whose completed backups are rebuilt from the store's listing. It is taken every 3 hours when the
+configuration changed, at least once a day, and from the Backups page, while other work goes on, is encrypted into the
+configured S3 store and read back from there. One that Sage took by itself is kept for 14 days, one taken by hand for 60, and the newest 3 (`BACKUPS_ALWAYS_KEPT`) however old they are. A Sage
+with nothing configured takes none by itself and deletes none.
+
+Each worker also holds one encrypted copy of the same content, `/opt/sage/backup/<name>`, for what isn't in S3 yet. The
+control pass writes it again within about two minutes of a change, and its name says when it was taken and, by the start of
+the content's hash, what it holds. The worker's page shows it as its platform backup. The key stays on the manager. A new Sage in place of a lost one, with the same
+`ENCRYPTION_KEY` and `DOMAIN` and nothing configured yet, finds these copies with Look on workers on the Backups page
+(`discover_config_copies`): it reads the owner stamp and the names in that folder on every machine of the tailnet that
+answers, and lists those of its own domain among the backups, held in memory until it restarts. They can only be
+restored, without S3 too.
+Every S3 archive has a plain JSON metadata file beside it (`<archive>.meta.json`). It holds an optional single-line
+note and, for [volume backups](volume-backups.md), the original `project`, `application`, `volume` and `worker` names,
+whether it was scheduled (`automatic`) and how it was taken (`method`: `files` or `command`). An archive's size is read
+from the store.
+Clearing a note keeps the file. If writing the metadata fails, Sage tries to remove the archive and reports failure.
+Discovery lists archives with missing or invalid metadata as corrupted. Only deletion is available for those archives,
+and they do not count towards the newest 3 kept indefinitely.
 
 A restore puts a backup's configuration in place of the current one:
 
 - A restore is refused while another change is being saved. From the request on, Sage refuses every other change and
   the workers' reports, and the UI shows an overlay. The tasks queued before it finish first; then the restore runs
   alone.
-- It installs the backup with a fresh state generation, keeps the S3 settings in use (every other setting comes from
-  the backup) and starts the history and the backup list empty. Sage then starts its work as it does at startup, which
-  lists the store's backups again. A backup that can't be installed leaves the database as it was and still runs the
-  startup checks to reconcile any follow-ups refused while waiting.
+- It installs the backup with a fresh state generation, keeps the S3 settings in use, if there are any (every other
+  setting comes from the backup) and starts the history and the backup list empty. Sage then starts its work as it does at startup, which
+  lists the store's backups again. The backup is
+  checked and migrated in a file of its own and then copied in at once, so a failure or a kill leaves the old database or
+  the restored one, never one in between. A restore that fails before that still runs the startup checks to reconcile any
+  follow-ups refused while waiting.
+- The database from before stays beside it as `data.db.restore-<time>` for 14 days, for safety only. There is no supported way to
+  put it back: to go back, restore the platform backup taken just before.
 - Each container with a record on its worker from before the restore, running or not, is stopped once its worker
   reports, and shows an error until it is deployed again. This includes recovering onto a new volume while the workers
-  kept serving: the applications are down until they are deployed.
-- A container that isn't in the restored configuration is removed from its worker with its volumes' data, once an
-  operation it was in the middle of has had its time to end. A Domain that isn't in it has its route and DNS records
-  removed.
+  kept serving. The applications are down until they are deployed. A platform restore leaves the worker's volume
+  data in place, so an [incomplete volume restore](volume-backups.md#if-a-restore-does-not-finish) still needs
+  acknowledgement before deployment.
+- A container that isn't in the restored configuration is stopped once its worker reports, with a notice, and its whole
+  folder stays on the worker, `.env` included: its values may be nowhere else. Restoring a backup that has the container brings
+  its entry back, and a Deploy then uses the data again. Sage deletes a container it has no entry for, with its data, only
+  if it was placed since the last platform restore, as one a Force Delete left. The folder of a volume that isn't in it stays
+  too: a Deploy deletes one it has no entry for only if the last Deploy, made since that restore, mounted it. From a look every
+  ten minutes, the worker's page lists the folders kept of such containers and the application's page such volumes, each to be deleted there; a volume can also be added back, as
+  a new one with its old ID, which the next Deploy mounts with its data. Deleting
+  the worker or the container deletes them too. A folder Sage deletes is first moved to the worker's temp folder (`/opt/sage/tmp`) in one step, so that a
+  deletion that is cut off never leaves a part of the data in its place; what is left there goes with the daily cleanup. A Domain that isn't in it has its route and DNS records removed.
 - Workers in the restored configuration keep their stack; each is set up again only where its stamps differ.
 - A worker that isn't in the restored configuration is left as it is: unmanaged, with its stack and containers still
-  running, until it is cleaned up by hand.
+  running, until it is cleaned up by hand. Added again, it is managed again, and the containers on it that aren't in the
+  configuration are stopped, with their folders kept.
 
 ## Project And Application Export, Import And Clone
 
@@ -592,11 +663,9 @@ is named, and `GET /projects/{project}/applications/{application}/export`). The 
 landscape needs to run it: a project's label, description and variables, and each application's settings, variables,
 build arguments and secrets, start command, response headers, health check, limits, volumes (path, backup schedule
 and commands) and files (path and content). The
-applications in a project keep their names. `sage` is the release that wrote it. A file is read in the shape the
-running release writes: a field it lacks that can be blank (a description, a command, a health check, a backup
-schedule, the files) takes blank, its default, so an older release's file imports; a field every release writes (a name, a
-label, the type, a path) missing, a field the running release doesn't know (a newer release's) or a value of the wrong
-type fails the import with the reason, and the file is corrected by hand.
+applications in a project keep their names. `sage` is the release that wrote it. A field that can be blank
+(a description, a command, a health check, a backup schedule, the files) is optional and blank when the file lacks it. Any
+other missing field (a name, a label, the type, a path), an unknown one or a value of the wrong type fails the import with the reason, and the file is corrected by hand.
 
 Variables, build arguments and build secrets keep their keys with empty values (`keys_only` in
 `values/key_values.py`): every `KEY=value` line becomes `KEY=`, an inline comment going with its value, while comment
@@ -654,10 +723,12 @@ limited to 256 MiB of data and all shards together to 2 GiB or 10% of the data v
 retention. Over a limit, the oldest lines go first (by timestamp), down to 90% of it and never below a
 container's newest 1,000 lines. The check runs after writes (at most every 30 s) and in the daily cleanup.
 The task logs have the same limit as a container's shard and count towards the total.
+The limits count the data in the files. After lines are deleted, by a trim or the daily cleanup, a file more than twice
+its data (`LOG_SHARD_VACUUM_RATIO`) is rewritten to give its space back, which briefly needs free space for the data left.
 
 ## Pushed Updates
 
-The UI keeps one Socket.IO connection to the manager (`/api/socket.io`) and follows topics over it instead of polling: the manager's status (`info`), the workers (`workers`, and one worker as `worker:<hostname>`), an application (`application:<project>/<name>`), the domains (`domains`), the builds and registries (`builds`), the tasks (`tasks`, and the finished ones as `task-history`), the backup and discovery status, the platform backups (`backups`), a container's or a worker's events (`container-events:<container id>`, `worker-events:<hostname>`), the release, the notifications and the logs (a task's, an application's and the requests). A page loads a topic from its REST route, and the manager pushes the whole state of a state topic each time it changes and each new row of a feed (a notification, a finished task, an event) as it is stored; the page loads again each time the socket connects, so it makes up for what it missed. Socket.IO reconnects and falls back from WebSocket to long-polling by itself, a heartbeat every 10 s shows in an indicator at the top left of the UI, and a connection from another origin is refused. See [backend.md](backend.md) and [frontend.md](frontend.md).
+The UI keeps one Socket.IO connection to the manager (`/api/socket.io`) and follows topics over it instead of polling: the manager's status (`info`), the workers (`workers`, and one worker as `worker:<hostname>`), an application (`application:<project>/<name>`), the domains (`domains`), the builds and registries (`builds`), the tasks (`tasks`, and the finished ones as `task-history`), the backup and discovery status, the platform backups (`backups`), backups of configured volumes (`volume-backups:<volume id>`) and unknown volumes (`unknown-backups`), a container's or a worker's events (`container-events:<container id>`, `worker-events:<hostname>`), the release, the notifications and the logs (a task's, an application's and the requests). A page loads a topic from its REST route, and the manager pushes the whole state of a state topic each time it changes and each new row of a feed (a notification, a finished task, an event) as it is stored; the page loads again each time the socket connects, so it makes up for what it missed. Socket.IO reconnects and falls back from WebSocket to long-polling by itself, a heartbeat every 10 s shows in an indicator at the top left of the UI, and a connection from another origin is refused. See [backend.md](backend.md) and [frontend.md](frontend.md).
 
 What is pushed, and what the API keeps:
 - **A topic is for changes a page did not make:** a background task, the manager's own checks, or another tab. Examples: a container's status while a deploy runs and when it goes to error (`application:<project>/<name>`); a worker going offline or coming back (`workers`, `worker:<hostname>`); a settings check ending (`info`); a worker removed by its background task while its page is open (the topic answers 404 and the page shows not found).
@@ -672,18 +743,15 @@ APScheduler is a pure cron/interval trigger: each scheduled coroutine only calls
 - the workers' observation, which requests their setups and stack repairs, and their paths
 - the look at every container's state, and the listing of each worker's container records
 - scheduled volume backup dispatch
-- the Domain pass, which removes what Domains left behind, applies those that drifted, publishes discovery and sets up
-  again a worker whose own tunnel or record in Cloudflare drifted
+- per-worker control reconciliation (`reconcile_worker`, every two minutes under `worker:<host>:control`), which converges Traefik networks, certificates, domain routing files and discovery files
+- global DNS reconciliation (`reconcile_dns`, every five minutes under `cloudflare`), which removes orphaned domain DNS records, syncs drifted public domain CNAMEs and discovery DNS, and sets up again a worker whose own tunnel or record in Cloudflare drifted
 - Cloudflare's connection, which finds what startup did not and repairs the platform tunnel and the manager's record
 - the metrics flush
 - the settings checks and the release check
 - platform backup scheduling
 - the daily summary, cleanup and certificate renewal
 
-All execution and mutual exclusion live in an in-memory operation queue on the `Manager` singleton (`app/utils/queue.py`). Routes (deploy, stop, delete, backup, restore, worker removal and reboot) and the cron triggers above enqueue through the same `add_task` path; a single one-second dispatcher starts each pending task whose scopes conflict with no running task and no task queued before it. See [backend.md](backend.md) for the queue model and execution semantics.
-
-For the visual execution flows, exact schedules, complete task catalog and synchronous model writers, see
-[Scheduler and data writes](operations.md).
+All execution and mutual exclusion live in the operation queue on the `Manager` singleton (`app/utils/queue.py`), which works in memory and stores its tasks as they are accepted, start and end. Routes (deploy, stop, delete, backup, restore, worker removal and reboot) and the cron triggers above enqueue through the same `add_task` path; a single one-second dispatcher starts each pending task whose scopes conflict with no running task and no task queued before it. See [backend.md](backend.md) for the queue model and execution semantics.
 
 ## Service Pattern
 

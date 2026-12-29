@@ -56,6 +56,7 @@ function running(id: string, name = 'deploy'): QueueTask {
     queued_at: '2026-01-01T12:00:00',
     started_at: '2026-01-01T12:00:00',
     quiet: false,
+    dropped_by_restart: false,
     after: null,
   }
 }
@@ -345,11 +346,34 @@ describe('preparing to stop', () => {
     const { wrapper, topics } = await mountPage('paused')
     topics.topic('tasks').push({ running: [running('a')], queued: [] })
 
-    topics.topic('tasks').push({ running: [], queued: [running('b'), running('c')] })
+    topics.topic('tasks').push({
+      running: [],
+      queued: [
+        { ...running('b', 'backup'), dropped_by_restart: true },
+        { ...running('c', 'restore'), dropped_by_restart: true },
+      ],
+    })
     await flushPromises()
 
     expect(wrapper.text()).toContain('Safe to stop.')
     expect(wrapper.text()).toContain('2 waiting actions will be dropped.')
+  })
+
+  it('counts only the waiting actions a restart drops, and says nothing without any', async () => {
+    const { wrapper, topics } = await mountPage('paused')
+    const kept = [running('a', 'deploy'), running('b', 'prune_worker')]
+
+    topics.topic('tasks').push({
+      running: [],
+      queued: [...kept, { ...running('c', 'backup'), dropped_by_restart: true }],
+    })
+    await flushPromises()
+    expect(wrapper.get('[data-waiting]').text()).toBe('1 waiting action will be dropped.')
+
+    topics.topic('tasks').push({ running: [], queued: kept })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Safe to stop.')
+    expect(wrapper.find('[data-waiting]').exists()).toBe(false)
   })
 
   it('says why the tasks could not be loaded instead of loading forever', async () => {

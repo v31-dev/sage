@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import time
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -13,7 +14,8 @@ import config
 from services.applications.deploy_input import capture_deploy_config
 from services.builds.commands import INTERRUPTED
 from services.builds.decisions import build_hash
-from services.db.models import Application, Build, Container, Instance, Project, Worker
+from services.containers.targets import Containers
+from services.db.models import Application, Build, Container, Instance, Project, Task, Worker
 from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.lifecycle import Refused
 from services.tailscale import Tailscale
@@ -23,9 +25,11 @@ from services.workers import commands as worker_commands
 from services.workers.decisions import WorkerFacts, decide_worker, report_of
 from services.workers.rendering import BUILD_UNIT, LOCAL_REGISTRY, build_scope
 from services.workers.state import Workers
-from tests.services.manager.test_containers import BUILT, MANAGER, SHA, Lifecycle
+from tests.services.manager.test_containers import BUILT, MANAGER, NEW_BOOT_ID, SHA, Lifecycle
 from tests.services.manager.test_containers import Worker as ShellWorker
-from tests.services.manager.test_containers import deployed, events, intent, place, placement_file, report_memory, worker_record
+from tests.services.manager.test_containers import (crash_after_outcome, deployed, events, intent, place, placement_file, report_memory,
+                                                    report_runtime, restart, run_deploy, worker_record)
+from utils.cancel import cancel_token, cancellable_sleep
 from utils.common import utcnow
 from utils.errors import Conflict
 from utils.logging import TaskFailed, task_id
@@ -207,8 +211,6 @@ class TestDeploy:
 class TestFailures:
   async def test_a_rendering_failure_after_begin_build_settles_the_row_and_refuses_the_deploy(
           self, manager, worker_host, container, git, builder, running, notices, monkeypatch):
-    from dataclasses import replace
-
     from services.applications.deploy_input import capture_deploy_config
 
     bad = replace(capture_deploy_config(git.id), docker_auth_config='{"cliPluginsExtraDirs":123}')
@@ -224,7 +226,7 @@ class TestFailures:
     manager.add_tasks(
         manager.build_request(git, "w1", bad, build_id),
         manager.lifecycle_request(container, "deploy", manager.deploy_container, {"deploy": bad}, {"build": build_id},
-                                  after=build_id, intent_params={"build": build_id}))
+                                  after=build_id))
     await drain(manager)
     build = build_of(build_id)
     assert build.status == "failed" and "cliPluginsExtraDirs" in build.reason
@@ -294,7 +296,7 @@ class TestFailures:
     manager.request_deploy(container.id)
     await drain(manager)
     failed = Build.select().where(Build.status == "failed").get()
-    assert "What earlier builds left running could not be stopped" in failed.reason
+    assert "exit code 1" in failed.reason
     assert not (worker_host.state / "ls-remote-arguments").exists()
 
   async def test_a_failed_upload_of_the_build_script_removes_the_secrets_already_written(
@@ -322,6 +324,16 @@ class TestFailures:
     assert (build.status, build.reason) == ("cancelled", "it was cancelled")
     assert (worker_record(container), worker_host.runtime(container)) == (deployed(container), running)
     assert events(container)[-1][2] == {"refusal": "build_failed", "detail": "it was cancelled"}
+
+  async def test_a_build_interrupted_by_shutdown_records_interrupted_and_cleans_up_under_shield(
+          self, manager, worker_host, container, git, builder, running):
+    worker_host.cancels_at = "ls-remote"
+    worker_host.cancels_shutdown = True
+    manager.request_deploy(container.id)
+    await drain(manager)
+    [build] = Build.select()
+    assert (build.status, build.reason) == ("interrupted", "Sage restarted while it ran")
+    assert not any(Path(config.WORKER_TMP_DIR).glob("build-*"))
 
   async def test_a_pull_from_the_registry_that_fails_is_refused_with_a_notice(
           self, manager, worker_host, container, git, builder, running, notices):
@@ -357,14 +369,14 @@ class TestPrepare:
   """The Deploy runs its build only when it succeeded with the Deploy's own inputs."""
 
   async def deploy(self, manager, container, build_id):
-    await manager.deploy_container(container.id, capture_deploy_config(container.application_id), build_id)
+    await run_deploy(manager, container, capture_deploy_config(container.application_id), build_id)
 
   async def built(self, manager, container, git):
     manager.add_task(**manager.build_request(git, "w1", capture_deploy_config(git.id), "b1"))
     await drain(manager)
     return build_of("b1")
 
-  async def test_a_build_gone_or_of_other_inputs_refuses_it_untouched_without_a_notice(
+  async def test_a_build_gone_or_of_other_inputs_refuses_it_untouched_with_a_notice(
           self, manager, worker_host, container, git, builder, running, notices):
     await self.built(manager, container, git)
     Application.update(args="CHANGED=1").where(Application.id == git.id).execute()
@@ -372,8 +384,22 @@ class TestPrepare:
       await self.deploy(manager, container, "b1")
     with pytest.raises(TaskFailed, match="no image of its inputs was built for it"):
       await self.deploy(manager, container, "gone")
-    assert (worker_record(container), worker_host.runtime(container), notices()) == (deployed(container), running, [])
+    assert (worker_record(container), worker_host.runtime(container)) == (deployed(container), running)
+    assert notices() == [(
+        "error",
+        "Deploy of Demo / Web on w1 was refused, so it was left as it was: no image of its inputs was built for it.",
+        f"{MANAGER}/projects/demo/web")]
     assert not (worker_host.state / "pulled").exists()
+
+  async def test_a_build_that_failed_before_recording_its_row_sends_no_second_notice_from_its_deploy(
+          self, manager, worker_host, container, git, builder, running, notices):
+    manager.request_deploy(container.id)
+    build_id = manager.task_queue.snapshot()["queued"][0]["task_id"]
+    worker_commands.update_worker("w1", {"builds": False})
+    await drain(manager)
+    assert build_of(build_id) is None
+    assert events(container)[-1] == ("deploy", "rejected", {"refusal": "build_failed"})
+    assert len(notices()) == 1 and "could not be built" in notices()[0][1]
 
   async def test_an_edit_outside_the_build_inputs_still_runs_the_build(self, manager, worker_host, container, git, builder):
     await self.built(manager, container, git)
@@ -415,7 +441,8 @@ class TestRequests:
     manager.request_deploy(container.id)
     assert queued(manager)[0][3]["hostname"] == "w1"
     other = Container.create(application=application, worker=Worker.create(hostname="w4", subdomain="grey"))
-    manager.task_queue.cancel(scope="worker")
+    for task in list(manager.task_queue.snapshot()["queued"]):
+      manager.task_queue.cancel_task(task["task_id"])
     manager.add_task(task=manager.discover_builds, key=("discover_builds", "w2"), scopes={build_scope("w2")}, executor="main",
                      params={"hostname": "w2"})
     manager.request_deploy(other.id)
@@ -434,14 +461,7 @@ class TestRequests:
           self, manager, worker_host, container, git, builder, application, monkeypatch):
     other = Container.create(application=application, worker=Worker.create(hostname="w2", subdomain="blue"))
     third = Container.create(application=application, worker=Worker.create(hostname="w3", subdomain="green"))
-    real, release = worker_host.exec_command, asyncio.Event()
-
-    async def held(hostname, command, **options):
-      if command.endswith("/build.sh"):
-        await release.wait()
-      return await real(hostname, command, **options)
-
-    monkeypatch.setattr(worker_host, "exec_command", held)
+    release = hold_builds(worker_host, monkeypatch)
     manager.request_deploy(container.id)
     first = manager.task_queue.snapshot()["queued"][0]["task_id"]
     manager.task_queue.dispatch_tick()
@@ -456,7 +476,7 @@ class TestRequests:
     assert sorted(build.status for build in Build.select()) == ["cancelled", "succeeded"]
     assert build_of(first).status == "cancelled"
     assert events(container)[-1][2] == {"refusal": "build_failed", "detail": "it was cancelled"}
-    assert events(other)[-1][2] == {"refusal": "build_missing"}
+    assert events(other)[-1][2] == {"refusal": "build_failed", "detail": "it was cancelled"}
     assert worker_record(third).applied.build not in (None, first)
 
   def test_a_build_queued_or_running_shows_on_the_application_and_its_deploy_waits_for_it(self, manager, container, git, builder):
@@ -477,14 +497,7 @@ class TestRequests:
     assert [entry[0] for entry in queued(manager)] == ["stop", "stop"]
 
   async def test_stop_all_cancels_the_running_build(self, manager, worker_host, container, git, builder, monkeypatch):
-    real, release = worker_host.exec_command, asyncio.Event()
-
-    async def held(hostname, command, **options):
-      if command.endswith("/build.sh"):
-        await release.wait()
-      return await real(hostname, command, **options)
-
-    monkeypatch.setattr(worker_host, "exec_command", held)
+    hold_builds(worker_host, monkeypatch)
     manager.request_deploy(container.id)
     manager.task_queue.dispatch_tick()
     while not Build.select().where(Build.sha.is_null(False)).exists():
@@ -509,7 +522,9 @@ class TestResume:
     manager.request_deploy(container.id)
     [(_, _, build_id, _)] = [entry for entry in queued(manager) if entry[0] == "deploy"]
     await drain(manager)
-    assert seen == [("deploy", {"build": build_id})]
+    [(name, params)] = seen
+    assert (name, params) == ("deploy", {"task": params["task"], "build": build_id,
+                                         "inputs": capture_deploy_config(git.id).content_hash})
     row = Container.get_by_id(container.id)
     assert (row.intent, row.intent_params) == (None, None)
 
@@ -517,25 +532,22 @@ class TestResume:
     manager.request_deploy(container.id)
     await drain(manager)
     build_id = worker_record(container).applied.build
-    Container.update(intent="deploy", intent_params={"build": build_id}).where(Container.id == container.id).execute()
+    intend(container, build_id)
     manager.request_deploy(container.id, resume=True)
     assert [(name, after, params.get("build")) for name, _, after, params in queued(manager)] == [("deploy", None, build_id)]
     await drain(manager)
     assert Build.select().count() == 1 and worker_record(container).applied.build == build_id
 
-  @pytest.mark.parametrize("change", ["none", "gone", "failed", "inputs"])
+  @pytest.mark.parametrize("change", ["none", "gone", "different build inputs"])
   async def test_a_resume_without_a_build_of_its_inputs_is_not_deployable(self, manager, worker_host, container, git, builder, change):
     manager.request_deploy(container.id)
     await drain(manager)
     build_id = worker_record(container).applied.build
-    params = None if change == "none" else {"build": build_id}
+    intend(container, None if change == "none" else build_id)
     if change == "gone":
       Build.delete().execute()
-    elif change == "failed":
-      Build.update(status="failed").execute()
-    elif change == "inputs":
-      Application.update(path="other/Dockerfile").where(Application.id == git.id).execute()
-    Container.update(intent="deploy", intent_params=params).where(Container.id == container.id).execute()
+    elif change == "different build inputs":
+      Build.update(build_hash="f" * 64).execute()
     with pytest.raises(ValueError, match="no image of its current inputs was built for it"):
       manager.request_deploy(container.id, resume=True)
     assert manager.task_queue.snapshot()["queued"] == []
@@ -543,11 +555,240 @@ class TestResume:
   async def test_a_resume_while_the_build_worker_is_offline_is_asked_again_later(self, manager, worker_host, container, git, builder):
     manager.request_deploy(container.id)
     await drain(manager)
-    Container.update(intent="deploy", intent_params={"build": worker_record(container).applied.build}).where(
-        Container.id == container.id).execute()
+    intend(container, worker_record(container).applied.build)
     Workers().record_setup("w1", None)
     with pytest.raises(Conflict, match="worker w1, which built its image, is not online"):
       manager.request_deploy(container.id, resume=True)
+
+  async def test_a_deploy_done_before_a_crash_is_not_asked_again_though_its_build_worker_is_offline(
+          self, manager, worker_host, container, git, builder, monkeypatch):
+    manager.request_deploy(container.id)
+    with crash_after_outcome(monkeypatch):
+      await drain(manager)
+    record = worker_record(container)
+    assert intent(container) == "deploy"
+    Workers().record_setup("w1", None)
+    await restart(worker_host, container)
+    assert (intent(container), worker_record(container), Build.select().count()) == (None, record, 1)
+
+  @pytest.mark.parametrize("changed", [False, True])
+  async def test_a_deploy_cut_off_runs_its_build_again_only_with_the_same_inputs(
+          self, manager, worker_host, container, git, builder, notices, changed):
+    worker_host.cancels_at, worker_host.cancels_shutdown = "up -d", True
+    manager.request_deploy(container.id)
+    await drain(manager)
+    worker_host.cancels_at = None
+    [build] = Build.select()
+    if changed:
+      Application.update(env="NEW=1").where(Application.id == git.id).execute()
+    await restart(worker_host, container)
+    record = worker_record(container)
+    assert intent(container) is None and Build.select().count() == 1
+    assert (record.applied.build if record.applied else None) == (None if changed else build.task_id)
+    assert any("the application configuration changed" in content for _, content, _ in notices()) == changed
+
+  async def test_a_deploy_cut_off_while_it_waits_after_its_build_runs_that_build(self, manager, worker_host, container, git, builder):
+    manager.request_deploy(container.id)
+    manager.task_queue.dispatch_tick()
+    manager.pause_tasks()
+    while manager.task_queue.snapshot()["running"]:
+      await asyncio.sleep(0)
+    [build] = Build.select()
+    assert (build.status, [entry[0] for entry in queued(manager)]) == ("succeeded", ["deploy"])
+    manager.stop_tasks()
+    await restart(worker_host, container)
+    assert (intent(container), worker_record(container).applied.build, Build.select().count()) == (None, build.task_id, 1)
+
+
+@pytest.fixture
+def other(git):
+  return Container.create(application=git, worker=Worker.create(hostname="w2", subdomain="blue"))
+
+
+class TestLostBuild:
+  """Deploys whose build a restart cut off too."""
+
+  @pytest.fixture
+  def restarted(self, worker_host):
+    """Starts a new Manager, and looks at the containers until it asks for what is still wanted of those that report."""
+    managers = []
+
+    async def start(*containers, looks=2):
+      Containers().clear()
+      manager = Lifecycle()
+      managers.append(manager)
+      manager.interrupt_lost_tasks()
+      for look in range(looks):
+        await self.look(manager, worker_host, *containers)
+        if look < looks - 1:
+          await drain(manager)
+      return manager
+
+    yield start
+    for manager in managers:
+      manager.pool.shutdown(wait=False, cancel_futures=True)
+
+  @staticmethod
+  async def look(manager, worker_host, *containers):
+    for container in containers:
+      report_runtime(worker_host, container)
+    await manager.observe_containers()
+
+  @staticmethod
+  def names(manager):
+    return [entry[0] for entry in queued(manager)]
+
+  @staticmethod
+  def waiting(manager, container):
+    state = manager.container_states([Container.get_by_id(container.id)])[container.id]
+    return [(request.operation, request.after) for request in state.queued]
+
+  @pytest.mark.parametrize("at", ["queued", "running"])
+  async def test_it_is_built_again_and_then_deployed(
+          self, manager, worker_host, container, git, builder, running, notices, monkeypatch, at):
+    with monkeypatch.context() as patch:
+      hold_builds(worker_host, patch)
+      manager.request_deploy(container.id)
+      lost = manager.task_queue.snapshot()["queued"][0]["task_id"]
+      if at == "running":
+        await until_resolved(manager, lost)
+      manager.stop_tasks()
+      while manager.task_queue.snapshot()["running"]:
+        await asyncio.sleep(0)
+    assert Task.get_by_id(lost).finished_at is None
+    await restart(worker_host, container)
+    applied = worker_record(container).applied
+    assert (intent(container), build_of(applied.build).status, applied.build != lost) == (None, "succeeded", True)
+    assert [row.status for row in Build.select().order_by(Build.started_at)] == [*(["interrupted"] if at == "running" else []), "succeeded"]
+    assert [level for level, _, _ in notices()] == ["success"]
+
+  async def test_all_its_deploys_share_one_new_build_also_one_whose_worker_returns_later(
+          self, manager, worker_host, container, other, git, builder, restarted):
+    manager.request_deploy_all(git.id)
+    manager.stop_tasks()
+    manager = await restarted(container)
+    [(name, _, _, _)] = queued(manager)
+    [build_id] = [task["task_id"] for task in manager.task_queue.snapshot()["queued"]]
+    assert name == "build" and self.waiting(manager, container) == self.waiting(manager, other) == [("deploy", build_id)]
+    await self.look(manager, worker_host, container)
+    await drain(manager)
+    assert (self.waiting(manager, container), worker_record(container)) == ([("deploy", None)], None)
+    for _ in range(2):
+      await self.look(manager, worker_host, container)
+      await drain(manager)
+    assert worker_record(container).applied.build == build_id and intent(other) == "deploy"
+    for _ in range(2):
+      await self.look(manager, worker_host, container, other)
+      await drain(manager)
+    assert (worker_record(other).applied.build, intent(other), Build.select().count()) == (build_id, None, 1)
+
+  async def test_it_waits_for_a_build_worker_to_be_online_and_is_shown_meanwhile(
+          self, manager, worker_host, container, git, builder, running, notices, restarted):
+    manager.request_deploy(container.id)
+    manager.stop_tasks()
+    Workers().record_setup("w1", None)
+    manager = await restarted(container)
+    assert (self.names(manager), intent(container), notices()) == ([], "deploy", [])
+    assert self.waiting(manager, container) == [("deploy", None)]
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    await self.look(manager, worker_host, container)
+    assert self.names(manager) == ["build"]
+
+  async def test_the_container_is_started_after_a_reboot_while_its_deploy_waits_and_deployed_then(
+          self, manager, worker_host, container, git, builder, running, notices):
+    manager.request_deploy(container.id)
+    manager.stop_tasks()
+    Workers().record_setup("w1", None)
+    worker_host.run(container, "exited d0")
+    worker_host.boot_id = NEW_BOOT_ID
+    await restart(worker_host, container)
+    assert (worker_host.runtime(container), intent(container), notices()) == (running, "deploy", [])
+    Workers().record_setup("w1", "succeeded", "100.64.0.2")
+    await restart(worker_host, container)
+    assert (intent(container), worker_record(container).applied.build) == (None, Build.get().task_id)
+
+  async def test_without_a_worker_enabled_for_builds_it_is_told(
+          self, manager, worker_host, container, git, builder, running, notices, restarted):
+    manager.request_deploy(container.id)
+    manager.stop_tasks()
+    Worker.update(builds=False).execute()
+    manager = await restarted(container)
+    assert (self.names(manager), intent(container), worker_host.runtime(container)) == ([], None, running)
+    [(level, content, _)] = notices()
+    assert level == "error" and "until a worker is enabled for builds" in content
+
+  async def test_with_other_inputs_it_is_told_and_not_built(
+          self, manager, worker_host, container, git, builder, running, notices, restarted):
+    manager.request_deploy(container.id)
+    manager.stop_tasks()
+    Application.update(env="NEW=1").where(Application.id == git.id).execute()
+    manager = await restarted(container)
+    assert (self.names(manager), intent(container)) == ([], None)
+    assert "the application configuration changed" in notices()[0][1]
+
+  async def test_a_new_build_cut_off_too_is_built_again(self, manager, worker_host, container, git, builder, restarted):
+    manager.request_deploy(container.id)
+    manager.stop_tasks()
+    manager = await restarted(container)
+    manager.stop_tasks()
+    await restart(worker_host, container)
+    assert (intent(container), worker_record(container).settled.result, Build.select().count()) == (None, "succeeded", 1)
+    assert Task.select().where((Task.name == "build") & (Task.status == "interrupted")).count() == 2
+
+  async def test_a_new_build_that_fails_is_told_once_and_refuses_the_deploy(
+          self, manager, worker_host, container, git, builder, running, notices, restarted):
+    manager.request_deploy(container.id)
+    manager.stop_tasks()
+    manager = await restarted(container)
+    worker_host.flag("ls-remote-fails")
+    await drain(manager)
+    await self.look(manager, worker_host, container)
+    await drain(manager)
+    assert (intent(container), worker_host.runtime(container), Build.get().status) == (None, running, "failed")
+    assert events(container)[-1][:2] == ("deploy", "rejected") and len(notices()) == 1
+
+  async def test_a_new_build_cancelled_drops_the_deploy_with_a_notice(
+          self, manager, worker_host, container, git, builder, running, notices, restarted):
+    manager.request_deploy(container.id)
+    manager.stop_tasks()
+    manager = await restarted(container)
+    manager.cancel_builds(git.id)
+    await self.look(manager, worker_host, container)
+    assert (self.names(manager), intent(container), worker_host.runtime(container)) == ([], None, running)
+    [(level, content, _)] = notices()
+    assert level == "error" and "its build was cancelled" in content
+
+  async def test_a_stop_during_the_new_build_stops_its_container_and_the_build_goes_on_for_the_others(
+          self, manager, worker_host, container, other, git, builder, restarted):
+    manager.request_deploy_all(git.id)
+    manager.stop_tasks()
+    manager = await restarted(container, other)
+    manager.request_stop(other.id)
+    for _ in range(3):
+      await drain(manager)
+      await self.look(manager, worker_host, container, other)
+    assert (worker_record(container).settled.runtime_goal, worker_record(other).settled.runtime_goal) == ("running", "stopped")
+    assert Build.select().count() == 1
+
+  async def test_it_never_cancels_another_build_of_the_application(
+          self, manager, worker_host, container, other, git, builder, restarted):
+    manager.request_deploy_all(git.id)
+    manager.stop_tasks()
+    manager = await restarted(looks=1)
+    manager.request_deploy(container.id)
+    before = queued(manager)
+    params = Container.get_by_id(other.id).intent_params
+    for _ in range(2):
+      with pytest.raises(Conflict, match="its build was cut off"):
+        manager.request_deploy(other.id, resume=True)
+    assert (queued(manager), Container.get_by_id(other.id).intent_params) == (before, params)
+
+
+def intend(container, build):
+  """A Deploy of the application's inputs now with `build`, left in the container's intent."""
+  params = {"task": "q1", "inputs": capture_deploy_config(container.application_id).content_hash}
+  Container.update(intent="deploy", intent_params={**params, "build": build} if build else params).where(
+      Container.id == container.id).execute()
 
 
 class TestBuildWorkers:
@@ -582,12 +823,22 @@ class TestBuildWorkers:
 
 
 def hold_builds(worker_host, monkeypatch) -> asyncio.Event:
-  """Builds on the worker wait at their build script until the event is set."""
+  """Builds on the worker wait at their build script until the event is set or their cancel token fires."""
   real, release = worker_host.exec_command, asyncio.Event()
 
   async def held(hostname, command, **options):
     if command.endswith("/build.sh"):
-      await release.wait()
+      token = cancel_token.get()
+      if token is None:
+        await release.wait()
+      else:
+        token.check()
+        wait_release = asyncio.create_task(release.wait())
+        wait_cancel = asyncio.create_task(token.wait())
+        done_tasks, pending = await asyncio.wait((wait_release, wait_cancel), return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+          task.cancel()
+        token.check()
     return await real(hostname, command, **options)
 
   monkeypatch.setattr(worker_host, "exec_command", held)
@@ -626,7 +877,7 @@ class TestCancel:
     async def held(hostname, command, **options):
       if command.startswith("rm -rf ") and "/build-" in command and not removing.is_set():
         removing.set()
-        await asyncio.Event().wait()
+        await cancellable_sleep(60)
       return await real(hostname, command, **options)
 
     monkeypatch.setattr(worker_host, "exec_command", held)
@@ -642,14 +893,34 @@ class TestCancel:
     assert worker_record(container) == applied
     assert not any(Path(config.WORKER_TMP_DIR).glob("build-*"))
 
-  async def test_a_queued_build_is_removed_and_its_deploy_refused(self, manager, worker_host, container, git, builder, running):
+  async def test_a_build_cancelled_right_after_script_upload_cleans_up_its_run_dir(
+          self, manager, worker_host, container, git, builder, running, monkeypatch):
+    real_sync = worker_host.sync_file
+
+    async def sync_then_cancel(hostname, src, dst, *args, **kwargs):
+      await real_sync(hostname, src, dst, *args, **kwargs)
+      if dst.endswith("/build.sh"):
+        assert Path(dst).parent.exists()
+        cancel_token.get().cancel()
+
+    monkeypatch.setattr(worker_host, "sync_file", sync_then_cancel)
+    manager.request_deploy(container.id)
+    build_id = manager.task_queue.snapshot()["queued"][0]["task_id"]
+    await drain(manager)
+    assert (build_of(build_id).status, build_of(build_id).reason) == ("cancelled", "it was cancelled")
+    assert not (worker_host.state / "build-arguments").exists()
+    assert not any(Path(config.WORKER_TMP_DIR).glob("build-*"))
+
+  async def test_a_queued_build_is_removed_and_its_deploy_refused(
+          self, manager, worker_host, container, git, builder, running, notices):
     manager.request_deploy(container.id)
     build_id = manager.task_queue.snapshot()["queued"][0]["task_id"]
     assert manager.cancel_build(git.id, build_id) == Cancelled.REMOVED
     assert [name for name, *_ in queued(manager)] == ["deploy"]
     await drain(manager)
     assert build_of(build_id) is None
-    assert events(container)[-1] == ("deploy", "rejected", {"refusal": "build_missing"})
+    assert events(container)[-1] == ("deploy", "rejected", {"refusal": "build_failed", "detail": "it was cancelled"})
+    assert notices() == []
 
   async def test_cancelling_a_build_leaves_a_newer_one_of_its_application_alone(
           self, manager, worker_host, container, git, builder, monkeypatch):
@@ -872,25 +1143,24 @@ class TestApplicationBuilds:
   async def test_runtime_verification_rejects_missing_or_stale_authority_with_matching_deployment(
           self, manager, worker_host, container, git, builder, monkeypatch):
     from services.containers.decisions import RuntimeReading
-    from services.containers.record import Authority, Baseline
+    from services.containers.record import Authority, Operation
 
     instance = Instance.get()
-    expected = Authority(instance.id, instance.state_generation, container.id)
     stale = Authority(instance.id, "0" * 16, container.id)
-    baseline = Baseline("op1", "running", "d1", ("cid-1",))
+    record = replace(deployed(container), operation=Operation("b1", "backup_preserve", "executing"))
     real_inspect = manager.inspect_runtime
 
     for bad_authority in (None, stale):
       async def bad_inspect(_host, _cid, auth=bad_authority):
-        return RuntimeReading("running", "d1", authority=auth), datetime(2026, 1, 1), "boot-1"
+        return RuntimeReading("running", "d0", authority=auth), datetime(2026, 1, 1), "boot-1"
 
       monkeypatch.setattr(manager, "inspect_runtime", bad_inspect)
-      with pytest.raises(Exception, match="not running d1"):
-        await manager.resume_runtime("w1", container.id, baseline, expected)
+      with pytest.raises(Exception, match="not running d0"):
+        await manager.resume_runtime(container, record, "succeeded")
 
     async def stripped_inspect(host, cid):
-      reading, verified_at, boot_id = await real_inspect(host, cid)
-      return RuntimeReading(reading.state, reading.deployment_id, authority=None), verified_at, boot_id
+      reading, verified_at, docker_start = await real_inspect(host, cid)
+      return RuntimeReading(reading.state, reading.deployment_id, authority=None), verified_at, docker_start
 
     monkeypatch.setattr(manager, "inspect_runtime", stripped_inspect)
     manager.request_deploy(container.id)

@@ -30,18 +30,21 @@ def fill(text: str, values: dict) -> str:
   return text
 
 
-def list_units_command(pattern: str) -> str:
-  return f"systemctl list-units --plain --full --no-legend --no-pager {shlex.quote(pattern)}"
+def list_units_command(*patterns: str) -> str:
+  return f"systemctl list-units --plain --full --no-legend --no-pager {shlex.join(patterns)}"
 
 
-def units_absent_command(pattern: str) -> str:
-  return f'units=$({list_units_command(pattern)}) && [ -z "$units" ]'
-
-
-def stop_unit_command(name: str, *others: str, verify: str | None = None) -> str:
-  """A missing transient unit can fail stop. Require a successful, empty listing before proceeding."""
-  targets = shlex.join((name, *others))
-  return f"systemctl stop {targets}; {units_absent_command(verify or name)}"
+def stop_unit_command(*names: str) -> str:
+  """Stops each named systemd unit or pattern independently, clears failed state, prints any unit that was running,
+  and fails with any unit that remains."""
+  listing = list_units_command(*names)
+  stops = "; ".join(f"systemctl stop {shlex.quote(name)} 2>/dev/null" for name in names)
+  resets = "; ".join(f"systemctl reset-failed {shlex.quote(name)} 2>/dev/null || true" for name in names)
+  return (f"before=$({listing}) || exit 1; "
+          '[ -z "$before" ] || printf \'%s\\n\' "$before"; '
+          f"{stops}; {resets}; "
+          f"after=$({listing}) || exit 1; "
+          '[ -z "$after" ] || { printf \'%s\\n\' "$after" >&2; exit 1; }')
 
 
 def enter_dir_or_absent(directory: str) -> str:

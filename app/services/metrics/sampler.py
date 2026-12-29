@@ -1,4 +1,4 @@
-"""The manager's own readings, from its container's cgroup, the network interfaces and the root filesystem."""
+"""The manager's own readings, from its container's cgroup, the network interfaces and the data directory's disk."""
 import os
 import shutil
 import time
@@ -31,8 +31,8 @@ def read_counters() -> tuple[int, int, int, float]:
 def read_sample(prev: tuple[int, int, int, float], current: tuple[int, int, int, float]) -> tuple[dict, dict]:
   """The peaks of a sample, the rates between the counters `prev` and `current` with the levels read now, and its
   latest values, the container's size. CPU is normalized against the container's CPU allowance (cgroup quota if
-  limited, else host cores); memory total is the cgroup limit if set, else host memory; disk is the root filesystem so
-  temp usage counts."""
+  limited, else host cores); memory total is the cgroup limit if set, else host memory; disk is the one of the
+  data directory, which holds the temp files too."""
   cpu_usage_usec, rx_bytes, tx_bytes, now = current
   elapsed = now - prev[3]
 
@@ -57,7 +57,7 @@ def read_sample(prev: tuple[int, int, int, float], current: tuple[int, int, int,
   else:
     mem_total = int(mem_max)
 
-  disk = shutil.disk_usage("/")
+  disk = shutil.disk_usage(config.DATA_DIR)
 
   return (
       {

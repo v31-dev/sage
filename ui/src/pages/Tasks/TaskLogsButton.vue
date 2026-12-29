@@ -7,8 +7,7 @@ import { taskIndicator } from '@/lib/indicators'
 import { LINK_CLASS } from '@/lib/tone'
 import { type FinishedTask, type QueueTask } from '@/services/api'
 import KeyValueLines from './KeyValueLines.vue'
-import { taskRunTimes } from './times'
-import { taskTimeline } from '@/lib/tasks'
+import { taskRunTimes, taskTimeline } from '@/lib/tasks'
 
 const props = defineProps<{ task: QueueTask | FinishedTask }>()
 const isOpen = ref(false)

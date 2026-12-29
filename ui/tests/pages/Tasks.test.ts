@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'vue-sonner'
 import { watchFeed, watchState } from '@/lib/updates'
+import { toLocalTime } from '@/lib/utils'
 import Tasks from '@/pages/Tasks/index.vue'
 import TaskTable from '@/pages/Tasks/TaskTable.vue'
 import TaskCard from '@/pages/Tasks/TaskCard.vue'
@@ -19,6 +20,11 @@ import { followTopics } from '../helpers/topics'
 
 vi.mock('@/composables/useDesktop', () => import('../helpers/desktop'))
 vi.mock('@/lib/updates', () => ({ watchState: vi.fn(), watchFeed: vi.fn() }))
+const { route } = vi.hoisted(() => ({ route: { query: {} as Record<string, string> } }))
+vi.mock('vue-router', async importOriginal => ({
+  ...(await importOriginal<typeof import('vue-router')>()),
+  useRoute: () => route,
+}))
 vi.mock('vue-sonner', () => ({ toast: { error: vi.fn() } }))
 vi.mock('@/services/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
@@ -62,6 +68,7 @@ function running(id: string): QueueTask {
     queued_at: at(0),
     started_at: at(1),
     quiet: false,
+    dropped_by_restart: false,
     after: null,
   }
 }
@@ -122,6 +129,7 @@ async function commit(wrapper: Page, id: string, value: string) {
 
 beforeEach(() => {
   desktop.value = true
+  route.query = {}
   vi.mocked(toast.error).mockReset()
   vi.mocked(fetchTaskHistory).mockReset()
   vi.mocked(fetchTaskHistory).mockResolvedValue(page([]))
@@ -149,6 +157,33 @@ describe('what the page follows', () => {
       to_ts: '',
       limit: 100,
     })
+  })
+
+  it("starts with the filters of a notice's link, which can be changed", async () => {
+    route.query = {
+      status: 'interrupted',
+      from: '2026-12-23T10:41Z',
+      to: '2026-12-23T10:42Z',
+    }
+    const { wrapper } = await mountPage()
+
+    expect(lastQuery()).toMatchObject({
+      status: 'interrupted',
+      from_ts: '2026-12-23T10:41:00.000Z',
+      to_ts: '2026-12-23T10:42:00.000Z',
+    })
+    const from = wrapper.get<HTMLInputElement>('#task-from').element.value
+    expect(from).toBe(toLocalTime(new Date('2026-12-23T10:41Z')))
+
+    await commit(wrapper, 'task-from', '')
+    expect(lastQuery()).toMatchObject({ status: 'interrupted', from_ts: '' })
+  })
+
+  it('leaves out a time in the link it cannot read', async () => {
+    route.query = { from: 'yesterday' }
+    await mountPage()
+
+    expect(lastQuery()).toMatchObject({ from_ts: '' })
   })
 
   it('stops following both when it goes away', async () => {

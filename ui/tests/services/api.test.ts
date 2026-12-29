@@ -87,6 +87,12 @@ describe('the requests a container refuses', () => {
     ],
     ['Sage recovers it', container(null, [], 'recovering'), null, 'being recovered'],
     [
+      'a restore may have replaced only part of a volume',
+      { ...container(null, [], 'error'), restore_incident: 'r1' },
+      null,
+      'awaiting acknowledgement of an incomplete restore',
+    ],
+    [
       'a Stop waits behind a Deploy',
       container('deploy', ['stop'], 'deploying'),
       null,
@@ -159,6 +165,7 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
     { tag: 'eu1', pool: 'eu' },
   ],
   ['rebootWorker', () => api.rebootWorker('w1'), 'POST', '/api/workers/w1/reboot', {}, undefined],
+  ['repairWorker', () => api.repairWorker('w1'), 'POST', '/api/workers/w1/repair', {}, undefined],
   ['resyncWorker', () => api.resyncWorker('w1'), 'POST', '/api/workers/w1/resync', {}, undefined],
   ['deleteWorker', () => api.deleteWorker('w1'), 'DELETE', '/api/workers/w1', {}, undefined],
   ['fetchGlobalEnv', () => api.fetchGlobalEnv(), 'GET', '/api/env/', {}, undefined],
@@ -238,6 +245,30 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
     {},
     { image: 'nginx' },
   ],
+  [
+    'fetchUnknownBackups',
+    () => api.fetchUnknownBackups(),
+    'GET',
+    '/api/backups/unknown',
+    {},
+    undefined,
+  ],
+  [
+    'deleteApplication, with backups',
+    () => api.deleteApplication('demo', 'web', true),
+    'DELETE',
+    APP,
+    { delete_backups: 'true' },
+    undefined,
+  ],
+  [
+    'deleteVolume, with backups',
+    () => api.deleteVolume('demo', 'web', 'data', true),
+    'DELETE',
+    APP + '/volumes/data',
+    { delete_backups: 'true' },
+    undefined,
+  ],
   ['deleteApplication', () => api.deleteApplication('demo', 'web'), 'DELETE', APP, {}, undefined],
   [
     'deployApplication',
@@ -286,6 +317,14 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
     `${APP}/containers/c1/stop`,
     {},
     undefined,
+  ],
+  [
+    'acknowledgeRestore',
+    () => api.acknowledgeRestore('demo', 'web', 'c1', 'r1'),
+    'POST',
+    `${APP}/containers/c1/acknowledge-restore`,
+    {},
+    { incident: 'r1' },
   ],
   [
     'deleteContainer',
@@ -556,6 +595,14 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
   ],
   ['discoverBackups', () => api.discoverBackups(), 'POST', '/api/backups/discover', {}, undefined],
   [
+    'discoverWorkerBackups',
+    () => api.discoverWorkerBackups(),
+    'POST',
+    '/api/backups/discover/workers',
+    {},
+    undefined,
+  ],
+  [
     'clearBackups',
     () => api.clearBackups({ endpoint: 'https://storage.test', bucket: 'sage', path: '/' }),
     'POST',
@@ -564,14 +611,6 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
     { endpoint: 'https://storage.test', bucket: 'sage', path: '/' },
   ],
   ['deleteBackup', () => api.deleteBackup('b7'), 'DELETE', '/api/backups/b7', {}, undefined],
-  [
-    'deleteVolumeBackup',
-    () => api.deleteVolumeBackup('demo', 'web', 'data', 'b7'),
-    'DELETE',
-    '/api/projects/demo/applications/web/volumes/data/backups/b7',
-    {},
-    undefined,
-  ],
   [
     'restoreBackup',
     () => api.restoreBackup('b7'),
@@ -605,37 +644,12 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
     { note: 'Pre-fix' },
   ],
   [
-    'updateVolumeBackupNote',
-    () => api.updateVolumeBackupNote('demo', 'web', 'data', 'b7', null),
-    'PUT',
-    `${APP}/volumes/data/backups/b7`,
-    {},
-    { note: null },
-  ],
-  [
     'restoreVolumeBackup',
     () => api.restoreVolumeBackup('demo', 'web', 'data', 'b7', 'c1', 'logs'),
     'POST',
     `${APP}/volumes/data/backups/b7/restore`,
     {},
     { container: 'c1', volume: 'logs' },
-  ],
-  [
-    'restoreVolumeBackup, from another volume',
-    () =>
-      api.restoreVolumeBackup('demo', 'web', 'data', 'b7', 'c1', 'data', {
-        project: 'ops',
-        application: 'postgres',
-        volume: 'pgdata',
-      }),
-    'POST',
-    `${APP}/volumes/data/backups/b7/restore`,
-    {},
-    {
-      container: 'c1',
-      volume: 'data',
-      source: { project: 'ops', application: 'postgres', volume: 'pgdata' },
-    },
   ],
   [
     'fetchContainerEvents',
@@ -651,6 +665,30 @@ const CALLS: Array<[string, () => Promise<unknown>, string, string, object, unkn
     'GET',
     '/api/workers/w1/events',
     { after_id: '7', limit: '50' },
+    undefined,
+  ],
+  [
+    'deleteKeptFolder',
+    () => api.deleteKeptFolder('w1', 'c1'),
+    'DELETE',
+    '/api/workers/w1/kept-folders/c1',
+    {},
+    undefined,
+  ],
+  [
+    'addBackVolume',
+    () => api.addBackVolume('demo', 'web', 'v1', { name: 'data', path: '/data' }),
+    'POST',
+    '/api/projects/demo/applications/web/kept-volumes/v1',
+    {},
+    { name: 'data', path: '/data' },
+  ],
+  [
+    'deleteKeptVolume',
+    () => api.deleteKeptVolume('demo', 'web', 'v1', ['c1']),
+    'DELETE',
+    '/api/projects/demo/applications/web/kept-volumes/v1',
+    { container: 'c1' },
     undefined,
   ],
   [
@@ -720,7 +758,6 @@ describe('every call', () => {
         name =>
           ![
             'downloadBackup',
-            'downloadVolumeBackup',
             'exportProject',
             'exportApplication',
             'refuses',
@@ -732,6 +769,7 @@ describe('every call', () => {
             'shortSha',
             'isBuildActive',
             'isWorkerWorkable',
+            'isWorkerAddressable',
             'buildCommitLabel',
             'buildHeading',
           ].includes(name)
@@ -763,20 +801,13 @@ describe('downloading a backup', () => {
     return clicked
   }
 
-  it.each([
-    ['a platform backup', () => api.downloadBackup('b7'), '/api/backups/b7/download'],
-    [
-      'a volume backup',
-      () => api.downloadVolumeBackup('demo', 'web', 'data', 'b7'),
-      `${APP}/volumes/data/backups/b7/download`,
-    ],
-  ])('asks for the link of %s and then opens it', async (_name, call, path) => {
+  it('asks for its link and then opens it', async () => {
     const clicked = clicks()
     fetchMock.mockResolvedValue(reply({ url: 'https://s3.example.test/b.enc' }))
 
-    await call()
+    await api.downloadBackup('b7')
 
-    expect([lastCall().method, lastCall().path]).toEqual(['GET', path])
+    expect([lastCall().method, lastCall().path]).toEqual(['GET', '/api/backups/b7/download'])
     expect(clicked).toEqual(['https://s3.example.test/b.enc'])
   })
 

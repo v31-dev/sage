@@ -56,6 +56,7 @@ vi.mock('@/services/api', async importOriginal => {
     updateApplicationFile: vi.fn(async () => ({})),
     createBackup: vi.fn(async () => ({})),
     discoverBackups: vi.fn(async () => ({})),
+    discoverWorkerBackups: vi.fn(async () => ({})),
     createVolumeBackup: vi.fn(async () => ({})),
     createProject: vi.fn(async () => ({})),
     updateProject: vi.fn(async () => ({})),
@@ -89,8 +90,10 @@ const COVERED_MUTATIONS: Record<string, string[]> = {
     'components/DomainCard.vue:deleteDomain',
     'pages/Application/ApplicationHeader.vue:deleteApplication',
     'pages/Application/CancelBuildButton.vue:cancelBuild',
+    'pages/Application/ContainerCard.vue:acknowledgeRestore',
     'pages/Application/DeleteContainerButton.vue:deleteContainer',
     'pages/Application/FileCard.vue:deleteApplicationFile',
+    'pages/Application/KeptVolumeCard.vue:deleteKeptVolume',
     'pages/Application/StopApplicationButton.vue:stopApplication',
     'pages/Application/StopApplicationButton.vue:stopContainer',
     'pages/Application/VolumeCard.vue:deleteVolume',
@@ -98,7 +101,9 @@ const COVERED_MUTATIONS: Record<string, string[]> = {
     'pages/Worker/WorkerContainerCard.vue:deleteContainer',
     'pages/Worker/WorkerHeader.vue:deleteWorker',
     'pages/Worker/WorkerHeader.vue:rebootWorker',
+    'pages/Worker/WorkerHeader.vue:repairWorker',
     'pages/Worker/WorkerHeader.vue:resyncWorker',
+    'pages/Worker/WorkerKeptData.vue:deleteKeptFolder',
     'pages/Worker/WorkerRegistryCard.vue:cleanWorkerRegistry',
   ],
   BackupRow: [
@@ -106,9 +111,8 @@ const COVERED_MUTATIONS: Record<string, string[]> = {
     'pages/Backup/BackupsItem.vue:updateBackupNote',
   ],
   VolumeBackupRow: [
-    'pages/Application/VolumeRestoreDialog.vue:deleteVolumeBackup',
-    'pages/Application/VolumeRestoreDialog.vue:updateVolumeBackupNote',
-    'pages/Application/VolumeRestoreDialog.vue:restoreVolumeBackup',
+    'pages/Application/VolumeRestoreDialog.vue:deleteBackup',
+    'pages/Application/VolumeRestoreDialog.vue:updateBackupNote',
     'pages/Application/VolumeRestoreDialog.vue:restoreVolumeBackup',
   ],
   CloneDialog: [
@@ -125,7 +129,10 @@ const COVERED_MUTATIONS: Record<string, string[]> = {
   ],
   S3ActionsMenu: ['pages/Settings/S3Settings.vue:clearBackups'],
   AddContainerButton: ['pages/Application/AddContainerButton.vue:createContainer'],
-  AddVolumeButton: ['pages/Application/AddVolumeButton.vue:createVolume'],
+  AddVolumeButton: [
+    'pages/Application/AddVolumeButton.vue:addBackVolume',
+    'pages/Application/AddVolumeButton.vue:createVolume',
+  ],
   DeployApplicationButton: [
     'pages/Application/DeployApplicationButton.vue:deployApplication',
     'pages/Application/DeployApplicationButton.vue:deployContainer',
@@ -143,7 +150,10 @@ const COVERED_MUTATIONS: Record<string, string[]> = {
   EditProjectButton: ['pages/Applications/EditProjectButton.vue:updateProject'],
   GlobalEnvDialog: ['pages/Applications/GlobalEnvDialog.vue:updateGlobalEnv'],
   BackupsItem: ['pages/Backup/BackupsItem.vue:restoreBackup'],
-  BackupsMenu: ['pages/Backup/BackupsMenu.vue:discoverBackups'],
+  BackupsMenu: [
+    'pages/Backup/BackupsMenu.vue:discoverBackups',
+    'pages/Backup/BackupsMenu.vue:discoverWorkerBackups',
+  ],
   CreateBackupButton: ['pages/Backup/CreateBackupButton.vue:createBackup'],
   SettingsSection: [
     'pages/Settings/SettingsSection.vue:testSetting',
@@ -266,6 +276,7 @@ function setManagerState(state: api.AppInfo['state'], s3: api.SettingState = 'ok
     start_time: '2026-01-01T00:00:00Z',
     state,
     restoring_from: null,
+    database: null,
     migration: null,
     settings: {
       tailscale: {
@@ -349,6 +360,7 @@ const sampleApplication: api.Application = {
   ],
   volumes: [sampleVolume],
   files: [],
+  kept_volumes: [],
   latest_build: null,
   active_count: 0,
   container_count: 1,
@@ -573,6 +585,7 @@ describe('non-running admission across controls and dialogs (T7)', () => {
               ...worker('w1'),
               containers: [],
               removal_refusal: null,
+              platform_backup: null,
             } as unknown as api.Worker,
             loadWorkerStatus: vi.fn(async () => {}),
           },
@@ -656,7 +669,10 @@ describe('non-running admission across controls and dialogs (T7)', () => {
       expect(volRow.get('[data-download]').attributes('disabled')).toBeUndefined()
 
       const backupItem = mount(BackupsItem, {
-        props: { backup: sampleBackup, loadBackups: vi.fn(async () => {}) },
+        props: {
+          backup: { ...sampleBackup, worker_hostname: null },
+          loadBackups: vi.fn(async () => {}),
+        },
         global: { stubs: menuStubs },
       })
       expect(backupItem.get('[data-restore]').attributes('disabled')).toBeDefined()
@@ -664,11 +680,13 @@ describe('non-running admission across controls and dialogs (T7)', () => {
       expect(findButton(backupItem, 'Download').attributes('disabled')).toBeUndefined()
 
       const backupsMenu = mount(BackupsMenu, {
-        props: { status: null },
+        props: { status: { configured: false } as api.BackupStatus },
         global: { stubs: menuStubs },
       })
       expect(backupsMenu.get('[data-discover-backups]').attributes('disabled')).toBeDefined()
       expect(backupsMenu.get('[data-discover-backups]').text()).toContain(`Sage is ${state}.`)
+      expect(backupsMenu.get('[data-look-on-workers]').attributes('disabled')).toBeDefined()
+      expect(backupsMenu.get('[data-look-on-workers]').text()).toContain(`Sage is ${state}.`)
 
       const createBackupBtn = mount(CreateBackupButton, {
         props: { status: null },

@@ -18,6 +18,7 @@ from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.tailscale import Tailscale
 from services.updates import Updates
 from tests.services.test_certs import write_certificate
+from utils.cancel import CancelToken, TaskCancelled, cancel_token
 from utils.executor import active_executor
 from utils.logging import TaskFailed
 from utils.queue import TaskQueue
@@ -112,8 +113,8 @@ class TestConnectCloudflare:
       def request_certificate_renewal(self):
         state.requested.append("renewal")
 
-      def request_domain_reconciliation(self):
-        state.requested.append("domains")
+      def request_dns_reconcile(self):
+        state.requested.append("dns")
 
     register(Cloudflare, SimpleNamespace(connect=connect))
     pool = ThreadPoolExecutor(max_workers=1)
@@ -123,10 +124,10 @@ class TestConnectCloudflare:
     active_executor.reset(token)
     pool.shutdown(wait=False)
 
-  def test_a_changed_id_asks_for_the_certificates_and_domains_passes(self, connecting):
+  def test_a_changed_id_asks_for_the_certificates_and_dns_passes(self, connecting):
     connecting.changed = True
     connecting.run()
-    assert sorted(connecting.requested) == ["domains", "renewal"]
+    assert sorted(connecting.requested) == ["dns", "renewal"]
 
   def test_nothing_changed_asks_for_nothing(self, connecting):
     connecting.run()
@@ -144,8 +145,15 @@ class Manager(CertificatesMixin, QueueMixin):
     self.pool = ThreadPoolExecutor(max_workers=1)
     self.queue_facts = []
     self.worker_state = SimpleNamespace(check=lambda: None)
+    self.reconciled_workers = []
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool},
-                                record=lambda task, status: None, notify=self._queue_changed)
+                                notify=self._queue_changed)
+
+  def request_worker_reconcile(self, hostname=None, scheduled=False):
+    self.reconciled_workers.append(hostname)
+
+  def check_worker_state(self):
+    self.worker_state.check()
 
 
 @pytest.fixture
@@ -332,3 +340,22 @@ class TestRenewal:
     certs.tls_context = SimpleNamespace(load_cert_chain=lambda *paths: loads.append(paths))
     await manager.renew_certificates()
     assert loads == [(certs.manager.fullchain_path, certs.manager.key_path)] * reloaded
+
+  async def test_cancellation_stops_before_subsequent_certificates(self, manager, certs, ca, workers, monkeypatch):
+    token = CancelToken(asyncio.get_running_loop())
+    real_issue = certs.issue
+
+    def issue_and_cancel(certificate):
+      real_issue(certificate)
+      token.cancel(shutdown=True)
+
+    monkeypatch.setattr(certs, "issue", issue_and_cancel)
+    var = cancel_token.set(token)
+    try:
+      with pytest.raises(TaskCancelled) as info:
+        await manager.renew_certificates()
+      assert info.value.shutdown is True
+    finally:
+      cancel_token.reset(var)
+    assert ca.events == [("issued", ("manager.core.example.test",))]
+    assert manager.task_queue.snapshot()["queued"] == []

@@ -47,13 +47,6 @@ it('shows independent certificate names, expiries and maintenance errors', () =>
               error: null,
             },
             {
-              id: 'shared',
-              names: [],
-              valid: false,
-              expiry: null,
-              error: null,
-            },
-            {
               id: 'worker:gone',
               names: [],
               valid: false,
@@ -88,10 +81,9 @@ it('shows independent certificate names, expiries and maintenance errors', () =>
   expect(tile('worker:w1').text).toContain('Expires')
   expect(tile('worker:w1').names).toEqual(['*.red.int.example.test'])
   expect(tile('worker:w1').error.exists()).toBe(false)
-  expect(tile('shared').text).toContain('Shared worker certificate')
-  expect(tile('shared').text).toContain('retiring')
-  expect(tile('shared').text).toContain('Pending retirement')
-  expect(tile('shared').names).toEqual([])
+  expect(tile('worker:gone').text).toContain('retiring')
+  expect(tile('worker:gone').text).toContain('Pending retirement')
+  expect(tile('worker:gone').names).toEqual([])
   expect(tile('worker:gone').error.text()).toBe('Revocation failed')
 })
 

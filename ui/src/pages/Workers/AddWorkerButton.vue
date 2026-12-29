@@ -45,7 +45,7 @@ async function onConfirm() {
   errorMessage.value = ''
 
   if (!host.value.trim()) {
-    errorMessage.value = 'Hostname or IP is required'
+    errorMessage.value = 'Name or IP is required'
     return
   }
   if (!subdomain.value.trim()) {
@@ -82,13 +82,14 @@ async function onConfirm() {
         <DialogTitle>Add Worker</DialogTitle>
         <DialogDescription>
           A machine on your tailnet that Sage can reach over SSH, with Docker installed. One that
-          another Sage manages is refused: delete it from that Sage first.
+          another Sage manages is refused: delete it from that Sage first. So is one already set up
+          as another worker here.
         </DialogDescription>
       </DialogHeader>
       <FieldSet :disabled="readOnly">
         <FieldGroup>
           <Field>
-            <FieldLabel for="worker-host"> Hostname or Tailscale IP </FieldLabel>
+            <FieldLabel for="worker-host"> Name in Tailscale or IP </FieldLabel>
             <Input id="worker-host" v-model="host" placeholder="e.g. worker-1 or 100.64.0.2" />
           </Field>
           <Field>

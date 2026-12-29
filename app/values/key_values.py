@@ -1,93 +1,66 @@
+"""KEY=VALUE text (an env, build args, build secrets), read as python-dotenv reads a `.env` file, less its `${…}`
+expansion. Its `parse_stream` is used because `dotenv_values` skips a line it can't read."""
+import io
 import re
 
+from dotenv.parser import Binding, parse_stream
+
 KEY = r"[A-Za-z_][A-Za-z0-9_]*"
+LINE_BREAK = re.compile(r"\r\n|\r|\n")
+
+type Pairs = tuple[tuple[str, str], ...]
 
 
-def strip_env_comment(line: str) -> str:
-  """Strip comment-only lines and unquoted whitespace-prefixed comments, preserving hashes in values."""
-  if line.lstrip().startswith("#"):
-    return ""
-  key, separator, rest = line.partition("=")
-  if not separator:
-    return line
-
-  start = len(rest) - len(rest.lstrip())
-  quoted = rest[start:start + 1] in ("'", '"')
-  first = 0
-  if quoted:
-    position = start + 1
-    while position < len(rest) and rest[position] != rest[start]:
-      position += 2 if rest[position] == "\\" else 1
-    if position >= len(rest):
-      return line
-    first = position + 1
-
-  for index in range(first, len(rest)):
-    if rest[index] == "#" and ((index > 0 and rest[index - 1].isspace()) or (quoted and index == first)):
-      return f"{key}={rest[:index]}"
-  return line
+def _blank_lines(content: str) -> int:
+  """How many line breaks `content` starts with, spaces between them included."""
+  return len(LINE_BREAK.findall(content[:len(content) - len(content.lstrip())]))
 
 
-def parse_multiline_kv(config, fn, strip_quotes=False):
-  """Apply fn to trimmed key/value pairs, omitting comments and optionally removing surrounding quotes."""
-  if not config:
-    return []
-
-  results = []
-  for line in config.splitlines():
-    key, separator, value = strip_env_comment(line).partition("=")
-    if not separator:
-      continue
-    key = key.strip()
-    value = value.strip()
-    if strip_quotes and len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-      value = value[1:-1]
-    results.append(fn(key, value))
-  return results
+def _bindings(text: str) -> list[tuple[int, Binding]]:
+  """What dotenv reads in `text`, each with the line it starts on. dotenv counts the blank lines above it as its own."""
+  return [(binding.original.line + _blank_lines(binding.original.string), binding) for binding in parse_stream(io.StringIO(text))]
 
 
-def without_keys(config: str, keys: tuple[str, ...]) -> str:
-  """The text without the lines that set one of `keys`, every other line kept as it is."""
-  lines = [line for line in config.splitlines() if strip_env_comment(line).partition("=")[0].strip() not in keys]
-  return "\n".join(lines) + ("\n" if lines and config.endswith("\n") else "")
+def _is_pair(binding: Binding) -> bool:
+  return (binding.key is not None and binding.value is not None and "\x00" not in binding.value
+          and re.fullmatch(KEY, binding.key) is not None)
 
 
-def keys_only(config: str | None) -> str | None:
-  """The text with every value left out (`KEY=`), an inline comment going with its value; comment and blank lines kept
-  as they are, and any other line dropped."""
-  if config is None:
+def _is_blank(binding: Binding) -> bool:
+  """Whether it is a comment or blank lines."""
+  return binding.key is None and not binding.error
+
+
+def parse_env(text: str) -> tuple[Pairs, tuple[int, ...]]:
+  """The keys and values in `text`, in order, and the lines that can't be read."""
+  bindings = _bindings(text)
+  return (tuple((binding.key, binding.value) for _, binding in bindings if _is_pair(binding)),
+          tuple(line for line, binding in bindings if not _is_pair(binding) and not _is_blank(binding)))
+
+
+def keys_only(text: str | None) -> str | None:
+  """The text with every value left out (`KEY=`), an inline comment going with its value; comment and blank lines kept,
+  and what can't be read dropped."""
+  if text is None:
     return None
   lines = []
-  for line in config.splitlines():
-    if not line.strip() or line.lstrip().startswith("#"):
-      lines.append(line)
-    else:
-      key, separator, _ = line.partition("=")
-      if separator and re.fullmatch(KEY, key):
-        lines.append(f"{key}=")
+  for _, binding in _bindings(text):
+    content = binding.original.string
+    if _is_blank(binding):
+      lines += LINE_BREAK.split(content.rstrip()) if content.strip() else []
+      continue
+    lines += [""] * _blank_lines(content)
+    if _is_pair(binding):
+      lines.append(f"{binding.key}=")
   return "\n".join(lines)
 
 
-def validate_multiline_kv(config: str | None, field_name: str = "Value"):
-  if config is None:
+def validate_env(text: str | None, field_name: str = "Value"):
+  if text is None:
     return
-  if not isinstance(config, str):
+  if not isinstance(text, str):
     raise ValueError(f"{field_name} must be text.")
-
-  for line_number, line in enumerate(config.splitlines(), start=1):
-    line = strip_env_comment(line).rstrip()
-    if not line.strip():
-      continue
-    if "=" not in line:
-      raise ValueError(
-          f"{field_name} must contain lines in KEY=value format, invalid line {line_number}: {line!r}"
-      )
-    key, _, value = line.partition("=")
-    if not re.fullmatch(KEY, key):
-      raise ValueError(
-          f"{field_name} must contain lines in KEY=value format, invalid line {line_number}: {line!r}"
-      )
-    if value != value.lstrip():
-      raise ValueError(
-          f"{field_name} must contain lines in KEY=value format, invalid line {line_number}: {line!r}"
-      )
+  _, unreadable = parse_env(text)
+  if unreadable:
+    line = LINE_BREAK.split(text)[unreadable[0] - 1]
+    raise ValueError(f"{field_name} must contain KEY=value lines with every quote closed, invalid line {unreadable[0]}: {line!r}")

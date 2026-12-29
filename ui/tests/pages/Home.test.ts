@@ -15,13 +15,15 @@ const summary: HomeSummary = {
   projects: 2,
   applications: 3,
   workers: {
-    total: 4,
+    total: 5,
     online: 1,
     offline: 1,
+    broken: 1,
     checking: 1,
     'not ready': 1,
     adding: 0,
     removing: 0,
+    repairing: 0,
     rebooting: 0,
   },
   containers: {
@@ -73,6 +75,7 @@ it('shows application counts and each resource state independently', async () =>
   for (const state of [
     '1 online',
     '1 offline',
+    '1 broken',
     '1 not ready',
     '1 checking',
     '1 deploying',

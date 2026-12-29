@@ -1,3 +1,5 @@
+import dataclasses
+
 import yaml
 
 from services.db.models import Application, Container, Domain, DomainCaller, Worker
@@ -69,6 +71,11 @@ class TestDomainFile:
     assert {"domain_d1", "domain_d1_ping", "domain_d1_callers"} <= set(routers)
     assert routers["domain_d1_callers"]["rule"] == "Host(`api.red.int.example.test`) && (ClientIP(`172.21.0.0/16`))"
     assert routers["domain_d1_callers"]["middlewares"] == ["domain_d1_headers", "domain_d1_cors"]
+
+  def test_a_header_that_looks_like_a_number_stays_text_beside_a_caller(self):
+    config = dataclasses.replace(self.config(callers=[("w1", "c1", WEB)]), headers=(("X-Commit", "1234e56"),))
+    _, content = domain_file(config, "w1", {"c1": ("172.21.0.0/16",)}, None)
+    assert '"X-Commit": "1234e56"' in content
 
   def test_a_tcp_names_local_callers_end_tls_as_its_route_does(self):
     _, _, body = self.parsed(domain_file(self.config("tcp", [("w1", "c1", WEB)]), "w1", {"c1": ("172.21.0.0/16",)}, None))

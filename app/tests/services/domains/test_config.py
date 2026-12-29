@@ -1,15 +1,14 @@
+import subprocess
 from dataclasses import FrozenInstanceError
 
 import pytest
 import yaml
 
-from services.applications.rules import response_headers
-from services.db.models import Container, Domain, Worker
-from services.domains.config import (ROUTING_DIGEST, DomainConfig, address, allowed_origins, domain_artifact_name, domain_artifact_owner,
-                                     domain_scope, host, parse_route_listing, route_scope, validate_port)
-from services.workers.rendering import worker_scope
+from services.db.models import Application, Container, Domain, DomainCaller, Worker
+from services.domains.config import (ROUTING_DIGEST, DomainConfig, address, allowed_origins, domain_artifact_name, domain_artifact_owner, host,
+                                     parse_route_listing, remove_unreadable_command, validate_port)
 from utils.common import new_id
-from utils.queue import _scope_conflict
+from values.headers import response_headers
 
 ID = "0123456789abcdef"
 
@@ -80,6 +79,17 @@ def test_the_internal_default_origin_follows_its_workers_subdomain(red, worker):
   domain = Domain.create(name="app", type="internal", port=80, container=red, namespace_worker=worker)
   Worker.update(subdomain="blue").where(Worker.hostname == worker.hostname).execute()
   assert allowed_origins(Domain.get_by_id(domain.id), "example.test") == ("https://app.blue.int.example.test",)
+
+
+@pytest.mark.parametrize("content, removed", [
+    ('X-A: "{{nonce}}"', True), (r'X-A: "\ud83d\ude00"', True), (r'X-A: "\uD83D\uDE00"', True),
+    ('X-A: "a{b}"', False), (r'X-A: "\u00e9"', False),
+])
+def test_only_a_file_traefik_cannot_read_is_removed(tmp_path, content, removed):
+  path = tmp_path / "domain 1.yml"
+  path.write_text(content)
+  ran = subprocess.run(["sh", "-c", remove_unreadable_command(str(path))], capture_output=True, text=True, check=True)
+  assert (ran.stdout == "removed\n", path.exists()) == (removed, not removed)
 
 
 @pytest.mark.parametrize("port", [1, 80, 65535])
@@ -160,6 +170,33 @@ class TestDomainConfig:
                              namespace_worker=worker.hostname)
     assert DomainConfig.capture(internal, "example.test", "templates").dns_records(None) == {}
 
+  def test_content_hash_excludes_callers_and_dns_hash_tracks_only_dns_inputs(self, red, worker, application):
+    w2 = Worker.create(hostname="w2", subdomain="blue")
+    caller_app = Application.create(project=application.project, name="caller", label="Caller", image="x")
+    internal = Domain.create(name="api", type="internal", port=80, container=red, namespace_worker=worker.hostname)
+    public = Domain.create(name="shop", type="public", port=8080, container=red)
+    before_internal = DomainConfig.capture(internal, "example.test", "templates")
+    before_public = DomainConfig.capture(public, "example.test", "templates")
+
+    DomainCaller.create(domain=internal, application=caller_app)
+    Container.create(application=caller_app, worker=w2)
+    after_internal = DomainConfig.capture(Domain.get_by_id(internal.id), "example.test", "templates")
+    assert after_internal.content_hash == before_internal.content_hash
+    assert after_internal.dns_hash == before_internal.dns_hash
+    assert after_internal.workers == ("w1", "w2")
+
+    application.response_headers = {"X-App": "v1"}
+    application.save()
+    public.port = 9090
+    public.save()
+    after_public = DomainConfig.capture(Domain.get_by_id(public.id), "example.test", "templates")
+    assert after_public.content_hash != before_public.content_hash
+    assert after_public.dns_hash == before_public.dns_hash
+
+    public.name = "store"
+    public.save()
+    assert DomainConfig.capture(Domain.get_by_id(public.id), "example.test", "templates").dns_hash != before_public.dns_hash
+
 
 class TestRoute:
   @pytest.mark.parametrize("type", ["public", "internal", "tcp"])
@@ -217,11 +254,3 @@ class TestRoute:
     tcp = yaml.safe_load(DomainConfig.capture(domain, "example.test").route())["tcp"]
     assert tcp["routers"][f"domain_{domain.id}"]["rule"] == "HostSNI(`db.red.int.example.test`)"
     assert tcp["services"][f"domain_{domain.id}"]["loadBalancer"]["servers"] == [{"address": f"sage-{red.id}:5432"}]
-
-
-def test_every_domain_covers_each_domain_and_a_route_is_under_its_worker_only():
-  first, second = new_id(), new_id()
-  assert _scope_conflict(domain_scope(), domain_scope(first))
-  assert not any(_scope_conflict(domain_scope(first), scope) for scope in (domain_scope(second), route_scope("w1", first)))
-  assert _scope_conflict(worker_scope("w1"), route_scope("w1", first))
-  assert not _scope_conflict(route_scope("w1", first), route_scope("w1", second))

@@ -1,14 +1,19 @@
+import hashlib
 import logging
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from peewee import SqliteDatabase
+
 import config
 from services.base import Base
 from utils.common import new_id, utcnow
+from utils.db import SqliteFile
+from utils.logging import task_id
 
-from . import migration_log, migrations, migrator
+from . import migrations, migrator
 from .models import (Application, Backup, Build, Container, ContainerEvent, Domain, DomainCaller, File, GlobalEnv, Instance, Notification, Project,
                      Setting, Task, Volume, Worker, WorkerEvent, db)
 
@@ -16,8 +21,11 @@ logger = logging.getLogger(__name__)
 
 MODELS = [Setting, Instance, GlobalEnv, Project, Application, Volume, File, Domain, DomainCaller, Worker, Container, ContainerEvent, WorkerEvent,
           Notification, Backup, Task, Build]
-# What happened rather than what is configured: never in a platform backup, and emptied by a restore.
+# What happened rather than what is configured: never in a platform backup, and emptied by a restore, but for its own task.
 HISTORY = (ContainerEvent, WorkerEvent, Notification, Task)
+# What a platform backup leaves out and a restore empties: the history, the Backup rows, which mirror the store, and the
+# builds, whose images are found again in their registries or built again.
+NOT_BACKED_UP = (*HISTORY, Backup, Build)
 
 
 class Database(Base):
@@ -40,76 +48,90 @@ class Database(Base):
 
     logger.info("Connected to database.")
 
-  def migrate(self, run: str = migration_log.BOOT, trigger: str = "boot"):
-    """Brings the database to this version's schema with its migration steps (`migrator.migrate`), at boot and
-    after a platform restore's install, as `run` of the migration history, and gives the manager its identity and its
-    global env's row if it has none. A boot keeps a copy of the database from before its steps; a restore's is its backup in the store."""
-    migrator.migrate(db, migrations.BASELINE, migrations.STEPS, migrator.models_schema(MODELS), run=run, trigger=trigger,
-                     keep_copy=trigger == "boot")
-    if not Instance.select().exists():
-      Instance.create()
-    GlobalEnv.get_or_create(id=1)
+  def migrate(self):
+    """Brings the database to this version's schema at boot (`migrator.migrate`), keeping a copy from before its steps, and
+    gives the manager what it always has (`_add_own_rows`)."""
+    migrator.migrate(db, migrations.BASELINE, migrations.STEPS, migrator.models_schema(MODELS), keep_copy=True)
+    self._add_own_rows(db)
+
+  @staticmethod
+  def _add_own_rows(file: SqliteDatabase):
+    """Gives the database `file` the manager's identity and its global env's row if it has none."""
+    # Not `exists()`: peewee runs it on the live database, whichever it is given.
+    if not list(Instance.select().execute(file)):
+      Instance.insert(id=new_id()).execute(file)
+    GlobalEnv.insert(id=1).on_conflict_ignore().execute(file)
+
+  @staticmethod
+  def digest(path: Path) -> str:
+    """What identifies the content of the `snapshot` at `path`: the same for two of the same configuration. Blocking."""
+    digest = hashlib.sha256()
+    with closing(sqlite3.connect(path)) as copy:
+      for statement in copy.iterdump():
+        # SQLite's own table of each table's last id, which goes on with the history left out.
+        if not statement.startswith(('DELETE FROM "sqlite_sequence"', 'INSERT INTO "sqlite_sequence"')):
+          digest.update(statement.encode())
+    return digest.hexdigest()
+
+  @staticmethod
+  def is_configured() -> bool:
+    """Whether there is any configuration to keep: a worker or a project. A new Sage has none until it is set up or a
+    platform backup is restored."""
+    return Worker.select().exists() or Project.select().exists()
 
   def snapshot(self, path: Path):
-    """Copies the live database to `path` as a platform backup holds it: its configuration, without the history or
-    the Backup rows (they mirror the store, whose discovery rebuilds them) and without the containers' intents and their
-    params (a restore stops every container until it is deployed again), compacted. Blocking: offload it."""
+    """Copies the live database to `path` as a platform backup holds it: its configuration, without what `NOT_BACKED_UP`
+    names, the containers' intents and their params (a restore stops every container until it is deployed again) or the
+    workers' removal marks (the worker may have been added again since), compacted. Blocking: offload it."""
     with closing(sqlite3.connect(path)) as copy:
       db.connection().backup(copy)
-      for model in (*HISTORY, Backup):
+      for model in NOT_BACKED_UP:
         copy.execute(f'DELETE FROM "{model._meta.table_name}"')
       copy.execute(f'UPDATE "{Container._meta.table_name}" SET intent = NULL, intent_params = NULL')
+      copy.execute(f'UPDATE "{Worker._meta.table_name}" SET removing = 0')
       copy.commit()
       copy.execute("VACUUM")
 
   def install(self, path: Path, settings: dict[str, dict]) -> str:
-    """Replaces the live database with the platform backup at `path` and returns its migration's run id. The backup file is made the restored state
-    first, in place: a fresh state generation, the sections in `settings` (key to values) kept over the backup's, and
-    the history and the Backup rows emptied (discovery rebuilds those). Then a safety copy of the live database, the
-    backup copied in, which SQLite commits whole or not at all, and migrated as at boot. A failure copies the safety copy back and raises; the safety copy is removed either way.
+    """Replaces the live database with the platform backup at `path` and returns its migration's run id. The backup file
+    is made the restored state first, in place: checked, migrated, a fresh state generation, the sections in `settings`
+    (key to values) kept over the backup's, what `NOT_BACKED_UP` names emptied (discovery rebuilds the Backup rows), and the
+    row of the task that runs it, if any, carried over, so that a kill shows. Then the live database is copied beside itself, to put
+    back by hand, and last the file is copied in, which SQLite commits whole or not at all. So a failure or a kill leaves
+    the old database or the restored one, never one in between.
     Blocking: offload it, with nothing else writing meanwhile: the platform restore runs it alone, in the queue's
     restoring state, with changes and the workers' reports refused."""
+    run = new_id()
     with closing(sqlite3.connect(path)) as backup:
       if (result := backup.execute("PRAGMA integrity_check").fetchone()[0]) != "ok":
         raise ValueError(f"The backup is not a sound database: {result}.")
-      tables = {name for (name,) in backup.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-      with backup:
-        # A backup without the column gets a fresh one from the migration step that adds it.
-        if "state_generation" in {name for _, name, *_ in backup.execute(f'PRAGMA table_info("{Instance._meta.table_name}")')}:
-          backup.execute(f'UPDATE "{Instance._meta.table_name}" SET state_generation = ?', (new_id(),))
-        now = str(utcnow())
-        for key, values in settings.items():
-          backup.execute(f'INSERT INTO "{Setting._meta.table_name}" (key, value, created_at, updated_at) VALUES (?, ?, ?, ?) '
-                         "ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                         (key, Setting.value.db_value(values), now, now))
-        for model in (*HISTORY, Backup):
-          if model._meta.table_name in tables:
-            backup.execute(f'DELETE FROM "{model._meta.table_name}"')
-    safety = config.DB_PATH.with_name(f"{config.DB_PATH.name}.restore-{utcnow():%Y%m%d_%H%M%S}")
-    with closing(sqlite3.connect(safety)) as copy:
-      db.connection().backup(copy)
-    run = new_id()
-    try:
-      with closing(sqlite3.connect(path)) as backup:
-        backup.backup(db.connection())
-      self.migrate(run, "restore")
-    except Exception:
-      with closing(sqlite3.connect(safety)) as copy:
-        copy.backup(db.connection())
-      raise
-    finally:
-      try:
-        safety.unlink(missing_ok=True)
-      except OSError as error:
-        logger.warning(f"Could not remove the restore safety copy {safety.name}: {error}")
+    file = SqliteFile(str(path), pragmas={"foreign_keys": 1})
+    with closing(file):
+      migrator.migrate(file, migrations.BASELINE, migrations.STEPS, migrator.models_schema(MODELS), run=run, trigger="restore",
+                       put_in_place=lambda: self._replace_live(file, settings))
     return run
 
+  def _replace_live(self, file: SqliteDatabase, settings: dict[str, dict]):
+    own_task = Task.select().where(Task.task_id == task_id.get()).dicts().first()
+    with file.atomic():
+      self._add_own_rows(file)
+      Instance.update(state_generation=new_id()).execute(file)
+      for key, values in settings.items():
+        Setting.insert(key=key, value=values).on_conflict(
+            conflict_target=[Setting.key], preserve=[Setting.value, Setting.updated_at]).execute(file)
+      for model in NOT_BACKED_UP:
+        model.delete().execute(file)
+      if own_task is not None:
+        Task.insert(own_task).execute(file)
+    migrator.copy_beside(config.DB_PATH, f"restore-{utcnow():%Y%m%d_%H%M%S}")
+    file.connection().backup(db.connection())
+
   def remove_safety_copies(self):
-    """Removes the copies beside the live database past their retention: an interrupted restore's safety copies
-    (`RETENTION_DAYS`), which only an install killed part way leaves, and the copies a boot took before migrating
+    """Removes the copies beside the live database past their retention: those from before a platform restore
+    (`RETENTION_DAYS`) and those a boot took before migrating
     (`MIGRATION_COPY_RETENTION_DAYS`)."""
     removed = 0
-    for pattern, days, kind in ((".restore-*", config.RETENTION_DAYS, "the safety copy of an interrupted restore"),
+    for pattern, days, kind in ((".restore-*", config.RETENTION_DAYS, "the copy from before a platform restore"),
                                 (".migration-*", config.MIGRATION_COPY_RETENTION_DAYS, "the copy from before a migration")):
       before = utcnow() - timedelta(days=days)
       for path in config.DB_PATH.parent.glob(f"{config.DB_PATH.name}{pattern}"):

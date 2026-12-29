@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 import config
+from services import notification
 from services.certs import Certs
 from services.cloudflare import Cloudflare, CloudflareError
 from services.containers.placement import runtime_name
@@ -16,11 +17,11 @@ from services.manager.queue import SCOPES, TASK_NAMES, QueueMixin
 from services.manager.workers import WorkersMixin
 from services.metrics import Metrics
 from services.notification import Notifications
-from services.tailscale import Tailscale
+from services.tailscale import Mismatch, Tailscale
 from services.updates import UpdateSource
 from services.worker_reports import ContainerReading, HostReading, Snapshot, WorkerReports
 from services.workers.decisions import WorkerView
-from services.workers.state import Workers
+from services.workers.state import ConfigCopy, Workers
 from tests.services.test_cloudflare import ACCOUNT, TUNNELS, Api, fail, ok
 from utils.common import utcnow
 from utils.executor import active_executor
@@ -29,11 +30,12 @@ from utils.queue import TaskQueue
 
 class Tailnet:
   """The workers' observation: `answers` is what each worker's SSH server will be found to be at the next observation,
-  `addresses` each worker's address; the paths asked for are kept. With `failure`, the observation finds the answers
+  `addresses` each worker's address, `mismatches` why its machine isn't there, `not_owned` those whose machine's stamp isn't theirs; the paths asked for are kept. With `failure`, the observation finds the answers
   and then raises it; `during` runs while it looks."""
 
   def __init__(self):
     self.answers, self.addresses, self.found, self.pinged, self.failure, self.during = {}, {}, {}, [], None, None
+    self.mismatches, self.not_owned = {}, set()
 
   async def observe_workers(self, hostnames):
     self.found = {hostname: self.answers.get(hostname, "unobserved") for hostname in hostnames}
@@ -53,6 +55,12 @@ class Tailnet:
   def address(self, hostname):
     return self.addresses.get(hostname)
 
+  def mismatch(self, hostname):
+    return self.mismatches.get(hostname)
+
+  def owned(self, hostname):
+    return hostname not in self.not_owned
+
   def ip(self):
     return "100.64.0.1"
 
@@ -69,19 +77,23 @@ class Manager(WorkersMixin, QueueMixin):
     self.queue_facts = self.workers_queue_facts()
     self.worker_state = self.workers_state_fact()
     self.tunnel_state = self.tunnels_fact()
-    self.setup_failures, self.stack_repairs, self.removal_failures = {}, {}, {}
-    self.discovered = 0
-    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, record=lambda task, status: None,
-                                notify=self._queue_changed)
+    self.setup_failures, self.stack_repairs, self.removal_failures, self.cert_failures = {}, {}, {}, {}
+    self._worker_readiness = {}
+    self._worker_workable = set()
+    self.woke = 0
+    self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, notify=self._queue_changed)
 
-  def request_discovery(self):
-    self.discovered += 1
+  def wake_routing(self):
+    self.woke += 1
 
   def check_discovery_holds(self):
     pass
 
   def container_payloads(self, containers):
     return [{"id": container.id} for container in containers]
+
+  def kept_folders(self, hostname):
+    return None
 
   def worker_registry(self, worker):
     return None if not worker.builds else {"host": f"registry.{worker.subdomain}.int.example.test", "cleaning": False,
@@ -151,7 +163,7 @@ class TestObservation:
   async def test_what_writes_crossing_a_removal_put_back_goes_at_the_next_look(self, manager, tailnet, workers):
     for hostname in ("w1", "w9"):
       ready(hostname)
-      Workers().record_networks(hostname, {"c1": ("10.0.0.0/24",)}, utcnow())
+      Workers().record_networks(hostname, {"c1": ("10.0.0.0/24",)})
       Metrics().ingest(hostname, [Snapshot(at=datetime(2026, 1, 1, 9), host=HostReading(*([None] * 13)), containers={},
                                            traefik_reachable=True)])
       tailnet.addresses[hostname] = "100.64.0.2"
@@ -321,61 +333,68 @@ class TestPublication:
 
 
 class TestDiscoveryRequests:
-  async def test_a_worker_becoming_reachable_and_set_up_ready_or_unreachable_republishes_discovery(self, manager, tailnet, workers):
+  async def test_worker_state_fact_check_alone_enqueues_nothing(self, manager, tailnet, workers):
+    tailnet.answers, tailnet.addresses = {"w1": "reachable"}, {"w1": "100.64.0.2"}
+    ready("w1")
+    manager.worker_state.check()
+    assert manager.woke == 0
+
+  async def test_a_worker_becoming_reachable_and_set_up_ready_or_unreachable_wakes_routing(self, manager, tailnet, workers):
     tailnet.answers, tailnet.addresses = {"w1": "reachable"}, {"w1": "100.64.0.2"}
     await manager.observe_workers()
-    assert manager.discovered == 0
+    assert manager.woke == 0
     Workers().record_setup("w1", "succeeded")
     manager.worker_reported("w1")
     ready("w1")
     manager.worker_reported("w1")
     tailnet.answers["w1"] = "unreachable"
     await manager.observe_workers()
-    assert manager.discovered == 3
+    assert manager.woke == 3
 
-  async def test_a_checking_worker_becoming_not_ready_after_the_grace_republishes_discovery(
+  async def test_a_checking_worker_becoming_not_ready_after_the_grace_wakes_routing(
           self, clock, manager, tailnet, workers):
     tailnet.answers, tailnet.addresses = {"w1": "reachable"}, {"w1": "100.64.0.2"}
     Workers().record_setup("w1", "succeeded")
     await manager.observe_workers()
-    assert (manager.worker_states()["w1"].view.ready, manager.discovered) == (None, 1)
+    assert (manager.worker_states()["w1"].view.ready, manager.woke) == (None, 1)
     clock.advance(timedelta(seconds=config.REPORT_STARTUP_GRACE_SECONDS))
     await manager.observe_workers()
-    assert (manager.worker_states()["w1"].view.ready, manager.discovered) == (False, 2)
+    assert (manager.worker_states()["w1"].view.ready, manager.woke) == (False, 2)
     await manager.observe_workers()
-    assert manager.discovered == 2
+    assert manager.woke == 2
 
-  async def test_a_new_address_republishes_it_and_a_check_that_changes_neither_set_does_not(self, manager, tailnet, workers):
+  async def test_a_new_address_wakes_routing_and_a_check_that_changes_neither_set_does_not(self, manager, tailnet, workers):
     tailnet.answers, tailnet.addresses = {"w1": "reachable"}, {"w1": "100.64.0.2"}
     ready("w1")
     await manager.observe_workers()
-    before = manager.discovered
+    before = manager.woke
     await manager.observe_workers()
-    assert manager.discovered == before
+    assert manager.woke == before
     tailnet.addresses["w1"] = "100.64.0.9"
     await manager.observe_workers()
-    assert manager.discovered == before + 1
+    assert manager.woke == before + 1
 
-  async def test_a_discovery_request_that_raised_is_made_at_the_next_check_and_once(self, manager, tailnet, workers, monkeypatch):
-    request_discovery, raised = manager.request_discovery, []
+  async def test_a_wakeup_that_raised_does_not_fail_observe_and_retries_at_the_next_check_once(
+          self, manager, tailnet, workers, monkeypatch):
+    wake_routing, raised = manager.wake_routing, []
 
     def raising_once():
       if not raised:
         raised.append(True)
         raise RuntimeError("database is locked")
-      request_discovery()
+      wake_routing()
 
     tailnet.answers, tailnet.addresses = {"w1": "reachable"}, {"w1": "100.64.0.2"}
     ready("w1")
     await manager.observe_workers()
-    monkeypatch.setattr(manager, "request_discovery", raising_once)
+    monkeypatch.setattr(manager, "wake_routing", raising_once)
     tailnet.addresses["w1"] = "100.64.0.9"
-    before = manager.discovered
+    before = manager.woke
     await manager.observe_workers()
-    assert raised and manager.discovered == before
+    assert raised and manager.woke == before
     await manager.observe_workers()
     await manager.observe_workers()
-    assert manager.discovered == before + 1
+    assert manager.woke == before + 1
 
 
 class TestEvents:
@@ -415,6 +434,25 @@ class TestEvents:
       await manager.observe_workers()
     assert [(action, reason["status"]) for _, action, _, reason in events()] == [("connectivity", "offline")]
     assert notices() == [("error", "Worker w1 is offline.", "https://manager.core.example.test/workers/w1")]
+
+  async def test_each_change_is_told_once_while_its_event_can_not_be_recorded(self, manager, tailnet, workers, db, monkeypatch):
+    sent = []
+    monkeypatch.setattr(notification, "submit_with_context", lambda executor, func, notice: sent.append(notice.content))
+    tailnet.answers = {"w1": "reachable"}
+    ready("w1")
+    await manager.observe_workers()
+    db.execute_sql("PRAGMA query_only = 1")
+    tailnet.answers = {"w1": "unreachable"}
+    for _ in range(3):
+      await manager.observe_workers()
+    # It comes back not ready, so its event is due in the same step as its notice.
+    Workers().record_setup("w1", "failed")
+    tailnet.answers = {"w1": "reachable"}
+    for _ in range(3):
+      await manager.observe_workers()
+    db.execute_sql("PRAGMA query_only = 0")
+    await manager.observe_workers()
+    assert (sent, events()) == (["Worker w1 is offline.", "Worker w1 is back online."], [])
 
   @pytest.mark.parametrize("found", ["unreachable", "unknown"], ids=["not over the tailnet", "manager cut off"])
   async def test_a_worker_whose_tunnel_still_answers_is_not_offline_until_its_tunnel_is_down_too(
@@ -502,6 +540,26 @@ class TestEvents:
     await manager.observe_workers()
     assert events() == [] and notices() == []
 
+  @pytest.mark.parametrize("mismatch, reason, why", [
+      (Mismatch("renamed", "w9"), "renamed",
+       "its machine is now called w9 in Tailscale. Sage does nothing on it. Give the machine its name back."),
+      (Mismatch("replaced"), "replaced",
+       "another machine now has its name in Tailscale. Sage does nothing on it. Repair it to use that machine, or give its own the name back.")])
+  async def test_a_worker_that_breaks_and_one_that_is_right_again_are_told_once(self, manager, tailnet, workers, notices, mismatch, reason, why):
+    tailnet.answers = {"w1": "reachable"}
+    ready("w1")
+    await manager.observe_workers()
+    tailnet.answers, tailnet.mismatches = {"w1": "unreachable"}, {"w1": mismatch}
+    await manager.observe_workers()
+    await manager.observe_workers()
+    assert manager.worker_states(["w1"])["w1"].view == WorkerView("broken", reason, mismatch.name)
+    assert events() == [("w1", "connectivity", "observed", {"status": "broken", "reason": reason})]
+    [(level, text, _)] = notices()
+    assert (level, text) == ("error", f"Worker w1 is broken: {why}")
+    tailnet.answers, tailnet.mismatches = {"w1": "reachable"}, {}
+    await manager.observe_workers()
+    assert [text for _, text, _ in notices()][1:] == ["Worker w1 is back online."]
+
   async def test_a_change_without_going_offline_is_recorded_as_readiness(self, manager, tailnet, workers, notices):
     tailnet.answers = {"w1": "reachable"}
     ready("w1")
@@ -571,6 +629,14 @@ class TestPayloads:
     page = manager.worker_page("w1")
     assert page["hostname"] == "w1"
     assert page["containers"] == [{"id": placed[1].id}, {"id": placed[0].id}]
+
+  def test_a_workers_page_has_its_platform_backup_once_looked_at(self, manager, workers, metrics):
+    assert manager.worker_page("w1")["platform_backup"] is None
+    taken = datetime(2026, 1, 1)
+    Workers().record_config_copy("w1", ConfigCopy(taken, "exit code 1"))
+    assert manager.worker_page("w1")["platform_backup"] == {"taken_at": taken, "error": "exit code 1"}
+    Workers().clear()
+    assert manager.worker_page("w1")["platform_backup"] is None
 
   def test_a_workers_page_says_why_it_cant_be_removed_now(self, manager, workers, metrics, application):
     assert manager.worker_page("w1")["removal_refusal"] is None

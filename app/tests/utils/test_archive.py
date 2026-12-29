@@ -1,12 +1,14 @@
 import hashlib
 import hmac
 import os
+import re
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from utils import archive
-from utils.archive import MAC_LENGTH, BackupDecryptError, decrypt_file, encrypt_file
+from utils.archive import MAC_LENGTH, BackupDecryptError, decrypt_file, encrypt_file, volume_key
 
 PASSPHRASE = "correct horse battery staple"
 
@@ -131,6 +133,13 @@ def test_a_failed_decryption_leaves_no_pipe_to_openssl_open(tmp_path, openssl_pr
   [process] = openssl_processes
   assert process.stdin.closed
   assert process.stderr.closed
+
+
+def test_the_volume_key_is_what_the_command_on_the_s3_page_gives():
+  page = (Path(__file__).parents[3] / "ui/src/pages/Settings/S3Settings.vue").read_text()
+  command, = re.findall(r"export VOLUME_KEY=\$\((.*)\)`", page)
+  derived = subprocess.run(["sh", "-c", command.replace("\\\\", "\\")], capture_output=True, text=True, check=True).stdout.strip()
+  assert derived == volume_key() != os.environ["ENCRYPTION_KEY"]
 
 
 def test_the_encryption_key_is_the_default_passphrase(plain, tmp_path):

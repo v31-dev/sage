@@ -1,7 +1,11 @@
+import ast
+import inspect
+
 import pytest
 
 import config
-from services.db.models import Application, Container, Project, Worker
+from routes import applications
+from services.db.models import Application, Container, Project, Volume, Worker
 from services.logs import Logs
 from utils.errors import Conflict
 from utils.queue import Cancelled
@@ -85,7 +89,11 @@ class TestApplication:
 
   def test_a_delete_asks_for_the_applications_deletion_with_no_content(self, client, application, manager):
     assert client.delete(f"{URL}/web").status_code == 204
-    assert manager.called("request_application_deletion") == [((application.id,), {})]
+    assert client.delete(f"{URL}/web?delete_backups=true").status_code == 204
+    assert manager.called("request_application_deletion") == [
+        ((application.id,), {"delete_backups": False}),
+        ((application.id,), {"delete_backups": True}),
+    ]
 
   def test_a_refused_deletion_is_a_409(self, client, application, manager):
     manager.answers["request_application_deletion"] = Conflict("An application with containers can't be deleted.")
@@ -180,6 +188,16 @@ class TestContainers:
     assert client.post(f"{URL}/web/containers/{container.id}/{path}").json() == {"task_id": "t1"}
     assert manager.called(request_name) == [((container.id, *arguments), {})]
 
+  def test_acknowledgement_requires_the_container_and_restore_shown(self, client, application, worker, manager):
+    container = Container.create(application=application, worker=worker)
+    path = f"{URL}/web/containers/{container.id}/acknowledge-restore"
+    for body in ({}, {"incident": ""}, {"incident": None}):
+      assert client.post(path, json=body).status_code == 422
+    Application.create(project=application.project, name="api", label="Api")
+    assert client.post(path.replace("/web/", "/api/"), json={"incident": "r1"}).status_code == 404
+    assert client.post(path, json={"incident": "r1"}).json() == {"task_id": "task-1"}
+    assert manager.called("request_acknowledge_restore") == [((container.id, "r1"), {})]
+
   @pytest.mark.parametrize("query, force", [({}, False), ({"force": "true"}, True)])
   def test_a_delete_answers_its_task_and_force_reaches_it(self, client, application, worker, manager, query, force):
     container = Container.create(application=application, worker=worker)
@@ -207,3 +225,26 @@ class TestContainers:
     assert client.get(f"{URL}/web/containers/{container.id}/events", params={"limit": 0}).status_code == 422
     assert client.get(f"{URL}/web/containers/{container.id}/events",
                       params={"limit": config.LIST_MAX_ROWS + 1}).status_code == 422
+
+
+def test_the_deletion_of_a_kept_volume_answers_the_tasks_it_asked_for(client, application, manager):
+  manager.answers["request_kept_volume_deletion"] = ["t1", "t2"]
+  assert client.delete("/api/projects/demo/applications/web/kept-volumes/v1?container=c1&container=c2").json() == {"task_ids": ["t1", "t2"]}
+  assert manager.called("request_kept_volume_deletion") == [((application.id, "v1", ["c1", "c2"]), {})]
+  assert client.delete("/api/projects/demo/applications/missing/kept-volumes/v1?container=c1").status_code == 404
+
+
+def test_a_volume_added_back_is_answered_with_its_payload(client, application, manager):
+  volume = Volume.create(application=application, name="data", path="/data")
+  manager.answers["add_back_volume"] = volume
+  body = {"name": "data", "path": "/data"}
+  response = client.post(f"/api/projects/demo/applications/web/kept-volumes/{volume.id}", json=body)
+  assert response.json()["id"] == volume.id
+  assert manager.called("add_back_volume") == [((application.id, volume.id, body), {})]
+
+
+def test_adding_a_volume_back_and_deleting_it_run_on_the_event_loop_without_an_await():
+  """So that neither slips in between the other's check and its effect."""
+  for route in (applications.add_back_volume, applications.delete_kept_volume):
+    assert inspect.iscoroutinefunction(route)
+    assert not any(isinstance(node, ast.Await) for node in ast.walk(ast.parse(inspect.getsource(route))))

@@ -8,12 +8,25 @@ from pathlib import Path
 import pytest
 
 import config
-from services.db import migrations
+from services.db import migrations, migrator
 from services.db.database import MODELS, Database
-from services.db.migration_log import MigrationRuns
+from services.db.migration_log import MigrationRuns, migration_runs
 from services.db.migrator import SchemaRefused
 from services.db.models import Backup, BaseEvent, BaseModel, Container, ContainerEvent, Instance, Project, Setting, Worker, WorkerEvent
 from services.db.models import db as database
+from utils.common import utcnow
+from utils.logging import task_id
+
+
+@contextlib.contextmanager
+def running(task):
+  """Runs the block as the task."""
+  token = task_id.set(task)
+  try:
+    yield
+  finally:
+    task_id.reset(token)
+
 
 ORPHAN_DOMAIN = [
     "PRAGMA foreign_keys=OFF",
@@ -268,8 +281,8 @@ class TestASchemaThatDiffersIsRefused:
        """application has the checks CHECK (container_count >= 0), this version's are """
        """CHECK ("type" IN ('docker', 'git')); CHECK (container_count >= 0)"""),
       ("task", "'completed', 'failed', 'cancelled'", "'completed', 'failed'",
-       """task has the checks CHECK ("status" IN ('completed', 'failed')), """
-       """this version's are CHECK ("status" IN ('completed', 'failed', 'cancelled'))"""),
+       """task has the checks CHECK ("status" IN ('queued', 'running', 'completed', 'failed', 'interrupted')), """
+       """this version's are CHECK ("status" IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted'))"""),
       ("application", "AUTOINCREMENT", "", "application lacks AUTOINCREMENT, this version's has it"),
   ], ids=["type", "NOT NULL", "primary key", "foreign key", "a missing CHECK", "a new choice value", "AUTOINCREMENT"])
   def test_a_changed_definition_stops_the_startup_saying_what_differs_and_leaves_the_database_as_it_was(
@@ -358,7 +371,7 @@ class TestPlatformCopies:
                           application_name="demo-web", worker_hostname=worker.hostname)
     WorkerEvent.create(worker=worker, subject_id=worker.hostname, action="add", transition="admitted")
     Notification.create(content="Deployed.")
-    Task.create(task_id="t1", name="deploy", executor="app", status="completed")
+    Task.create(task_id="t1", name="deploy", executor="app", status="completed", finished_at=utcnow())
     Backup.create(s3_path="base/backups/platform/x.db.enc", storage_id="s1", type="platform")
     return container
 
@@ -372,9 +385,19 @@ class TestPlatformCopies:
     held = self.tables(tmp_path / "snapshot.db")
     assert {table: held[table] for table in ("container", "worker", "application", "project", "instance")} == {
         "container": 1, "worker": 1, "application": 1, "project": 1, "instance": 1}
-    assert {table: held[table] for table in ("container_event", "worker_event", "notification", "task", "backup")} == dict.fromkeys(
-        ("container_event", "worker_event", "notification", "task", "backup"), 0)
+    assert {table: held[table] for table in ("container_event", "worker_event", "notification", "task", "backup", "build")} == dict.fromkeys(
+        ("container_event", "worker_event", "notification", "task", "backup", "build"), 0)
     assert ContainerEvent.select().count() == 1 and Backup.select().count() == 1
+
+  def test_a_change_beside_the_name_of_sqlites_own_table_is_still_a_change(self, live, tmp_path):
+    def digest(name):
+      Database().snapshot(tmp_path / name)
+      return Database.digest(tmp_path / name)
+
+    project = Project.create(name="notes", label="Notes", description="About sqlite_sequence")
+    before = digest("before.db")
+    Project.update(label="Other").where(Project.name == project.name).execute()
+    assert digest("after.db") != before
 
   def test_a_snapshot_holds_no_containers_intent(self, live, tmp_path):
     Container.update(intent="deploy", intent_params={"build": "b1"}).execute()
@@ -382,6 +405,13 @@ class TestPlatformCopies:
     with contextlib.closing(sqlite3.connect(tmp_path / "snapshot.db")) as copy:
       assert copy.execute("SELECT intent, intent_params FROM container").fetchall() == [(None, None)]
     assert (Container.get_by_id(live.id).intent, Container.get_by_id(live.id).intent_params) == ("deploy", {"build": "b1"})
+
+  def test_a_snapshot_asks_for_no_workers_removal(self, live, tmp_path):
+    Worker.update(removing=True).execute()
+    Database().snapshot(tmp_path / "copy.db")
+    with contextlib.closing(sqlite3.connect(tmp_path / "copy.db")) as copy:
+      assert {removing for removing, in copy.execute("SELECT removing FROM worker")} == {0}
+    assert all(worker.removing for worker in Worker.select())
 
   def test_a_snapshot_is_compacted_with_no_room_left_by_what_it_left_out(self, live, tmp_path):
     from services.db.models import Notification
@@ -401,7 +431,39 @@ class TestPlatformCopies:
     assert [worker.hostname for worker in Worker.select()] == ["w1"] and [c.id for c in Container.select()] == [live.id]
     assert [model.select().count() for model in (ContainerEvent, WorkerEvent, Notification, Task, Backup)] == [0] * 5
     assert Instance.get().state_generation != generation
-    assert [path for path in config.DB_PATH.parent.iterdir() if ".restore-" in path.name] == []
+
+  def test_an_install_leaves_the_database_from_before_beside_it(self, live, tmp_path):
+    Database().snapshot(tmp_path / "snapshot.db")
+    Worker.create(hostname="w2", subdomain="blue")
+    before = counts(database)
+    Database().install(tmp_path / "snapshot.db", {})
+    [copy] = config.DB_PATH.parent.glob("*.restore-*")
+    assert self.tables(copy) == before and counts(database) != before
+
+  def test_only_the_task_that_runs_it_is_carried_over(self, live, tmp_path):
+    """One whose end could not be stored is open too, but its work was on the database that is replaced."""
+    from services.db.models import Task
+    Task.create(task_id="d1", name="delete_volume_archives", executor="main", status="running", started_at=utcnow())
+    Task.create(task_id="r1", name="restore_platform", executor="main", status="running", params={"s3_path": "x"}, started_at=utcnow())
+    [row] = Task.select().where(Task.task_id == "r1").dicts()
+    Database().snapshot(tmp_path / "snapshot.db")
+    with running("r1"):
+      Database().install(tmp_path / "snapshot.db", {})
+    assert list(Task.select().dicts()) == [row]
+
+  @pytest.mark.parametrize("older", [None, *sorted((Path(__file__).parent / "migrations/schemas").glob("*.sql"))],
+                           ids=lambda path: path.stem if path else "baseline")
+  def test_a_backup_of_every_version_gets_its_own_rows_and_the_restores_task(self, live, tmp_path, older):
+    from services.db.models import GlobalEnv, Task
+    Task.create(task_id="r1", name="restore_platform", executor="main", status="running")
+    with contextlib.closing(sqlite3.connect(tmp_path / "older.db")) as file:
+      file.executescript(older.read_text() if older else migrations.BASELINE)
+      file.execute(f"PRAGMA user_version = {int(older.stem.removeprefix('schema_')) if older else 0}")
+      file.commit()
+    with running("r1"):
+      Database().install(tmp_path / "older.db", {})
+    assert [model.select().count() for model in (Instance, GlobalEnv, Worker)] == [1, 1, 0]
+    assert [task.task_id for task in Task.select()] == ["r1"] and version(database) == len(migrations.STEPS)
 
   def test_a_backup_that_holds_history_is_installed_without_it(self, live, tmp_path):
     from services.db.models import Notification
@@ -425,7 +487,21 @@ class TestPlatformCopies:
     assert {key: MigrationRuns().latest()[key] for key in ("run", "trigger")} == {"run": run, "trigger": "restore"}
     assert list(config.DB_PATH.parent.glob("*.migration-*")) == []
 
-  def test_a_backup_from_a_later_sage_is_refused_and_the_live_database_put_back(self, live, tmp_path):
+  def test_a_backup_claiming_the_current_version_must_match_the_current_schema(self, live, tmp_path):
+    path = tmp_path / "snapshot.db"
+    Database().snapshot(path)
+    with contextlib.closing(sqlite3.connect(path)) as copy:
+      copy.execute("ALTER TABLE project RENAME COLUMN description TO summary")
+      copy.commit()
+    Project.update(description="Keep this").execute()
+
+    with pytest.raises(SchemaRefused, match="description"):
+      Database().install(path, {})
+
+    assert Project.get().description == "Keep this"
+    assert not list(config.DB_PATH.parent.glob("*.restore-*"))
+
+  def test_a_backup_from_a_later_sage_is_refused_before_the_live_database_is_touched(self, live, tmp_path):
     Database().snapshot(tmp_path / "snapshot.db")
     with contextlib.closing(sqlite3.connect(tmp_path / "snapshot.db")) as copy:
       copy.execute(f"PRAGMA user_version = {len(migrations.STEPS) + 1}")
@@ -437,6 +513,7 @@ class TestPlatformCopies:
 
     assert sorted(worker.hostname for worker in Worker.select()) == ["w1", "w2"]
     assert version(database) == len(migrations.STEPS)
+    assert list(config.DB_PATH.parent.glob("*.restore-*")) == []
 
   @pytest.mark.parametrize("saved", [True, False], ids=["the backup has the section", "the backup lacks it"])
   def test_a_kept_section_replaces_the_backups(self, live, tmp_path, saved):
@@ -448,27 +525,68 @@ class TestPlatformCopies:
     Database().install(tmp_path / "snapshot.db", {"s3": {"bucket": "current"}})
     assert Setting.get(Setting.key == "s3").value == {"bucket": "current"}
 
-  def test_an_install_stopped_right_after_the_copy_leaves_a_complete_restore(self, live, tmp_path, monkeypatch):
-    from services.db.models import Notification
-    Setting.create(key="s3", value={"bucket": "old"})
+  def install_killed(self, folder, backup, delay):
+    """Installs `backup` over a copy of the live database in `folder`, in a process of its own, killed `delay` seconds after
+    the copy beside it is written, or before that when None."""
+    script = """
+import os, signal, sys, threading, time
+from pathlib import Path
+import config
+folder, delay = Path(sys.argv[1]), sys.argv[2]
+config.DATA_DIR, config.DB_PATH, config.TMP_DIR = folder, folder / "data.db", folder / "tmp"
+from services.db import migrator
+from services.db.database import Database
+from utils.logging import task_id
+copy = migrator.copy_beside
+Database()
+def then_kill(*args):
+  if delay == "None":
+    os.kill(os.getpid(), signal.SIGKILL)
+  copy(*args)
+  def kill():
+    time.sleep(float(delay))
+    os.kill(os.getpid(), signal.SIGKILL)
+  threading.Thread(target=kill).start()
+migrator.copy_beside = then_kill
+task_id.set("r1")
+Database().install(folder / "backup.db", {})
+time.sleep(5)
+"""
+    (folder / "tmp").mkdir(parents=True)
+    for source, name in ((config.DB_PATH, "data.db"), (backup, "backup.db")):
+      with contextlib.closing(sqlite3.connect(source)) as held, contextlib.closing(sqlite3.connect(folder / name)) as copy:
+        held.backup(copy)
+    ended = subprocess.run([sys.executable, "-c", script, str(folder), str(delay)], cwd=Path(config.__file__).parent, capture_output=True)
+    assert ended.returncode == -9, ended.stderr.decode()
+
+  def test_an_install_killed_at_any_point_leaves_the_old_database_or_the_restored_one_and_its_own_task(self, live, tmp_path):
+    from services.db.models import Notification, Task
+    Project.insert_many([{"name": f"p{number}", "label": "x" * 2000} for number in range(1000)]).execute()
     Database().snapshot(tmp_path / "snapshot.db")
-    generation = Instance.get().state_generation
     Worker.create(hostname="w2", subdomain="blue")
-    Setting.update(value={"bucket": "current"}).execute()
+    Notification.insert_many([{"content": "x" * 500}] * 1000).execute()
+    Task.create(task_id="r1", name="restore_platform", executor="main", status="running")
+    database.close()
+    found = {}
+    for number, delay in enumerate((None, 0, 0.002, 0.005, 0.01, 0.5)):
+      folder = tmp_path / f"run{number}"
+      self.install_killed(folder, tmp_path / "snapshot.db", delay)
+      with contextlib.closing(sqlite3.connect(folder / "data.db")) as file:
+        assert file.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert file.execute("SELECT task_id, status FROM task WHERE finished_at IS NULL").fetchall() == [("r1", "running")]
+        found[delay] = tuple(file.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in ("worker", "notification"))
+    old, restored = (2, 1001), (1, 0)
+    assert set(found.values()) <= {old, restored} and (found[None], found[0.5]) == (old, restored)
 
-    class Killed(BaseException):
-      pass
-
-    def kill(*_):
-      raise Killed()
-
-    monkeypatch.setattr(Database(), "migrate", kill)
-    with pytest.raises(Killed):
-      Database().install(tmp_path / "snapshot.db", {"s3": {"bucket": "current"}})
-    assert [worker.hostname for worker in Worker.select()] == ["w1"]
-    assert Instance.get().state_generation != generation
-    assert Setting.get(Setting.key == "s3").value == {"bucket": "current"}
-    assert [model.select().count() for model in (ContainerEvent, WorkerEvent, Notification, Backup)] == [0] * 4
+  @pytest.mark.parametrize("delay, outcome", [(None, "unfinished"), (0.5, "applied")], ids=["before the copy", "once it is in place"])
+  def test_a_killed_installs_run_has_steps_to_do_only_once_it_is_in_place(self, live, tmp_path, monkeypatch, delay, outcome):
+    with contextlib.closing(sqlite3.connect(tmp_path / "older.db")) as file:
+      file.executescript(migrations.BASELINE)
+    database.close()
+    self.install_killed(tmp_path / "run", tmp_path / "older.db", delay)
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "run")
+    [run] = migration_runs()
+    assert (run["trigger"], run["outcome"], run["actions"] > 0) == ("restore", outcome, outcome == "applied")
 
   @pytest.mark.parametrize("damage", ["not a database", "a damaged page"])
   def test_a_backup_that_is_not_a_sound_database_is_refused_and_nothing_changes(self, live, tmp_path, damage):
@@ -504,46 +622,40 @@ class TestPlatformCopies:
         f"{name}.restore-20261110_000000", "notes.restore-20261001_000000", f"{name}.migration-1", "notes.migration-0"]
     assert "Copies beside the database: 3 removed." in caplog.messages
 
-  def test_an_install_that_fails_part_way_puts_the_live_database_back(self, live, tmp_path, monkeypatch):
+  @pytest.mark.parametrize("migrated", [True, False], ids=["after a migration", "with nothing to migrate"])
+  @pytest.mark.parametrize("owner, name", [(Database, "_add_own_rows"), (migrator, "copy_beside")], ids=["its own rows", "the copy"])
+  def test_an_install_that_fails_leaves_the_live_database_and_no_steps_to_do(self, live, tmp_path, monkeypatch, owner, name, migrated):
     Database().snapshot(tmp_path / "snapshot.db")
     Worker.create(hostname="w2", subdomain="blue")
-    generation = Instance.get().state_generation
+    before, generation = counts(database), Instance.get().state_generation
+    if migrated:
+      monkeypatch.setattr(migrations, "STEPS", [
+          *migrations.STEPS, lambda db: [{"where": "Sage", "command": None, "why": "do it"}]])
 
-    def refuse(*_):
-      raise SchemaRefused(config.DB_PATH, "its tables differ")
+    def full(*_):
+      raise OSError("No space left on device")
 
-    monkeypatch.setattr(Database(), "migrate", refuse)
-    with pytest.raises(SchemaRefused):
+    monkeypatch.setattr(owner, name, staticmethod(full) if owner is Database else full)
+    with pytest.raises(OSError, match="No space left"):
       Database().install(tmp_path / "snapshot.db", {})
-    assert sorted(worker.hostname for worker in Worker.select()) == ["w1", "w2"]
-    assert (Instance.get().state_generation, ContainerEvent.select().count()) == (generation, 1)
-    assert [path for path in config.DB_PATH.parent.iterdir() if ".restore-" in path.name] == []
+    assert (counts(database), Instance.get().state_generation) == (before, generation)
+    if migrated:
+      [run] = migration_runs()
+      assert (run["outcome"], run["actions"], MigrationRuns().latest()["actions"]) == ("refused", 0, 0)
+      assert run["lines"][-1]["message"].endswith("could not be put in place: No space left on device")
+    else:
+      assert migration_runs() == [] and MigrationRuns().latest() is None
 
-  def test_a_safety_copy_unlink_error_does_not_fail_a_committed_install_or_mask_a_rollback(
-          self, live, tmp_path, monkeypatch, caplog):
-    Database().snapshot(tmp_path / "snapshot.db")
-    Worker.create(hostname="w2", subdomain="blue")
-    generation = Instance.get().state_generation
-    real_unlink = Path.unlink
+  def test_a_copy_cut_off_is_not_left_beside_the_database(self, db, monkeypatch):
+    import os
 
-    def failing_unlink(self, *args, **kwargs):
-      if ".restore-" in self.name:
-        raise OSError("busy")
-      return real_unlink(self, *args, **kwargs)
+    def failing(*_):
+      raise OSError("busy")
 
-    monkeypatch.setattr(Path, "unlink", failing_unlink)
-    with caplog.at_level(logging.WARNING, logger="services.db.database"):
-      run = Database().install(tmp_path / "snapshot.db", {})
-    assert run and [worker.hostname for worker in Worker.select()] == ["w1"]
-    assert Instance.get().state_generation != generation
-    assert "Could not remove the restore safety copy" in caplog.text
-
-    def refuse(*_):
-      raise SchemaRefused(config.DB_PATH, "its tables differ")
-
-    monkeypatch.setattr(Database(), "migrate", refuse)
-    with pytest.raises(SchemaRefused):
-      Database().install(tmp_path / "snapshot.db", {})
+    monkeypatch.setattr(os, "replace", failing)
+    with pytest.raises(OSError):
+      migrator.copy_beside(config.DB_PATH, "restore-x")
+    assert list(config.DB_PATH.parent.rglob("*restore-x*")) == []
 
 
 def test_a_checkpoint_leaves_every_committed_change_in_the_file_alone_and_the_wal_empty(db, tmp_path):

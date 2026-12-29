@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from peewee import OperationalError
 
 import config
 import services.logs.store as store_module
@@ -116,24 +117,27 @@ class TestTrimShard:
     assert logs.trim_shard("web") > 0
     assert logs.trim_shard("web") == 0
 
-  def test_the_space_of_a_shard_far_bigger_than_its_limit_is_given_back(self, logs, small, limit):
+  def test_a_trim_that_leaves_a_file_much_bigger_than_its_data_gives_the_space_back(self, logs, small, limit):
     logs.write_application_lines("web", lines(0, 6000))
     big = file_bytes(logs, "web")
+    limit(shard=big // 3)
+    assert logs.trim_shard("web") > 0
+    assert file_bytes(logs, "web") < big / 2
+    assert len(logs.query_application_lines("web", search="line5999")["lines"]) == 1
+
+  def test_a_trim_that_frees_little_does_not_rewrite_the_file(self, logs, small, limit):
+    logs.write_application_lines("web", lines(0, 6000))
+    before = file_bytes(logs, "web")
+    limit(shard=int(logs.application_store("web").live_bytes() * 0.99))
+    assert logs.trim_shard("web") > 0
+    assert file_bytes(logs, "web") >= before, "merging the index may grow it, only a rewrite shrinks it"
+
+  def test_a_file_is_not_rewritten_when_no_line_was_deleted(self, logs, small):
+    logs.write_application_lines("web", lines(0, 6000))
     shard = logs.application_store("web")
     shard.lines.delete().where(shard.lines.ts < stamp(5500)).execute()
-    shard.db.execute_sql("INSERT INTO containerlogsindex(containerlogsindex) VALUES('optimize')")
-    limit(shard=big // 3)
-    assert shard.live_bytes() < config.LOG_SHARD_MAX_BYTES < big / config.LOG_SHARD_VACUUM_RATIO
-    assert logs.trim_shard("web") == 0
-    assert file_bytes(logs, "web") < big / 2
-    assert len(rows(logs, "web")) == 500
-
-  def test_a_file_only_a_little_over_its_limit_is_not_rewritten(self, logs, small, limit):
-    logs.write_application_lines("web", lines(0, 2000))
-    shard = logs.application_store("web")
-    shard.lines.delete().where(shard.lines.ts < stamp(1500)).execute()
+    shard.index.optimize()
     before = file_bytes(logs, "web")
-    limit(shard=before)
     assert logs.trim_shard("web") == 0
     assert file_bytes(logs, "web") == before
 
@@ -240,6 +244,13 @@ class TestTrimTotal:
       assert rows(logs, name)[-config.LOG_KEEP_NEWEST_ROWS:] == [stamp(i) for i in range(last - config.LOG_KEEP_NEWEST_ROWS + 1, last + 1)]
       assert len(rows(logs, name)) == config.LOG_KEEP_NEWEST_ROWS
 
+  def test_the_files_shrink_with_their_logs(self, logs, small, limit):
+    self.fill(logs)
+    limit(total=self.total(logs) // 4)
+    logs.trim_total()
+    assert sum(file_bytes(logs, name) for name in ("old-app", "busy-app", "new-app")) <= (
+        config.LOG_TOTAL_MAX_BYTES * config.LOG_SHARD_VACUUM_RATIO)
+
   def test_the_limit_is_the_smaller_of_the_size_and_a_share_of_the_disk(self, logs, monkeypatch):
     monkeypatch.setattr(config, "LOG_TOTAL_MAX_BYTES", 2 * 2**30)
     monkeypatch.setattr(store_module.shutil, "disk_usage", lambda path: SimpleNamespace(total=100 * 2**30))
@@ -276,6 +287,29 @@ class TestCleanup:
     logs.cleanup()
     assert [row["message"] for row in logs.query_application_lines(kept)["lines"]] == ["recent"]
     assert [path.stem for path in (logs.db_path / "logs").glob("*.db")] == [kept]
+
+  def test_the_space_of_expired_lines_is_given_back_also_when_an_earlier_rewrite_failed(self, logs, application, small, monkeypatch, caplog):
+    name = qualified_name(application.project_id, application.name)
+    old, fresh = utcnow() - timedelta(days=config.RETENTION_DAYS + 1), utcnow().isoformat()
+    logs.write_application_lines(name, [{**line, "ts": stored_time(old)} for line in lines(0, 6000)] +
+                                 [{**line, "ts": fresh} for line in lines(6000, 10)])
+    big = file_bytes(logs, name)
+    db = logs.application_store(name).db
+    run = db.execute_sql
+
+    def full(sql, *args, **kwargs):
+      if sql == "VACUUM":
+        raise OperationalError("database or disk is full")
+      return run(sql, *args, **kwargs)
+
+    monkeypatch.setattr(db, "execute_sql", full)
+    logs.cleanup()
+    assert "Could not rewrite the logs shard" in caplog.text
+    assert file_bytes(logs, name) >= big
+    monkeypatch.setattr(db, "execute_sql", run)
+    logs.cleanup()
+    assert file_bytes(logs, name) < big / 5
+    assert len(rows(logs, name)) == 10
 
   def test_without_days_it_applies_and_logs_the_configured_retention(self, logs, application, monkeypatch, caplog):
     monkeypatch.setattr(config, "RETENTION_DAYS", 7)

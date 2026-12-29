@@ -11,10 +11,11 @@ TOPICS = {
     UpdateTopic.INFO: Topic(lambda: Manager().info(), frozenset({
         UpdateSource.QUEUE_STATE, UpdateSource.RESTORING, UpdateSource.SETTINGS_APPLYING, UpdateSource.SETTINGS_TESTING,
         UpdateSource.CHECKS, UpdateSource.CERTIFICATES, UpdateSource.TUNNELS, UpdateSource.CLOUDFLARE,
-        UpdateSource.LATEST_VERSION})),
+        UpdateSource.LATEST_VERSION, UpdateSource.DATABASE})),
     UpdateTopic.TASKS: Topic(lambda: Manager().task_snapshot(), frozenset({UpdateSource.TASKS})),
     UpdateTopic.BACKUP_STATUS: Topic(lambda: Manager().backup_status(), frozenset({UpdateSource.BACKUP_STATUS})),
-    UpdateTopic.BACKUPS: Topic(lambda: Manager().platform_backup_list(), frozenset({UpdateSource.BACKUPS})),
+    UpdateTopic.BACKUPS: Topic(lambda: Manager().platform_backup_list(), frozenset({UpdateSource.BACKUPS, UpdateSource.BACKUP_STATUS})),
+    UpdateTopic.UNKNOWN_BACKUPS: Topic(lambda: Manager().unknown_volume_backup_list(), frozenset({UpdateSource.UNKNOWN_BACKUPS})),
     UpdateTopic.VOLUME_BACKUPS: Topic(lambda volume_id: Manager().volume_backup_list(volume_id),
                                       frozenset({UpdateSource.VOLUME_BACKUPS}), parameterised=True),
     UpdateTopic.RELEASE: Topic(lambda: Releases().latest(), frozenset({UpdateSource.RELEASE})),

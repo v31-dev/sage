@@ -9,6 +9,7 @@ from routes.files import router as files_router
 from routes.volumes import router as volumes_router
 from services.applications import commands
 from services.applications.lookup import find_application, selected_name
+from services.applications.payload import volume_payload
 from services.applications.transfer import application_export
 from services.logs import Logs
 from services.manager import Manager
@@ -84,9 +85,9 @@ def update_application(project: str, application: str, data: dict = Body(...)):
 
 
 @router.delete("/{application}", status_code=204)
-def delete_application(project: str, application: str):
-  """The application deleted, and the deletion of its volumes' backups queued."""
-  Manager().request_application_deletion(find_application(project, application).id)
+def delete_application(project: str, application: str, delete_backups: bool = False):
+  """The application deleted, and optionally the deletion of its volumes' backups queued."""
+  Manager().request_application_deletion(find_application(project, application).id, delete_backups=delete_backups)
 
 
 @router.post("/{application}/deploy")
@@ -97,6 +98,21 @@ def deploy_all(project: str, application: str):
 @router.post("/{application}/stop")
 def stop_all(project: str, application: str):
   return {"task_ids": Manager().request_stop_all(find_application(project, application).id)}
+
+
+@router.post("/{application}/kept-volumes/{volume_id}")
+async def add_back_volume(project: str, application: str, volume_id: str, data: dict = Body(...)):
+  """A volume Sage has no entry for, whose data the application's containers keep, added to it again."""
+  # On the event loop with no await, so that adding a volume back and deleting it never overlap.
+  return volume_payload(Manager().add_back_volume(find_application(project, application).id, volume_id, data))
+
+
+@router.delete("/{application}/kept-volumes/{volume_id}")
+async def delete_kept_volume(project: str, application: str, volume_id: str, container: Annotated[list[str], Query()]):
+  """Deletes the data of a volume Sage has no entry for from each of the application's containers that keeps it: those
+  that the user confirmed (`container`)."""
+  # On the event loop with no await, so that adding a volume back and deleting it never overlap.
+  return {"task_ids": Manager().request_kept_volume_deletion(find_application(project, application).id, volume_id, container)}
 
 
 @router.get("/{application}/metrics", openapi_extra=NO_ACCESS_LOG)  # the graphs poll it every minute

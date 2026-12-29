@@ -7,6 +7,8 @@ from services.builds.commands import interrupt_builds
 from services.certs import Certs
 from services.db import migration_log
 from services.db.database import Database
+from services.db.models import Backup
+from services.history import interrupt_tasks
 from services.logs import Logs
 from services.metrics import Metrics
 from services.notification import Notifications
@@ -70,15 +72,23 @@ class Manager(
       self.container_state = self.containers_state_fact()
       self.worker_state = self.workers_state_fact()
       self.tunnel_state = self.tunnels_fact()
-      self.discovery_holds = self.discovery_holds_fact()
+      self._expired_holds: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset())
+      self._container_availability: dict[str, bool | None] = {}
+      self._worker_readiness: dict[str, bool] = {}
+      self._worker_workable: set[tuple[str, str | None]] = set()
       # When each worker's setup last failed or was refused, when its stack was last started for being down, and when
       # its removal last failed, on this process's monotonic clock: how often they are tried again.
       self.setup_failures = {}
       self.stack_repairs = {}
       self.removal_failures = {}
+      self.cert_failures: dict[str, str] = {}
+      # The key in the store and the content (`Database.digest`) of the last platform backup written since the Manager started.
+      self.last_platform_backup: tuple[str, str] | None = None
+      # The copies of a platform's configuration the last look on workers found, by id, each as a Backup no table holds.
+      self.config_copies: dict[str, Backup] = {}
 
-      self.task_queue = TaskQueue(scopes=SCOPES, executors=LANES, names=TASK_NAMES, record=self._persist_task,
-                                  notify=self._queue_changed)
+      self.task_queue = TaskQueue(scopes=SCOPES, executors=LANES, names=TASK_NAMES, save=self._save_tasks, interrupt=interrupt_tasks,
+                                  notify=self._queue_changed, check=self._check_database)
 
       # Initialize all services
       Database()
@@ -94,6 +104,8 @@ class Manager(
         consumer.install(saved.values, saved.revision)
       Certs()
       Metrics().start_sampler()
+      # The queue is empty yet: every task still open was cut off when Sage stopped.
+      self.interrupt_lost_tasks()
       Notifications().notify("Manager started.")
       self.notify_migration(migration_log.BOOT)
     except Exception as e:

@@ -9,6 +9,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Button } from '@/components/ui/button'
 import { Field, FieldGroup, FieldSet, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -25,6 +26,7 @@ const props = withDefaults(
     refusal?: string | null
     // The confirm button stays disabled until this is typed exactly.
     confirmPhrase?: string
+    checkboxLabel?: string
     destructive?: boolean
     onConfirm: () => Promise<void>
   }>(),
@@ -32,6 +34,7 @@ const props = withDefaults(
 )
 
 const open = defineModel<boolean>('open', { default: false })
+const checked = defineModel<boolean>('checked', { default: false })
 const appStore = useAppStore()
 
 const typedPhrase = ref('')
@@ -46,11 +49,19 @@ const confirmDisabled = computed(
 )
 
 watch(open, shown => {
+  checked.value = false
   if (!shown) return
   isClickedConfirm.value = false
   dialogErrorMessage.value = ''
   typedPhrase.value = ''
 })
+
+watch(
+  () => props.checkboxLabel,
+  () => {
+    checked.value = false
+  }
+)
 
 async function onClickConfirm() {
   if (confirmDisabled.value) return
@@ -83,6 +94,15 @@ async function onClickConfirm() {
         <FieldGroup>
           <Field>
             <p class="text-sm text-muted-foreground">{{ props.body }}</p>
+          </Field>
+          <Field v-if="props.checkboxLabel" orientation="horizontal">
+            <FieldLabel>
+              <Checkbox
+                v-model="checked"
+                :disabled="isClickedConfirm || !!appStore.changesRefusal"
+              />
+              {{ props.checkboxLabel }}
+            </FieldLabel>
           </Field>
           <Field v-if="props.confirmPhrase">
             <FieldLabel for="confirm-phrase"

@@ -10,7 +10,9 @@ import pytest
 
 import config
 from services import tailscale as tailscale_module
-from services.tailscale import CommandError, Tailscale, next_online, ping_path
+from services.tailscale import CommandError, Machine, Mismatch, NotOwned, Tailscale, next_online, owner_check, ping_path, unclaimed
+from services.workers.rendering import NOT_OWNED, NOT_OWNED_STATUS, owner_check_command
+from utils.cancel import CancelToken, TaskCancelled, cancel_token
 from utils.executor import active_executor
 
 HOST = "worker-1"
@@ -76,6 +78,12 @@ class FakeConn:
     return None, outcome
 
 
+@pytest.fixture(autouse=True)
+def without_owner_check(monkeypatch):
+  """`TestOwnerCheck` covers what runs ahead of every command and upload."""
+  monkeypatch.setattr(tailscale_module, "owner_check", lambda hostname: None)
+
+
 @pytest.fixture
 def tailscale(monkeypatch):
   service = Tailscale()
@@ -89,8 +97,14 @@ def tailscale(monkeypatch):
 
 
 @pytest.fixture
-def pool():
-  return Tailscale()
+def pool(monkeypatch):
+  async def refused(*args, **options):
+    raise OSError("no route")
+
+  monkeypatch.setattr(asyncssh, "connect", refused)
+  service = Tailscale()
+  service._ssh[HOST], service._machines[HOST] = "reachable", Machine("100.64.0.2", "node-1")
+  return service
 
 
 def use(tailscale, *conns):
@@ -109,19 +123,30 @@ async def run(tailscale, outcome, command="docker ps", **kwargs):
   return conn, await tailscale.exec_command(HOST, command, **kwargs)
 
 
-async def test_the_command_runs_under_timeout_through_the_sessions_shell(tailscale):
+async def test_the_command_runs_as_an_ephemeral_unit_under_timeout_through_the_sessions_shell(tailscale):
   command = """echo 'a "b"' && echo $(date) | tr a-z A-Z"""
-  conn, _ = await run(tailscale, FakeProcess(), command, timeout=120)
+  conn = FakeConn(FakeProcess(), FakeProcess())
+  use(tailscale, conn, conn)
+  await tailscale.exec_command(HOST, command, timeout=120)
+  await tailscale.exec_command(HOST, command, timeout=120)
 
-  sent, kwargs = conn.calls[0]
-  assert shlex.split(sent) == ["timeout", "-k", str(config.COMMAND_KILL_AFTER_SECONDS), "120", "${SHELL:-/bin/sh}", "-c", command]
+  (first, kwargs), (second, _) = conn.calls
+  parts = shlex.split(first)
+  runtime_max = 120 + config.COMMAND_KILL_AFTER_SECONDS + 5
+  assert parts[:5] == ["systemd-run", "--quiet", "--wait", "--pipe", "--collect"]
+  assert parts[6:] == [
+      "-E", "HOME", "-p", f"TimeoutStopSec={config.COMMAND_KILL_AFTER_SECONDS}", "-p", f"RuntimeMaxSec={runtime_max}",
+      "timeout", "-k", str(config.COMMAND_KILL_AFTER_SECONDS), "120", "${SHELL:-/bin/sh}", "-c",
+      command.replace("$", "$$")]
+  assert unit_of(first).startswith("sage-cmd-") and unit_of(first) != unit_of(second)
   assert kwargs == {"errors": "replace"}
 
 
 async def test_the_default_deadline_is_five_minutes(tailscale):
   conn, _ = await run(tailscale, FakeProcess())
 
-  assert shlex.split(conn.calls[0][0])[3] == "300"
+  parts = shlex.split(conn.calls[0][0])
+  assert parts[parts.index("timeout") + 3] == "300"
 
 
 @pytest.mark.parametrize("timeout", [0, -5])
@@ -231,8 +256,8 @@ async def test_exit_124_long_before_the_deadline_is_the_commands_own_failure(tai
 async def test_a_worker_that_answers_nothing_is_given_up_on_after_the_grace_and_the_connection_kept(tailscale, monkeypatch):
   monkeypatch.setattr(config, "COMMAND_WAIT_GRACE_SECONDS", 0)
   process = FakeProcess(["working\n"], gate=asyncio.Event())
-  conn = FakeConn(process)
-  use(tailscale, conn)
+  conn = FakeConn(process, FakeProcess())
+  use(tailscale, conn, conn)
 
   with pytest.raises(Exception, match=f"Command on {HOST} timed out after 0.05s: docker ps"):
     async with asyncio.timeout(2):  # the configured grace applies, not the default one
@@ -240,11 +265,13 @@ async def test_a_worker_that_answers_nothing_is_given_up_on_after_the_grace_and_
 
   assert tailscale.evicted == []
   assert process.closed
+  assert f"systemctl stop {unit_of(conn.calls[0][0])}.service 2>/dev/null;" in conn.calls[1][0]
 
 
 async def test_an_ssh_error_that_is_not_a_lost_connection_ends_only_the_command(tailscale):
   process = FakeProcess(["started\n"], error=asyncssh.Error(2, "channel failure"))
-  use(tailscale, FakeConn(process))
+  conn = FakeConn(process, FakeProcess())
+  use(tailscale, conn, conn)
 
   with pytest.raises(CommandError, match=f"Error executing command on {HOST}: channel failure"):
     await tailscale.exec_command(HOST, "docker ps")
@@ -265,32 +292,78 @@ async def test_the_manager_waits_past_the_deadline_for_the_workers_own_answer(ta
 
 async def test_a_connection_lost_while_the_command_runs_is_not_retried(tailscale):
   process = FakeProcess(["started\n"], error=asyncssh.ConnectionLost("gone"))
-  conn = FakeConn(process, FakeProcess())
-  use(tailscale, conn, conn)
+  lost = FakeConn(process)
+  stopping = FakeConn(FakeProcess())
+  use(tailscale, lost, stopping)
 
   with pytest.raises(Exception, match=f"Error executing command on {HOST}: gone"):
     await tailscale.exec_command(HOST, "docker compose up")
 
-  assert len(conn.calls) == 1
+  assert len(lost.calls) == 1
+  assert len(stopping.calls) == 1
+  assert f"systemctl stop {unit_of(lost.calls[0][0])}.service 2>/dev/null;" in stopping.calls[0][0]
   assert tailscale.evicted == [HOST]
   assert process.closed
 
 
 def unit_of(sent):
-  return shlex.split(sent)[5].removeprefix("--unit=")
+  return next(token.removeprefix("--unit=") for token in shlex.split(sent) if token.startswith("--unit="))
 
 
-async def test_a_tracked_command_runs_as_a_transient_unit_of_its_prefix_around_the_same_deadline(tailscale):
+async def test_a_tracked_command_runs_in_its_deterministic_slot_unit_clearing_failed_state(tailscale):
   conn = FakeConn(FakeProcess(), FakeProcess())
   use(tailscale, conn, conn)
-  await tailscale.exec_command(HOST, "docker compose up", timeout=120, unit="sage-run-c1")
-  await tailscale.exec_command(HOST, "docker compose up", timeout=120, unit="sage-run-c1")
+  await tailscale.exec_command(HOST, "docker compose up", timeout=120, unit="sage-container-c1")
+  await tailscale.exec_command(HOST, "docker compose up", timeout=120, unit="sage-container-c1")
 
   first, second = (sent for sent, _ in conn.calls)
-  assert shlex.split(first)[:5] == ["systemd-run", "--quiet", "--wait", "--pipe", "--collect"]
-  assert shlex.split(first)[6:] == ["-E", "HOME", "-p", f"TimeoutStopSec={config.COMMAND_KILL_AFTER_SECONDS}", "timeout", "-k",
-                                    str(config.COMMAND_KILL_AFTER_SECONDS), "120", "${SHELL:-/bin/sh}", "-c", "docker compose up"]
-  assert unit_of(first).startswith("sage-run-c1-") and unit_of(first) != unit_of(second)
+  prefix = "systemctl reset-failed sage-container-c1.service 2>/dev/null || true; "
+  assert first.startswith(prefix) and second == first
+  parts = shlex.split(first.removeprefix(prefix))
+  runtime_max = 120 + config.COMMAND_KILL_AFTER_SECONDS + 5
+  assert parts == [
+      "systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--unit=sage-container-c1",
+      "-E", "HOME", "-p", f"TimeoutStopSec={config.COMMAND_KILL_AFTER_SECONDS}", "-p", f"RuntimeMaxSec={runtime_max}",
+      "timeout", "-k", str(config.COMMAND_KILL_AFTER_SECONDS), "120", "${SHELL:-/bin/sh}", "-c", "docker compose up"]
+  assert unit_of(first) == "sage-container-c1"
+
+
+async def test_stop_unit_and_stop_worker_units_run_raw_without_systemd_run(tailscale, caplog):
+  conn = FakeConn(FakeProcess(), FakeProcess(["sage-container-c1.service loaded active running\n"]), FakeProcess())
+  use(tailscale, conn, conn, conn)
+  with caplog.at_level(logging.INFO, logger="services.tailscale"):
+    await tailscale.stop_unit(HOST, "sage-container-c1")
+    assert caplog.messages == []
+    await tailscale.stop_worker_units(HOST)
+    await tailscale.stop_workload_units(HOST)
+
+  assert caplog.messages == [f"Stopped running unit(s) on {HOST}: sage-container-c1.service."]
+  (one, _), (all_units, _), (workload_units, _) = conn.calls
+  assert "systemd-run" not in one and "systemd-run" not in all_units and "systemd-run" not in workload_units
+  assert ("systemctl stop sage-container-c1.service 2>/dev/null; "
+          "systemctl reset-failed sage-container-c1.service 2>/dev/null || true;") in shlex.split(one)[-1]
+  assert ("systemctl stop sage-worker.service 2>/dev/null; systemctl stop sage-prune.service 2>/dev/null; "
+          "systemctl stop sage-build.service 2>/dev/null; "
+          "systemctl stop 'sage-container-*.service' 2>/dev/null;") in shlex.split(all_units)[-1]
+  workload_cmd = shlex.split(workload_units)[-1]
+  assert ("systemctl stop sage-prune.service 2>/dev/null; systemctl stop sage-build.service 2>/dev/null; "
+          "systemctl stop 'sage-container-*.service' 2>/dev/null;") in workload_cmd
+  assert "sage-worker.service" not in workload_cmd
+  assert "$$" not in one and "$$" not in all_units and "$$" not in workload_units
+
+
+async def test_exec_command_escapes_dollar_signs_for_systemd_run(tailscale):
+  conn = FakeConn(FakeProcess(), FakeProcess())
+  use(tailscale, conn, conn)
+  command = 'parent=${dir%/*}; echo "${code:-000} $parent $$"'
+  await tailscale.exec_command(HOST, command, timeout=30)
+  await tailscale.exec_command(HOST, command, timeout=30, unit="sage-worker")
+
+  (ephemeral, _), (slotted, _) = conn.calls
+  escaped = 'parent=$${dir%/*}; echo "$${code:-000} $$parent $$$$"'
+  assert shlex.split(ephemeral)[-1] == escaped
+  prefix = "systemctl reset-failed sage-worker.service 2>/dev/null || true; "
+  assert shlex.split(slotted.removeprefix(prefix))[-1] == escaped
 
 
 async def test_a_tracked_command_whose_connection_is_lost_is_stopped_and_fails_transiently(tailscale):
@@ -299,32 +372,32 @@ async def test_a_tracked_command_whose_connection_is_lost_is_stopped_and_fails_t
   use(tailscale, lost, fresh)
 
   with pytest.raises(CommandError, match=f"Error executing command on {HOST}: gone") as raised:
-    await tailscale.exec_command(HOST, "docker compose up", unit="sage-run-c1")
+    await tailscale.exec_command(HOST, "docker compose up", unit="sage-container-c1")
 
   [(stop, _)] = fresh.calls
-  assert f"systemctl stop {unit_of(lost.calls[0][0])}.service;" in stop
-  assert (raised.value.transient, raised.value.running) == (True, False)
+  assert f"systemctl stop {unit_of(lost.calls[0][0])}.service 2>/dev/null;" in stop
+  assert raised.value.transient is True
 
 
 @pytest.mark.parametrize("stop", [FakeProcess(status=1), OSError("no route")], ids=["still active", "unreachable"])
-async def test_a_tracked_command_whose_stop_is_not_confirmed_may_still_run(tailscale, stop):
+async def test_a_tracked_command_whose_stop_is_not_confirmed_says_so_and_is_not_transient(tailscale, stop):
   use(tailscale, FakeConn(FakeProcess(error=asyncssh.ConnectionLost("gone"))), FakeConn(stop))
 
   with pytest.raises(CommandError, match="It may still be running") as raised:
-    await tailscale.exec_command(HOST, "docker compose up", unit="sage-run-c1")
+    await tailscale.exec_command(HOST, "docker compose up", unit="sage-container-c1")
 
-  assert (raised.value.transient, raised.value.running) == (False, True)
+  assert raised.value.transient is False
 
 
-@pytest.mark.parametrize("stop, running", [(FakeProcess(), False), (FakeProcess(status=1), True)], ids=["stopped", "still active"])
-async def test_a_tracked_command_whose_worker_answers_nothing_is_stopped_too(tailscale, monkeypatch, stop, running):
+@pytest.mark.parametrize("stop, unconfirmed", [(FakeProcess(), False), (FakeProcess(status=1), True)], ids=["stopped", "still active"])
+async def test_a_tracked_command_whose_worker_answers_nothing_is_stopped_too(tailscale, monkeypatch, stop, unconfirmed):
   monkeypatch.setattr(config, "COMMAND_WAIT_GRACE_SECONDS", 0)
   use(tailscale, FakeConn(FakeProcess(gate=asyncio.Event())), FakeConn(stop))
 
   with pytest.raises(Exception, match=f"Command on {HOST} timed out after 0.05s: docker compose up") as raised:
-    await tailscale.exec_command(HOST, "docker compose up", timeout=0.05, unit="sage-run-c1")
+    await tailscale.exec_command(HOST, "docker compose up", timeout=0.05, unit="sage-container-c1")
 
-  assert getattr(raised.value, "running", False) is running
+  assert ("It may still be running" in str(raised.value)) is unconfirmed
 
 
 async def test_a_tracked_command_whose_channel_closes_without_an_exit_status_is_stopped_and_fails_transiently(tailscale):
@@ -333,66 +406,281 @@ async def test_a_tracked_command_whose_channel_closes_without_an_exit_status_is_
   use(tailscale, closed, stopping)
 
   with pytest.raises(CommandError, match="its connection closed before it ended") as raised:
-    await tailscale.exec_command(HOST, "docker compose up", unit="sage-run-c1")
+    await tailscale.exec_command(HOST, "docker compose up", unit="sage-container-c1")
 
   [(stop, _)] = stopping.calls
-  assert f"systemctl stop {unit_of(closed.calls[0][0])}.service;" in stop
-  assert (raised.value.transient, raised.value.running) == (True, False)
+  assert f"systemctl stop {unit_of(closed.calls[0][0])}.service 2>/dev/null;" in stop
+  assert raised.value.transient is True
   assert tailscale.evicted == []
 
 
 @pytest.mark.parametrize("stop", [FakeProcess(status=1), OSError("no route")], ids=["still active", "unreachable"])
-async def test_a_tracked_command_whose_channel_closes_without_an_exit_status_and_whose_stop_is_not_confirmed_may_still_run(
+async def test_a_tracked_command_whose_channel_closes_without_an_exit_status_and_whose_stop_is_not_confirmed_says_so(
         tailscale, stop):
   use(tailscale, FakeConn(FakeProcess(status=None)), FakeConn(stop))
 
   with pytest.raises(CommandError, match="It may still be running") as raised:
-    await tailscale.exec_command(HOST, "docker compose up", unit="sage-run-c1")
+    await tailscale.exec_command(HOST, "docker compose up", unit="sage-container-c1")
 
-  assert (raised.value.transient, raised.value.running) == (False, True)
+  assert raised.value.transient is False
 
 
-async def test_a_command_without_a_unit_whose_channel_closes_without_an_exit_status_fails_transiently(tailscale):
+async def test_an_ephemeral_command_whose_channel_closes_without_an_exit_status_stops_its_unit_and_fails_transiently(tailscale):
   conn = FakeConn(FakeProcess(status=None), FakeProcess())
   use(tailscale, conn, conn)
 
   with pytest.raises(CommandError, match="its connection closed before it ended") as raised:
     await tailscale.exec_command(HOST, "docker ps")
 
-  assert raised.value.transient and len(conn.calls) == 1 and tailscale.evicted == []
+  assert raised.value.transient and len(conn.calls) == 2 and tailscale.evicted == []
+  assert f"systemctl stop {unit_of(conn.calls[0][0])}.service 2>/dev/null;" in conn.calls[1][0]
 
 
-async def cancelled_while_running(tailscale, conn, unit):
+async def test_cooperative_cancel_whose_stop_fails_logs_warning_and_raises_task_cancelled(tailscale, caplog):
   gate = asyncio.Event()
-  conn.outcomes.insert(0, FakeProcess(["started\n"], gate=gate))
+  conn = FakeConn(FakeProcess(["started\n"], gate=gate), FakeProcess(status=1))
   use(tailscale, conn, conn)
-  running = asyncio.create_task(tailscale.exec_command(HOST, "docker compose up", unit=unit))
-  while not conn.calls:
+  token = CancelToken(asyncio.get_running_loop())
+  var = cancel_token.set(token)
+  try:
+    running = asyncio.create_task(tailscale.exec_command(HOST, "docker compose up", unit="sage-container-c1"))
+    while not conn.calls:
+      await asyncio.sleep(0)
     await asyncio.sleep(0)
-  await asyncio.sleep(0)
-  running.cancel()
-  with pytest.raises(asyncio.CancelledError):
-    await running
+    token.cancel()
+    with caplog.at_level(logging.WARNING, logger="services.tailscale"):
+      with pytest.raises(TaskCancelled):
+        await running
+  finally:
+    cancel_token.reset(var)
+  assert any("may still be running in sage-container-c1" in record.getMessage() for record in caplog.records)
 
 
-async def test_a_cancelled_tracked_command_stops_its_unit_on_the_same_connection_and_stays_cancelled(tailscale):
-  conn = FakeConn(FakeProcess())
-  await cancelled_while_running(tailscale, conn, "sage-run-c1")
+async def test_cooperative_cancel_stops_ephemeral_unit(tailscale):
+  gate = asyncio.Event()
+  conn = FakeConn(FakeProcess(["started\n"], gate=gate), FakeProcess())
+  use(tailscale, conn, conn)
+  token = CancelToken(asyncio.get_running_loop())
+  var = cancel_token.set(token)
+  try:
+    running = asyncio.create_task(tailscale.exec_command(HOST, "docker compose up"))
+    while not conn.calls:
+      await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    token.cancel()
+    with pytest.raises(TaskCancelled):
+      await running
+  finally:
+    cancel_token.reset(var)
   (started, _), (stop, _) = conn.calls
-  assert f"systemctl stop {unit_of(started)}.service;" in stop and tailscale.evicted == []
+  assert unit_of(started).startswith("sage-cmd-")
+  assert f"systemctl stop {unit_of(started)}.service 2>/dev/null;" in stop and tailscale.evicted == []
 
 
-async def test_a_cancelled_tracked_command_whose_stop_fails_stays_cancelled_and_says_so(tailscale, caplog):
-  conn = FakeConn(FakeProcess(status=1))
-  with caplog.at_level(logging.WARNING, logger="services.tailscale"):
-    await cancelled_while_running(tailscale, conn, "sage-run-c1")
-  assert any("may still be running in sage-run-c1-" in record.getMessage() for record in caplog.records)
+async def test_cooperative_cancel_aborts_blocked_connect(pool, monkeypatch):
+  connecting = asyncio.Event()
+
+  async def stalled(*args, **kwargs):
+    connecting.set()
+    await asyncio.Event().wait()
+
+  monkeypatch.setattr(asyncssh, "connect", stalled)
+  token = CancelToken(asyncio.get_running_loop())
+  var = cancel_token.set(token)
+  try:
+    running = asyncio.create_task(pool.exec_command(HOST, "docker ps"))
+    await connecting.wait()
+    token.cancel(shutdown=True)
+    with pytest.raises(TaskCancelled) as info:
+      await running
+    assert info.value.shutdown is True
+  finally:
+    cancel_token.reset(var)
 
 
-async def test_a_cancelled_command_without_a_unit_runs_nothing_more(tailscale):
-  conn = FakeConn()
-  await cancelled_while_running(tailscale, conn, None)
-  assert len(conn.calls) == 1
+@pytest.mark.parametrize("shutdown", [False, True])
+async def test_cooperative_cancel_stops_active_unit_under_shield_and_raises_task_cancelled(tailscale, shutdown):
+  gate = asyncio.Event()
+  process = FakeProcess(["started\n"], gate=gate)
+  conn = FakeConn(process, FakeProcess())
+  use(tailscale, conn, conn)
+  token = CancelToken(asyncio.get_running_loop())
+  var = cancel_token.set(token)
+  try:
+    running = asyncio.create_task(tailscale.exec_command(HOST, "docker compose up", unit="sage-container-c1"))
+    while not conn.calls:
+      await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    token.cancel(shutdown=shutdown)
+    with pytest.raises(TaskCancelled) as info:
+      await running
+    assert info.value.shutdown is shutdown
+  finally:
+    cancel_token.reset(var)
+  (started, _), (stop, _) = conn.calls
+  assert process.closed and tailscale.evicted == []
+  assert f"systemctl stop {unit_of(started)}.service 2>/dev/null;" in stop
+
+
+async def test_cooperative_cancel_respects_shield(tailscale):
+  conn = FakeConn(FakeProcess(["ok\n"]))
+  use(tailscale, conn)
+  token = CancelToken(asyncio.get_running_loop())
+  token.cancel()
+  var = cancel_token.set(token)
+  try:
+    with token.shield():
+      status, lines = await tailscale.exec_command(HOST, "rm -rf /tmp/run")
+    assert (status, lines) == (0, ["ok"])
+  finally:
+    cancel_token.reset(var)
+
+
+async def test_connection_loss_still_stops_unit_when_cancel_token_fires_concurrently(tailscale):
+  lost = FakeConn(FakeProcess(["started\n"], error=asyncssh.ConnectionLost("gone")))
+  fresh = FakeConn(FakeProcess())
+  token = CancelToken(asyncio.get_running_loop())
+  original_evict = tailscale._evict
+
+  async def evict_and_cancel(hostname, conn=None):
+    token.cancel()
+    await original_evict(hostname, conn)
+
+  tailscale._evict = evict_and_cancel
+  use(tailscale, lost, fresh)
+  var = cancel_token.set(token)
+  try:
+    with pytest.raises(CommandError, match=f"Error executing command on {HOST}: gone"):
+      await tailscale.exec_command(HOST, "docker compose up", unit="sage-container-c1")
+  finally:
+    cancel_token.reset(var)
+  assert len(fresh.calls) == 1
+  assert "systemctl stop sage-container-c1.service 2>/dev/null;" in fresh.calls[0][0]
+
+
+async def test_cooperative_cancel_during_start_command_stops_unit(tailscale, monkeypatch):
+  opened = asyncio.Event()
+  process = FakeProcess()
+  monkeypatch.setattr(asyncssh, "SSHClientProcess", lambda: process)
+
+  async def unanswered(factory):
+    factory()
+    opened.set()
+    await asyncio.Event().wait()
+
+  conn = FakeConn(unanswered, FakeProcess())
+  use(tailscale, conn, conn)
+  token = CancelToken(asyncio.get_running_loop())
+  var = cancel_token.set(token)
+  try:
+    task = asyncio.create_task(tailscale.exec_command(HOST, "docker compose up", unit="sage-container-c1"))
+    await opened.wait()
+    token.cancel(shutdown=True)
+    with pytest.raises(TaskCancelled) as info:
+      await task
+    assert info.value.shutdown is True
+  finally:
+    cancel_token.reset(var)
+  (start, _), (stop, _) = conn.calls
+  assert process.closed and f"systemctl stop {unit_of(start)}.service 2>/dev/null;" in stop
+
+
+async def test_sync_file_cancels_before_connect_and_mid_upload_and_respects_shield(tailscale, tmp_path, monkeypatch):
+  src = tmp_path / "f.txt"
+  src.write_text("hello")
+  token = CancelToken(asyncio.get_running_loop())
+  token.cancel()
+  var = cancel_token.set(token)
+  try:
+    with pytest.raises(TaskCancelled):
+      await tailscale.sync_file(HOST, str(src), "/opt/sage/f.txt")
+  finally:
+    cancel_token.reset(var)
+
+  # Mid-upload cancel stops promptly, cleans up temp file, and bounds a hung remove.
+  monkeypatch.setattr(config, "SSH_CLOSE_WAIT_SECONDS", 0.05)
+  conn = FakeSftpConnection()
+  sftp = conn.sftp
+  sftp.write_gate = asyncio.Event()
+
+  async def stalled_remove(path):
+    await asyncio.Event().wait()
+
+  sftp.remove = stalled_remove
+  use(tailscale, conn)
+  token = CancelToken(asyncio.get_running_loop())
+  var = cancel_token.set(token)
+  try:
+    async with asyncio.timeout(2):
+      upload = asyncio.create_task(tailscale.sync_file(HOST, str(src), "/opt/sage/f.txt"))
+      await asyncio.sleep(0.01)
+      token.cancel(shutdown=True)
+      with pytest.raises(TaskCancelled) as info:
+        await upload
+      assert info.value.shutdown is True
+  finally:
+    cancel_token.reset(var)
+  assert "/opt/sage/f.txt" not in sftp.files
+
+  # Shielded upload completes even when token is cancelled.
+  conn2 = FakeSftpConnection()
+  use(tailscale, conn2)
+  token = CancelToken(asyncio.get_running_loop())
+  token.cancel()
+  var = cancel_token.set(token)
+  try:
+    with token.shield():
+      await tailscale.sync_file(HOST, str(src), "/opt/sage/f.txt")
+  finally:
+    cancel_token.reset(var)
+  assert conn2.sftp.files["/opt/sage/f.txt"]["data"] == b"hello"
+
+
+async def test_race_cancel_cancels_both_tasks_on_base_exception():
+  token = CancelToken(asyncio.get_running_loop())
+  inner_cancelled = asyncio.Event()
+
+  async def blocked():
+    try:
+      await asyncio.Event().wait()
+    except asyncio.CancelledError:
+      inner_cancelled.set()
+      raise
+
+  outer = asyncio.create_task(Tailscale._race_cancel(blocked(), token))
+  await asyncio.sleep(0)
+  outer.cancel()
+  with pytest.raises(asyncio.CancelledError):
+    await outer
+  assert inner_cancelled.is_set()
+
+
+@pytest.mark.parametrize("prefer_result", [False, True])
+async def test_race_cancel_concurrent_completion_with_token(prefer_result):
+  token = CancelToken(asyncio.get_running_loop())
+  token.cancel()
+
+  async def immediate():
+    return "value"
+
+  completed, result = await Tailscale._race_cancel(immediate(), token, prefer_result=prefer_result)
+  assert (completed, result) == (prefer_result, "value")
+
+
+@pytest.mark.parametrize("prefer_result", [False, True])
+async def test_race_cancel_concurrent_failure_with_token(prefer_result):
+  token = CancelToken(asyncio.get_running_loop())
+  token.cancel()
+
+  async def failing():
+    raise RuntimeError("boom")
+
+  if prefer_result:
+    with pytest.raises(RuntimeError, match="boom"):
+      await Tailscale._race_cancel(failing(), token, prefer_result=True)
+  else:
+    completed, result = await Tailscale._race_cancel(failing(), token, prefer_result=False)
+    assert (completed, result) == (False, None)
 
 
 def closed_while_opening():
@@ -404,20 +692,22 @@ async def test_a_connection_lost_while_the_channel_opens_is_replaced_and_the_sta
   fresh = FakeConn(FakeProcess(["ok\n"]))
   use(tailscale, stale, fresh)
 
-  assert await tailscale.exec_command(HOST, "docker compose up", unit="sage-run-c1") == (0, ["ok"])
+  assert await tailscale.exec_command(HOST, "docker compose up", unit="sage-container-c1") == (0, ["ok"])
 
   assert len(stale.calls) == 1 and len(fresh.calls) == 1
   assert unit_of(stale.calls[0][0]) == unit_of(fresh.calls[0][0])
   assert tailscale.evicted == [HOST]
 
 
-async def test_a_command_without_a_unit_lost_as_it_starts_is_started_again_on_a_fresh_connection(tailscale):
+async def test_an_ephemeral_command_lost_as_it_starts_is_stopped_and_started_again_on_a_fresh_connection(tailscale):
   stale = FakeConn(asyncssh.ConnectionLost("gone"))
+  stopping = FakeConn(FakeProcess())
   fresh = FakeConn(FakeProcess(["ok\n"]))
-  use(tailscale, stale, fresh)
+  use(tailscale, stale, stopping, fresh)
 
   assert await tailscale.exec_command(HOST, "docker ps") == (0, ["ok"])
 
+  assert f"systemctl stop {unit_of(stale.calls[0][0])}.service 2>/dev/null;" in stopping.calls[0][0]
   assert stale.calls[0][0] == fresh.calls[0][0]
   assert tailscale.evicted == [HOST]
 
@@ -428,24 +718,24 @@ async def test_a_unit_lost_as_it_starts_is_stopped_before_it_is_started_again_un
   fresh = FakeConn(FakeProcess(["ok\n"]))
   use(tailscale, lost, stopping, fresh)
 
-  assert await tailscale.exec_command(HOST, "docker compose up", unit="sage-run-c1") == (0, ["ok"])
+  assert await tailscale.exec_command(HOST, "docker compose up", unit="sage-container-c1") == (0, ["ok"])
 
   name = unit_of(lost.calls[0][0])
   [(stop, _)] = stopping.calls
-  assert f"systemctl stop {name}.service;" in stop
+  assert f"systemctl stop {name}.service 2>/dev/null;" in stop
   assert fresh.calls[0][0] == lost.calls[0][0]
 
 
 @pytest.mark.parametrize("stops", [[FakeProcess(status=1)], [OSError("no route"), OSError("no route")]],
                          ids=["still active", "unreachable"])
-async def test_a_unit_lost_as_it_starts_whose_stop_is_not_confirmed_may_still_run_and_is_not_started_again(tailscale, stops):
+async def test_a_unit_lost_as_it_starts_whose_stop_is_not_confirmed_is_not_started_again(tailscale, stops):
   unused = FakeConn(FakeProcess())
   use(tailscale, FakeConn(asyncssh.ConnectionLost("gone")), *(FakeConn(stop) for stop in stops), unused)
 
   with pytest.raises(CommandError, match="gone It may still be running") as raised:
-    await tailscale.exec_command(HOST, "docker compose up", unit="sage-run-c1")
+    await tailscale.exec_command(HOST, "docker compose up", unit="sage-container-c1")
 
-  assert (raised.value.transient, raised.value.running) == (False, True)
+  assert raised.value.transient is False
   assert unused.calls == []
 
 
@@ -455,23 +745,23 @@ async def test_a_unit_lost_twice_as_it_starts_is_stopped_each_time_and_fails_tra
   use(tailscale, first, stops[0], second, stops[1])
 
   with pytest.raises(CommandError, match="gone again") as raised:
-    await tailscale.exec_command(HOST, "docker compose up", unit="sage-run-c1")
+    await tailscale.exec_command(HOST, "docker compose up", unit="sage-container-c1")
 
-  assert (raised.value.transient, raised.value.running) == (True, False)
+  assert raised.value.transient is True
   assert all(len(stop.calls) == 1 for stop in stops)
 
 
-async def test_a_timeout_while_starting_a_command_keeps_the_connection_and_does_not_retry(tailscale):
+async def test_a_timeout_while_starting_a_command_evicts_the_connection_and_does_not_retry(tailscale):
   conn = FakeConn(TimeoutError("handshake stalled"), FakeProcess(["ok\n"]))
   use(tailscale, conn, conn)
 
   with pytest.raises(CommandError, match="handshake stalled") as raised:
-    await tailscale.exec_command(HOST, "docker compose up", unit="sage-run-c1")
+    await tailscale.exec_command(HOST, "docker compose up", unit="sage-container-c1")
 
-  assert raised.value.transient and len(conn.calls) == 1 and tailscale.evicted == []
+  assert raised.value.transient and len(conn.calls) == 1 and tailscale.evicted == [HOST]
 
 
-@pytest.mark.parametrize("scenario", ["timeout", "cleanup timeout", "cancel"])
+@pytest.mark.parametrize("scenario", ["timeout", "cleanup timeout"])
 async def test_an_unacknowledged_exec_stops_its_possible_writer(pool, monkeypatch, scenario):
   monkeypatch.setattr(config, "SSH_COMMAND_START_SECONDS", 0.05)
   opened = asyncio.Event()
@@ -484,23 +774,25 @@ async def test_an_unacknowledged_exec_stops_its_possible_writer(pool, monkeypatc
     await asyncio.Event().wait()
 
   cleanup_stalls = scenario == "cleanup timeout"
-  conn = FakeConn(unanswered, asyncio.Event() if cleanup_stalls else FakeProcess())
+  conn = FakeConn(unanswered, FakeProcess())
+  fresh = FakeConn(asyncio.Event() if cleanup_stalls else FakeProcess())
+
+  async def connect(*args, **kwargs):
+    return fresh
+  monkeypatch.setattr(asyncssh, "connect", connect)
   pool._conns[HOST] = conn
   async with asyncio.timeout(2):
-    task = asyncio.create_task(pool.exec_command(HOST, "docker compose up", unit="sage-run-c1"))
+    task = asyncio.create_task(pool.exec_command(HOST, "docker compose up", unit="sage-container-c1"))
     await opened.wait()
-    if scenario == "cancel":
-      task.cancel()
-      with pytest.raises(asyncio.CancelledError):
-        await task
-    else:
-      with pytest.raises(CommandError, match="startup timed out") as raised:
-        await task
-      assert raised.value.running is cleanup_stalls and raised.value.transient is not cleanup_stalls
+    with pytest.raises(CommandError, match="startup timed out") as raised:
+      await task
+    assert ("It may still be running" in str(raised.value)) is cleanup_stalls
+    assert raised.value.transient is not cleanup_stalls
 
-  (start, _), (stop, _) = conn.calls
-  assert f"systemctl stop {unit_of(start)}.service;" in stop
-  assert process.closed and not conn.closed
+  [(start, _)] = conn.calls
+  [(stop, _)] = fresh.calls
+  assert process.closed and conn.closed
+  assert f"systemctl stop {unit_of(start)}.service 2>/dev/null;" in stop
 
 
 async def test_a_refused_channel_is_a_transient_failure_that_keeps_the_connection(tailscale):
@@ -516,7 +808,7 @@ async def test_a_refused_channel_is_a_transient_failure_that_keeps_the_connectio
 async def test_a_start_lost_twice_raises(tailscale):
   first = FakeConn(OSError("reset"))
   second = FakeConn(asyncssh.ConnectionLost("gone"))
-  use(tailscale, first, second)
+  use(tailscale, first, FakeConn(FakeProcess()), second, FakeConn(FakeProcess()))
 
   with pytest.raises(CommandError, match=f"Error executing command on {HOST}: gone") as raised:
     await tailscale.exec_command(HOST, "docker ps")
@@ -804,29 +1096,30 @@ class TestSyncFailures:
 
 
 class TestPooledTimeouts:
-  async def test_timeouts_at_channel_creation_and_execution_let_other_commands_on_the_pool_continue(self, pool, monkeypatch):
+  async def test_execution_timeout_keeps_the_pooled_connection_while_start_timeout_evicts_it(self, pool, monkeypatch):
     monkeypatch.setattr(config, "COMMAND_WAIT_GRACE_SECONDS", 0)
     gate = asyncio.Event()
     other = FakeProcess(["ok\n"], gate=gate)
     stalled = FakeProcess(gate=asyncio.Event())
     monkeypatch.setattr(config, "SSH_COMMAND_START_SECONDS", 0.05)
-    conn = FakeConn(other, asyncio.Event(), stalled)
+    conn = FakeConn(other, stalled, FakeProcess(), asyncio.Event())
     pool._conns[HOST] = conn
 
     running = asyncio.create_task(pool.exec_command(HOST, "docker ps"))
     while len(conn.calls) < 1:
       await asyncio.sleep(0)
 
-    async with asyncio.timeout(2):
-      with pytest.raises(CommandError, match="startup timed out"):
-        await pool.exec_command(HOST, "docker info", unit="sage-run-c1")
-    assert len(conn.calls) == 2
     with pytest.raises(Exception, match="timed out after 0.05s"):
       await pool.exec_command(HOST, "docker stats", timeout=0.05)
 
     assert pool._conns.get(HOST) is conn and not conn.closed
     gate.set()
     assert await running == (0, ["ok"])
+
+    async with asyncio.timeout(2):
+      with pytest.raises(CommandError, match="startup timed out"):
+        await pool.exec_command(HOST, "docker info", unit="sage-container-c1")
+    assert HOST not in pool._conns and conn.closed
 
   async def test_an_upload_timeout_lets_a_concurrent_command_on_the_same_pooled_connection_continue(self, pool, template):
     gate = asyncio.Event()
@@ -1064,25 +1357,25 @@ class TestReachable:
 
   async def test_a_worker_that_sends_the_ssh_banner_is_reachable(self, tailscale, started):
     commands = started(FakeBanner(b"SSH-2.0-Tailscale\r\n"))
-    assert await tailscale.reachable("w1") is True
-    assert commands == [("tailscale", "nc", "w1", "22")]
+    assert await tailscale.answers("100.64.0.2") is True
+    assert commands == [("tailscale", "nc", "100.64.0.2", "22")]
 
   @pytest.mark.parametrize("sent", [b"", b"HTTP/1.1 400 Bad Request\r\n", b"220 mail ready\r\n"])
   async def test_anything_else_or_nothing_is_not(self, tailscale, started, sent):
     started(FakeBanner(sent))
-    assert await tailscale.reachable("w1") is False
+    assert await tailscale.answers("100.64.0.2") is False
 
   async def test_a_worker_that_sends_nothing_is_given_up_on(self, tailscale, started, monkeypatch):
     monkeypatch.setattr(config, "SSH_BANNER_TIMEOUT_SECONDS", 0.01)
     started(FakeBanner(hangs=True))
-    assert await tailscale.reachable("w1") is False
+    assert await tailscale.answers("100.64.0.2") is False
 
   @pytest.mark.parametrize("process", [lambda: FakeBanner(b"SSH-2.0-Tailscale\r\n"), lambda: FakeBanner(hangs=True)])
   async def test_the_connection_is_always_stopped(self, tailscale, started, monkeypatch, process):
     monkeypatch.setattr(config, "SSH_BANNER_TIMEOUT_SECONDS", 0.01)
     fake = process()
     started(fake)
-    await tailscale.reachable("w1")
+    await tailscale.answers("100.64.0.2")
     assert fake.killed
 
 
@@ -1162,24 +1455,35 @@ class TestOwnAddress:
       Tailscale()
 
 
+def machines(addresses):
+  return {name: Machine(ip, f"node-{name}") for name, ip in addresses.items()}
+
+
 class TestPeers:
   @pytest.fixture
   def peers(self, tailscale, monkeypatch):
-    status = {"Peer": {
-        "k1": {"HostName": "worker-1", "TailscaleIPs": ["100.64.0.2", "fd7a::2"]},
-        "k2": {"HostName": "Worker-2", "TailscaleIPs": ["100.64.0.3"]},
-        "k3": {"HostName": "pending", "TailscaleIPs": []},
-        "k4": {"HostName": "no-addresses"},
+    def peer(node_id, host, dns, *ips):
+      return {"ID": node_id, "HostName": host, "DNSName": dns, "TailscaleIPs": list(ips)}
+
+    status = {"CurrentTailnet": {"MagicDNSSuffix": "tail1.ts.net"}, "Peer": {
+        "k1": peer("n1", "worker-1", "worker-1.tail1.ts.net.", "100.64.0.2", "fd7a::2"),
+        "k2": peer("n2", "old-name", "Renamed.tail1.ts.net.", "100.64.0.3"),
+        "k3": peer("n3", "worker-1", "worker-1-1.tail1.ts.net.", "100.64.0.4"),
+        "k4": peer("n4", "worker-1", "worker-1.tail2.ts.net.", "100.64.0.5"),
+        "k5": peer("n5", "pending", "pending.tail1.ts.net."),
+        "k6": {"ID": "n6", "HostName": "no-addresses", "DNSName": "no-addresses.tail1.ts.net."},
+        "k7": peer("n7", "nameless", "", "100.64.0.6"),
     }}
     monkeypatch.setattr(tailscale, "status", lambda timeout: status)
     return tailscale
 
-  def test_every_machine_with_an_address_is_listed_with_its_first_address_and_its_hostname_in_lowercase(self, peers):
-    assert [(peer.hostname, peer.ip) for peer in peers.peers()] == [("worker-1", "100.64.0.2"), ("worker-2", "100.64.0.3")]
+  def test_the_tailnets_own_machines_with_an_address_are_listed_by_their_name_in_tailscale(self, peers):
+    assert peers.peers() == {"worker-1": Machine("100.64.0.2", "n1"), "renamed": Machine("100.64.0.3", "n2"),
+                             "worker-1-1": Machine("100.64.0.4", "n3")}
 
   def test_a_tailnet_without_peers_lists_none(self, tailscale, monkeypatch):
     monkeypatch.setattr(tailscale, "status", lambda timeout: {})
-    assert tailscale.peers() == []
+    assert tailscale.peers() == {}
 
 
 class TestObserveWorkers:
@@ -1189,14 +1493,15 @@ class TestObserveWorkers:
     `connected` is whether the manager's own node is; `failing` names the call that raises (peers, reachable or
     connected)."""
     state = SimpleNamespace(listed={"a": "100.64.0.2", "b": "100.64.0.3", "c": "100.64.0.4"}, up=set(), connected=True, asked=[],
-                            failing=None)
+                            failing=None, recorded={})
 
     def fail(call):
       if state.failing == call:
         raise Exception(f"Tailscale {call} timed out")
 
-    async def reachable(hostname):
-      fail("reachable")
+    async def answers(address):
+      fail("answers")
+      hostname = next(name for name, ip in state.listed.items() if ip == address)
       state.asked.append(hostname)
       return hostname in state.up
 
@@ -1206,9 +1511,10 @@ class TestObserveWorkers:
 
     def peers():
       fail("peers")
-      return [SimpleNamespace(hostname=name, ip=ip) for name, ip in state.listed.items()]
+      return machines(state.listed)
 
-    monkeypatch.setattr(tailscale, "reachable", reachable)
+    monkeypatch.setattr(tailscale, "answers", answers)
+    monkeypatch.setattr(tailscale_module, "recorded_machines", lambda hostnames: state.recorded)
     monkeypatch.setattr(tailscale, "connected", connected)
     monkeypatch.setattr(tailscale, "peers", peers)
     # The blocking calls run on the pool of the task that calls them.
@@ -1228,7 +1534,7 @@ class TestObserveWorkers:
   def test_workers_that_answer_are_reachable_at_once_with_their_address(self, tailscale, answers):
     answers.up = {"a", "b"}
     assert self.observe(tailscale, "a", "b") == {"a": "reachable", "b": "reachable"}
-    assert tailscale.address("b") == "100.64.0.3"
+    assert (tailscale.address("b"), tailscale.node_id("b")) == ("100.64.0.3", "node-b")
 
   def test_a_reachable_worker_that_misses_once_stays_reachable_and_the_second_miss_makes_it_unreachable(
           self, tailscale, answers):
@@ -1256,7 +1562,7 @@ class TestObserveWorkers:
     answers.listed = {"a": "100.64.0.2"}
     answers.up = {"a"}
     assert self.observe(tailscale, "a", "gone") == {"a": "reachable", "gone": "unreachable"}
-    assert answers.asked == ["a"] and tailscale.address("gone") is None
+    assert answers.asked == ["a"] and (tailscale.address("gone"), tailscale.node_id("gone")) == (None, None)
 
   def test_while_the_manager_is_cut_off_every_worker_is_unknown_and_what_was_found_stays(self, tailscale, answers):
     answers.up = {"a"}
@@ -1281,10 +1587,10 @@ class TestObserveWorkers:
   def test_every_machine_the_tailnet_lists_is_kept_whether_a_worker_or_not_and_none_before_a_first_look(self, tailscale, answers):
     assert tailscale.listed_peers() is None
     self.observe(tailscale, "a")
-    assert tailscale.listed_peers() == {"a": "100.64.0.2", "b": "100.64.0.3", "c": "100.64.0.4"}
+    assert tailscale.listed_peers() == machines({"a": "100.64.0.2", "b": "100.64.0.3", "c": "100.64.0.4"})
     answers.listed = {"d": "100.64.0.5"}
     self.observe(tailscale)
-    assert tailscale.listed_peers() == {"d": "100.64.0.5"}
+    assert tailscale.listed_peers() == machines({"d": "100.64.0.5"})
 
   def test_while_the_manager_is_cut_off_the_listing_is_not_known(self, tailscale, answers):
     self.observe(tailscale, "a")
@@ -1293,14 +1599,14 @@ class TestObserveWorkers:
     assert tailscale.listed_peers() is None
     answers.up, answers.connected, answers.listed = {"a"}, True, {"a": "100.64.0.2"}
     self.observe(tailscale, "a")
-    assert tailscale.listed_peers() == {"a": "100.64.0.2"}
+    assert tailscale.listed_peers() == machines({"a": "100.64.0.2"})
 
   def fail(self, tailscale, *hostnames):
     with pytest.raises(Exception, match="timed out"):
       asyncio.run(tailscale.observe_workers(list(hostnames)))
     return {hostname: tailscale.ssh(hostname) for hostname in hostnames}
 
-  @pytest.mark.parametrize("call", ["peers", "reachable", "connected"])
+  @pytest.mark.parametrize("call", ["peers", "answers", "connected"])
   def test_a_failed_observation_changes_nothing_and_the_second_in_a_row_cuts_the_manager_off(self, tailscale, answers, call):
     answers.up = {"a"}
     self.observe(tailscale, "a", "b")
@@ -1313,7 +1619,7 @@ class TestObserveWorkers:
     self.observe(tailscale, "a")
     answers.listed, answers.failing = {}, "peers"
     self.fail(tailscale, "a")
-    assert tailscale.listed_peers() == {"a": "100.64.0.2", "b": "100.64.0.3", "c": "100.64.0.4"}
+    assert tailscale.listed_peers() == machines({"a": "100.64.0.2", "b": "100.64.0.3", "c": "100.64.0.4"})
     self.fail(tailscale, "a")
     assert tailscale.listed_peers() is None
 
@@ -1373,18 +1679,18 @@ class TestObserveWorkers:
 
   def test_a_worker_asked_on_its_own_during_an_observation_keeps_its_answer(self, tailscale, answers, monkeypatch):
     answers.up = {"a", "b"}
-    asked = tailscale.reachable
+    asked = tailscale.answers
 
     async def scenario():
       reached, gate = asyncio.Event(), asyncio.Event()
 
-      async def reachable(hostname):
-        if hostname == "a":
+      async def answering(address):
+        if address == "100.64.0.2":
           reached.set()
           await gate.wait()
-        return await asked(hostname)
+        return await asked(address)
 
-      monkeypatch.setattr(tailscale, "reachable", reachable)
+      monkeypatch.setattr(tailscale, "answers", answering)
       observing = asyncio.create_task(tailscale.observe_workers(["a"]))
       await reached.wait()
       await tailscale.observe_worker("b")
@@ -1401,6 +1707,26 @@ class TestObserveWorkers:
     answers.listed = {}
     assert self.observe(tailscale, "a") == {"a": "unreachable"}
     assert tailscale.address("a") is None
+
+  def test_a_worker_given_another_machine_during_an_observation_waits_for_the_next(self, tailscale, answers, monkeypatch):
+    answers.up, answers.recorded = {"a", "b"}, {"a": "node-old", "b": "node-b"}
+
+    async def answering(address):
+      answers.recorded = {"a": "node-a", "b": "node-b"}
+      return True
+
+    monkeypatch.setattr(tailscale, "answers", answering)
+    assert self.observe(tailscale, "a", "b") == {"a": "unobserved", "b": "reachable"}
+    assert tailscale.mismatch("a") is None
+    assert self.observe(tailscale, "a") == {"a": "reachable"}
+
+  def test_clearing_closes_every_connection_and_leaves_every_worker_unobserved(self, tailscale, answers):
+    answers.up = {"a", "b"}
+    self.observe(tailscale, "a", "b")
+    tailscale._conns["a"] = object()
+    asyncio.run(tailscale.clear())
+    assert tailscale.evicted == ["a"]
+    assert [(tailscale.ssh(name), tailscale.address(name)) for name in "ab"] == [("unobserved", None)] * 2
 
   def test_no_workers_is_nothing_to_ask(self, tailscale, answers):
     assert self.observe(tailscale) == {} and answers.asked == []
@@ -1425,6 +1751,160 @@ class TestObserveWorkers:
       answers.listed = {}
     asyncio.run(tailscale.observe_worker("a"))
     assert tailscale.ssh("a") == "reachable"
+
+  @pytest.mark.parametrize("listed, mismatch", [
+      ({"new": "100.64.0.2"}, Mismatch("renamed", "new")),
+      ({"a": "100.64.0.9"}, Mismatch("replaced")),
+      ({"a": "100.64.0.9", "new": "100.64.0.2"}, Mismatch("replaced")),
+      ({}, None),
+  ], ids=["its machine has another name", "another machine has its name", "both", "neither is listed"])
+  def test_a_worker_whose_machine_is_not_there_under_its_name_is_unreachable_and_never_asked(
+          self, tailscale, answers, monkeypatch, listed, mismatch):
+    ids = {"100.64.0.2": "mine", "100.64.0.9": "other"}
+    monkeypatch.setattr(tailscale, "peers", lambda: {name: Machine(ip, ids[ip]) for name, ip in answers.listed.items()})
+    answers.recorded, answers.up, answers.listed = {"a": "mine"}, {"a", "new"}, {"a": "100.64.0.2"}
+    assert self.observe(tailscale, "a") == {"a": "reachable"} and tailscale.mismatch("a") is None
+    answers.listed, answers.asked = listed, []
+    assert self.observe(tailscale, "a") == {"a": "unreachable"}
+    assert asyncio.run(tailscale.observe_worker("a")) is False
+    assert (tailscale.mismatch("a"), tailscale.address("a"), answers.asked) == (mismatch, None, [])
+    answers.listed = {"a": "100.64.0.2"}
+    assert self.observe(tailscale, "a") == {"a": "reachable"} and tailscale.mismatch("a") is None
+
+
+class TestConnection:
+  """Which machine `_get_conn` connects to."""
+
+  @pytest.fixture
+  def tailnet(self, tailscale, monkeypatch):
+    state = SimpleNamespace(peers={"a": Machine("100.64.0.2", "mine")}, recorded={"a": "mine"}, connected=[])
+
+    async def connect(host, **options):
+      state.connected.append((host, options["proxy_command"]))
+      return FakeConn()
+
+    async def answers(address):
+      return True
+
+    monkeypatch.setattr(tailscale_module.asyncssh, "connect", connect)
+    monkeypatch.setattr(tailscale_module, "recorded_machines", lambda hostnames: state.recorded)
+    monkeypatch.setattr(tailscale, "peers", lambda: state.peers)
+    monkeypatch.setattr(tailscale, "answers", answers)
+    monkeypatch.setattr(tailscale, "connected", lambda: True)
+    executor = ThreadPoolExecutor(max_workers=1)
+    token = active_executor.set(executor)
+    yield state
+    active_executor.reset(token)
+    executor.shutdown()
+
+  async def test_it_is_the_workers_own_by_its_address_also_before_a_first_observation(self, tailscale, tailnet):
+    conn = await tailscale._get_conn("a")
+    assert await tailscale._get_conn("a") is conn
+    assert tailnet.connected == [("100.64.0.2", ["tailscale", "nc", "100.64.0.2", "22"])]
+
+  @pytest.mark.parametrize("peers, reason", [
+      ({"a": Machine("100.64.0.9", "other")}, "another machine now has its name in Tailscale"),
+      ({"new": Machine("100.64.0.2", "mine")}, "its machine is now called new in Tailscale"),
+      ({}, "the tailnet doesn't list it")])
+  async def test_without_its_own_machine_there_is_no_connection(self, tailscale, tailnet, peers, reason):
+    tailnet.peers = peers
+    with pytest.raises(CommandError, match=f"Error connecting to a: {reason}"):
+      await tailscale.exec_command("a", "docker ps")
+    with pytest.raises(CommandError, match=f"Error connecting to a: {reason}"):
+      await tailscale.sync_file("a", __file__, "/opt/sage/x")
+    assert tailnet.connected == []
+
+  async def test_a_worker_given_another_machine_leaves_the_connection_to_the_one_it_had(self, tailscale, tailnet, monkeypatch):
+    async def evict(hostname, conn=None):
+      tailscale._conns.pop(hostname, None)
+
+    monkeypatch.setattr(tailscale, "_evict", evict)
+    old = await tailscale._get_conn("a")
+    tailnet.peers, tailnet.recorded = {"a": Machine("100.64.0.9", "new")}, {"a": "new"}
+    await tailscale.observe_worker("a")
+    conn = await tailscale._get_conn("a")
+    assert conn is not old and [address for address, _ in tailnet.connected] == ["100.64.0.2", "100.64.0.9"]
+    assert await tailscale._get_conn("a") is conn
+
+  async def test_a_worker_that_breaks_refuses_the_next_command_though_its_connection_is_open(self, tailscale, tailnet):
+    await tailscale._get_conn("a")
+    tailnet.peers = {"new": Machine("100.64.0.2", "mine")}
+    await tailscale.observe_workers(["a"])
+    with pytest.raises(ConnectionError, match="now called new"):
+      await tailscale._get_conn("a")
+
+
+class TestOwnerCheck:
+  """What runs on the machine itself ahead of every command and upload."""
+
+  @pytest.fixture(autouse=True)
+  def checked(self, without_owner_check, monkeypatch):
+    monkeypatch.setattr(tailscale_module, "owner_check", owner_check)
+    monkeypatch.setattr(tailscale_module, "Instance", SimpleNamespace(get=lambda: SimpleNamespace(id="me")))
+    monkeypatch.setattr(tailscale_module, "recorded_machines", lambda hostnames: {HOST: "n1"})
+    return owner_check_command(config.WORKER_HOME_DIR, "me", HOST, "n1")
+
+  async def test_it_comes_first_in_every_command_and_stop(self, tailscale, checked):
+    conn = FakeConn(FakeProcess(), FakeProcess(), FakeProcess())
+    use(tailscale, conn, conn, conn)
+    await tailscale.exec_command(HOST, "docker ps")
+    await tailscale.exec_command(HOST, "docker ps", unit="sage-worker")
+    await tailscale.stop_worker_units(HOST)
+    assert [sent.startswith(f"{checked}; ") for sent, _ in conn.calls] == [True] * 3
+    assert tailscale.owned(HOST) and tailscale.withheld(HOST) is None
+
+  async def test_unclaimed_work_goes_without_it(self, tailscale, checked):
+    conn = FakeConn(FakeProcess())
+    use(tailscale, conn)
+    with unclaimed():
+      await tailscale.exec_command(HOST, "docker ps")
+    assert checked not in conn.calls[0][0]
+
+  async def test_a_machine_that_is_not_the_workers_is_told_apart_from_a_command_that_fails(self, tailscale):
+    with pytest.raises(NotOwned, match="Nothing was done on worker-1: its machine isn't set up as this worker."):
+      await run(tailscale, FakeProcess([f"{NOT_OWNED}\n"], status=NOT_OWNED_STATUS))
+    assert (tailscale.owned(HOST), tailscale.withheld(HOST)) == (False, "its machine isn't set up as this worker")
+    with pytest.raises(CommandError, match="exit code 86") as raised:
+      await run(tailscale, FakeProcess(["its own\n"], status=NOT_OWNED_STATUS))
+    assert not isinstance(raised.value, NotOwned) and tailscale.owned(HOST)
+
+  @pytest.mark.parametrize("status, written", [(0, True), (NOT_OWNED_STATUS, False)])
+  async def test_an_upload_writes_only_to_the_workers_own_machine(self, tailscale, template, checked, status, written):
+    connection, asked = FakeSftpConnection(), []
+
+    async def answer(command):
+      asked.append(command)
+      return SimpleNamespace(exit_status=status)
+
+    connection.run = answer
+    use(tailscale, connection)
+    if written:
+      await tailscale.sync_file(HOST, template, DESTINATION, {"CONTENT": "new"})
+    else:
+      with pytest.raises(NotOwned):
+        await tailscale.sync_file(HOST, template, DESTINATION, {"CONTENT": "new"})
+    assert (asked, DESTINATION in connection.sftp.files, connection.starts) == ([checked], written, int(written))
+    assert tailscale.owned(HOST) is written
+
+  @pytest.mark.parametrize("status", [1, 2, 127, -1, None])
+  async def test_an_upload_whose_check_did_not_end_as_it_should_writes_nothing(self, tailscale, template, status):
+    connection = FakeSftpConnection()
+
+    async def answer(command):
+      return SimpleNamespace(exit_status=status)
+
+    connection.run = answer
+    use(tailscale, connection)
+    with pytest.raises(CommandError, match="could not be checked") as raised:
+      await tailscale.sync_file(HOST, template, DESTINATION, {"CONTENT": "new"})
+    assert not isinstance(raised.value, NotOwned) and connection.starts == 0 and tailscale.owned(HOST)
+
+  async def test_a_machine_that_is_the_workers_again_and_a_forgotten_worker_are_not_held(self, tailscale):
+    for clears in (lambda: run(tailscale, FakeProcess()), lambda: tailscale.forget(HOST)):
+      with pytest.raises(NotOwned):
+        await run(tailscale, FakeProcess([f"{NOT_OWNED}\n"], status=NOT_OWNED_STATUS))
+      await clears()
+      assert tailscale.owned(HOST)
 
 
 class TestRefreshPaths:

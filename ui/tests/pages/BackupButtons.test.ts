@@ -6,7 +6,12 @@ import ActionButton from '@/components/ActionButton.vue'
 import IconButton from '@/components/IconButton.vue'
 import BackupsMenu from '@/pages/Backup/BackupsMenu.vue'
 import CreateBackupButton from '@/pages/Backup/CreateBackupButton.vue'
-import { createBackup, discoverBackups, type BackupStatus } from '@/services/api'
+import {
+  createBackup,
+  discoverBackups,
+  discoverWorkerBackups,
+  type BackupStatus,
+} from '@/services/api'
 import { useAppStore } from '@/stores/app'
 import { setS3State } from '../helpers/app'
 import { menuStubs } from '../helpers/menus'
@@ -16,12 +21,15 @@ vi.mock('@/services/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
   createBackup: vi.fn(),
   discoverBackups: vi.fn(),
+  discoverWorkerBackups: vi.fn(),
 }))
 
 const status = (backup: boolean, discovery: boolean): BackupStatus => ({
   platform_backup_in_progress: backup,
   discovery_in_progress: discovery,
+  worker_discovery_in_progress: false,
   clear_in_progress: false,
+  configured: true,
 })
 
 const inline = { template: '<div><slot /></div>' }
@@ -209,5 +217,47 @@ describe('the Backups overflow menu', () => {
     await push(status(false, false))
     await flushPromises()
     expect(busy(wrapper)).toBe(false)
+  })
+})
+
+describe('Look on workers', () => {
+  const empty = { ...status(false, false), configured: false }
+  const look = (wrapper: ReturnType<typeof setup>['wrapper']) =>
+    wrapper.find('[data-look-on-workers]')
+
+  it('is offered only once it is known that nothing is configured, also without S3', () => {
+    setS3State('not_configured')
+    expect(look(setup(BackupsMenu, null).wrapper).exists()).toBe(false)
+    expect(look(setup(BackupsMenu).wrapper).exists()).toBe(false)
+    expect(look(setup(BackupsMenu, empty).wrapper).attributes('disabled')).toBeUndefined()
+  })
+
+  it('shows the work from the click until the status says it ended', async () => {
+    vi.mocked(discoverWorkerBackups).mockResolvedValue({ task_id: 't1' })
+    const { wrapper, push } = setup(BackupsMenu, empty)
+
+    await look(wrapper).trigger('click')
+    await flushPromises()
+    expect(toast.success).toHaveBeenCalledWith('Looking for backups on workers')
+    expect(look(wrapper).attributes('disabled')).toBeDefined()
+    expect(wrapper.getComponent(IconButton).props('tooltip')).toBe(
+      'Looking for backups on workers…'
+    )
+
+    await push({ ...empty, worker_discovery_in_progress: true })
+    expect(look(wrapper).attributes('disabled')).toBeDefined()
+    await push({ ...empty })
+    expect(look(wrapper).attributes('disabled')).toBeUndefined()
+  })
+
+  it('gives the action back, saying why, when it could not be started', async () => {
+    vi.mocked(discoverWorkerBackups).mockRejectedValue(new Error('Not known yet.'))
+    const { wrapper } = setup(BackupsMenu, empty)
+
+    await look(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(toast.error).toHaveBeenCalledWith('Not known yet.')
+    expect(look(wrapper).attributes('disabled')).toBeUndefined()
   })
 })

@@ -7,14 +7,25 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from utils.cancel import TaskCancelled, cancel_token, cancellable_sleep
 from utils.executor import active_executor
 from utils.logging import TaskFailed, task_id, task_times
-from utils.queue import Added, OnConflict, Outcome, QueuedTask, QueueState, TaskQueue, admit, next_to_start
+from utils.queue import Added, OnConflict, Outcome, QueuedTask, QueueState, Store, TaskQueue, admit, next_to_start
+
+
+class Names(dict):
+  """The task names of a test's queue: any, required unless given another `Store`."""
+
+  def __contains__(self, name):
+    return True
+
+  def __missing__(self, name):
+    return Store.REQUIRED
 
 
 def queued(name, *scopes, key=None, quiet=False):
   return QueuedTask(name=name, key=key or (name,), scopes=frozenset(scopes), task=lambda: None, executor="app",
-                    task_id=f"{name}-{'-'.join(sorted(scopes))}", quiet=quiet)
+                    task_id=f"{name}-{'-'.join(sorted(scopes))}", store=Store.FAILURE if quiet else Store.REQUIRED)
 
 
 RESTORE = queued("restore")
@@ -53,7 +64,7 @@ class TestAdmit:
 
   def test_cancels_supersedes_the_pending_tasks_it_names_after_those_with_its_key(self):
     mine = queued("delete", "worker:w1:container:c1", key=("delete", "c1"))
-    backup = queued("backup", "worker:w1:container:c1", "backup:store:s1:write:c1", key=("backup", "c1", "v1"))
+    backup = queued("backup", "worker:w1:container:c1", "backup:write:c1", key=("backup", "c1", "v1"))
     deploy = queued("deploy", "worker:w1:container:c1", key=("lifecycle", "c1"))
     others = [queued("deploy", "worker:w1:container:c2", key=("lifecycle", "c2")), queued("host", "worker:w1"),
               queued("restore", "worker:w1:container:c1", key=("lifecycle", "c1", "restore"))]
@@ -63,10 +74,9 @@ class TestAdmit:
     assert (result.outcome, result.superseded) == (Outcome.ACCEPTED, (mine, backup, deploy))
 
   def test_a_pending_task_it_does_not_name_holding_the_same_scopes_is_left(self):
-    attachment = queued("attach", "worker:w1:stack", "worker:w1:container:c1", "worker:w1:container:c2",
-                        key=("attach_traefik_networks", "w1"))
-    deploy = queued("deploy", "worker:w1:container:c1", key=("lifecycle", "c1"))
-    result = admission(queued("stop", "worker:w1:container:c1", key=("stop", "c1")), queue=[attachment, deploy],
+    maintenance = queued("prune", "worker:w1:workload", key=("prune_worker", "w1"))
+    deploy = queued("deploy", "worker:w1:workload:container:c1", key=("lifecycle", "c1"))
+    result = admission(queued("stop", "worker:w1:workload:container:c1", key=("stop", "c1")), queue=[maintenance, deploy],
                        cancels=(("deploy", ("lifecycle", "c1")),))
     assert (result.outcome, result.superseded) == (Outcome.ACCEPTED, (deploy,))
 
@@ -131,8 +141,8 @@ class TestAdmit:
 
   @pytest.mark.parametrize("where", ["running", "queue"])
   def test_queue_accepts_a_task_with_the_same_key(self, where):
-    result = admission(queued("delete", "backup:store:s1"), on_conflict=OnConflict.QUEUE,
-                       **{where: [queued("delete", "backup:store:s1")]})
+    result = admission(queued("delete", "backup"), on_conflict=OnConflict.QUEUE,
+                       **{where: [queued("delete", "backup")]})
     assert (result.outcome, result.superseded) == (Outcome.ACCEPTED, ())
 
   def test_replace_supersedes_the_pending_task_with_the_key_even_on_other_scopes(self):
@@ -168,21 +178,11 @@ class TestAdmit:
                        on_conflict=OnConflict.REVISE, running=[queued("backup", "worker:w1:container:c1")])
     assert (result.outcome, result.superseded) == (Outcome.ACCEPTED, ())
 
-  @pytest.mark.parametrize("existing_quiet, new_quiet", [(True, False), (True, True), (False, True), (False, False)])
   @pytest.mark.parametrize("where", ["queue", "running"])
-  def test_a_request_joining_the_task_with_its_key_leaves_it_as_it_is(self, existing_quiet, new_quiet, where):
-    existing = queued("reconcile", "worker:w1:container:c1", quiet=existing_quiet)
-    result = admission(queued("reconcile", "worker:w1:container:c1", quiet=new_quiet), **{where: [existing]})
+  def test_a_request_joining_the_task_with_its_key_leaves_it_as_it_is(self, where):
+    existing = queued("reconcile", "worker:w1:container:c1")
+    result = admission(queued("reconcile", "worker:w1:container:c1"), **{where: [existing]})
     assert (result.outcome, result.task) == (Outcome.EXISTING, existing)
-
-  @pytest.mark.parametrize("on_conflict", [OnConflict.REPLACE, OnConflict.REVISE])
-  @pytest.mark.parametrize("superseded_quiet, new_quiet", [
-      ((True, True), True), ((True, False), True), ((False,), True), ((True,), False), ((), True)])
-  def test_a_replacement_keeps_its_own_quietness(self, superseded_quiet, new_quiet, on_conflict):
-    queue = [queued("reconcile", "worker:w1:container:c1", quiet=quiet) for quiet in superseded_quiet]
-    result = admission(queued("reconcile", "worker:w1:container:c1", quiet=new_quiet), queue=queue,
-                       on_conflict=on_conflict)
-    assert result.task.quiet is new_quiet
 
   def test_a_task_is_accepted_while_paused(self):
     assert admission(queued("a", "worker:w1"), state=QueueState.PAUSED).outcome == Outcome.ACCEPTED
@@ -226,9 +226,9 @@ class TestNextToStart:
     assert self.names(QueueState.RUNNING, queue, running=[queued("a", "worker:w1:container:c1")]) == ["c"]
 
   def test_a_child_that_waits_holds_back_the_parent_queued_after_it(self):
-    queue = [queued("backup", "worker:w1:container:c1", "backup:store:s1:write:c1"), queued("host", "worker:w1"),
+    queue = [queued("backup", "worker:w1:container:c1", "backup:write:c1"), queued("host", "worker:w1"),
              queued("c", "certificate")]
-    assert self.names(QueueState.RUNNING, queue, running=[queued("discover", "backup:store:s1")]) == ["c"]
+    assert self.names(QueueState.RUNNING, queue, running=[queued("discover", "backup")]) == ["c"]
 
   def test_a_parent_scope_that_starts_holds_back_the_children_after_it(self):
     queue = [queued("host", "worker:w1"), queued("b", "worker:w1:container:c2")]
@@ -298,22 +298,38 @@ class Lane:
 
   def __init__(self):
     self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="lane")
+    self.names = Names()
     self.recorded = []
     self.recorded_tasks = []
+    self.rows = {}        # each stored task's status, by its id
+    self.ended = []       # the ids the hook was told ended
+    self.broken = False   # nothing can be stored
     self.changes = 0
-    self.queue = TaskQueue(ROOTS, {"platform": self.pool, "app": self.pool}, record=self.record, notify=self.changed)
+    self.queue = TaskQueue(ROOTS, {"platform": self.pool, "app": self.pool}, save=self.save, notify=self.changed, names=self.names)
 
-  def record(self, task, status):
-    self.recorded.append((task.name, status))
-    self.recorded_tasks.append(task)
+  def save(self, changes):
+    if self.broken:
+      raise RuntimeError("the database is locked")
+    ended = []
+    for task, status in changes:
+      self.rows[task.task_id] = status
+      if status not in ("queued", "running"):
+        self.recorded.append((task.name, status))
+        self.recorded_tasks.append(task)
+        ended.append(task.task_id)
+    return ended
 
-  def changed(self):
+  def changed(self, ended):
     self.changes += 1
+    self.ended += ended
 
-  def add(self, task, key=None, scope="worker:w1", **kwargs):
+  def add(self, task, key=None, scope="worker:w1", quiet=False, **kwargs):
+    key = key or (task.__name__,)
+    if quiet:
+      self.names[kwargs.get("name") or key[0]] = Store.FAILURE
     kwargs.setdefault("executor", "app")
     kwargs.setdefault("scopes", {scope})
-    return self.queue.add_task(task=task, key=key or (task.__name__,), **kwargs)
+    return self.queue.add_task(task=task, key=key, **kwargs)
 
   async def run(self, ticks=1000):
     """Start what can start and wait until nothing is running, failing after `ticks` ticks."""
@@ -346,11 +362,22 @@ async def crashes():
 
 
 def holding():
-  """A task that runs until the event it returns is set."""
+  """A task that runs until the event it returns is set, or its cancel token fires."""
   release = asyncio.Event()
 
   async def holds():
-    await release.wait()
+    token = cancel_token.get()
+    if token is None:
+      await release.wait()
+      return
+    token.check()
+    wait_release = asyncio.create_task(release.wait())
+    wait_cancel = asyncio.create_task(token.wait())
+    done_tasks, pending = await asyncio.wait((wait_release, wait_cancel), return_when=asyncio.FIRST_COMPLETED)
+    for task in pending:
+      task.cancel()
+    if wait_cancel in done_tasks and wait_release not in done_tasks:
+      token.check()
 
   return holds, release
 
@@ -390,21 +417,20 @@ class TestRunTask:
     await lane.run()
     assert lane.recorded == [("bad", "failed"), ("next", "completed")]
 
-  async def test_a_task_cancelled_by_the_loop_shutting_down_is_failed(self, lane):
+  async def test_a_task_cut_off_by_shutdown_has_no_end(self, lane):
     started = asyncio.Event()
 
     async def hangs():
       started.set()
-      await asyncio.sleep(3600)
+      await cancellable_sleep(3600)
 
     lane.add(hangs)
     lane.queue.dispatch_tick()
     await started.wait()
-    handles = list(lane.queue._handles.values())
-    for handle in handles:
-      handle.cancel()
-    await asyncio.gather(*handles, return_exceptions=True)
-    assert lane.recorded == [("hangs", "failed")]
+    lane.queue.stop()
+    while lane.queue.snapshot()["running"]:
+      await asyncio.sleep(0)
+    assert (lane.recorded, list(lane.rows.values())) == ([], ["running"])
     assert lane.queue.snapshot()["running"] == []
 
   async def test_a_task_runs_with_its_id_its_times_and_its_lane_bound(self, lane):
@@ -454,40 +480,6 @@ class TestRunTask:
     assert task.params == {"container_id": "c1"}
 
 
-class TestQuietness:
-  """A task is quiet or not as it was added: a request that joins or replaces it leaves that as it is."""
-
-  async def test_a_pending_quiet_task_a_visible_request_joins_stays_quiet(self, lane):
-    first = lane.add(done, key=("reconcile", "c1"), quiet=True)
-    second = lane.add(done, key=("reconcile", "c1"))
-    assert second == Added(Outcome.EXISTING, first.task_id)
-    assert [task["quiet"] for task in lane.queue.snapshot()["queued"]] == [True]
-    await lane.run()
-    assert lane.recorded == []
-
-  async def test_a_running_quiet_task_a_visible_request_joins_stays_quiet(self, lane):
-    work, release = holding()
-    first = lane.add(work, key=("reconcile", "c1"), quiet=True)
-    lane.queue.dispatch_tick()
-    assert lane.add(done, key=("reconcile", "c1")) == Added(Outcome.EXISTING, first.task_id)
-    assert [task["quiet"] for task in lane.queue.snapshot()["running"]] == [True]
-    release.set()
-    await lane.run()
-    assert lane.recorded == []
-
-  async def test_a_quiet_request_leaves_a_quiet_task_quiet(self, lane):
-    lane.add(done, key=("reconcile", "c1"), quiet=True)
-    lane.add(done, key=("reconcile", "c1"), quiet=True)
-    await lane.run()
-    assert lane.recorded == []
-
-  async def test_a_quiet_replacement_of_a_visible_task_stays_quiet(self, lane):
-    lane.add(done, key=("sync", "d1"), on_conflict=OnConflict.REPLACE)
-    lane.add(done, key=("sync", "d1"), on_conflict=OnConflict.REPLACE, quiet=True)
-    await lane.run()
-    assert lane.recorded == [("sync", "cancelled")]
-
-
 class TestTimes:
   async def test_a_task_keeps_when_it_was_queued_and_when_it_started(self, lane, clock):
     lane.add(done, key=("deploy", "c1"))
@@ -524,7 +516,7 @@ class TestAddTask:
       lane.add(done, executor="nowhere")
 
   def test_a_queue_with_declared_names_refuses_another_and_its_restore_too(self, lane):
-    queue = TaskQueue(ROOTS, {"app": lane.pool}, names=frozenset({"deploy"}))
+    queue = TaskQueue(ROOTS, {"app": lane.pool}, names={"deploy": Store.REQUIRED})
     queue.add_task(task=done, key=("deploy", "c1"), scopes={"worker:w1"}, executor="app")
     with pytest.raises(ValueError, match="Undeclared task name 'stop'"):
       queue.add_task(task=done, key=("stop", "c1"), scopes={"worker:w1"}, executor="app")
@@ -623,12 +615,12 @@ class TestAddTask:
 class TestCancelRunning:
   async def test_a_running_task_a_request_cancels_ends_its_own_way_is_recorded_cancelled_and_frees_its_scope_after(
           self, lane):
-    trace, release = [], asyncio.Event()
+    trace = []
 
     async def deploy():
       try:
-        await release.wait()
-      except asyncio.CancelledError:
+        await cancellable_sleep(60)
+      except TaskCancelled:
         trace.append("cleaning up")
         await asyncio.sleep(0)
         trace.append("cleaned up")
@@ -763,60 +755,6 @@ class TestAddTasks:
     assert lane.recorded == [("stop", "cancelled"), ("stop", "cancelled")]
 
 
-class TestCancel:
-  def test_it_cancels_the_pending_tasks_with_the_key_and_records_them(self, lane):
-    for queued_id in ("t1", "t2"):
-      lane.add(done, key=("lifecycle", "c1"), name="deploy", task_id=queued_id, on_conflict=OnConflict.QUEUE)
-    lane.add(done, key=("lifecycle", "c2"), name="deploy", task_id="t3", scope="worker:w2")
-    assert lane.queue.cancel(("lifecycle", "c1")) == ["t1", "t2"]
-    assert [task["task_id"] for task in lane.queue.snapshot()["queued"]] == ["t3"]
-    assert lane.recorded == [("deploy", "cancelled"), ("deploy", "cancelled")]
-    assert lane.changes == 4
-
-  async def test_it_leaves_a_running_task_with_the_key_to_finish(self, lane):
-    work, release = holding()
-    lane.add(work, key=("lifecycle", "c1"), name="deploy")
-    lane.queue.dispatch_tick()
-    changes = lane.changes
-    assert lane.queue.cancel(("lifecycle", "c1")) == []
-    assert (len(lane.queue.snapshot()["running"]), lane.recorded, lane.changes) == (1, [], changes)
-    release.set()
-    await lane.run()
-    assert lane.recorded == [("deploy", "completed")]
-
-  def test_a_quiet_task_it_cancels_leaves_no_record(self, lane):
-    lane.add(done, key=("reconcile", "c1"), quiet=True)
-    assert lane.queue.cancel(("reconcile", "c1")) != []
-    assert (lane.queue.snapshot()["queued"], lane.recorded) == ([], [])
-
-  def test_the_restore_is_never_cancelled(self, lane):
-    lane.queue.request_restore(done, "restore", "platform")
-    assert lane.queue.cancel(("restore",)) == [] and lane.queue.cancel(("restore",), name="restore") == []
-    assert lane.queue.state == QueueState.RESTORING and len(lane.queue.snapshot()["queued"]) == 1
-
-  def test_it_cancels_the_pending_tasks_at_or_below_a_scope_whatever_their_key(self, lane):
-    lane.add(done, key=("lifecycle", "c1"), scope="worker:w1:container:c1", task_id="deploy")
-    lane.add(done, key=("backup", "c1"), scopes={"worker:w1:container:c1:volume:v1", "settings:s3"}, task_id="backup")
-    lane.add(done, key=("lifecycle", "c2"), scope="worker:w1:container:c2", task_id="other")
-    lane.add(done, key=("setup", "w1"), scope="worker:w1", task_id="host")
-    assert lane.queue.cancel(scope="worker:w1:container:c1") == ["deploy", "backup"]
-    assert [task["task_id"] for task in lane.queue.snapshot()["queued"]] == ["other", "host"]
-
-  def test_a_name_narrows_what_a_key_cancels(self, lane):
-    lane.add(done, key=("lifecycle", "c1"), name="stop", task_id="stop")
-    assert lane.queue.cancel(("lifecycle", "c1"), name="deploy") == []
-    assert lane.queue.cancel(("lifecycle", "c1"), name="stop") == ["stop"]
-
-  def test_a_cancel_names_a_key_or_a_scope(self, lane):
-    with pytest.raises(ValueError):
-      lane.queue.cancel(name="deploy")
-
-  def test_cancelling_what_is_not_there_changes_nothing(self, lane):
-    lane.add(done, key=("lifecycle", "c1"))
-    assert lane.queue.cancel(("lifecycle", "c2")) == []
-    assert (lane.recorded, lane.changes) == ([], 1)
-
-
 class TestStates:
   async def test_a_paused_queue_starts_nothing_and_resuming_starts_what_waited(self, lane):
     lane.queue.pause()
@@ -836,25 +774,24 @@ class TestStates:
     lane.queue.resume()
     assert lane.queue.state == QueueState.RUNNING
 
-  def test_stopping_records_the_waiting_tasks_as_cancelled_and_refuses_new_ones(self, lane):
+  def test_stopping_drops_the_waiting_tasks_without_an_end_and_refuses_new_ones(self, lane):
     lane.add(done, key=("waiting",))
     lane.queue.stop()
     assert lane.queue.state == QueueState.STOPPING
-    assert lane.recorded == [("waiting", "cancelled")]
+    assert (lane.recorded, list(lane.rows.values())) == ([], ["queued"])
     assert lane.add(done, key=("late",), scope="worker:w2").outcome == Outcome.REFUSED
-    assert lane.recorded == [("waiting", "cancelled"), ("late", "cancelled")]
+    assert lane.recorded == [("late", "cancelled")]
     assert lane.queue.snapshot()["queued"] == []
 
-  async def test_stopping_leaves_a_running_task_to_finish(self, lane):
-    work, release = holding()
+  async def test_stopping_cooperatively_cancels_running_tasks_without_an_end(self, lane):
+    work, _ = holding()
     lane.add(work, key=("running",))
     lane.queue.dispatch_tick()
+    await asyncio.sleep(0)
     lane.queue.stop()
-    assert [task["name"] for task in lane.queue.snapshot()["running"]] == ["running"]
-    release.set()
     while lane.queue.snapshot()["running"]:
       await asyncio.sleep(0)
-    assert lane.recorded == [("running", "completed")]
+    assert (lane.recorded, list(lane.rows.values())) == ([], ["running"])
 
 
 class TestRestore:
@@ -953,12 +890,12 @@ class TestRestore:
     lane.queue.end_restore()
     assert (lane.queue.state, lane.changes) == (state, changes)
 
-  def test_stopping_cancels_a_waiting_restore_with_the_tasks_before_it(self, lane):
+  def test_stopping_drops_a_waiting_restore_with_the_tasks_before_it(self, lane):
     lane.add(done, key=("waiting",))
     self.restore(lane)
     assert lane.queue.restoring is True
     lane.queue.stop()
-    assert lane.recorded == [("waiting", "cancelled"), ("restore_platform", "cancelled")]
+    assert (lane.recorded, list(lane.rows.values())) == ([], ["queued", "queued"])
     assert lane.queue.snapshot()["queued"] == [] and lane.queue.state == QueueState.STOPPING
     assert lane.queue.restoring is False
     lane.queue.dispatch_tick()
@@ -987,10 +924,11 @@ class TestRestore:
 
 class TestQueries:
   async def test_snapshot_lists_the_running_and_the_queued_tasks_with_what_people_see(self, lane):
+    lane.names["deploy"] = Store.FAILURE
     work, release = holding()
     lane.add(work, key=("holds",))
     lane.add(done, key=("deploy", "c1"), scope="worker:w1", on_conflict=OnConflict.QUEUE, params={"container_id": "c1"},
-             inputs={"snapshot": {"secret": "s"}}, labels={"Application": "shop / web", "Worker": "w1"}, quiet=True)
+             inputs={"snapshot": {"secret": "s"}}, labels={"Application": "shop / web", "Worker": "w1"})
     lane.queue.dispatch_tick()
     snapshot = lane.queue.snapshot()
     assert [(t["name"], t["status"]) for t in snapshot["running"]] == [("holds", "running")]
@@ -1064,7 +1002,7 @@ class TestChangeHook:
 
   async def test_a_finished_task_is_recorded_and_gone_when_the_hook_is_called(self, lane):
     seen = []
-    lane.queue._notify = lambda: seen.append((list(lane.recorded), lane.queue.snapshot()["running"]))
+    lane.queue._notify = lambda ended: seen.append((list(lane.recorded), lane.queue.snapshot()["running"]))
     lane.add(done, key=("a",))
     await lane.run()
     assert seen[-1] == ([("a", "completed")], [])

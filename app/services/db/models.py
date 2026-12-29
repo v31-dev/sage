@@ -1,12 +1,13 @@
-from peewee import SQL, BooleanField, CharField, Check, DateTimeField, FloatField, ForeignKeyField, IntegerField, Model, SqliteDatabase
+from peewee import SQL, BooleanField, CharField, Check, DateTimeField, FloatField, ForeignKeyField, IntegerField, Model
 from playhouse.sqlite_ext import AutoIncrementField
 
 from services.db.fields import (AlphaNumericField, ChoiceField, CleanCharField, EncryptedJSONField, EncryptedKeyValueField, EncryptedTextField,
                                 JSONField, LabelField, OriginListField)
 from utils.common import new_id, utcnow
+from utils.db import SqliteFile
 
 # Deferred: opened by Database at startup.
-db = SqliteDatabase(None)
+db = SqliteFile(None)
 
 
 class BaseModel(Model):
@@ -44,6 +45,9 @@ class Worker(BaseModel):
   removing = BooleanField(default=False)
   # It runs builds and serves a registry.
   builds = BooleanField(default=False)
+  # Tailscale's ID of its machine, which a new name leaves as it is; empty until its first setup when it was added
+  # without one.
+  node_id = CharField(null=True, unique=True)
 
   class Meta:
     indexes = ((("subdomain",), True),)
@@ -94,9 +98,10 @@ class Container(BaseModel):
   id = CharField(primary_key=True, default=new_id)
   application = ForeignKeyField(Application, backref="containers", on_delete="RESTRICT")
   worker = ForeignKeyField(Worker, backref="containers")
-  # What the user asked of it that has not reached its outcome: a restart resumes it. Not its status.
+  # What the user last asked of it that has not reached its outcome: a restart resumes it. Not its status.
   intent = ChoiceField(("deploy", "stop", "delete"), null=True)
-  # What its intent's request needs to be resumed (a Deploy's build), written and cleared with the intent.
+  # Written and cleared with the intent: the id of the task that does it, and for a Deploy the input fingerprint and any
+  # Git build ID.
   intent_params = JSONField(null=True)
 
   class Meta:
@@ -230,38 +235,45 @@ class Backup(BaseModel):
   s3_path = CharField()
   # The store it was written to (`S3Session.identity`): a backup is reached only through that store.
   storage_id = CharField()
-  # Not a foreign key: a backup outlives its volume.
+  # Not foreign keys: a backup outlives its project, application, volume and container.
+  source_project_name = CharField(null=True)
+  source_application_name = CharField(null=True)
   source_volume_id = CharField(null=True)
   source_volume_name = CharField(null=True)
-  # The container it was taken from, not a foreign key either; any container of the application can receive it.
   container_id = CharField(null=True)
-  # Its worker as the backup was taken: the container may be gone.
   worker_hostname = CharField(null=True)
-  application = ForeignKeyField(Application, backref="backups", null=True, on_delete="CASCADE")
   # One row per slot: the instant it was taken for, its schedule's when `automatic`.
   slot_at = DateTimeField(null=True)
   automatic = BooleanField(default=False)
-  status = ChoiceField(("running", "succeeded", "failed", "cancelled", "interrupted"), default="succeeded")
+  # Of a volume's: its files as they were, or by its backup command.
+  method = ChoiceField(("files", "command"), null=True)
+  # The archive's bytes in the store; none until it is known.
+  size = IntegerField(null=True)
+  status = ChoiceField(("running", "succeeded", "failed", "cancelled", "interrupted", "corrupted"), default="succeeded")
   reason = CharField(null=True)
   note = CharField(null=True)
   # Deleted by the user: hidden, and its slot stays taken.
   deleted_at = DateTimeField(null=True)
 
 
+# A task that was asked for and not ended yet, and one that ended: `interrupted` when nobody knows how.
+TASK_OPEN = ("queued", "running")
+TASK_ENDED = ("completed", "failed", "cancelled", "interrupted")
+
+
 class Task(BaseModel):
-  # Log of finished operations from the in-memory queue. Running tasks live in
-  # memory only (see the live snapshot); a row is written once a task reaches a
-  # terminal state -- completed, failed, or cancelled. `created_at` is when the
-  # task was queued.
+  # The queue's tasks, each stored as it is accepted, starts and ends, or only if it fails (`Store`). What runs and waits is decided from the queue's memory, never from here.
+  # `created_at` is when the task was queued.
   task_id = CharField(primary_key=True)
   name = CharField()
   scopes = JSONField(null=True)
   params = JSONField(null=True)
   labels = JSONField(null=True)
   executor = CharField()
-  status = ChoiceField(("completed", "failed", "cancelled"))
-  started_at = DateTimeField(null=True)  # none for a task cancelled before it started
-  finished_at = DateTimeField(null=True)
+  status = ChoiceField((*TASK_OPEN, *TASK_ENDED))
+  started_at = DateTimeField(null=True)  # none for a task that ended before it started
+  finished_at = DateTimeField(null=True)  # none while it is open; of an interrupted one, when Sage found it
 
   class Meta:
-    indexes = ((("created_at",), False), (("finished_at",), False))
+    # The purge, then the history and the open tasks (no `finished_at`), and the history by status and by name.
+    indexes = ((("created_at",), False), (("finished_at",), False), (("status", "finished_at"), False), (("name", "finished_at"), False))

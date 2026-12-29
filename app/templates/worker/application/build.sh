@@ -10,6 +10,6 @@ cleanup() {
 }
 
 trap cleanup EXIT
-trap 'exit 1' INT TERM
+trap 'trap "" INT TERM; exit 1' INT TERM
 
 ${BUILD_COMMAND}

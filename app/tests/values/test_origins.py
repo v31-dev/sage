@@ -10,7 +10,7 @@ from values.names import normalize_origins
     (["http://localhost:5173"], ["http://localhost:5173"]),
     (["http://127.0.0.1:3000"], ["http://127.0.0.1:3000"]),
     (["https://[::1]:8443"], ["https://[::1]:8443"]),
-    (["*"], ["*"]), (["null"], ["null"]),
+    (["*"], ["*"]), (["null"], ["null"]), (["https://caf\u00e9.test"], ["https://xn--caf-dma.test"]),
     (["https://app.example.test", "http://localhost:5173"], ["https://app.example.test", "http://localhost:5173"]),
 ])
 def test_valid_origin_lists_are_canonical_and_blank_remains_blank(value, expected):
@@ -30,7 +30,7 @@ def test_origins_need_a_list_of_strings(value):
     "https://@app.example.test", "https://*.example.test", "https://app.example.test:bad",
     "https://app.example.test:65536", "https://app.example.test\\path", "https://app.exa mple.test",
     "https://app.example.test\r\nAccess-Control-Allow-Origin: *", "https://app.ex\tample.test",
-    "https://app.example.test\x00", "https://app.example.test\x7f",
+    "https://app.example.test\x00", "https://app.example.test\x7f", "http://{{x}}.test", "http://a}.test",
 ])
 def test_invalid_origins_are_refused(origin):
   with pytest.raises(ValueError, match="Invalid origin"):

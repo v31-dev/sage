@@ -3,8 +3,10 @@ import contextlib
 import logging
 import shutil
 import sqlite3
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,7 +14,7 @@ import pytest
 
 import config
 from services.backups.commands import add_backups, settle_backups
-from services.backups.keys import archive_scope, metadata_key, taken_at
+from services.backups.keys import archive_scope, is_automatic, metadata_key, taken_at, worker_copy_name
 from services.certs import Certs
 from services.cloudflare import Cloudflare
 from services.containers.record import TargetRead
@@ -20,10 +22,9 @@ from services.containers.targets import Containers
 from services.db import migrations
 from services.db.database import Database
 from services.db.migration_log import record
-from services.db.models import Backup, Build, ContainerEvent, Instance, Notification, Task, Worker, db
-from services.domains.decisions import ApplyOutcome
+from services.db.models import Application, Backup, Build, ContainerEvent, Instance, Notification, Task, Worker, WorkerEvent, db
 from services.domains.state import Domains
-from services.history import record_task
+from services.history import interrupt_tasks, save_tasks
 from services.logs import Logs
 from services.manager.backup_catalog import BackupCatalogMixin
 from services.manager.platform import PlatformMixin
@@ -34,14 +35,19 @@ from services.notification import Notifications
 from services.releases import Releases
 from services.s3 import S3
 from services.settings import Settings
-from services.tailscale import Tailscale
+from services.tailscale import CommandError, Machine, Tailscale, owner_check
+from services.updates import UpdateSource
+from services.worker_reports import WorkerReports
 from services.workers.state import Workers
-from utils.archive import decrypt_file
-from utils.common import utcnow
+from utils.archive import decrypt_file, encrypt_file
+from utils.common import get_env, utcnow
 from utils.errors import Conflict
 from utils.executor import active_executor
 from utils.logging import TaskFailed
-from utils.queue import Outcome, TaskQueue
+from utils.queue import Outcome
+from utils.queue import Store as Stored
+from utils.queue import TaskQueue
+from utils.retry import retry_async
 
 STORE_A = {"access_key": "a", "secret_key": "a", "bucket": "a", "endpoint": "https://a.example.test", "path": "base"}
 STORE_B = {**STORE_A, "bucket": "b"}
@@ -72,6 +78,9 @@ class Store:
     (self.root / key).write_bytes(body)
     return key
 
+  async def object_size(self, s3_key):
+    return (self.root / s3_key).stat().st_size
+
   async def delete_object(self, s3_path, raw_path=False):
     key = s3_path.strip("/") if raw_path else self.get_full_path(s3_path)
     (self.root / key).unlink(missing_ok=True)
@@ -82,8 +91,11 @@ class Store:
     shutil.copy(self.root / s3_path, local_path)
 
   async def delete_key(self, s3_path, filter=None, raw_path=False):
-    (self.root / s3_path).unlink()
-    return [s3_path]
+    prefix = s3_path.strip("/") if raw_path else self.get_full_path(s3_path)
+    removed = [key for key in sorted(self.keys()) if key.startswith(prefix) and (filter is None or filter(key))]
+    for key in removed:
+      (self.root / key).unlink()
+    return removed
 
   def keys(self) -> set[str]:
     return {str(path.relative_to(self.root)) for path in self.root.rglob("*") if path.is_file()}
@@ -93,15 +105,23 @@ class Manager(PlatformMixin, QueueMixin):
   """The platform's part of the Manager, with the catalog's archives being deleted; what it requests of the other
   parts is recorded."""
   deleting_archives = BackupCatalogMixin.deleting_archives
+  saving_notes = BackupCatalogMixin.saving_notes
+  platform_backup_list = BackupCatalogMixin.platform_backup_list
 
   def __init__(self):
     self.pool, self.started_at = ThreadPoolExecutor(max_workers=1), datetime(2000, 1, 1)
     self.queue_facts = []
     self.requested = []
-    self.setup_failures, self.stack_repairs, self.removal_failures = {"w1": 1.0}, {"w1": 1.0}, {"w1": 1.0}
+    self.last_platform_backup = None
+    self.config_copies = {}
+    self.setup_failures, self.stack_repairs, self.removal_failures, self.cert_failures = {"w1": 1.0}, {"w1": 1.0}, {"w1": 1.0}, {"w1": "err"}
+    self._expired_holds = (frozenset({"d1"}), frozenset({"w1"}))
+    self._container_availability = {"c1": True}
+    self._worker_readiness = {"w1": True}
+    self._worker_workable = {("w1", "100.64.0.2")}
     self.task_queue = TaskQueue(SCOPES, {lane: self.pool for lane in ("main", "common")},
-                                record=lambda task, status: None, notify=self._queue_changed,
-                                names=TASK_NAMES | {"held", "later", "old"})
+                                notify=self._queue_changed,
+                                names=TASK_NAMES | dict.fromkeys(("held", "later", "old"), Stored.REQUIRED))
 
   def __getattr__(self, name):
     if name.startswith("request_"):
@@ -176,7 +196,7 @@ class TestBackup:
     manager.request_platform_backup()
     [task] = manager.task_queue.snapshot()["queued"]
     assert (tuple(task["key"]), task["scopes"], task["params"], task["quiet"]) == (
-        ("backup_platform",), ["backup:store:sa:write:platform"], {"storage_id": "sa", "requested_at": clock.current.isoformat()}, False)
+        ("backup_platform",), ["backup:write:platform"], {"storage_id": "sa", "requested_at": clock.current.isoformat()}, False)
     assert Backup.select().count() == 0
     stores.configured = None
     with pytest.raises(Conflict, match="S3 is not configured."):
@@ -195,6 +215,7 @@ class TestBackup:
     assert [(tuple(task["key"]), task["params"]) for task in manager.task_queue.snapshot()["queued"]] == [
         (("backup_platform",), {"storage_id": "sa", "requested_at": clock.current.isoformat()}),
         (("backup_platform", slot), {"storage_id": "sa", "slot": slot})]
+    assert [task["name"] for task in manager.task_queue.snapshot()["queued"]] == ["backup_platform", "backup_platform_automatic"]
     assert manager.task_queue.snapshot()["queued"][0]["task_id"] == user
 
   def test_a_users_replaces_the_one_waiting(self, manager, stores):
@@ -229,13 +250,71 @@ class TestBackup:
     assert [row.id for row in Backup.select()] == [held] and stores.a.keys() == set() and manager.notices == []
 
   async def test_the_schedules_takes_its_slot_when_only_backups_further_away_or_in_another_store_are_there(
-          self, manager, stores, clock):
+          self, manager, stores, clock, worker):
     slot = clock.current.replace(second=0, microsecond=0)
     settle_backups(add_backups("sa", slot - timedelta(minutes=6), True, ["base/backups/platform/m.db.enc"]), "succeeded")
     settle_backups(add_backups("sb", slot, True, ["base/backups/platform/n.db.enc"]), "succeeded")
     await take(manager, slot=slot)
     assert [(row.slot_at, row.automatic, row.status) for row in Backup.select().where(
         (Backup.storage_id == "sa") & (Backup.slot_at == slot))] == [(slot, True, "succeeded")]
+
+  async def test_the_schedules_is_taken_when_something_changed_or_the_newest_is_a_day_old(self, manager, stores, clock, worker):
+    async def slots(hours):
+      clock.advance(timedelta(hours=hours))
+      await take(manager, slot=clock.current)
+      return Backup.select().where(Backup.status == "succeeded").count()
+
+    assert await slots(3) == 1
+    # What a backup leaves out is no change.
+    for content in ("a", "b"):
+      Notification.create(content=content)
+    WorkerEvent.create(worker=worker, subject_id="w1", action="add", transition="admitted")
+    assert await slots(3) == 1
+    Worker.update(subdomain="blue").execute()
+    assert await slots(3) == 2
+    assert [await slots(hours) for hours in (3, 18, 4)] == [2, 2, 3]
+    # Deleted by the user, so there is none to rely on; and a Manager that starts anew knows of none it wrote.
+    Backup.update(deleted_at=utcnow()).execute()
+    assert await slots(3) == 4
+    manager.last_platform_backup = None
+    assert await slots(3) == 5
+
+  async def test_one_deleted_is_no_reason_to_skip_though_an_older_one_is_there(self, manager, stores, clock, worker):
+    await take(manager, slot=clock.current)
+    Worker.update(subdomain="blue").execute()
+    clock.advance(timedelta(hours=3))
+    await take(manager, slot=clock.current)
+    Backup.update(deleted_at=utcnow()).where(Backup.slot_at == clock.current).execute()
+    clock.advance(timedelta(hours=3))
+    await take(manager, slot=clock.current)
+    assert Backup.select().where(Backup.slot_at == clock.current).count() == 1
+
+  async def test_the_schedules_name_says_so_and_only_a_users_is_told_of(self, manager, stores, clock, worker):
+    await take(manager, slot=clock.current)
+    [row] = Backup.select()
+    assert row.s3_path.endswith("_auto.db.enc") and is_automatic(row.s3_path) and manager.notices == []
+
+  async def test_a_sage_with_nothing_configured_takes_none_by_itself(self, manager, stores, clock):
+    await take(manager, slot=clock.current)
+    assert Backup.select().count() == 0 and stores.a.keys() == set()
+    await take(manager)
+    assert Backup.select().count() == 1
+
+  @pytest.mark.parametrize("damage", [lambda path: path.write_bytes(path.read_bytes()[:-1] + b"x"), lambda path: path.unlink()],
+                           ids=["altered", "not there"])
+  async def test_one_that_does_not_come_back_from_the_store_fails_and_is_not_left_there(self, manager, stores, worker, monkeypatch, damage):
+    upload = stores.a.upload_to_key
+
+    async def damaging(file_path, s3_path):
+      key = await upload(file_path, s3_path)
+      damage(stores.a.root / key)
+      return key
+
+    monkeypatch.setattr(stores.a, "upload_to_key", damaging)
+    with pytest.raises(TaskFailed, match="could not be read back from S3"):
+      await take(manager)
+    assert [row.status for row in Backup.select()] == ["failed"] and stores.a.keys() == set()
+    assert manager.last_platform_backup is None
 
   async def test_the_schedules_queued_behind_a_users_finds_its_slot_taken_by_it(self, manager, stores, clock):
     manager.request_platform_backup()
@@ -288,14 +367,14 @@ class TestBackup:
     [row] = Backup.select()
     assert (row.storage_id, row.type, row.status, row.note, row.s3_path.startswith("base/backups/platform/")) == (
         "sa", "platform", "succeeded", None, True)
-    assert stores.a.keys() == {row.s3_path}
+    assert stores.a.keys() == {row.s3_path, metadata_key(row.s3_path)}
     decrypt_file(stores.a.root / row.s3_path, tmp_path / "plain.db")
     held = tables(tmp_path / "plain.db")
     assert (held["worker"], held["notification"], held["backup"]) == (1, 0, 0)
     assert manager.notices == [("Platform backup created.", "success", "/backups")]
 
   async def test_a_note_writes_a_sidecar_and_sidecar_failure_rolls_back_the_archive(self, manager, stores, monkeypatch):
-    monkeypatch.setattr(manager.task_queue, "_record", record_task)
+    monkeypatch.setattr(manager.task_queue, "_save", save_tasks)
     manager.request_platform_backup(note="Before release")
     queued = manager.task_queue.snapshot()["queued"]
     assert len(queued) == 1 and "note" not in queued[0]["params"]
@@ -336,7 +415,7 @@ class TestBackup:
     await take(manager)
     await take(manager)
     paths = [row.s3_path for row in Backup.select()]
-    assert len(set(paths)) == 2 and stores.a.keys() == set(paths)
+    assert len(set(paths)) == 2 and stores.a.keys() == set(paths) | {metadata_key(path) for path in paths}
 
   async def test_deleting_one_while_the_next_uploads_in_the_same_second_leaves_the_next(self, stores, register, clock):
     class Catalog(Manager, BackupCatalogMixin):
@@ -375,7 +454,7 @@ class TestBackup:
       active_executor.reset(token)
       manager.pool.shutdown(wait=False, cancel_futures=True)
     [second] = Backup.select().where(Backup.deleted_at.is_null())
-    assert stores.a.keys() == {second.s3_path}
+    assert stores.a.keys() == {second.s3_path, metadata_key(second.s3_path)}
 
 
 class TestRestoreRequest:
@@ -409,7 +488,7 @@ class TestRestoreRequest:
     backup = Backup.create(s3_path="base/backups/platform/20260101_030000_4444444444444444_0.2.0_1.db.enc", storage_id="sa",
                            type="platform")
     manager.add_task(task=asyncio.sleep, key=("delete_archive", "sa", backup.s3_path),
-                     scopes={archive_scope("sa", backup.s3_path)}, executor="main", params={"delay": 0})
+                     scopes={archive_scope(backup.s3_path)}, executor="main", params={"delay": 0})
     with pytest.raises(Conflict, match="^A backup that is being deleted can't be restored.$"):
       manager.request_platform_restore(backup.id)
     assert manager.task_state() == "running"
@@ -458,10 +537,11 @@ class TestRestore:
     Notification.create(content="Added w2.")
     Containers()._reads["c"] = TargetRead("absent")
     Workers().record_setup("w1", "succeeded")
+    WorkerReports()._history["w1"] = [object()]
     for hostname, address in (("w1", "100.64.0.8"), ("w2", "100.64.0.9")):
-      Tailscale()._ssh[hostname], Tailscale()._addresses[hostname] = "reachable", address
+      Tailscale()._ssh[hostname], Tailscale()._machines[hostname] = "reachable", Machine(address, f"node-{hostname}")
     container = SimpleNamespace(worker_id="w1", application=SimpleNamespace(name="web", project_id="demo"))
-    Domains().record_outcome(SimpleNamespace(id="d1", container=container), ApplyOutcome("f", True))
+    Domains().record_dns_error(SimpleNamespace(id="d1", container=container), "f", "boom")
     return row
 
   async def test_it_restores_the_configuration_as_a_restart_would_find_it(self, manager, stores, backup, signals, caplog):
@@ -477,31 +557,75 @@ class TestRestore:
     assert [worker.hostname for worker in Worker.select()] == ["w1"]
     assert Notification.select().count() == 0 and Instance.get().state_generation != generation
     assert Settings().get("s3") == STORE_B and stores.installed[-1] == STORE_B
-    assert (Containers().target("c"), Workers().setup("w1"), Domains().outcome("d1")) == (TargetRead("unobserved"), None, None)
+    assert (Containers().target("c"), Workers().setup("w1"), Domains().dns_error("d1", "f")) == (TargetRead("unobserved"), None, None)
     assert (Tailscale().ssh("w2"), Tailscale().address("w2")) == ("unobserved", None)
-    assert (Tailscale().ssh("w1"), Tailscale().address("w1")) == ("reachable", "100.64.0.8")
-    assert (manager.setup_failures, manager.stack_repairs, manager.removal_failures) == ({}, {}, {})
+    assert (Tailscale().ssh("w1"), Tailscale().address("w1"), WorkerReports().latest("w1")) == ("unobserved", None, None)
+    assert (manager.setup_failures, manager.stack_repairs, manager.removal_failures, manager.cert_failures) == ({}, {}, {}, {})
+    assert (manager._expired_holds, manager._container_availability, manager._worker_readiness, manager._worker_workable) == (
+        (frozenset(), frozenset()), {}, {}, set())
     assert manager.task_state() == "running" and manager.task_queue.snapshot()["queued"] == []
     assert sorted(manager.requested) == STARTUP and manager.fetched == [True]
     assert ran == [2], "the task queued before the restore ran first, on the configuration it was queued against"
     assert manager.notices[-1] == (f"Platform restored from the backup taken at {taken_at(backup.s3_path)}.", "success", "/backups")
-    steps = [message for message in caplog.messages if message.startswith(("Downloaded and decrypted", "Installed it"))]
+    steps = [message for message in caplog.messages if message.startswith(("Downloaded and decrypted", "Installed it", "Settings and memory"))]
     assert steps[0] == f"Downloaded and decrypted the backup taken at {taken_at(backup.s3_path)}."
-    assert steps[1].startswith("Installed it (migration run ") and steps[1].endswith("); settings and memory reloaded.")
-    assert len(steps) == 2
+    assert steps[1].startswith("Installed it (migration run ") and steps[1].endswith(").")
+    assert steps[2:] == ["Settings and memory reloaded."]
 
-  async def test_the_builds_a_backup_holds_running_are_interrupted_before_the_queue_reopens(self, manager, stores, worker, application):
+  async def test_it_leaves_no_build(self, manager, stores, worker, application):
     Settings().set("s3", STORE_A)
-    Build.create(task_id="b1", application=application, worker="w1", ref="", build_hash="h", status="running", started_at=utcnow())
-    Build.create(task_id="b2", application=application, worker="w1", ref="", build_hash="h", status="succeeded",
+    Build.create(task_id="b1", application=application, worker="w1", ref="", build_hash="h", status="succeeded",
                  started_at=utcnow(), digest="sha256:x")
     await take(manager)
-    states = []
-    real = manager.end_restore
-    manager.end_restore = lambda: states.append([build.status for build in Build.select().order_by(Build.task_id)]) or real()
     manager.request_platform_restore(Backup.get().id)
     await manager.run()
-    assert states == [["interrupted", "succeeded"]]
+    assert Build.select().count() == 0 and Application.select().count() == 1
+
+  async def test_the_current_configuration_is_backed_up_first_so_that_there_is_a_way_back(self, manager, stores, backup, tmp_path):
+    held = stores.a.keys()
+    manager.request_platform_restore(backup.id)
+    await manager.run()
+    assert [worker.hostname for worker in Worker.select()] == ["w1"]
+    archive, note = sorted(stores.a.keys() - held)
+    assert is_automatic(archive) and note == metadata_key(archive)
+    assert (stores.a.root / note).read_bytes() == b'{"note": "Before a platform restore"}'
+    decrypt_file(stores.a.root / archive, tmp_path / "before.db")
+    assert tables(tmp_path / "before.db")["worker"] == 2
+
+  async def test_without_that_backup_nothing_is_restored(self, manager, stores, backup, monkeypatch):
+    async def fails(file_path, s3_path):
+      raise Exception("QuotaExceeded")
+
+    monkeypatch.setattr(stores.a, "upload_to_key", fails)
+    manager.request_platform_restore(backup.id)
+    await manager.run()
+    assert Worker.select().count() == 2
+    assert "failed; nothing changed: QuotaExceeded" in manager.notices[-1][0]
+
+  async def test_a_new_sage_has_nothing_to_back_up_first(self, manager, stores, worker):
+    Settings().set("s3", STORE_A)
+    await take(manager)
+    held, row = stores.a.keys(), Backup.get()
+    worker.delete_instance()
+    manager.request_platform_restore(row.id)
+    await manager.run()
+    assert Worker.select().count() == 1 and stores.a.keys() == held
+
+  async def test_no_task_from_before_it_is_left_but_its_own(self, manager, stores):
+    """A deletion whose end could not be stored would be asked again, on a volume the restore may have brought back."""
+    Settings().set("s3", STORE_A)
+    await take(manager)
+    manager.task_queue = TaskQueue(SCOPES, {"main": manager.pool}, names=TASK_NAMES, save=save_tasks, interrupt=interrupt_tasks,
+                                   notify=manager._queue_changed)
+    Task.create(task_id="d1", name="delete_volume_archives", executor="main", status="running", started_at=utcnow(),
+                params={"volume_id": "v1", "storage_id": "sa"})
+    rows, real = [], manager.end_restore
+    manager.end_restore = lambda: rows.extend(Task.select(Task.task_id, Task.status).tuples()) or real()
+    restore = manager.request_platform_restore(Backup.get().id)
+    await manager.run()
+    assert rows == [(restore, "running")]
+    assert manager.interrupt_lost_tasks() == []
+    assert Task.get_by_id(restore).status == "completed" and Task.get_or_none(Task.task_id == "d1") is None
 
   async def test_a_cleanup_error_after_install_still_finalizes_the_restore(
           self, manager, stores, worker, application, monkeypatch):
@@ -515,24 +639,17 @@ class TestRestore:
 
     import os
 
-    real_path_unlink, real_os_unlink = Path.unlink, os.unlink
-
-    def failing_path_unlink(self, *args, **kwargs):
-      if ".restore-" in self.name:
-        raise OSError("busy")
-      return real_path_unlink(self, *args, **kwargs)
+    real_os_unlink = os.unlink
 
     def failing_os_unlink(path, *args, **kwargs):
       if Path(path).is_relative_to(config.TMP_DIR):
         raise OSError("temp busy")
       return real_os_unlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "unlink", failing_path_unlink)
     monkeypatch.setattr(os, "unlink", failing_os_unlink)
     manager.request_platform_restore(row.id)
     await manager.run()
     assert [w.hostname for w in Worker.select()] == ["w1"]
-    assert [build.status for build in Build.select()] == ["interrupted"]
     assert Settings().get("s3") == STORE_B and Workers().setup("w1") is None
     assert manager.task_state() == "running"
     assert manager.notices[-1] == (f"Platform restored from the backup taken at {taken_at(row.s3_path)}.", "success", "/backups")
@@ -579,6 +696,160 @@ class TestRestore:
     assert manager.notices[-1] == (f"Platform restored from the backup taken at {taken_at(backup.s3_path)}.", "success", "/backups")
 
 
+class Tailnet:
+  """The tailnet's machines, each a folder in place of `WORKER_HOME_DIR`, where commands run in a real shell; `asleep`
+  don't answer, and `lost` lose their connection that many times."""
+
+  def __init__(self, root):
+    self.root, self.names, self.asleep, self.lost, self.listed, self.checked = root, [], set(), {}, True, []
+
+  def add(self, name, stamp=None):
+    self.names.append(name)
+    home = self.root / name
+    (home / "revisions").mkdir(parents=True)
+    if stamp is not None:
+      (home / "revisions" / "owner").write_text(stamp)
+    return home
+
+  def listed_peers(self):
+    return {name: Machine(name, f"node-{name}") for name in self.names} if self.listed else None
+
+  async def answers(self, address):
+    return address not in self.asleep
+
+  async def clear(self):
+    pass
+
+  async def exec_command(self, hostname, command, timeout=300, unit=None, listing=False):
+    self.checked.append(owner_check(hostname) is not None)
+    if self.lost.get(hostname):
+      self.lost[hostname] -= 1
+      raise CommandError("its connection closed before it ended", transient=True)
+    ran = subprocess.run(["sh", "-c", command.replace(config.WORKER_HOME_DIR, str(self.root / hostname))],
+                         capture_output=True, text=True)
+    if ran.returncode:
+      raise CommandError(f"exit code {ran.returncode}")
+    return 0, ran.stdout.splitlines()
+
+
+class TestConfigCopies:
+  """A lost Sage, restored from the copy of its configuration on a worker."""
+
+  @pytest.fixture
+  def tailnet(self, tmp_path, register, monkeypatch):
+    async def at_once(delay):
+      pass
+
+    monkeypatch.setattr("services.manager.platform.retry_async", partial(retry_async, sleep=at_once))
+    return register(Tailscale, Tailnet(tmp_path / "tailnet"))
+
+  @pytest.fixture
+  def lost(self, manager, stores, worker, tailnet, tmp_path):
+    """The copy on w1, from a Sage with S3 set, which is then lost: a new one has nothing configured and no S3."""
+    Settings().set("s3", STORE_A)
+    home = tailnet.add("w1", f"old {get_env('DOMAIN')} w1 node-w1")
+    copy = home / "backup" / worker_copy_name(datetime(2026, 1, 1, 12), "ab" * 32, "0.3.0", len(migrations.STEPS))
+    copy.parent.mkdir()
+    Database().snapshot(tmp_path / "plain.db")
+    encrypt_file(tmp_path / "plain.db", copy)
+    worker.delete_instance()
+    Settings().set("s3", dict.fromkeys(STORE_A))
+    stores.configured = None
+    return copy
+
+  async def look(self, manager):
+    manager.request_config_copy_discovery()
+    await manager.run()
+    return manager.platform_backup_list()
+
+  async def test_it_lists_those_of_this_domain_newest_first_with_the_ones_in_s3(self, manager, stores, tailnet, lost, signals):
+    newer = worker_copy_name(datetime(2026, 1, 2), "cd" * 32, "0.3.0", len(migrations.STEPS))
+    for name, stamp in (("w2", f"old {get_env('DOMAIN')} w2 node-w2\n"), ("dev", "x dev.example.test dev node-dev"), ("bare", None)):
+      home = tailnet.add(name, stamp)
+      (home / "backup").mkdir()
+      (home / "backup" / newer).write_bytes(b"")
+      (home / "backup" / "notes.txt").write_bytes(b"")
+    tailnet.add("laptop")
+    stores.configured = stores.a
+    Backup.create(s3_path="base/backups/platform/20260101_180000_4444444444444444_0.3.0_1.db.enc", storage_id="sa", type="platform",
+                  created_at=datetime(2026, 1, 1, 18))
+    listed = await self.look(manager)
+    assert [(backup["worker_hostname"], backup["created_at"], backup["restore_refusal"]) for backup in listed] == [
+        ("w2", datetime(2026, 1, 2), None), (None, datetime(2026, 1, 1, 18), None), ("w1", datetime(2026, 1, 1, 12), None)]
+    assert Backup.select().count() == 1 and (UpdateSource.BACKUPS, None) in signals
+    assert manager.notices[-1] == ("Found 2 backups on 2 workers.", "success", "/backups")
+    assert not any(tailnet.checked)
+
+  async def test_a_machine_that_cannot_be_read_leaves_the_others_and_a_lost_connection_is_tried_again(self, manager, tailnet, lost):
+    for name in ("asleep", "gone"):
+      tailnet.add(name, f"old {get_env('DOMAIN')} {name} node")
+    tailnet.asleep, tailnet.lost = {"asleep"}, {"gone": 9, "w1": 2}
+    assert [backup["worker_hostname"] for backup in await self.look(manager)] == ["w1"]
+
+  async def test_a_name_with_an_impossible_date_is_left_out_alone(self, manager, tailnet, lost):
+    home = tailnet.add("w2", f"old {get_env('DOMAIN')} w2 node-w2")
+    (home / "backup").mkdir()
+    for folder in (home / "backup", lost.parent):
+      (folder / lost.name.replace("20260101", "20261340")).write_bytes(b"")
+    assert [backup["worker_hostname"] for backup in await self.look(manager)] == ["w1"]
+
+  async def test_a_look_replaces_what_the_one_before_found(self, manager, tailnet, lost):
+    assert len(await self.look(manager)) == 1
+    lost.unlink()
+    assert await self.look(manager) == []
+    assert manager.notices[-1] == ("No backups found on the workers that can be reached.", "warning", "/backups")
+
+  async def test_one_restores_the_configuration_with_its_s3_settings_and_no_s3_here(self, manager, tailnet, lost):
+    [copy] = await self.look(manager)
+    manager.request_platform_restore(copy["id"])
+    assert manager.restoring_from() == "2026-01-01T12:00:00"
+    await manager.run()
+    assert [worker.hostname for worker in Worker.select()] == ["w1"]
+    assert Settings().get("s3") == STORE_A
+    assert manager.notices[-1] == ("Platform restored from the backup taken at 2026-01-01 12:00 UTC.", "success", "/backups")
+    assert manager.config_copies == {} and sorted(manager.requested) == STARTUP
+
+  async def test_the_s3_settings_set_here_are_kept(self, manager, tailnet, lost):
+    Settings().set("s3", STORE_B)
+    [copy] = await self.look(manager)
+    manager.request_platform_restore(copy["id"])
+    await manager.run()
+    assert Worker.select().count() == 1 and Settings().get("s3") == STORE_B
+
+  @pytest.mark.parametrize("damage", [lambda copy: copy.unlink(), lambda copy: copy.write_bytes(copy.read_bytes()[:-9])])
+  async def test_one_gone_or_damaged_since_changes_nothing(self, manager, tailnet, lost, damage):
+    [copy] = await self.look(manager)
+    damage(lost)
+    manager.request_platform_restore(copy["id"])
+    await manager.run()
+    assert Worker.select().count() == 0 and "failed; nothing changed" in manager.notices[-1][0]
+    assert manager.task_state() == "running"
+
+  async def test_it_is_only_for_a_sage_with_nothing_configured(self, manager, tailnet, lost):
+    [copy] = await self.look(manager)
+    Worker.create(hostname="w9", subdomain="blue")
+    assert manager.platform_backup_list() == [] and manager.backup_status()["configured"]
+    for refused in (manager.request_config_copy_discovery, lambda: manager.request_platform_restore(copy["id"])):
+      with pytest.raises(Conflict, match="Only a Sage without workers and projects"):
+        refused()
+    with pytest.raises(TaskFailed):
+      await manager.restore_platform(copy["s3_path"], copy["storage_id"])
+    assert "nothing changed: something was configured meanwhile" in manager.notices[-1][0]
+    assert [worker.hostname for worker in Worker.select()] == ["w9"]
+
+  async def test_one_of_a_later_release_is_listed_and_refused(self, manager, tailnet, lost):
+    lost.rename(lost.with_name(worker_copy_name(datetime(2026, 1, 1), "ab" * 32, "9.0.0", len(migrations.STEPS) + 1)))
+    [copy] = await self.look(manager)
+    assert copy["restore_refusal"] == "A backup from a later version of Sage can't be restored."
+    with pytest.raises(Conflict, match="later version"):
+      manager.request_platform_restore(copy["id"])
+
+  def test_the_look_is_refused_while_the_machines_are_not_known(self, manager, tailnet):
+    tailnet.listed = False
+    with pytest.raises(Conflict, match="aren't known yet"):
+      manager.request_config_copy_discovery()
+
+
 class TestMigrationNotice:
   def test_a_run_that_left_steps_says_how_many_and_links_to_its_log(self, manager):
     record("r1", "boot", "migrated", [], [{"where": "Sage", "command": None, "why": "x"}] * 3)
@@ -603,14 +874,14 @@ class TestMigrationNotice:
 class TestFacts:
   async def test_the_backup_status_follows_a_running_platform_backup_and_a_discovery_and_a_clear_queued(self, manager):
     assert manager.backup_status() == {"platform_backup_in_progress": False, "discovery_in_progress": False,
-                                       "clear_in_progress": False}
+                                       "worker_discovery_in_progress": False, "clear_in_progress": False, "configured": False}
     manager.add_task(task=asyncio.sleep, key=("backup_platform",), scopes=set(), executor="main", params={"delay": 0})
-    manager.add_task(task=asyncio.sleep, key=("discover_backups",), scopes={"backup:store:sa"}, executor="main",
+    manager.add_task(task=asyncio.sleep, key=("discover_backups",), scopes={"backup"}, executor="main",
                      params={"delay": 0})
-    manager.add_task(task=asyncio.sleep, key=("clear_store", "sa"), scopes={"backup:store:sa"}, executor="main",
+    manager.add_task(task=asyncio.sleep, key=("clear_store", "sa"), scopes={"backup"}, executor="main",
                      params={"delay": 0})
     assert manager.backup_status() == {"platform_backup_in_progress": False, "discovery_in_progress": True,
-                                       "clear_in_progress": True}
+                                       "worker_discovery_in_progress": False, "clear_in_progress": True, "configured": False}
     manager.task_queue.dispatch_tick()
     assert manager.backup_status()["platform_backup_in_progress"] is True
     await manager.run()
@@ -633,7 +904,7 @@ class TestFacts:
 
 
 STARTUP = sorted(["request_worker_observation", "request_worker_paths", "request_tunnel_listing", "request_container_observation",
-                  "request_certificate_renewal", "request_domain_reconciliation", "request_backup_discovery",
+                  "request_certificate_renewal", "request_dns_reconcile", "request_backup_discovery",
                   "request_settings_checks"])
 
 
@@ -687,7 +958,7 @@ class TestMetricsFlush:
     assert flushed == [True]
 
   async def test_it_runs_while_other_work_holds_its_scopes(self, manager, flushed):
-    manager.add_task(task=self.holding, key=("held",), scopes={"worker", "domain", "backup", "settings"}, executor="main")
+    manager.add_task(task=self.holding, key=("held",), scopes={"worker", "cloudflare", "backup", "settings"}, executor="main")
     manager.task_queue.dispatch_tick()
     manager.request_metrics_flush()
     manager.task_queue.dispatch_tick()
@@ -719,6 +990,15 @@ class TestCleanup:
     assert queued(manager) == []
     await manager.run()
 
+  async def test_every_part_runs_while_the_database_refuses_writes(self, manager, cleaned, monkeypatch):
+    def refuses(changes):
+      raise RuntimeError("database or disk is full")
+
+    monkeypatch.setattr(manager.task_queue, "_save", refuses)
+    manager.request_cleanup()
+    await manager.run()
+    assert cleaned == ["metrics", "logs"] and "request_backup_retention" in manager.requested
+
   async def test_the_tasks_run_while_other_work_holds_its_scopes(self, manager, cleaned, clock):
     Notification.create(content="Deployed.")
     clock.advance(timedelta(days=15))
@@ -726,7 +1006,7 @@ class TestCleanup:
     async def holding():
       await asyncio.sleep(0.05)
 
-    manager.add_task(task=holding, key=("held",), scopes={"worker", "domain", "backup", "settings"}, executor="main")
+    manager.add_task(task=holding, key=("held",), scopes={"worker", "cloudflare", "backup", "settings"}, executor="main")
     manager.task_queue.dispatch_tick()
     manager.request_cleanup()
     manager.task_queue.dispatch_tick()
@@ -741,7 +1021,7 @@ class TestInfo:
 
     def __init__(self):
       self.version, self.started_at = "1.0.0", datetime(2026, 1, 1, 9)
-      self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES | {"held", "later", "old"}, executors={}, record=lambda task, status: None)
+      self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES | dict.fromkeys(("held", "later", "old"), Stored.REQUIRED), executors={})
 
   @pytest.fixture
   def shown(self, db, register):
@@ -762,7 +1042,8 @@ class TestInfo:
     info = shown.info()
     assert {key: value for key, value in info.items() if key != "settings"} == {
         "version": "1.0.0", "latest_version": "9.9.9", "domain": "example.test", "name": "manager", "ip": "100.64.0.1",
-        "start_time": "2026-01-01T09:00:00", "state": "running", "restoring_from": None, "migration": None}
+        "start_time": "2026-01-01T09:00:00", "state": "running", "restoring_from": None, "database": None,
+        "migration": None}
     assert set(info["settings"]) == {"tailscale", "cloudflare", "s3", "notifications"}
 
   def test_it_shows_the_latest_migration_run_of_this_process(self, shown, data_dir):

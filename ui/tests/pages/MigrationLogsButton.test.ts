@@ -41,7 +41,7 @@ function migration(run: string, fields: Partial<MigrationRun> = {}): MigrationRu
     trigger: 'boot',
     release: '0.2.0',
     at: '2026-02-01T00:00:00',
-    refused: false,
+    outcome: 'applied',
     actions: 1,
     lines: [
       {
@@ -56,7 +56,7 @@ function migration(run: string, fields: Partial<MigrationRun> = {}): MigrationRu
 }
 
 const runs = [
-  migration('b', { refused: true, release: '0.3.0' }),
+  migration('b', { outcome: 'refused', release: '0.3.0' }),
   migration('a', { trigger: 'restore', at: '2026-01-01T00:00:00' }),
 ]
 
@@ -115,6 +115,15 @@ describe('the migration logs', () => {
     expect(items[0]).toContain('Sage 0.3.0 · At start · Refused')
     expect(items[1]).toMatch(/Sage 0\.2\.0 · Platform restore$/)
     expect(wrapper.get('[data-indicator]').text()).toBe('refused')
+  })
+
+  it('show a run that was cut off as not finished', async () => {
+    vi.mocked(fetchMigrations).mockResolvedValue([
+      migration('a', { outcome: 'unfinished', actions: 0 }),
+    ])
+    const wrapper = await opened()
+    expect(wrapper.get('[data-item]').text()).toMatch(/Not finished$/)
+    expect(wrapper.get('[data-indicator]').text()).toBe('not finished')
   })
 
   it('open on the run they are given, loading at once', async () => {

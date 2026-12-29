@@ -42,6 +42,9 @@ const props = defineProps<{
 }>()
 const appStore = useAppStore()
 
+const REFERENCES =
+  '${global.KEY}, ${project.KEY} and ${app.KEY} read the saved global, project and application environment: anyone who gets a response can read their values.'
+
 const STATES = {
   default: 'Default',
   changed: 'Changed',
@@ -163,6 +166,7 @@ async function save() {
               <DialogTitle>Edit Response Headers</DialogTitle>
               <DialogDescription>
                 Strict by default. Change a header to allow what the application needs.
+                {{ REFERENCES }}
               </DialogDescription>
             </DialogHeader>
             <FieldSet :disabled="readOnly">
