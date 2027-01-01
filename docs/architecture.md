@@ -287,6 +287,12 @@ discovery DNS records, and checks workable workers for Cloudflare drift. A conta
 reconciliation; a worker's readiness changing, or its tunnel going down or coming back, wakes reconciliation.
 Domain sync status remains separate from the derived discovery availability flag.
 
+At the end of a worker reconciliation, Sage checks over SSH whether system updates requested a restart.
+It keeps the result in memory for 12 hours, including an inconclusive check. A fresh worker report identifying
+a new boot or Docker start makes a new check due. A file at `/run/reboot-required` signals a request. Its
+absence counts as no request only on machines with `/etc/debian_version`. Elsewhere, or when the check
+fails, the answer is unknown. The check never changes readiness or triggers a restart.
+
 ### Cloudflare Resources
 
 Sage finds what it created in Cloudflare by name (a tunnel) or by comment (a DNS record). Tunnels belong to the

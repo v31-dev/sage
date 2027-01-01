@@ -59,6 +59,8 @@ export interface WorkerListItem {
   ssh: 'unobserved' | 'reachable' | 'unreachable' | 'unknown'
   // How its last setup since the manager started went; none before one ran.
   setup: string | null
+  // Whether system updates requested a restart, when the worker can report it.
+  restart_required: boolean | null
   report: WorkerReport
   // The worker tasks queued or running on it (adding, removing, rebooting).
   tasks: string[]

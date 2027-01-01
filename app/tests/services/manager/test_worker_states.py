@@ -1,5 +1,7 @@
 import asyncio
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -641,6 +643,75 @@ def metrics(register):
 
 def series(name):
   return [{"ts": "2026-01-01T09:00:00Z", "name": name, "cpu_pct": 1.0}]
+
+
+class TestRestartCheck:
+  async def test_request_on_this_boot_expires_and_a_new_boot_is_checked_at_once(
+          self, manager, workers, metrics, tailnet, clock, signals, tmp_path):
+    ready("w1")
+    tailnet.found["w1"] = "reachable"
+    snapshot = WorkerReports().latest("w1").snapshot
+
+    def report(start):
+      WorkerReports().accept("w1", [replace(snapshot, at=utcnow(), docker_start=start)])
+      manager.worker_reported("w1")
+
+    async def check(hostname, command, **kwargs):
+      local = command.replace("/run/", f"{tmp_path}/").replace("/etc/", f"{tmp_path}/")
+      return 0, subprocess.check_output(["sh", "-c", local], text=True).splitlines()
+
+    tailnet.exec_command = check
+    report("boot:1")
+    signals.clear()
+    marker = tmp_path / "reboot-required"
+    marker.touch()
+    await manager._check_restart_required("w1")
+    assert manager.worker_page("w1")["restart_required"] is True
+    assert manager.worker_page("w1")["view"]["ready"]
+    assert signals == pages("w1")
+
+    marker.unlink()
+    (tmp_path / "debian_version").touch()
+    clock.advance(timedelta(hours=11))
+    report("boot:1")
+    await manager._check_restart_required("w1")
+    assert manager.worker_page("w1")["restart_required"] is True
+    clock.advance(timedelta(hours=1))
+    report("boot:1")
+    assert manager.worker_page("w1")["restart_required"] is None
+    await manager._check_restart_required("w1")
+    assert manager.worker_page("w1")["restart_required"] is False
+
+    clock.advance(timedelta(seconds=1))
+    report("new:1")
+    assert manager.worker_page("w1")["restart_required"] is None
+    marker.touch()
+    await manager._check_restart_required("w1")
+    assert manager.worker_page("w1")["restart_required"] is True
+    clock.advance(timedelta(seconds=config.REPORT_STALE_SECONDS + 1))
+    assert manager.worker_page("w1")["restart_required"] is None
+
+  @pytest.mark.parametrize("answer", [None, ["unknown"], [], ["clear", "required"]])
+  async def test_an_inconclusive_check_stays_unknown_without_repeated_probes(
+          self, manager, workers, metrics, tailnet, answer):
+    ready("w1")
+    tailnet.found["w1"] = "reachable"
+    snapshot = WorkerReports().latest("w1").snapshot
+    WorkerReports().accept("w1", [replace(snapshot, at=utcnow(), docker_start="boot:1")])
+    attempts = []
+
+    async def check(hostname, command, **kwargs):
+      attempts.append(hostname)
+      if answer is None:
+        raise TimeoutError()
+      return 0, answer
+
+    tailnet.exec_command = check
+    await manager._check_restart_required("w1")
+    await manager._check_restart_required("w1")
+    assert attempts == ["w1"]
+    assert manager.worker_page("w1")["restart_required"] is None
+    assert manager.worker_page("w1")["view"]["ready"]
 
 
 class TestPayloads:

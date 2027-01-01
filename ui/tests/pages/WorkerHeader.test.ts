@@ -174,6 +174,76 @@ describe('the worker', () => {
     return { wrapper, loadWorkerStatus }
   }
 
+  it('distinguishes a restart request from an unknown check and a clear result', async () => {
+    const { wrapper } = mountHeader(worker('eu1', { restart_required: true }))
+    expect(wrapper.text()).toContain('Restart this worker to finish applying system updates.')
+    await wrapper.setProps({ worker: worker('eu1', { restart_required: null }) })
+    expect(wrapper.text()).toContain('Sage can’t tell whether system updates need a restart.')
+    await wrapper.setProps({ worker: worker('eu1', { restart_required: false }) })
+    expect(wrapper.text()).not.toContain('system updates')
+  })
+
+  it('keeps the restart impact current while the dialog is open', async () => {
+    const web = container({
+      view: { headline: 'error', reason: 'unhealthy', detail: null, config: 'current' },
+    })
+    web.domains.push({
+      id: 'd1',
+      type: 'tcp',
+      name: 'db',
+      port: 5432,
+      service: null,
+      pool: null,
+      cors_origins: null,
+      host: 'db.eu1.int.example.com',
+      address: 'db.eu1.int.example.com:8443',
+      worker: 'w1',
+      container: { id: web.id, worker: 'w1', application: web.application },
+      callers: [],
+      view: { status: 'synced', conforms: true, reason: null, error: null },
+      created_at: web.created_at,
+      updated_at: web.updated_at,
+    })
+    const jobs = container({
+      id: 'c2',
+      application: { ...web.application, name: 'jobs', label: 'Jobs' },
+    })
+    jobs.runtime.reading!.state = 'exited'
+    const current = worker('eu1', { builds: true, containers: [web, jobs] })
+    const wrapper = mount(WorkerHeader, {
+      props: { worker: current, loadWorkerStatus: async () => {} },
+      global: { stubs: { ResourceEventsButton: true, RouterLink: linkStub } },
+    })
+    try {
+      await wrapper
+        .findAll('button')
+        .find(b => b.text() === 'Restart')!
+        .trigger('click')
+      await flushPromises()
+      const dialog = () => document.querySelector('[role="dialog"]')!.textContent
+      expect(dialog()).toContain('Demo / Web')
+      expect(dialog()).toContain('db.eu1.int.example.com:8443')
+      expect(dialog()).toContain('image registry')
+      expect(dialog()).not.toContain('Jobs')
+      await wrapper.setProps({
+        worker: worker('eu1', {
+          containers: [{ ...jobs, runtime: { ...jobs.runtime, knowledge: 'stale' } }],
+        }),
+      })
+      expect(dialog()).toContain('Demo / Jobs')
+      expect(dialog()).toContain('status unknown')
+      expect(dialog()).not.toContain('db.eu1')
+      expect(dialog()).not.toContain('image registry')
+      await wrapper.setProps({ worker: worker('eu1') })
+      expect(dialog()).toContain('No application containers')
+      await wrapper.setProps({ worker: worker('eu2', { hostname: 'w2' }) })
+      await flushPromises()
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('disables Delete while the manager would refuse it, and says why', () => {
     const { wrapper } = mountHeader(
       worker('eu1', { removal_refusal: "A worker with containers can't be removed." })

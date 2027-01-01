@@ -2,7 +2,7 @@
 Manager's convergence leaves, the certificates the worker applied, and the stamps Sage keeps on the worker."""
 import shlex
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import config
 from services.applications.updates import containers_changed
@@ -29,6 +29,13 @@ class SetupRecord:
   builds: bool | None = None
   edge_subnets: tuple[str, ...] | None = None
   set_up_as: str | None = None
+
+
+@dataclass(frozen=True)
+class RestartCheck:
+  docker_start: str
+  checked_at: datetime
+  required: bool | None
 
 
 @dataclass(frozen=True)
@@ -64,6 +71,7 @@ class Workers(Base):
   def __init__(self):
     super().__init__()
     self.observing_since = utcnow()
+    self._restart_checks: dict[str, RestartCheck] = {}
     self._setups: dict[str, SetupRecord] = {}
     self._certificates: dict[str, dict[str, str]] = {}
     # By hostname: the newest listing of its applications' networks' subnets, by container id.
@@ -100,6 +108,18 @@ class Workers(Base):
   async def clear_revision(self, hostname: str, name: str):
     """Removes a worker stamp before mutating the files it certifies."""
     await Tailscale().exec_command(hostname, f"rm -f -- {shlex.quote(f'{config.WORKER_HOME_DIR}/revisions/{name}')}", timeout=30)
+
+  def restart_check(self, hostname: str, docker_start: str) -> RestartCheck | None:
+    """A check belongs to one start of Docker, which includes the worker's boot id."""
+    with self.lock:
+      check = self._restart_checks.get(hostname)
+    if check and check.docker_start == docker_start and utcnow() - check.checked_at < timedelta(hours=config.WORKER_RESTART_CHECK_HOURS):
+      return check
+    return None
+
+  def record_restart_check(self, hostname: str, check: RestartCheck):
+    with self.lock:
+      self._restart_checks[hostname] = check
 
   def setup(self, hostname: str) -> str | None:
     with self.lock:
@@ -241,12 +261,14 @@ class Workers(Base):
       self._edge_subnets.pop(hostname, None)
       self._config_copies.pop(hostname, None)
       self._kept_folders.pop(hostname, None)
+      self._restart_checks.pop(hostname, None)
 
   def retain(self, hostnames):
     """Drops what is held of every worker but `hostnames`, the rows there are."""
     kept = set(hostnames)
     with self.lock:
-      for held in (self._setups, self._certificates, self._networks, self._edge_subnets, self._config_copies, self._kept_folders):
+      for held in (self._setups, self._certificates, self._networks, self._edge_subnets, self._config_copies, self._kept_folders,
+                   self._restart_checks):
         for hostname in held.keys() - kept:
           del held[hostname]
 
@@ -260,6 +282,7 @@ class Workers(Base):
       self._edge_subnets.clear()
       self._config_copies.clear()
       self._kept_folders.clear()
+      self._restart_checks.clear()
 
 
 @dataclass(frozen=True)
@@ -278,6 +301,7 @@ class WorkerState:
   certificates: dict
   tunnel: str | None
   removing: bool = False
+  restart_required: bool | None = None
 
   @property
   def workable(self) -> bool:
@@ -321,13 +345,17 @@ def worker_state(hostname: str, subdomain: str, builds: bool, tasks: frozenset[s
   now = utcnow()
   ssh, setup = Tailscale().ssh(hostname), Workers().setup(hostname)
   tunnel = Cloudflare().tunnel(Cloudflare().worker_tunnel_name(hostname))
-  report = report_of(WorkerReports().latest(hostname), now, builds)
+  received = WorkerReports().latest(hostname)
+  report = report_of(received, now, builds)
+  check = None
+  if received and report.knowledge == "known" and received.snapshot.docker_start and workable(ssh, setup, removing):
+    check = Workers().restart_check(hostname, received.snapshot.docker_start)
   view = decide_worker(WorkerFacts(ssh, setup, report, tasks, (now - WorkerReports().started).total_seconds(), tunnel,
                                    removing, Workers().set_up_as(hostname), Tailscale().mismatch(hostname)))
   address = Tailscale().address(hostname)
   return WorkerState(view, ssh, setup, report, tasks, address, Tailscale().path(address) if address else None,
                      Certs().worker_state(hostname, subdomain, Workers().certificates(hostname), TEMPLATE_DIGEST),
-                     tunnel, removing)
+                     tunnel, removing, check.required if check else None)
 
 
 def worker_payload(worker: Worker, state: WorkerState, tunnel_name: str, metrics: dict | None) -> dict:
@@ -341,6 +369,7 @@ def worker_payload(worker: Worker, state: WorkerState, tunnel_name: str, metrics
       "view": {**asdict(state.view), "ready": state.view.ready},
       "ssh": state.ssh,
       "setup": state.setup,
+      "restart_required": state.restart_required,
       "report": asdict(state.report),
       "tasks": sorted(state.tasks),
       "address": state.address,

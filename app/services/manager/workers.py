@@ -37,7 +37,7 @@ from services.workers.rendering import (BUILD_UNIT, CONFIG_COPY_DIR, DEFAULT_DNS
                                         claim_command, control_scope, edge_network_command, firewall_fingerprint, infra_fingerprint, prune_command,
                                         remove_edge_network_command, render_firewall, render_infrastructure, tmp_cleanup_command, tmp_marker_command,
                                         traefik_files_command, worker_scope, workload_scope)
-from services.workers.state import ConfigCopy, Workers, WorkerState, is_addressable, is_workable, worker_payload, worker_state
+from services.workers.state import ConfigCopy, RestartCheck, Workers, WorkerState, is_addressable, is_workable, worker_payload, worker_state
 from utils.archive import encrypt_file
 from utils.cancel import cancellable_sleep, check_cancelled
 from utils.common import enter_dir_or_absent, get_env, utcnow
@@ -502,11 +502,29 @@ class WorkersMixin:
       return
     await Tailscale().stop_unit(hostname, WORKER_UNIT)
     worker_failures, route_failures = await self._reconcile_worker_control(hostname)
+    await self._check_restart_required(hostname)
     if worker_failures:
       Notifications().notify(f"Worker {hostname} could not be reconciled: {'; '.join(worker_failures)}", "error",
                              f"/workers/{hostname}", ("reconcile_worker", hostname))
     if worker_failures or route_failures:
       raise TaskFailed()
+
+  async def _check_restart_required(self, hostname: str):
+    """Look for an update request on this boot. Only interpret absence on Debian-family machines."""
+    received = WorkerReports().current(hostname)
+    if not received or not (start := received.snapshot.docker_start) or Workers().restart_check(hostname, start):
+      return
+    command = ("if test -f /run/reboot-required; then echo required; "
+               "elif test -f /etc/debian_version; then echo clear; else echo unknown; fi")
+    required = None
+    try:
+      _, lines = await Tailscale().exec_command(hostname, command, timeout=10, listing=True)
+      if lines in (["required"], ["clear"]):
+        required = lines == ["required"]
+    except Exception as error:
+      logger.warning(f"Could not check whether {hostname} needs a restart: {error}")
+    Workers().record_restart_check(hostname, RestartCheck(start, utcnow(), required))
+    self.check_worker_state()
 
   async def _reconcile_worker_control(self, hostname: str, force: bool = False,
                                       revisions: dict[str, str] | None = None) -> tuple[list[str], list[str]]:

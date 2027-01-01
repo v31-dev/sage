@@ -60,6 +60,7 @@ const effectiveReason = computed(
     :destructive="destructive"
     :on-confirm="onConfirm"
   >
+    <slot />
     <template #trigger>
       <IconButton
         v-if="iconOnly && icon"

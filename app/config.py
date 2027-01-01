@@ -165,6 +165,9 @@ CONFIG_COPY_LOOK_SECONDS = 60
 WORKER_REBOOT_LIMIT_SECONDS = 300
 WORKER_REBOOT_POLL_SECONDS = 10
 
+# How long to keep a check for a restart requested by system updates.
+WORKER_RESTART_CHECK_HOURS = 12
+
 # A worker that is set up and has a service of its stack down, or is silent for this long, gets the services not
 # running started, at most once per cooldown.
 WORKER_STACK_SILENCE_SECONDS = 60

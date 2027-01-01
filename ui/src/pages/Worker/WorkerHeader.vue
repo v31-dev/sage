@@ -20,6 +20,7 @@ import PercentageBar from '@/components/PercentageBar.vue'
 import SectionTitle from '@/components/SectionTitle.vue'
 import ResourceEventsButton from '@/components/ResourceEventsButton.vue'
 import StateIndicator from '@/components/StateIndicator.vue'
+import { TONES } from '@/lib/tone'
 import { formatWorkerEventOption, workerEventDetails } from '@/lib/events'
 import { pathIndicator, workerIndicator, workerReason } from '@/lib/indicators'
 import { mbToGb, workerMetricSummary } from '@/lib/metrics'
@@ -68,6 +69,13 @@ const resyncReason = computed(
       : (NOT_NOW[status.value] ?? "This worker can't be reached."))
 )
 const restartReason = computed(() => NOT_NOW[status.value] ?? '')
+const restartImpact = computed(() =>
+  props.worker.containers.filter(
+    ({ runtime }) =>
+      runtime.knowledge !== 'known' ||
+      ['running', 'paused', 'restarting'].includes(runtime.reading!.state)
+  )
+)
 const repairReason = computed(() => {
   if (busyReason.value || props.worker.view.reason === 'replaced') return busyReason.value
   return status.value === 'broken'
@@ -271,6 +279,12 @@ async function onConfirmResync() {
           </div>
         </div>
       </div>
+      <p v-if="props.worker.restart_required" :class="['text-sm font-medium', TONES.warning.text]">
+        Restart this worker to finish applying system updates.
+      </p>
+      <p v-else-if="props.worker.restart_required === null" class="text-sm text-muted-foreground">
+        Sage can’t tell whether system updates need a restart.
+      </p>
     </CardContent>
 
     <CardFooter
@@ -300,16 +314,39 @@ async function onConfirmResync() {
           :onConfirm="onConfirmRepair"
         />
         <ConfirmationButton
+          :key="props.worker.hostname"
           triggerText="Restart"
           title="Restart Worker"
-          body="Are you sure you want to restart this worker? It will reboot and briefly go offline."
+          body="This worker will briefly go offline. Any running containers on this worker will stop during the restart."
           :description="props.worker.hostname"
           :icon="RotateCw"
           :disabled="!!restartReason"
           :disabledReason="restartReason"
           triggerClass="flex-1 md:flex-initial"
           :onConfirm="onConfirmRestart"
-        />
+        >
+          <p v-if="props.worker.builds" class="text-sm">
+            This worker’s image registry will also be unavailable.
+          </p>
+          <ul v-if="restartImpact.length" class="divide-y text-sm wrap-anywhere">
+            <li v-for="container in restartImpact" :key="container.id" class="py-2">
+              <span class="font-medium">
+                {{ container.application.project.label }} / {{ container.application.label }}
+              </span>
+              <span v-if="container.runtime.knowledge !== 'known'" class="text-muted-foreground">
+                (status unknown)
+              </span>
+              <div
+                v-for="domain in container.domains"
+                :key="domain.id"
+                class="text-muted-foreground"
+              >
+                {{ domain.address ?? domain.name }}
+              </div>
+            </li>
+          </ul>
+          <p v-else class="text-sm">No application containers are running on this worker.</p>
+        </ConfirmationButton>
       </div>
       <div class="flex w-full gap-1 md:w-auto">
         <ResourceEventsButton

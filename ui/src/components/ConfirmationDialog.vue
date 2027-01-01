@@ -94,6 +94,7 @@ async function onClickConfirm() {
         <FieldGroup>
           <Field>
             <p class="text-sm text-muted-foreground">{{ props.body }}</p>
+            <slot />
           </Field>
           <Field v-if="props.checkboxLabel" orientation="horizontal">
             <FieldLabel>

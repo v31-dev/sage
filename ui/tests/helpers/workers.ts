@@ -21,6 +21,7 @@ export function worker(
     view: { status, reason: null, detail: null, ready: status === 'online' },
     ssh: 'reachable',
     setup: 'succeeded',
+    restart_required: null,
     report: {
       knowledge: 'known',
       traefik_reachable: true,
