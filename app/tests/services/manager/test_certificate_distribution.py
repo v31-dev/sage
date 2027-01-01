@@ -77,6 +77,7 @@ class Manager(WorkersMixin, CertificatesMixin, QueueMixin):
     self.cert_failures = {}
     self._worker_readiness = {}
     self._worker_workable = set()
+    self._worker_tunnels_down = set()
     self.worker_state = SimpleNamespace(check=self.count_check, last={})
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, notify=self._queue_changed)
 

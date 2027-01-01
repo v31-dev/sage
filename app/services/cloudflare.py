@@ -109,6 +109,12 @@ class Cloudflare(Base):
         return {}
       return dict(self.tunnel_health)
 
+  def tunnel_down(self, name: str) -> bool:
+    """Whether the tunnel carried nothing (down, inactive: never connected, or not there) when the tunnels were last
+    listed, however long ago: a listing that fails says nothing new of it. False until they have been listed."""
+    with self.lock:
+      return self.tunnels_listed_at is not None and self.tunnel_health.get(name, "down") in ("down", "inactive")
+
   def is_manager_hostname(self, hostname: str | None) -> bool:
     return (hostname or "").lower() == self.manager_hostname.lower()
 

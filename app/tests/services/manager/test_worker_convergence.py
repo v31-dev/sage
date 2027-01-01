@@ -205,6 +205,9 @@ class Provider:
   def tunnel(self, name):
     return None
 
+  def tunnel_down(self, name):
+    return False
+
   def worker_tunnel_name(self, hostname):
     return f"sage-{self.domain}-{hostname}"
 
@@ -248,6 +251,7 @@ class Manager(WorkersMixin, DomainsMixin, LifecycleMixin, QueueMixin):
     self.setup_failures, self.stack_repairs, self.removal_failures, self.cert_failures = {}, {}, {}, {}
     self._worker_readiness = {}
     self._worker_workable = set()
+    self._worker_tunnels_down = set()
     self.dns_reconciled, self.woke_routing, self.renewals = 0, 0, 0
     self.control_synced, self.container_observations, self.build_discoveries = [], 0, []
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, notify=self._queue_changed)

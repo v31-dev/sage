@@ -80,6 +80,7 @@ class Manager(WorkersMixin, QueueMixin):
     self.setup_failures, self.stack_repairs, self.removal_failures, self.cert_failures = {}, {}, {}, {}
     self._worker_readiness = {}
     self._worker_workable = set()
+    self._worker_tunnels_down = set()
     self.woke = 0
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, notify=self._queue_changed)
 
@@ -469,6 +470,38 @@ class TestEvents:
     await manager.observe_workers()
     assert manager.worker_state.last["w1"].view == WorkerView("offline", "unreachable")
     assert notices() == [("error", "Worker w1 is offline.", "https://manager.core.example.test/workers/w1")]
+
+  async def test_routing_is_woken_when_a_tunnel_goes_down_and_when_it_is_back_and_not_while_it_can_not_be_listed(
+          self, manager, tailnet, workers, clock, monkeypatch):
+    cloudflare, name, health = Cloudflare(), "sage-example.test-w1", "healthy"
+
+    def listing(*args, **kwargs):
+      if health is None:
+        raise RuntimeError("not listed")
+      own = [] if health == "deleted" else [{"name": name, "status": health}]
+      return [*own, {"name": "sage-example.test-w2", "status": "healthy"}, {"name": "someone-elses", "status": "down"}]
+
+    async def run_here(func, *args):
+      return func(*args)
+
+    monkeypatch.setattr(cloudflare, "list_all", listing)
+    monkeypatch.setattr(cloudflare, "_account_id", "account")
+    monkeypatch.setattr("services.manager.workers.run_in_executor_with_context", run_here)
+    tailnet.answers = {"w1": "reachable"}
+    await manager.observe_workers()
+    woken, down = [], []
+    for health in ("healthy", "down", "deleted", None, "healthy", "deleted"):
+      before = manager.woke
+      if health is None:
+        clock.advance(timedelta(seconds=config.TUNNEL_LISTING_STALE_SECONDS + 1))
+        with pytest.raises(RuntimeError):
+          await manager.list_tunnels()
+        assert cloudflare.tunnel(name) is None
+      else:
+        await manager.list_tunnels()
+      woken.append(manager.woke - before)
+      down.append(cloudflare.tunnel_down(name))
+    assert (woken, down) == ([0, 1, 0, 0, 1, 1], [False, True, True, True, False, True])
 
   async def test_a_change_across_checking_is_recorded_from_the_last_status_observed(self, manager, tailnet, workers, notices):
     tailnet.answers = {"w1": "reachable"}

@@ -119,6 +119,7 @@ class Manager(PlatformMixin, QueueMixin):
     self._container_availability = {"c1": True}
     self._worker_readiness = {"w1": True}
     self._worker_workable = {("w1", "100.64.0.2")}
+    self._worker_tunnels_down = {"w1"}
     self.task_queue = TaskQueue(SCOPES, {lane: self.pool for lane in ("main", "common")},
                                 notify=self._queue_changed,
                                 names=TASK_NAMES | dict.fromkeys(("held", "later", "old"), Stored.REQUIRED))
@@ -561,8 +562,8 @@ class TestRestore:
     assert (Tailscale().ssh("w2"), Tailscale().address("w2")) == ("unobserved", None)
     assert (Tailscale().ssh("w1"), Tailscale().address("w1"), WorkerReports().latest("w1")) == ("unobserved", None, None)
     assert (manager.setup_failures, manager.stack_repairs, manager.removal_failures, manager.cert_failures) == ({}, {}, {}, {})
-    assert (manager._expired_holds, manager._container_availability, manager._worker_readiness, manager._worker_workable) == (
-        (frozenset(), frozenset()), {}, {}, set())
+    assert (manager._expired_holds, manager._container_availability, manager._worker_readiness, manager._worker_workable,
+            manager._worker_tunnels_down) == ((frozenset(), frozenset()), {}, {}, set(), set())
     assert manager.task_state() == "running" and manager.task_queue.snapshot()["queued"] == []
     assert sorted(manager.requested) == STARTUP and manager.fetched == [True]
     assert ran == [2], "the task queued before the restore ran first, on the configuration it was queued against"

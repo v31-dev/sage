@@ -172,18 +172,22 @@ class WorkersMixin:
     return Fact(self.worker_states, on_change=changed)
 
   def check_worker_state(self):
-    """Checks `worker_state` and wakes routing/DNS if worker readiness or workable membership changed."""
+    """Checks `worker_state` and wakes routing/DNS if worker readiness, workable membership or the workers whose tunnel
+    is down changed."""
     self.worker_state.check()
     current = self.worker_state.last
     readiness = {hostname: state.view.ready for hostname, state in current.items() if state.view.ready is not None}
     workable = {(hostname, state.address) for hostname, state in current.items() if state.workable}
-    if readiness != self._worker_readiness or workable != self._worker_workable:
+    cloudflare = Cloudflare()
+    tunnels_down = {hostname for hostname in current if cloudflare.tunnel_down(cloudflare.worker_tunnel_name(hostname))}
+    if (readiness != self._worker_readiness or workable != self._worker_workable
+            or tunnels_down != self._worker_tunnels_down):
       try:
         self.wake_routing()
       except Exception:
         logger.exception("Failed to wake routing after worker state change.")
         return
-    self._worker_readiness, self._worker_workable = readiness, workable
+    self._worker_readiness, self._worker_workable, self._worker_tunnels_down = readiness, workable, tunnels_down
 
   def worker_reported(self, hostname: str):
     """A report from the worker arrived: its state may have changed."""

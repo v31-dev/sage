@@ -46,7 +46,7 @@ class DomainsMixin:
     ready = {hostname: workers[hostname].view.ready for hostname in hostnames}
     networks = {hostname: Workers().networks(hostname) for hostname in hostnames}
     reconciling_workers, reconciling_dns = self._reconciling_tasks()
-    states = {}
+    cloudflare, states = Cloudflare(), {}
     for domain_id, snapshot in configs.items():
       address = Tailscale().address(snapshot.worker)
       expected = worker_fingerprints(snapshot, networks, address)
@@ -60,8 +60,9 @@ class DomainsMixin:
       if reconciling_dns is not None and Domains().dns_conforms(domain_id, snapshot.dns_hash) is not True:
         candidates.append(reconciling_dns)
       syncing_since = min(candidates) if candidates else None
+      tunnel_down = snapshot.type == "public" and cloudflare.tunnel_down(cloudflare.worker_tunnel_name(snapshot.worker))
       states[domain_id] = domain_state(snapshot, containers[snapshot.container_id].available, ready, networks,
-                                       address, syncing_since)
+                                       address, syncing_since, tunnel_down)
     return states
 
   def domain_payloads(self, domains) -> list[dict]:

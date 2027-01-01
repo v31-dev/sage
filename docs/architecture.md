@@ -268,7 +268,8 @@ Current traffic and naming patterns are driven by Cloudflare, Traefik, and Tails
   `"a.example.test";pool="eu";online, "b.example.test";pool="eu";online=?0`, to HEAD, GET or OPTIONS.
   `;online` means available; `;online=?0` means offline. Every service-assigned name stays listed, including pending
   or failed syncs. An available name needs an active container, its worker's cached ready status,
-  and a successful Domain sync for its current configuration. This is last-known state, derived when discovery
+  a successful Domain sync for its current configuration and, for a public name, that its worker's tunnel was there and not
+  down when Cloudflare last listed the tunnels. This is last-known state, derived when discovery
   config is generated; discovery performs no live health checks. The names follow the Domains at once; a name whose
   state is not known yet (after the manager starts, or while its Domain is being applied) keeps the availability it was
   published with, for two minutes at most. Responses have `Cache-Control: private, max-age=30`
@@ -283,8 +284,8 @@ template, so a Domain's file it couldn't read is never written: that Domain show
 unless that one can't be read either and is removed. Global DNS reconciliation (`reconcile_dns`, on demand and
 every five minutes under `cloudflare`) cleans orphaned domain DNS records, syncs drifted public domain CNAMEs and
 discovery DNS records, and checks workable workers for Cloudflare drift. A container's availability changing wakes
-reconciliation; a worker's readiness changing wakes reconciliation. Domain sync status remains separate from the
-derived discovery availability flag.
+reconciliation; a worker's readiness changing, or its tunnel going down or coming back, wakes reconciliation.
+Domain sync status remains separate from the derived discovery availability flag.
 
 ### Cloudflare Resources
 

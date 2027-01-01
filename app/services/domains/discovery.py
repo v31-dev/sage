@@ -30,15 +30,16 @@ class Published:
 
 def endpoint_availability(state, now: datetime, started_at: datetime) -> bool | None:
   """Whether a Domain's endpoint can be used now: true while its serving path conforms (its own worker's route and DNS),
-  its container serves (`available`) and its own worker is ready; false once one of those is known not to hold (not
-  serving, not ready, its own route or DNS failed or drifted), or once it has not been known for UNKNOWN_HOLD_SECONDS
-  (from when a reconciliation of it was queued, else from when observations began at startup or platform restore); None
-  while not known yet and still within that hold. Caller workers' routes never affect serving availability."""
+  its container serves (`available`), its own worker is ready and a public name's tunnel is not known to be down; false
+  once one of those is known not to hold (not serving, not ready, its own route or DNS failed or drifted), or
+  once it has not been known for UNKNOWN_HOLD_SECONDS (from when a reconciliation of it was queued, else from when
+  observations began at startup or platform restore); None while not known yet and still within that hold. Caller
+  workers' routes never affect serving availability."""
   facts = state.facts
   own_route = next((route for route in facts.routes if route.worker == state.config.worker), None)
   own_conforms = route_conforms(own_route) if own_route is not None else None
   own_error = (own_route is not None and own_route.error is not None) or facts.dns_error is not None
-  if (facts.available is False or facts.worker_ready is False or own_error
+  if (facts.available is False or facts.worker_ready is False or facts.tunnel_down or own_error
           or own_conforms is False or facts.dns_conforms is False):
     return False
   if own_conforms is True and facts.dns_conforms is True and facts.available is True and facts.worker_ready is True:
@@ -49,11 +50,11 @@ def endpoint_availability(state, now: datetime, started_at: datetime) -> bool | 
 def discovery_services(domains, published: dict[str, bool], now: datetime, started_at: datetime) -> list:
   """Services as `[namespace, service, [[host, pool, online], ...]]`, sorted, from `(domain, state)` of each Domain
   with a service: public, or internal for internal and TCP names. Every name with a full name is listed. `online` is
-  true while its Domain is synced, its container serves (`available`) and its worker is ready; false
-  once one of those is known not to hold (not serving, not ready, its Domain in error or drifted). While that is not known yet,
-  an apply of its Domain under way included, it is what the worker publishes for it (`published`, false when it
-  publishes nothing), and false once it has not been known for UNKNOWN_HOLD_SECONDS: from when that apply was queued,
-  else from when observations began at startup or platform restore."""
+  true while its Domain is synced, its container serves (`available`), its worker is ready and a public name's tunnel is
+  not known to be down; false once one of those is known not to hold (not serving, not ready, its Domain in error or
+  drifted). While that is not known yet, an apply of its Domain under way included, it is what the worker publishes for
+  it (`published`, false when it publishes nothing), and false once it has not been known for UNKNOWN_HOLD_SECONDS: from
+  when that apply was queued, else from when observations began at startup or platform restore."""
   services = {}
   for domain, state in domains:
     host = state.config.host

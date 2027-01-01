@@ -32,7 +32,8 @@ class DomainFacts:
   """`fingerprint` is its configuration's; `worker_ready` is its own worker's; `routes` are its files on its own worker
   and each caller's; `dns_conforms` is None when the zone was not compared; `dns_error` is any DNS write error recorded
   for its current DNS configuration; `syncing_since` is when the oldest of its reconciliations queued or running was
-  queued, None without one; `available` is its container's `available`, which only discovery reads."""
+  queued, None without one; `available` is its container's `available` and `tunnel_down` whether a public name's tunnel
+  is known to be down, which only discovery reads."""
   fingerprint: str
   worker_ready: bool | None
   routes: tuple[WorkerRoute, ...]
@@ -40,6 +41,7 @@ class DomainFacts:
   dns_error: str | None = None
   syncing_since: datetime | None = None
   available: bool | None = None
+  tunnel_down: bool = False
 
 
 @dataclass(frozen=True)

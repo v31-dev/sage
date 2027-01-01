@@ -332,6 +332,7 @@ class Lifecycle(ContainersMixin, BuildsMixin, LifecycleMixin, QueueMixin):
     self._container_availability = {}
     self._worker_readiness = {}
     self._worker_workable = set()
+    self._worker_tunnels_down = set()
     self.reconciled_workers, self.woke_routing = [], 0
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, notify=self._queue_changed,
                                 save=self._save_tasks, interrupt=interrupt_tasks)

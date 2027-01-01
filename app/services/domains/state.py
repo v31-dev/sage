@@ -107,9 +107,10 @@ class DomainState:
 
 def domain_state(config: DomainConfig, available: bool | None, ready: dict[str, bool | None],
                  networks: dict[str, dict[str, tuple[str, ...]] | None], address: str | None,
-                 syncing_since: datetime | None) -> DomainState:
+                 syncing_since: datetime | None, tunnel_down: bool = False) -> DomainState:
   """The domain's state now, given its configuration, whether its container serves, whether each worker it has a file on
-  is ready, their applications' networks, its own worker's address and when a reconciliation for it was queued."""
+  is ready, their applications' networks, its own worker's address, when a reconciliation for it was queued and whether
+  the tunnel its name is reached through is down."""
   fingerprint = config.content_hash
   domains = Domains()
   routes = tuple(WorkerRoute(worker, expected, domains.route(config.domain_id, worker), ready.get(worker),
@@ -118,7 +119,7 @@ def domain_state(config: DomainConfig, available: bool | None, ready: dict[str, 
   facts = DomainFacts(fingerprint, ready.get(config.worker), routes,
                       domains.dns_conforms(config.domain_id, config.dns_hash),
                       domains.dns_error(config.domain_id, config.dns_hash),
-                      syncing_since, available)
+                      syncing_since, available, tunnel_down)
   return DomainState(decide_domain(facts), config, facts)
 
 

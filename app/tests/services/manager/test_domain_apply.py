@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -156,12 +157,13 @@ class Provider:
     self.domain, self._tunnel_id = "example.test", "tunnel-platform"
     self.manager_hostname = "manager.core.example.test"
     self.zone, self.others, self.listed = {}, [], {}
-    self.tunnel_statuses = {}
+    self.tunnel_statuses, self.tunnel_health, self.tunnels_listed_at, self.lock = {}, {}, None, threading.RLock()
     self.fails, self.listing_fails, self.calls, self.listings = None, (), [], 0
 
   worker_records = Cloudflare.worker_records
   get_tunnel_id = Cloudflare.get_tunnel_id
   _found = Cloudflare._found
+  tunnel_down = Cloudflare.tunnel_down
 
   def worker_tunnel_name(self, hostname):
     return f"sage-{self.domain}-{hostname}"
@@ -223,6 +225,7 @@ class Manager(WorkersMixin, DomainsMixin, DiscoveryMixin, CertificatesMixin, Que
     self._container_availability = {}
     self._worker_readiness = {}
     self._worker_workable = set()
+    self._worker_tunnels_down = set()
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool},
                                 save=lambda changes: [self.finished.append((task.name, status)) for task, status in changes
                                                       if status not in ("queued", "running")] and [],

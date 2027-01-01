@@ -10,6 +10,7 @@ from services.domains.state import Domains
 from services.workers.state import Workers
 from tests.services.manager.test_domain_apply import (DYNAMIC, HOME, MANAGER, Hosts, Manager, Provider, certs, dns_hash, fingerprint, hosts, manager,
                                                       provider, queued, workers)
+from utils.common import utcnow
 from utils.logging import TaskFailed
 
 __all__ = ["DYNAMIC", "HOME", "Hosts", "Manager", "Provider", "certs", "hosts", "manager", "provider", "workers"]
@@ -67,6 +68,28 @@ class TestPublication:
     manager.ready["w2"] = False
     await manager.reconcile_worker("w1")
     assert hosts.endpoints("w1", "_discovery-public-shop.yml") == '"a.example.test";online, "b.example.test";online=?0'
+
+  @pytest.mark.parametrize("listed, online", [
+      (None, True), ({"w2": "healthy"}, True), ({"w2": "degraded"}, True), ({"w2": "down"}, False), ({"w2": "inactive"}, False),
+      ({}, False)], ids=["never listed", "healthy", "degraded", "down", "inactive", "deleted"])
+  async def test_a_public_name_is_offline_only_while_its_workers_tunnel_is_known_to_be_down(
+          self, manager, hosts, provider, shop, listed, online):
+    if listed is not None:
+      provider.tunnels_listed_at = utcnow()
+      provider.tunnel_health = {f"sage-example.test-{hostname}": health for hostname, health in ({"w1": "healthy"} | listed).items()}
+    await manager.reconcile_worker("w1")
+    assert hosts.endpoints("w1", "_discovery-public-shop.yml") == (
+        f'"a.example.test";online, "b.example.test";{"online" if online else "online=?0"}')
+
+  @pytest.mark.parametrize("type", ["internal", "tcp"])
+  async def test_a_name_reached_over_the_tailnet_stays_online_while_its_workers_tunnel_is_down(
+          self, manager, hosts, provider, shop, type):
+    domain = Domain.create(name="db", type=type, port=80, container=shop[1].container, namespace_worker="w2", service="db")
+    await manager.reconcile_worker("w2")
+    Domains().record_dns(domain, dns_hash(domain), True)
+    provider.tunnel_health, provider.tunnels_listed_at = {"sage-example.test-w2": "down"}, utcnow()
+    await manager.reconcile_worker("w1")
+    assert hosts.endpoints("w1", "_discovery-internal-db.yml") == '"db.blue.int.example.test";online'
 
   async def test_a_name_without_a_service_is_not_listed(self, manager, hosts, shop):
     Domain.create(name="d", type="public", port=80, container=shop[0].container)

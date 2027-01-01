@@ -44,7 +44,8 @@ with a Boolean `online` parameter and an optional string `pool`. Bare `;online` 
 false. There are no priority, weight, protocol or port parameters. Ignore unknown parameters.
 
 All service-assigned Domains with a resolvable name remain listed, including records with pending or failed sync. `online` requires an active container (running its deployment and not reported unhealthy by its health check), a worker meeting Sage's cached readiness policy,
-and a successful Domain sync matching its current configuration. This is last-known state: detection, publication
+a successful Domain sync matching its current configuration and, for a public name, a worker tunnel that was there and not
+down when Cloudflare last listed the tunnels. This is last-known state: detection, publication
 and client caching introduce lag. It is neither a live health check nor a promise that an application request succeeds.
 
 A service with only offline members still returns its list. An unknown service or unsupported request method
