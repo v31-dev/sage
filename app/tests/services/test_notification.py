@@ -493,3 +493,34 @@ class TestList:
     assert [row["content"] for row in list_notifications(limit=2)] == ["n3", "n2"]
     assert [row["content"] for row in list_notifications(from_ts=datetime(2026, 1, 1, 9, 0),
                                                          to_ts=datetime(2026, 1, 1, 9, 2))] == ["n2", "n1"]
+
+
+SLACK = "https://hooks.slack.com/services/T1/B2/secret"
+
+
+def test_both_webhooks_receive_notices_but_only_discord_is_probed(notifications, webhook):
+  values = {"discord_webhook": URL, "slack_webhook": SLACK}
+  notifications.install(values, 1)
+  assert notifications.check_config(values, send=False) == ["Discord"]
+  notifications.dispatch({"content": "Disk full", "type": "warning", "link": "https://manager.example.test/worker"})
+  assert [(method, url) for method, url, *_ in webhook.calls] == [("GET", URL), ("POST", URL), ("POST", SLACK)]
+  assert webhook.calls[-1][3]["json"]["text"] == "⚠️ manager example.test\nDisk full\nhttps://manager.example.test/worker"
+
+
+def test_a_slack_notice_is_sent_as_literal_text(notifications, webhook):
+  notifications.install({"slack_webhook": SLACK}, 1)
+  notifications.dispatch({"content": "a & b failed: <!channel>", "type": "error"})
+  assert webhook.calls[-1][3]["json"]["text"].endswith("\na &amp; b failed: &lt;!channel&gt;")
+
+
+def test_slack_failures_belong_to_the_saved_webhook(notifications, webhook):
+  values = {"slack_webhook": SLACK}
+  notifications.install(values, 1)
+  webhook.failure = ("could not reach Slack", True)
+  with pytest.raises(ChannelCheckFailed):
+    notifications.check_config(values)
+  assert notifications.slack_error(SLACK) == "could not reach Slack"
+  notifications.install({"slack_webhook": SLACK + "new"}, 2)
+  with pytest.raises(ChannelCheckFailed):
+    notifications.check_config(values)
+  assert notifications.slack_error(SLACK + "new") is None

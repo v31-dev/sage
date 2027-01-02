@@ -6,9 +6,16 @@ const fields = [
   {
     key: 'discord_webhook',
     label: 'Discord Webhook',
-    description: 'Leave empty to keep notices in Sage only.',
     secret: true,
     placeholder: 'e.g. https://discord.com/api/webhooks/...',
+  },
+  {
+    key: 'slack_webhook',
+    label: 'Slack Webhook',
+    checkOnSave: false,
+    description: 'Slack can only be checked by sending, so a problem shows after a failed message.',
+    secret: true,
+    placeholder: 'e.g. https://hooks.slack.com/services/...',
   },
 ]
 const thresholds = {
@@ -47,7 +54,7 @@ const thresholds = {
 <template>
   <SettingsSection
     title="Notifications"
-    description="Choose where to receive notices about deploys, backups, failures and resource usage."
+    description="Each webhook receives all notices. Leave both empty to keep notices in Sage only."
     section="notifications"
     test-label="Send test message"
     :fields="fields"

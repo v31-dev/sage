@@ -10,7 +10,7 @@ from services.certs import Certs
 from services.cloudflare import Cloudflare
 from services.notification import CHANNELS, ChannelCheckFailed, Notifications
 from services.s3 import S3
-from services.settings import SETTING_DEFINITIONS, SettingCheck, Settings, section_status, settings_scope
+from services.settings import SETTING_DEFINITIONS, SettingCheck, Settings, section_status, settings_scope, validate_section
 from services.tailscale import Tailscale
 from services.updates import Fact, UpdateFeed, Updates, UpdateSource
 from utils.common import get_env, utcnow
@@ -63,14 +63,14 @@ class SettingsMixin:
       self.request_backup_discovery()
     elif key == "notifications":
       Notifications().install(saved.values, saved.revision)
-    if self.section_configured(key):
+    if self.section_needs_check(key):
       self._request_check(key)
 
   def request_settings_checks(self):
     """Queues the check of every configured section, on its own key, so the section does not show as applying;
     scheduled every 5 minutes and at startup."""
     for key in SETTING_SECTIONS:
-      if self.section_configured(key):
+      if self.section_needs_check(key):
         self._request_check(key, scheduled=True)
 
   def _request_check(self, key: str, scheduled: bool = False):
@@ -82,6 +82,8 @@ class SettingsMixin:
     check: one per section, a Conflict while one is queued or running. The task's id."""
     if key not in SETTING_DEFINITIONS:
       raise LookupError("Setting not found.")
+    if key == "notifications":
+      validate_section(key, {field: value.get(field) for field in CHANNELS})
     added = self.add_task(task=self.run_test, key=(f"test_{key}",), scopes=set(), executor="main",
                           params={"section": key, **TESTED.get(key, lambda value: {})(value)}, inputs={"value": value},
                           labels={"Section": key})
@@ -148,11 +150,13 @@ class SettingsMixin:
     return "Bucket reachable and writable." if side_effects else "Bucket reachable."
 
   def _test_notifications(self, value: dict, side_effects: bool) -> str:
-    """Every configured channel is checked; one failing fails the section."""
+    """Test all channels or read only the ones that support it."""
     if not Settings().is_configured("notifications", value):
       raise ValueError("No webhook is set.")
     names = ", ".join(Notifications().check_config(value, send=side_effects))
-    return f"Test message sent to {names}." if side_effects else f"Webhook valid: {names}."
+    if side_effects:
+      return f"Test message sent to {names}."
+    return f"Webhook valid: {names}." if names else "Slack configured."
 
   @staticmethod
   def describe_check_error(error: Exception) -> tuple[str, bool]:
@@ -161,8 +165,11 @@ class SettingsMixin:
     message = "could not reach Cloudflare" if isinstance(error, httpx.TransportError) else str(error)
     return message, is_transient(error)
 
-  def section_configured(self, key: str) -> bool:
-    """Tailscale and Cloudflare always are (required env vars); settings when complete."""
+  def section_needs_check(self, key: str) -> bool:
+    """Slack reports delivery failures directly. Only readable channels need a check."""
+    if key == "notifications":
+      values = Settings().get(key)
+      return any(values.get(field) and channel["readable"] for field, channel in CHANNELS.items())
     return key not in SETTING_DEFINITIONS or Settings().is_configured(key)
 
   async def check_setting(self, key: str):
@@ -207,9 +214,21 @@ class SettingsMixin:
     status = {}
     for key, testing in zip(SETTING_SECTIONS, self.testing_sections()):
       applying = applying_tasks[key]
-      status[key] = {**section_status(self.section_configured(key), applying and applying["task_id"], Settings().check(key),
+      status[key] = {**section_status(self.section_needs_check(key), applying and applying["task_id"], Settings().check(key),
                                       certificates if key == "cloudflare" else None,
                                       cloudflare.connection() if key == "cloudflare" else None), "testing": testing}
+    # Discord checks and Slack deliveries finish independently. Neither clears the other's failure.
+    slack = Settings().get("notifications", "slack_webhook")
+    if slack:
+      entry = status["notifications"]
+      if entry["state"] == "not_configured":
+        entry.update(state="ok", message="Slack configured.")
+      error = Notifications().slack_error(slack)
+      if error:
+        entry["channels"] = {**(entry["channels"] or {}), "slack_webhook": error}
+        entry["message"] = "; ".join(entry["channels"].values())
+        if entry["state"] != "applying":
+          entry["state"] = "error"
     status["cloudflare"]["details"] = {
         "account_id": cloudflare.get_account_id(required=False),
         "tunnel_id": cloudflare.get_tunnel_id(required=False),

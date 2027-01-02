@@ -120,7 +120,7 @@ container and passes its arguments to pytest (`dev/test-app.sh -q --no-cov -k qu
 the virtual environment in `~/.cache/sage-test-venv` (or `SAGE_TEST_VENV`) and rebuilds it when the
 requirements change; the first run takes about a minute, later runs a second or two.
 
-Unit tests cover Sage's own code. Cloudflare, S3, Tailscale SSH, Docker, ACME and Discord are replaced
+Unit tests cover Sage's own code. Cloudflare, S3, Tailscale SSH, Docker, ACME, Discord and Slack are replaced
 by mock data that feeds the code a situation (a failure, a slow answer, a documented response shape);
 what the services really do is left to live testing against the real ones.
 

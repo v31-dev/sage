@@ -5,7 +5,8 @@ from services.notification import CHANNELS
 from services.settings import RESOURCE_THRESHOLDS, SETTING_DEFINITIONS, SettingCheck, Settings, section_status, setting_payload, validate_section
 from services.updates import UpdateSource
 
-DEFAULT_NOTIFICATIONS = {"discord_webhook": None, "disk_percent": "70", "memory_percent": "70", "cpu_percent": "70", "load_percent": "70"}
+DEFAULT_NOTIFICATIONS = {"discord_webhook": None, "slack_webhook": None,
+                         "disk_percent": "70", "memory_percent": "70", "cpu_percent": "70", "load_percent": "70"}
 S3_VALUES = {"access_key": "AK", "secret_key": "SK", "bucket": "bucket", "endpoint": "https://s3.example.test", "path": "backups"}
 S3_UNSET = dict.fromkeys(SETTING_DEFINITIONS["s3"])
 
@@ -416,3 +417,10 @@ class TestPayloads:
   def test_an_unknown_section_is_a_lookup_error(self, settings):
     with pytest.raises(LookupError):
       setting_payload("nope")
+
+
+@pytest.mark.parametrize("url", ["http://hooks.slack.com/services/T/B/key", "https://hooks.slack.com/services/T/B",
+                                 "https://example.com/services/T/B/key", "https://hooks.slack.com/services/T/B/key?x=1"])
+def test_only_slack_incoming_webhooks_are_accepted(settings, url):
+  with pytest.raises(ValueError, match="Slack webhook URL"):
+    settings.set("notifications", {"slack_webhook": url})

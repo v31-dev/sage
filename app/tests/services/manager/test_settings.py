@@ -344,6 +344,12 @@ class TestTest:
       settled.request_test(section, {})
     assert settled.task_snapshot()["queued"] == []
 
+  @pytest.mark.parametrize("field, name", [("discord_webhook", "Discord"), ("slack_webhook", "Slack")])
+  def test_an_address_that_is_no_webhook_is_refused_before_it_is_queued(self, settled, field, name):
+    with pytest.raises(ValueError, match=f"Enter a {name} webhook URL"):
+      settled.request_test("notifications", {field: "https://example.test/page"})
+    assert settled.queued() == []
+
   async def test_its_outcome_is_one_line_of_its_log_and_one_row_of_its_sections_feed_and_a_failure_fails_it(
           self, settled, register, clock, caplog):
     with caplog.at_level(logging.INFO, logger="services.manager.settings"):
@@ -408,7 +414,7 @@ def catalog(db, clock, register):
 
 
 class TestSettingsStatus:
-  def status(self, register, applying=None, testing=(), fake=True):
+  def status(self, register, applying=None, testing=(), fake=True, notifications_check=("ok", "Provider reachable", "now")):
     if fake:
       register(
           Cloudflare,
@@ -419,10 +425,53 @@ class TestSettingsStatus:
               tunnel_status="healthy"))
     manager = SimpleNamespace(applying_tasks=lambda: {**dict.fromkeys(SETTING_SECTIONS), **(applying or {})},
                               testing_sections=lambda: tuple(key in testing for key in SETTING_SECTIONS),
-                              section_configured=lambda key: key != "notifications")
+                              section_needs_check=lambda key: key != "notifications" or SettingsMixin().section_needs_check(key))
     for key in SETTING_SECTIONS:
-      Settings().record_check(key, SettingCheck(Settings().snapshot(key).revision, "ok", "Provider reachable", "now"))
+      check = notifications_check if key == "notifications" else ("ok", "Provider reachable", "now")
+      Settings().record_check(key, SettingCheck(Settings().snapshot(key).revision, *check))
     return SettingsMixin.settings_status(manager)
+
+  def test_slack_health_follows_delivery_without_probes(self, catalog, register, monkeypatch, signals):
+    url = "https://hooks.slack.com/services/T1/B1/token"
+    settings = Settings()
+    settings.set("notifications", {"slack_webhook": url})
+    notifications = Notifications()
+    notifications.install(settings.get("notifications"), 1)
+    assert not SettingsMixin().section_needs_check("notifications")
+    assert self.status(register)["notifications"]["state"] == "ok"
+    monkeypatch.setattr("services.notification._request_webhook", lambda *args, **kwargs: ("Slack answered HTTP 404", False))
+    signals.clear()
+    notifications.dispatch({"content": "Private message"})
+    assert (UpdateSource.CHECKS, None) in signals
+    status = self.status(register)["notifications"]
+    assert status["state"] == "error"
+    assert status["message"] == "Slack answered HTTP 404"
+    assert status["channels"] == {"slack_webhook": "Slack answered HTTP 404"}
+    settings.set("notifications", WEBHOOK)
+    notifications.install(settings.get("notifications"), 2)
+    assert self.status(register)["notifications"]["state"] == "error"
+    monkeypatch.setattr("services.notification._request_webhook", lambda *args, **kwargs: None)
+    notifications.check_config({"slack_webhook": url + "other"})
+    assert self.status(register)["notifications"]["state"] == "error"
+    notifications.check_config({"slack_webhook": url})
+    assert self.status(register)["notifications"]["state"] == "ok"
+
+  def test_discord_and_slack_each_keep_their_own_failure(self, catalog, register, monkeypatch):
+    values = {**WEBHOOK, "slack_webhook": "https://hooks.slack.com/services/T1/B1/token"}
+    Settings().set("notifications", values)
+    notifications = Notifications()
+    notifications.install(values, 1)
+    discord = ("error", "Discord answered HTTP 404", "now", {"discord_webhook": "Discord answered HTTP 404"})
+    monkeypatch.setattr("services.notification._request_webhook", lambda *args, **kwargs: None)
+    notifications.dispatch({"content": "Delivered"})
+    status = self.status(register, notifications_check=discord)["notifications"]
+    assert (status["state"], status["message"], status["channels"]) == (discord[0], discord[1], discord[3])
+
+    monkeypatch.setattr("services.notification._request_webhook", lambda *args, **kwargs: ("Slack answered HTTP 410", False))
+    notifications.dispatch({"content": "Refused"})
+    status = self.status(register, notifications_check=discord)["notifications"]
+    assert (status["state"], status["message"]) == ("error", "Discord answered HTTP 404; Slack answered HTTP 410")
+    assert status["channels"] == {"discord_webhook": "Discord answered HTTP 404", "slack_webhook": "Slack answered HTTP 410"}
 
   def test_settings_report_a_failed_renewal_even_when_the_leaf_remains_valid(self, catalog, register, monkeypatch):
     for certificate in catalog.inventory().values():

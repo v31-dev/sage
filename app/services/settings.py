@@ -73,6 +73,9 @@ def validate_section(key: str, values: dict):
   if key == "notifications":
     if values.get("discord_webhook"):
       validate_discord_webhook(values["discord_webhook"])
+    if values.get("slack_webhook") and not re.fullmatch(
+            r"https://hooks\.slack\.com/services/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", values["slack_webhook"]):
+      raise ValueError("Enter a Slack webhook URL in the form https://hooks.slack.com/services/TEAM/HOOK/TOKEN.")
     for field, label in RESOURCE_THRESHOLDS.items():
       if field in values and not re.fullmatch(r"[1-9][0-9]?|100", values[field] or ""):
         raise ValueError(f"{label} must be a whole percentage from 1 to 100.")

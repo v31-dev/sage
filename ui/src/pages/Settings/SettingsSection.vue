@@ -56,6 +56,7 @@ interface FieldDefinition {
   min?: number
   max?: number
   secret?: boolean
+  checkOnSave?: boolean
   // Shown as-is and never loaded or saved; `value` is what it shows.
   readonly?: boolean
   value?: string
@@ -175,7 +176,7 @@ async function save() {
     saved.value = valuesFrom(data.value)
     values.value = { ...saved.value }
     toast.success(`${props.title} settings saved`)
-    if (props.fields.some(field => saved.value[field.key]))
+    if (props.fields.some(field => field.checkOnSave !== false && saved.value[field.key]))
       appStore.setSettingApplying(props.section, before)
     await appStore.refresh()
   } catch (err) {

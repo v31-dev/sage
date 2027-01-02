@@ -107,7 +107,7 @@ then the access key Sage used, or the bucket. While the manager still runs, Sett
 ## 8. The rest
 
 - Delete the manager's volume (`/app/data`: the database, logs, metrics and its tailnet identity) and the `.env`.
-- Delete the Discord webhook if notifications were set up.
+- Delete the Discord and Slack webhooks if notifications were set up.
 - Revoke the tokens your applications used, such as a `GIT_AUTH_TOKEN` build secret.
 
 ## What changes outside Sage

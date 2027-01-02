@@ -1,5 +1,6 @@
 import logging
 from datetime import datetime, timedelta
+from html import escape
 from types import SimpleNamespace
 
 import httpx
@@ -10,7 +11,7 @@ import config
 from services.base import Base
 from services.cloudflare import Cloudflare
 from services.db.models import Notification
-from services.updates import UpdateFeed, Updates
+from services.updates import UpdateFeed, Updates, UpdateSource
 from utils.common import get_env, utcnow
 from utils.executor import NOTIFICATIONS_EXECUTOR, submit_with_context
 from utils.retry import NETWORK_ERRORS, is_transient, retry
@@ -86,6 +87,15 @@ def _discord_payload(instance, source):
   return {"embeds": [embed]}
 
 
+def _slack_payload(instance, source):
+  style = NOTIFICATION_STYLES.get(instance.type, NOTIFICATION_STYLES["info"])
+  text = f"{style['emoji']} {source}\n{instance.content}"
+  if instance.link:
+    text += f"\n{instance.link}"
+  # Slack reads &, < and > as control characters: a raw <!channel> would notify everyone.
+  return {"text": escape(text, quote=False), "mrkdwn": False, "unfurl_links": False, "unfurl_media": False}
+
+
 TEST_NOTIFICATION = SimpleNamespace(
     type="success",
     content="Test notification — this channel is configured correctly.",
@@ -94,7 +104,8 @@ TEST_NOTIFICATION = SimpleNamespace(
 
 # One row per delivery channel, keyed by its `notifications` settings field
 CHANNELS = {
-    "discord_webhook": {"name": "Discord", "payload": _discord_payload},
+    "discord_webhook": {"name": "Discord", "payload": _discord_payload, "readable": True},
+    "slack_webhook": {"name": "Slack", "payload": _slack_payload, "readable": False},
 }
 
 
@@ -114,6 +125,7 @@ class Notifications(Base):
   def __init__(self):
     super().__init__()
     self.notifications_config = {}
+    self._slack_error: str | None = None
     self._revision: int | None = None
     # When each warning or error can be sent again, by type, message template and key.
     self._sent: dict[tuple[str, str, tuple[str, ...] | None], datetime] = {}
@@ -123,6 +135,8 @@ class Notifications(Base):
     one installed is ignored, so the last save is the one in use."""
     with self.lock:
       if self._revision is None or revision > self._revision:
+        if values.get("slack_webhook") != self.notifications_config.get("slack_webhook"):
+          self._slack_error = None
         self.notifications_config, self._revision = dict(values), revision
 
   def notify(self, message: str, type: str = "info", link: str | None = None, key: tuple[str, ...] | None = None,
@@ -168,19 +182,33 @@ class Notifications(Base):
     with self.lock:
       return self.notifications_config.get(key, default)
 
+  def slack_error(self, url: str) -> str | None:
+    with self.lock:
+      return self._slack_error if url == self.notifications_config.get("slack_webhook") else None
+
+  def _send(self, field, url, channel, instance, source, **options):
+    failure = _request_webhook("POST", url, channel["name"], json=channel["payload"](instance, source), **options)
+    if field == "slack_webhook":
+      error = failure[0] if failure else None
+      with self.lock:
+        if url != self.notifications_config.get(field) or error == self._slack_error:
+          return failure
+        self._slack_error = error
+      Updates().changed(UpdateSource.CHECKS)
+    return failure
+
   def check_config(self, values: dict, send: bool = True) -> list[str]:
-    """Check every configured channel (each is optional) and return their names. Raises
+    """Return the names of the channels checked. Raises
     ChannelCheckFailed naming the ones that failed. With send, each gets a test message;
-    without, its webhook is only read, which posts nothing to the channel."""
+    without, only webhooks that support a read are checked."""
     source = _source()
-    configured = {field: channel for field, channel in CHANNELS.items() if values.get(field)}
+    configured = {field: channel for field, channel in CHANNELS.items() if values.get(field) and (send or channel["readable"])}
     checked = {"timeout": config.SETTINGS_TEST_TIMEOUT_SECONDS, "delays": config.SETTINGS_TEST_RETRY_DELAYS}
 
     failures = {}
     for field, channel in configured.items():
       if send:
-        failure = _request_webhook("POST", values[field], channel["name"], **checked,
-                                   json=channel["payload"](TEST_NOTIFICATION, source))
+        failure = self._send(field, values[field], channel, TEST_NOTIFICATION, source, **checked)
       else:
         failure = _request_webhook("GET", values[field], channel["name"], **checked)
       if failure:
@@ -204,8 +232,8 @@ class Notifications(Base):
       if not webhook_url:
         continue
       try:
-        failure = _request_webhook("POST", webhook_url, channel["name"], timeout=config.NOTIFICATION_TIMEOUT_SECONDS,
-                                   delays=config.NOTIFICATION_RETRY_DELAYS, json=channel["payload"](instance, source))
+        failure = self._send(field, webhook_url, channel, instance, source, timeout=config.NOTIFICATION_TIMEOUT_SECONDS,
+                             delays=config.NOTIFICATION_RETRY_DELAYS)
         if failure:
           logger.error(f"Failed to send notification to {channel['name']}: {failure[0]}")
       except Exception as e:

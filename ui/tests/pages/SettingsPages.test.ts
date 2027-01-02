@@ -54,6 +54,7 @@ describe('the Notifications settings', () => {
   it('loads and saves independent thresholds without a webhook', async () => {
     const value = {
       discord_webhook: null,
+      slack_webhook: null,
       disk_percent: '82',
       memory_percent: '70',
       load_percent: '75',
@@ -87,10 +88,35 @@ describe('the Notifications settings', () => {
     expect(buttons(wrapper)).not.toContain('Reset')
   })
 
-  it('load the Discord webhook as a secret, offering to send a test message', async () => {
+  it.each([
+    ['slack_webhook', 'https://hooks.slack.com/services/T1/B2/token', 0],
+    ['discord_webhook', 'https://discord.com/api/webhooks/1/x', 1],
+  ])('shows a saved %s as applying only if the save checks it', async (key, url, times) => {
+    const value = { discord_webhook: null, slack_webhook: null }
+    vi.mocked(fetchSetting).mockResolvedValue({ key: 'notifications', value } as never)
+    const saved = { ...value, [key]: url }
+    vi.mocked(updateSetting).mockResolvedValue({ key: 'notifications', value: saved } as never)
+    vi.spyOn(useAppStore(), 'refresh').mockResolvedValue(undefined)
+    const applying = vi.spyOn(useAppStore(), 'setSettingApplying')
+    const wrapper = mount(NotificationsSettings)
+    await flushPromises()
+    await wrapper.get(`#notifications-${key.replace('_', '-')}`).setValue(url)
+    await wrapper
+      .findAll('button')
+      .find(button => button.text().trim() === 'Save changes')!
+      .trigger('click')
+    await flushPromises()
+    expect(updateSetting).toHaveBeenCalledWith('notifications', expect.objectContaining(saved))
+    expect(applying).toHaveBeenCalledTimes(times)
+  })
+
+  it('loads Discord and Slack webhooks as secrets, offering to send a test message', async () => {
     vi.mocked(fetchSetting).mockResolvedValue({
       key: 'notifications',
-      value: { discord_webhook: 'https://discord.com/api/webhooks/1' },
+      value: {
+        discord_webhook: 'https://discord.com/api/webhooks/1',
+        slack_webhook: 'https://hooks.slack.com/services/T1/B2/token',
+      },
     } as never)
     const wrapper = mount(NotificationsSettings)
     await flushPromises()
@@ -98,14 +124,20 @@ describe('the Notifications settings', () => {
     expect(fetchSetting).toHaveBeenCalledWith('notifications')
     expect(labels(wrapper)).toEqual([
       'Discord Webhook',
+      'Slack Webhook',
       'Disk usage (%)',
       'Memory usage (%)',
       'Worker load (%)',
       'Manager CPU usage (%)',
     ])
-    const webhook = wrapper.findComponent(CustomInput)
-    expect(webhook.props('secret')).toBe(true)
-    expect(webhook.props('modelValue')).toBe('https://discord.com/api/webhooks/1')
+    expect(
+      wrapper
+        .findAllComponents(CustomInput)
+        .map(input => [input.props('secret'), input.props('modelValue')])
+    ).toEqual([
+      [true, 'https://discord.com/api/webhooks/1'],
+      [true, 'https://hooks.slack.com/services/T1/B2/token'],
+    ])
     expect(buttons(wrapper)).toContain('Send test message')
   })
 })
