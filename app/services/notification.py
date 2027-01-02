@@ -127,6 +127,8 @@ class Notifications(Base):
     self.notifications_config = {}
     self._slack_error: str | None = None
     self._revision: int | None = None
+    # When the last heartbeat to the installed address ended, and why it failed.
+    self._heartbeat: dict | None = None
     # When each warning or error can be sent again, by type, message template and key.
     self._sent: dict[tuple[str, str, tuple[str, ...] | None], datetime] = {}
 
@@ -137,6 +139,8 @@ class Notifications(Base):
       if self._revision is None or revision > self._revision:
         if values.get("slack_webhook") != self.notifications_config.get("slack_webhook"):
           self._slack_error = None
+        if values.get("heartbeat_url") != self.notifications_config.get("heartbeat_url"):
+          self._heartbeat = None
         self.notifications_config, self._revision = dict(values), revision
 
   def notify(self, message: str, type: str = "info", link: str | None = None, key: tuple[str, ...] | None = None,
@@ -185,6 +189,26 @@ class Notifications(Base):
   def slack_error(self, url: str) -> str | None:
     with self.lock:
       return self._slack_error if url == self.notifications_config.get("slack_webhook") else None
+
+  def heartbeat(self) -> dict | None:
+    with self.lock:
+      return self._heartbeat
+
+  def send_heartbeat(self):
+    """Request the heartbeat address once, which tells the watcher behind it that Sage runs, and keep the result."""
+    url = self.get_notification_value("heartbeat_url")
+    if not url:
+      return
+    failure = _request_webhook("GET", url, "the address", timeout=config.NOTIFICATION_TIMEOUT_SECONDS,
+                               delays=config.NOTIFICATION_RETRY_DELAYS)
+    error = failure[0] if failure else None
+    if error:
+      logger.warning(f"Heartbeat failed: {error}")
+    with self.lock:
+      if url != self.notifications_config.get("heartbeat_url"):
+        return
+      self._heartbeat = {"at": utcnow().isoformat(), "error": error}
+    Updates().changed(UpdateSource.CHECKS)
 
   def _send(self, field, url, channel, instance, source, **options):
     failure = _request_webhook("POST", url, channel["name"], json=channel["payload"](instance, source), **options)

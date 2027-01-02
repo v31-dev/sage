@@ -82,6 +82,7 @@ TASK_NAMES = {
         "measure_disk",
         "read_record",
         "flush_metrics",
+        "send_heartbeat",
         *(f"check_{section}" for section in SETTING_SECTIONS),
     ), Store.FAILURE),
 }

@@ -33,6 +33,8 @@ following, by design:
   the result can't be confirmed, it may stop the application, show why and notify you, and you deploy it again. Losing
   contact with a worker is never a reason to stop anything: its applications keep running, the page
   shows that it can't be reached, and Sage looks again once the worker is back ([Recovery](backend.md#recovery)).
+- **Noticing its own outage, or a status page.** When the manager stops, its notices stop too. A monitoring service
+  outside Sage watches for its [heartbeat](#heartbeat) and tells you; a status page is such a service's too.
 - **Kubernetes.** Applications run as Docker containers, with volumes and their S3 backups.
 - **Compose stacks or workloads that need the host.** An application is one image, run as containers of its own: no
   Compose projects or sidecars, no volume shared between containers, and no host network, devices, privileged mode,
@@ -749,6 +751,33 @@ What is pushed, and what the API keeps:
 - **Where both fit** (a page's own action that another tab or another part of the page also shows), it is decided case by case, in the tracker item that meets it.
 - **The API stays complete.** A route returns its whole resource whether or not a topic carries it, and a field is not dropped because the UI gets it from a push: `GET /workers/{hostname}` keeps `ssh` and `setup`, the facts its status was decided from, though the UI reads `view`. What belongs to another resource is not copied in: `GET /api` has no worker count (the workers are `GET /workers`), and an application's containers name their worker without its state (`GET /workers/{hostname}`).
 
+## Heartbeat
+
+With a heartbeat URL saved under Settings → Notifications, the manager sends it a GET request without a body every minute
+and after each save of the page. The URL alone says whose heartbeat it is. Each request waits 5 seconds at most and is
+sent once more after 2 seconds if the failure clears by itself (a network error, HTTP 5xx or 429); a redirect counts as a failure.
+
+It runs as a task of the operation queue (`send_heartbeat`), so it stops with the manager, its scheduler or its queue, and
+while Sage is paused. It goes on while the tailnet or a worker can't be reached, which Sage tells through its own
+notices. The page shows when the last one was sent or why it failed, kept in memory only. A failure sends no notice, as the
+service then alerts by itself.
+
+### Setting up a monitoring service
+
+1. Create a heartbeat (also called push or cron) check in the service, and have it alert after about 3 minutes
+   without a request, so that a restart of Sage doesn't.
+2. Copy the check's URL to Settings → Notifications → Heartbeat and save. The page then shows when it was sent.
+
+| Service | Check | URL |
+| --- | --- | --- |
+| [Healthchecks.io](https://healthchecks.io/docs/http_api/) | Check with a period of 1 minute and a grace time of 2 | its ping URL |
+| [Uptime Kuma](https://github.com/louislam/uptime-kuma) | Push monitor | its push URL |
+| [Better Stack](https://betterstack.com/docs/uptime/cron-and-heartbeat-monitor/) | Heartbeat | its heartbeat URL |
+
+Any service that takes a GET request on a secret URL works. One that needs a header, such as Gatus, doesn't. Run
+a self-hosted one apart from the manager's machine, where the manager reaches it without the tailnet, to which its
+container has no route.
+
 ## Scheduler And Operation Queue
 
 APScheduler is a pure cron/interval trigger: each scheduled coroutine only calls one of the Manager's request functions (`request_*`), which enqueues the work, and owns no execution or concurrency logic. Recurring triggers cover:
@@ -761,6 +790,7 @@ APScheduler is a pure cron/interval trigger: each scheduled coroutine only calls
 - Cloudflare's connection, which finds what startup did not and repairs the platform tunnel and the manager's record
 - the metrics flush
 - the settings checks and the release check
+- the [heartbeat](#heartbeat)
 - platform backup scheduling
 - the daily summary, cleanup and certificate renewal
 

@@ -1,5 +1,10 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import { formatDateStringAgo } from '@/lib/utils'
+import { useAppStore } from '@/stores/app'
 import SettingsSection from './SettingsSection.vue'
+
+const appStore = useAppStore()
 
 const percentage = { type: 'number', min: 1, max: 100 }
 const fields = [
@@ -18,6 +23,25 @@ const fields = [
     placeholder: 'e.g. https://hooks.slack.com/services/...',
   },
 ]
+const heartbeat = computed(() => {
+  const last = appStore.info?.settings?.notifications?.heartbeat
+  const at = last && formatDateStringAgo(last.at)
+  return {
+    title: 'Heartbeat',
+    description:
+      'Sage requests this address every minute while it runs. Enter one from a monitoring service outside Sage, which alerts you when the requests stop.',
+    fields: [
+      {
+        key: 'heartbeat_url',
+        label: 'Heartbeat URL',
+        description: last && !last.error ? `Last sent ${at}.` : undefined,
+        error: last?.error ? `Last tried ${at}: ${last.error}.` : undefined,
+        secret: true,
+        placeholder: 'e.g. https://hc-ping.com/...',
+      },
+    ],
+  }
+})
 const thresholds = {
   title: 'Alert thresholds',
   description:
@@ -64,6 +88,6 @@ const thresholds = {
     section="notifications"
     test-label="Send test message"
     :fields="fields"
-    :local-section="thresholds"
+    :subsections="[heartbeat, thresholds]"
   />
 </template>

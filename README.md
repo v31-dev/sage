@@ -272,7 +272,8 @@ worker, is 1 GB of memory and 1 core. Give a machine more as its applications an
 ### First steps
 
 Once Sage is up, the UI is at `https://<TS_NAME>.core.<DOMAIN>`. S3 (backups) and
-notifications are optional and set in the UI.
+notifications are optional and set in the UI. To be told when the manager itself stops, set a
+[heartbeat](docs/architecture.md#heartbeat) there for a monitoring service outside Sage.
 
 An application is reached at the names you give its containers on its page: a public
 name `<name>.<DOMAIN>`, or an internal one `<name>.<subdomain>.int.<DOMAIN>` (tailnet only, on

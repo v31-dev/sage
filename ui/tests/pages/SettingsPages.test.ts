@@ -55,6 +55,7 @@ describe('the Notifications settings', () => {
     const value = {
       discord_webhook: null,
       slack_webhook: null,
+      heartbeat_url: null,
       disk_percent: '82',
       memory_percent: '70',
       container_memory_percent: '90',
@@ -67,7 +68,7 @@ describe('the Notifications settings', () => {
     vi.spyOn(useAppStore(), 'refresh').mockResolvedValue(undefined)
     const wrapper = mount(NotificationsSettings)
     await flushPromises()
-    const section = wrapper.get('fieldset:has(legend)')
+    const section = wrapper.findAll('fieldset:has(legend)')[1]!
     expect(section.get('legend').text()).toBe('Alert thresholds')
     expect(section.find('#notifications-discord-webhook').exists()).toBe(false)
     const inputs = section.findAll('input[type="number"]')
@@ -93,6 +94,7 @@ describe('the Notifications settings', () => {
   it.each([
     ['slack_webhook', 'https://hooks.slack.com/services/T1/B2/token', 0],
     ['discord_webhook', 'https://discord.com/api/webhooks/1/x', 1],
+    ['heartbeat_url', 'https://hc-ping.com/abc', 0],
   ])('shows a saved %s as applying only if the save checks it', async (key, url, times) => {
     const value = { discord_webhook: null, slack_webhook: null }
     vi.mocked(fetchSetting).mockResolvedValue({ key: 'notifications', value } as never)
@@ -127,6 +129,7 @@ describe('the Notifications settings', () => {
     expect(labels(wrapper)).toEqual([
       'Discord Webhook',
       'Slack Webhook',
+      'Heartbeat URL',
       'Disk usage (%)',
       'Memory usage (%)',
       'Container memory usage (%)',
@@ -140,8 +143,40 @@ describe('the Notifications settings', () => {
     ).toEqual([
       [true, 'https://discord.com/api/webhooks/1'],
       [true, 'https://hooks.slack.com/services/T1/B2/token'],
+      [true, ''],
     ])
     expect(buttons(wrapper)).toContain('Send test message')
+  })
+})
+
+describe('the heartbeat', () => {
+  async function mountWith(heartbeat: { at: string; error: string | null } | null) {
+    vi.mocked(fetchSetting).mockResolvedValue({ key: 'notifications', value: {} } as never)
+    useAppStore().info = { settings: { notifications: { heartbeat } } } as AppInfo
+    const wrapper = mount(NotificationsSettings)
+    await flushPromises()
+    return wrapper.findAll('fieldset:has(legend)')[0]!
+  }
+
+  it('shows when it was last sent', async () => {
+    const section = await mountWith({ at: new Date().toISOString(), error: null })
+    expect(section.text()).toContain('Last sent just now')
+    expect(section.find('[role="alert"]').exists()).toBe(false)
+  })
+
+  it('shows why the last one failed', async () => {
+    const section = await mountWith({
+      at: new Date().toISOString(),
+      error: 'the address answered HTTP 404',
+    })
+    expect(section.get('[role="alert"]').text()).toMatch(
+      /^Last tried just now .*: the address answered HTTP 404\.$/
+    )
+    expect(section.text()).not.toContain('Last sent')
+  })
+
+  it('shows neither before the first', async () => {
+    expect((await mountWith(null)).text()).not.toContain('Last')
   })
 })
 

@@ -98,11 +98,16 @@ async def check_settings():
   Manager().request_settings_checks()
 
 
+async def send_heartbeat():
+  Manager().request_heartbeat()
+
+
 # Job scheduling
 _JOBS = [
     (dispatch_tick, IntervalTrigger(seconds=1)),
     (check_stored_tasks, IntervalTrigger(seconds=60)),
     (observe_workers, IntervalTrigger(seconds=30)),
+    (send_heartbeat, IntervalTrigger(seconds=60)),
     (refresh_worker_paths, IntervalTrigger(seconds=60)),
     (list_tunnels, CronTrigger.from_crontab("* * * * *")),
     (connect_cloudflare, CronTrigger.from_crontab("*/2 * * * *")),

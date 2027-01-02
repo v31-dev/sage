@@ -63,6 +63,7 @@ class SettingsMixin:
       self.request_backup_discovery()
     elif key == "notifications":
       Notifications().install(saved.values, saved.revision)
+      self.request_heartbeat()
     if self.section_needs_check(key):
       self._request_check(key)
 
@@ -72,6 +73,13 @@ class SettingsMixin:
     for key in SETTING_SECTIONS:
       if self.section_needs_check(key):
         self._request_check(key, scheduled=True)
+
+  def request_heartbeat(self):
+    """Queues a heartbeat to the saved address, from the schedule and after a save. Going through the queue, it stops
+    when the scheduler or the queue does, and while Sage is paused."""
+    if Settings().get("notifications", "heartbeat_url"):
+      self.add_task(task=Notifications().send_heartbeat, key=("send_heartbeat",), scopes=set(), executor="main",
+                    on_conflict=OnConflict.REPLACE)
 
   def _request_check(self, key: str, scheduled: bool = False):
     self.add_task(task=self.check_setting, key=(f"check_{key}", *(("scheduled",) if scheduled else ())),
@@ -229,6 +237,7 @@ class SettingsMixin:
         entry["message"] = "; ".join(entry["channels"].values())
         if entry["state"] != "applying":
           entry["state"] = "error"
+    status["notifications"]["heartbeat"] = Notifications().heartbeat()
     status["cloudflare"]["details"] = {
         "account_id": cloudflare.get_account_id(required=False),
         "tunnel_id": cloudflare.get_tunnel_id(required=False),

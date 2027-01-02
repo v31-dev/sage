@@ -51,6 +51,7 @@ interface FieldDefinition {
   key: string
   label: string
   description?: string
+  error?: string
   placeholder?: string
   type?: string
   min?: number
@@ -68,11 +69,17 @@ const props = withDefaults(
     description: string
     section: SettingSection
     fields?: readonly FieldDefinition[]
-    localSection?: { title: string; description: string; fields: readonly FieldDefinition[] }
+    // More groups of fields below the first, each under its own title.
+    subsections?: readonly {
+      title: string
+      description: string
+      fields: readonly FieldDefinition[]
+    }[]
     testLabel?: string
   }>(),
   {
     fields: () => [],
+    subsections: () => [],
     testLabel: 'Test',
   }
 )
@@ -93,7 +100,7 @@ const indicator = computed(() => appStore.sectionIndicator(props.section))
 
 const groups = computed(() => [
   { title: '', description: '', fields: props.fields },
-  ...(props.localSection ? [props.localSection] : []),
+  ...props.subsections,
 ])
 const keys = computed(() =>
   groups.value.flatMap(group =>
@@ -293,7 +300,7 @@ onUnmounted(() => {
                   :key="field.key"
                   :label="field.label"
                   :description="field.description"
-                  :error="status?.channels?.[field.key]"
+                  :error="field.error ?? status?.channels?.[field.key]"
                 >
                   <InputGroup v-if="field.readonly">
                     <InputGroupAddon><Lock /></InputGroupAddon>

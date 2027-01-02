@@ -25,7 +25,7 @@ RESOURCE_THRESHOLDS = {
 
 SETTING_DEFINITIONS = {
     "s3": ("access_key", "secret_key", "bucket", "endpoint", "path"),
-    "notifications": (*CHANNELS, *RESOURCE_THRESHOLDS),
+    "notifications": (*CHANNELS, "heartbeat_url", *RESOURCE_THRESHOLDS),
 }
 
 
@@ -70,26 +70,28 @@ def validate_section(key: str, values: dict):
   if key != "notifications" and any(provided) and not all(provided):
     raise ValueError("Fill in every field, or leave them all empty.")
   if key == "s3" and values.get("endpoint"):
-    validate_s3_endpoint(values["endpoint"])
+    validate_http_url(values["endpoint"], "the S3 endpoint")
   if key == "notifications":
     if values.get("discord_webhook"):
       validate_discord_webhook(values["discord_webhook"])
     if values.get("slack_webhook") and not re.fullmatch(
             r"https://hooks\.slack\.com/services/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", values["slack_webhook"]):
       raise ValueError("Enter a Slack webhook URL in the form https://hooks.slack.com/services/TEAM/HOOK/TOKEN.")
+    if values.get("heartbeat_url"):
+      validate_http_url(values["heartbeat_url"], "the heartbeat")
     for field, label in RESOURCE_THRESHOLDS.items():
       if field in values and not re.fullmatch(r"[1-9][0-9]?|100", values[field] or ""):
         raise ValueError(f"{label} must be a whole percentage from 1 to 100.")
 
 
-def validate_s3_endpoint(endpoint: str):
+def validate_http_url(value: str, name: str):
   try:
-    url = urlsplit(endpoint)
-    if url.scheme in ("http", "https") and url.port != 0 and is_valid_uri(endpoint):
+    url = urlsplit(value)
+    if url.scheme in ("http", "https") and url.port != 0 and is_valid_uri(value):
       return
   except ValueError:
     pass
-  raise ValueError("Enter an HTTP or HTTPS URL with a valid host and port for the S3 endpoint.")
+  raise ValueError(f"Enter an HTTP or HTTPS URL with a valid host and port for {name}.")
 
 
 def validate_discord_webhook(url: str):

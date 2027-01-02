@@ -26,6 +26,8 @@ export interface SettingSectionStatus {
   details: CloudflareDetails | null
   // Notifications: why each failing channel failed, by settings field.
   channels: Record<string, string> | null
+  // Notifications: when the last heartbeat to the saved address ended, and why it failed.
+  heartbeat?: { at: string; error: string | null } | null
   // Whether its Test (`test_<section>`) is queued or running, apart from its state.
   testing: boolean
 }

@@ -260,6 +260,57 @@ class TestCheckConfig:
       notifications.check_config({"discord_webhook": URL}, send=False)
 
 
+class TestHeartbeat:
+  ADDRESS = "https://watcher.example.test/SECRET-TOKEN"
+
+  @pytest.fixture
+  def beating(self, notifications, clock):
+    notifications.install({"heartbeat_url": self.ADDRESS}, 1)
+    return notifications
+
+  def test_it_gets_the_address_without_a_body_and_keeps_when(self, beating, discord, clock):
+    beating.send_heartbeat()
+    [request] = discord.requests
+    assert (request.method, str(request.url), request.content) == ("GET", self.ADDRESS, b"")
+    assert beating.heartbeat() == {"at": clock.current.isoformat(), "error": None}
+
+  def test_a_failure_says_why_without_the_address_and_sends_no_notice(self, beating, discord, clock, caplog):
+    discord.outcome = 404
+    beating.send_heartbeat()
+    assert beating.heartbeat() == {"at": clock.current.isoformat(), "error": "the address answered HTTP 404"}
+    assert len(discord.requests) == 1
+    assert "SECRET-TOKEN" not in caplog.text
+    assert Notification.select().count() == 0
+
+  def test_a_failure_that_clears_by_itself_is_tried_once_more_after_two_seconds(self, beating, discord, monkeypatch):
+    waits = []
+    monkeypatch.setattr(retry_module.time, "sleep", waits.append)
+    discord.outcome = 503
+    beating.send_heartbeat()
+    assert (len(discord.requests), waits) == (2, [2])
+
+  def test_without_an_address_nothing_is_sent(self, configured_notifications, discord):
+    configured_notifications.send_heartbeat()
+    assert (discord.requests, configured_notifications.heartbeat()) == ([], None)
+
+  def test_the_result_is_kept_by_a_save_of_other_fields_and_dropped_by_another_address(self, beating, discord):
+    beating.send_heartbeat()
+    beating.install({"heartbeat_url": self.ADDRESS, "discord_webhook": URL}, 2)
+    assert beating.heartbeat() is not None
+    beating.install({"heartbeat_url": self.ADDRESS + "2"}, 3)
+    assert beating.heartbeat() is None
+
+  def test_the_result_of_an_address_replaced_meanwhile_is_dropped(self, beating, monkeypatch):
+    monkeypatch.setattr(notification, "_request_webhook",
+                        lambda *args, **kwargs: beating.install({"heartbeat_url": self.ADDRESS + "2"}, 2))
+    beating.send_heartbeat()
+    assert beating.heartbeat() is None
+
+  def test_it_is_no_channel_for_notices(self, beating, discord):
+    beating.dispatch({"content": "hello"})
+    assert discord.requests == []
+
+
 class TestDispatch:
   def test_a_channel_without_a_webhook_is_skipped(self, notifications, webhook):
     notifications.dispatch({"content": "hello"})

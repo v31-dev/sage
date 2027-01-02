@@ -222,7 +222,7 @@ def settled(db, thread_connections, register, signals):
   installed = SimpleNamespace(s3=[], notifications=[])
   register(S3, SimpleNamespace(install=lambda values, revision: installed.s3.append(values), check_config=lambda values, write: None))
   register(Notifications, SimpleNamespace(install=lambda values, revision: installed.notifications.append(values),
-                                          check_config=lambda values, send: ["Discord"]))
+                                          check_config=lambda values, send: ["Discord"], send_heartbeat=lambda: None))
   manager = Settled()
   manager.installed = installed
   token = active_executor.set(manager.pool)
@@ -250,6 +250,14 @@ class TestSave:
     settled.settings_saved("notifications")
     assert (settled.installed.notifications, settled.installed.s3, settled.requested) == ([Settings().get("notifications")], [], [])
     assert [key for key, *_ in settled.queued()] == [("check_notifications",)]
+
+  def test_a_saved_heartbeat_is_sent_at_once_and_one_waits_at_most(self, settled):
+    settled.request_heartbeat()
+    assert settled.queued() == []
+    Settings().set("notifications", {"heartbeat_url": "https://watcher.example.test/x"})
+    settled.settings_saved("notifications")
+    settled.request_heartbeat()
+    assert settled.queued() == [(("send_heartbeat",), [], "main", {}, True)]
 
   def test_a_second_save_replaces_the_check_still_queued(self, settled):
     Settings().set("s3", STORE)
@@ -455,6 +463,17 @@ class TestSettingsStatus:
     assert self.status(register)["notifications"]["state"] == "error"
     notifications.check_config({"slack_webhook": url})
     assert self.status(register)["notifications"]["state"] == "ok"
+
+  def test_a_failing_heartbeat_shows_apart_from_the_sections_state(self, catalog, register, monkeypatch):
+    values = {**WEBHOOK, "heartbeat_url": "https://watcher.example.test/x"}
+    Settings().set("notifications", values)
+    Notifications().install(values, 1)
+    assert self.status(register)["notifications"]["heartbeat"] is None
+    monkeypatch.setattr("services.notification._request_webhook", lambda *args, **kwargs: ("the address answered HTTP 404", False))
+    Notifications().send_heartbeat()
+    status = self.status(register)["notifications"]
+    assert (status["state"], status["channels"]) == ("ok", None)
+    assert status["heartbeat"]["error"] == "the address answered HTTP 404"
 
   def test_discord_and_slack_each_keep_their_own_failure(self, catalog, register, monkeypatch):
     values = {**WEBHOOK, "slack_webhook": "https://hooks.slack.com/services/T1/B1/token"}

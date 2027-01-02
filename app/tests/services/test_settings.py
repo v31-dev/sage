@@ -5,7 +5,7 @@ from services.notification import CHANNELS
 from services.settings import RESOURCE_THRESHOLDS, SETTING_DEFINITIONS, SettingCheck, Settings, section_status, setting_payload, validate_section
 from services.updates import UpdateSource
 
-DEFAULT_NOTIFICATIONS = {"discord_webhook": None, "slack_webhook": None,
+DEFAULT_NOTIFICATIONS = {"discord_webhook": None, "slack_webhook": None, "heartbeat_url": None,
                          "disk_percent": "70", "memory_percent": "70", "container_memory_percent": "90", "cpu_percent": "70", "load_percent": "70"}
 S3_VALUES = {"access_key": "AK", "secret_key": "SK", "bucket": "bucket", "endpoint": "https://s3.example.test", "path": "backups"}
 S3_UNSET = dict.fromkeys(SETTING_DEFINITIONS["s3"])
@@ -352,13 +352,26 @@ class TestValidateSection:
     with pytest.raises(ValueError, match="one line without control characters"):
       validate_section(section, values)
 
+  @pytest.mark.parametrize("url", [None, "", "https://hc-ping.com/abc", "http://203.0.113.5:3001/api/push/x?status=up&msg=OK&ping="])
+  def test_a_heartbeat_address_is_accepted(self, url):
+    validate_section("notifications", {"heartbeat_url": url})
+
+  @pytest.mark.parametrize("url", ["hc-ping.com/abc", "ftp://a.example.test", "https://", "https://a.example.test:0/", "https://a b/"])
+  def test_anything_but_an_http_address_is_refused_as_a_heartbeat(self, url):
+    with pytest.raises(ValueError, match="for the heartbeat"):
+      validate_section("notifications", {"heartbeat_url": url})
+
+  def test_a_heartbeat_alone_configures_no_channel(self, settings):
+    settings.set("notifications", {"heartbeat_url": "https://hc-ping.com/abc"})
+    assert settings.is_configured("notifications") is False
+
   def test_an_unknown_section_is_refused(self):
     with pytest.raises(KeyError):
       validate_section("tailscale", {})
 
 
-def test_the_notification_fields_are_channels_and_thresholds():
-  assert SETTING_DEFINITIONS["notifications"] == (*CHANNELS, *RESOURCE_THRESHOLDS)
+def test_the_notification_fields_are_channels_the_heartbeat_and_thresholds():
+  assert SETTING_DEFINITIONS["notifications"] == (*CHANNELS, "heartbeat_url", *RESOURCE_THRESHOLDS)
 
 
 CERTIFICATES = [{"id": "manager", "names": ["manager.core.example.test"], "valid": True, "error": None, "expiry": "2026-03-01T00:00:00"},

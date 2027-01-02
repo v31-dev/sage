@@ -85,8 +85,8 @@ S3_READ_TIMEOUT_SECONDS = 60
 # this long (seconds) and is retried after these delays.
 SETTINGS_TEST_TIMEOUT_SECONDS = 5
 SETTINGS_TEST_RETRY_DELAYS = (1,)
-# A notice is sent to each channel's webhook within this long (seconds), and once more after each of these delays when
-# that fails in a way that clears by itself.
+# A notice is sent to each channel's webhook, and the heartbeat to its address, within this long (seconds), and once
+# more after each of these delays when that fails in a way that clears by itself.
 NOTIFICATION_TIMEOUT_SECONDS = 5
 NOTIFICATION_RETRY_DELAYS = (2,)
 # A cold start without a certificate retries before giving up (seconds).
