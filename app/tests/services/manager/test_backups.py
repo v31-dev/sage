@@ -669,7 +669,7 @@ class TestAutomaticLiveBackup:
     assert worker_record(container).settled.reason == "it exited with code 1"
     with pytest.raises(TaskFailed):
       await self.take(manager, container, dump)
-    assert notices() == [(
+    assert notices() == [("error", "Demo / Web on w1 stopped unexpectedly: it exited with code 1.", PAGE), (
         "error",
         f"Automatic backup of dump from Demo / Web on w1 was refused, so it was left as it was: {REFUSALS['not_running']}.",
         PAGE)]

@@ -248,7 +248,7 @@ class TestSave:
   def test_saved_notifications_are_installed_and_checked_without_a_discovery(self, settled):
     Settings().set("notifications", WEBHOOK)
     settled.settings_saved("notifications")
-    assert (settled.installed.notifications, settled.installed.s3, settled.requested) == ([WEBHOOK], [], [])
+    assert (settled.installed.notifications, settled.installed.s3, settled.requested) == ([Settings().get("notifications")], [], [])
     assert [key for key, *_ in settled.queued()] == [("check_notifications",)]
 
   def test_a_second_save_replaces_the_check_still_queued(self, settled):

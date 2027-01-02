@@ -24,7 +24,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import { FieldGroup, FieldSet } from '@/components/ui/field'
+import { FieldGroup, FieldLegend, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Spinner } from '@/components/ui/spinner'
@@ -53,6 +53,8 @@ interface FieldDefinition {
   description?: string
   placeholder?: string
   type?: string
+  min?: number
+  max?: number
   secret?: boolean
   // Shown as-is and never loaded or saved; `value` is what it shows.
   readonly?: boolean
@@ -65,6 +67,7 @@ const props = withDefaults(
     description: string
     section: SettingSection
     fields?: readonly FieldDefinition[]
+    localSection?: { title: string; description: string; fields: readonly FieldDefinition[] }
     testLabel?: string
   }>(),
   {
@@ -87,7 +90,15 @@ const appStore = useAppStore()
 const status = computed(() => appStore.info?.settings?.[props.section])
 const indicator = computed(() => appStore.sectionIndicator(props.section))
 
-const keys = computed(() => props.fields.filter(field => !field.readonly).map(field => field.key))
+const groups = computed(() => [
+  { title: '', description: '', fields: props.fields },
+  ...(props.localSection ? [props.localSection] : []),
+])
+const keys = computed(() =>
+  groups.value.flatMap(group =>
+    group.fields.filter(field => !field.readonly).map(field => field.key)
+  )
+)
 const editable = computed(() => keys.value.length > 0)
 
 function fieldId(key: string) {
@@ -164,7 +175,7 @@ async function save() {
     saved.value = valuesFrom(data.value)
     values.value = { ...saved.value }
     toast.success(`${props.title} settings saved`)
-    if (keys.value.some(key => saved.value[key] !== ''))
+    if (props.fields.some(field => saved.value[field.key]))
       appStore.setSettingApplying(props.section, before)
     await appStore.refresh()
   } catch (err) {
@@ -266,44 +277,54 @@ onUnmounted(() => {
             <OctagonX />
             <AlertDescription>{{ loadError }}</AlertDescription>
           </Alert>
-          <FieldSet v-else>
-            <FieldGroup>
-              <SettingField
-                v-for="field in fields"
-                :id="fieldId(field.key)"
-                :key="field.key"
-                :label="field.label"
-                :description="field.description"
-                :error="status?.channels?.[field.key]"
-              >
-                <InputGroup v-if="field.readonly">
-                  <InputGroupAddon><Lock /></InputGroupAddon>
-                  <InputGroupInput :id="fieldId(field.key)" :model-value="field.value" readonly />
-                  <InputGroupAddon v-if="field.value" align="inline-end">
-                    <CopyButton place="input" :text="field.value" />
-                  </InputGroupAddon>
-                </InputGroup>
-                <CustomInput
-                  v-else-if="field.secret"
+          <div v-else class="space-y-6 divide-y">
+            <FieldSet v-for="group in groups" :key="group.title" class="min-w-0 not-last:pb-6">
+              <FieldLegend v-if="group.title" class="mb-1 font-semibold">{{
+                group.title
+              }}</FieldLegend>
+              <p v-if="group.description" class="text-sm text-muted-foreground">
+                {{ group.description }}
+              </p>
+              <FieldGroup>
+                <SettingField
+                  v-for="field in group.fields"
                   :id="fieldId(field.key)"
-                  :readonly="readOnly"
-                  secret
-                  :model-value="values[field.key]"
-                  :placeholder="field.placeholder"
-                  @update:model-value="value => updateField(field.key, value)"
-                />
-                <Input
-                  v-else
-                  :id="fieldId(field.key)"
-                  :readonly="readOnly"
-                  :type="field.type"
-                  :model-value="values[field.key]"
-                  :placeholder="field.placeholder"
-                  @update:model-value="value => updateField(field.key, value)"
-                />
-              </SettingField>
-            </FieldGroup>
-          </FieldSet>
+                  :key="field.key"
+                  :label="field.label"
+                  :description="field.description"
+                  :error="status?.channels?.[field.key]"
+                >
+                  <InputGroup v-if="field.readonly">
+                    <InputGroupAddon><Lock /></InputGroupAddon>
+                    <InputGroupInput :id="fieldId(field.key)" :model-value="field.value" readonly />
+                    <InputGroupAddon v-if="field.value" align="inline-end">
+                      <CopyButton place="input" :text="field.value" />
+                    </InputGroupAddon>
+                  </InputGroup>
+                  <CustomInput
+                    v-else-if="field.secret"
+                    :id="fieldId(field.key)"
+                    :readonly="readOnly"
+                    secret
+                    :model-value="values[field.key]"
+                    :placeholder="field.placeholder"
+                    @update:model-value="value => updateField(field.key, value)"
+                  />
+                  <Input
+                    v-else
+                    :id="fieldId(field.key)"
+                    :readonly="readOnly"
+                    :type="field.type"
+                    :min="field.min"
+                    :max="field.max"
+                    :model-value="values[field.key]"
+                    :placeholder="field.placeholder"
+                    @update:model-value="value => updateField(field.key, value)"
+                  />
+                </SettingField>
+              </FieldGroup>
+            </FieldSet>
+          </div>
 
           <Alert v-if="error" variant="destructive">
             <OctagonX />

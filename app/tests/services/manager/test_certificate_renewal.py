@@ -325,7 +325,8 @@ class TestRenewal:
     with pytest.raises(TaskFailed):
       await manager.renew_certificates()
     assert certificate.is_valid() and certificate.key_path.read_bytes() == key
-    assert notices()[-1] == ("error", "Certificates could not all be renewed: *.red.int.example.test: order rejected", f"{MANAGER}/cloudflare")
+    subject = f"*.red.int.example.test (expiry {certificate.expiry():%Y-%m-%d %H:%M UTC})"
+    assert notices()[-1] == ("error", f"Certificates could not all be renewed: {subject}: order rejected", f"{MANAGER}/cloudflare")
     assert certificate.error == "order rejected"
     assert ca.events == [("issued", ("*.blue.int.example.test",))]
 

@@ -124,13 +124,13 @@ def authority(container):
   return Authority(instance.id, instance.state_generation, container.id)
 
 
-async def deployed(container, docker_start="boot-1"):
+async def deployed(container, docker_start="boot-1", deployment="d1"):
   """The container's record of a deploy of its application's current inputs, as its Deploy writes it."""
   at = datetime(2026, 1, 1, 11, 59)
   config_hash = deployment_hash(capture_deploy_config(container.application_id))
   await Containers().write(container, TargetRecord(
-      authority(container), Applied("d1", config_hash, at, "nginx"), Settled("d1", "running", "succeeded", at, docker_start=docker_start),
-      Operation("d1", "deploy", "settled", finished_at=at, outcome="succeeded", verified_on_worker_at=WORKER_CLOCK)))
+      authority(container), Applied(deployment, config_hash, at, "nginx"), Settled(deployment, "running", "succeeded", at, docker_start=docker_start),
+      Operation(deployment, "deploy", "settled", finished_at=at, outcome="succeeded", verified_on_worker_at=WORKER_CLOCK)))
 
 
 def report(container, state="running", deployment="d1", hostname=None, at=None, health=None, failing_streak=None, docker_start=None):
@@ -293,6 +293,17 @@ class TestHealthChanges:
         ("error", "Demo / Web on w1 is unhealthy: its health check failed 3 times in a row."),
         ("success", "Demo / Web on w1 is healthy again.")]
 
+  async def test_a_new_deployments_failed_checks_are_told_within_the_previous_window(self, manager, containers, notices):
+    container = containers[0]
+    await deployed(container)
+    self.reported(manager, container, 10, health="healthy")
+    self.reported(manager, container, 20, health="unhealthy")
+    await deployed(container, deployment="d2")
+    self.reported(manager, container, 30, health="unhealthy", deployment="d2")
+    self.reported(manager, container, 40, health="healthy", deployment="d2")
+    self.reported(manager, container, 50, health="unhealthy", deployment="d2")
+    assert [level for level, _, _ in notices()] == ["error", "error", "success", "error"]
+
   @pytest.mark.parametrize("streak, said", [(1, "failed once."), (None, "failed.")])
   async def test_the_notice_says_how_many_checks_failed_in_a_row(self, manager, containers, notices, streak, said):
     await deployed(containers[0])
@@ -352,6 +363,20 @@ class TestHealthChanges:
     self.reported(manager, containers[0], 40, health="healthy")
     assert self.health_events(containers[0]) == [{"health": "unhealthy", "failing_streak": 1}]
     assert [level for level, _, _ in notices()] == ["error"]
+
+  async def test_retrying_a_failed_recovery_event_sends_one_success(self, manager, containers, notices, monkeypatch):
+    await deployed(containers[0])
+    self.reported(manager, containers[0], 10, health="healthy")
+    self.reported(manager, containers[0], 20, health="unhealthy", failing_streak=3)
+
+    def fail(*args, **kwargs):
+      raise RuntimeError("event insert failed")
+
+    with monkeypatch.context() as patch:
+      patch.setattr("services.manager.containers.record_container_event", fail)
+      self.reported(manager, containers[0], 30, health="healthy")
+    manager.container_state.check()
+    assert [level for level, _, _ in notices()] == ["error", "success"]
 
   async def test_a_record_that_fails_is_made_at_the_next_check_with_one_notice(
           self, manager, containers, notices, monkeypatch):

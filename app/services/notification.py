@@ -115,7 +115,7 @@ class Notifications(Base):
     super().__init__()
     self.notifications_config = {}
     self._revision: int | None = None
-    # When each error and warning was last sent, by its type, text and key: those of the repeat window.
+    # When each warning or error can be sent again, by type, message template and key.
     self._sent: dict[tuple[str, str, tuple[str, ...] | None], datetime] = {}
 
   def install(self, values: dict, revision: int):
@@ -125,16 +125,18 @@ class Notifications(Base):
       if self._revision is None or revision > self._revision:
         self.notifications_config, self._revision = dict(values), revision
 
-  def notify(self, message: str, type: str = "info", link: str | None = None, key: tuple[str, ...] | None = None):
-    """A notice: logged at its level, recorded as a Notification row, pushed on the `notifications` feed and sent to the
-    channels on their pool. One that can't be recorded is only sent. An error or a warning the same as one sent within
-    `NOTIFICATION_REPEAT_WINDOW_SECONDS` (its type, text and key) is only logged, unless a success of its key came
-    after that one; a restart forgets what was sent. `key` names the operation and its subject's ids, as a task key does
-    (`("deploy", container_id)`), shared by its success and its failure. `link` is the path of a page of the UI,
-    recorded as the manager's full address of it, so a channel's message links to it too."""
+  def notify(self, message: str, type: str = "info", link: str | None = None, key: tuple[str, ...] | None = None,
+             *, repeat_after: int | None = None, **values):
+    """Record, publish and send a notice. If recording fails, still send it. A link is a UI path.
+    Supply values for named placeholders in a fixed template, or pass plain text alone.
+    A warning or error starts a repeat window of repeat_after seconds for its type, template and key.
+    A success clears the window for its operation and subject, e.g. ("deploy", container_id)."""
     log = logger.info if type in ("info", "success") else getattr(logger, type)
-    if self._is_repeat(type, message, key):
-      log(f"{message} (already sent in the last {config.NOTIFICATION_REPEAT_WINDOW_SECONDS // 60} minutes)")
+    template = message
+    if values:
+      message = template.format(**values)
+    if self._is_repeat(type, template, key, repeat_after):
+      log(f"{message} (already sent within the repeat window)")
       return
     log(message)
     notification = Notification(content=message, type=type, key=":".join(key) if key else None,
@@ -147,19 +149,19 @@ class Notifications(Base):
       Updates().publish(UpdateFeed.NOTIFICATIONS, [model_to_dict(notification, recurse=False)])
     submit_with_context(NOTIFICATIONS_EXECUTOR, self.dispatch, notification)
 
-  def _is_repeat(self, type: str, message: str, key: tuple[str, ...] | None) -> bool:
-    """Whether the notice repeats one of the window; one that doesn't is remembered as sent, in the same step."""
-    now = utcnow()
+  def _is_repeat(self, type: str, template: str, key: tuple[str, ...] | None, repeat_after: int | None) -> bool:
+    """Check and remember a notice in one step. Only a sent notice starts a window."""
     with self.lock:
       if type == "success" and key:
-        self._sent = {sent: at for sent, at in self._sent.items() if sent[2] != key}
+        self._sent = {sent: until for sent, until in self._sent.items() if sent[2] != key}
       if type not in ("warning", "error"):
         return False
-      since = now - timedelta(seconds=config.NOTIFICATION_REPEAT_WINDOW_SECONDS)
-      self._sent = {sent: at for sent, at in self._sent.items() if at > since}
-      if (type, message, key) in self._sent:
+      now = utcnow()
+      self._sent = {sent: until for sent, until in self._sent.items() if until > now}
+      if (type, template, key) in self._sent:
         return True
-      self._sent[type, message, key] = now
+      seconds = config.NOTIFICATION_REPEAT_WINDOW_SECONDS if repeat_after is None else repeat_after
+      self._sent[type, template, key] = now + timedelta(seconds=seconds)
       return False
 
   def get_notification_value(self, key: str, default=None):

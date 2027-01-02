@@ -82,7 +82,10 @@ class CertificatesMixin:
           continue
         new = await run_in_executor_with_context(certs.ensure, certificate)
       except Exception as error:
-        failures.append(f"{', '.join(certificate.names) or identity}: {error}")
+        subject = ", ".join(certificate.names) or identity
+        if certificate.names and (expiry := certificate.expiry()) and certificate.needs_renewal():
+          subject += f" (expiry {expiry:%Y-%m-%d %H:%M UTC})"
+        failures.append(f"{subject}: {error}")
         continue
       if new:
         issued += 1

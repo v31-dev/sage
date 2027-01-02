@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import NotificationsSettings from '@/pages/Settings/NotificationsSettings.vue'
 import S3Settings from '@/pages/Settings/S3Settings.vue'
 import TailscaleSettings from '@/pages/Settings/TailscaleSettings.vue'
-import { fetchSetting, type AppInfo } from '@/services/api'
+import { fetchSetting, updateSetting, type AppInfo } from '@/services/api'
 import { useAppStore } from '@/stores/app'
 import { followTopics } from '../helpers/topics'
 
@@ -14,6 +14,7 @@ vi.mock('@/lib/updates', () => ({ watchState: vi.fn(), watchFeed: vi.fn() }))
 vi.mock('@/services/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
   fetchSetting: vi.fn(),
+  updateSetting: vi.fn(),
 }))
 
 const global = {
@@ -50,6 +51,42 @@ describe('the Tailscale settings', () => {
 })
 
 describe('the Notifications settings', () => {
+  it('loads and saves independent thresholds without a webhook', async () => {
+    const value = {
+      discord_webhook: null,
+      disk_percent: '82',
+      memory_percent: '70',
+      load_percent: '75',
+      cpu_percent: '80',
+    }
+    vi.mocked(fetchSetting).mockResolvedValue({ key: 'notifications', value } as never)
+    const changed = { ...value, disk_percent: '90' }
+    vi.mocked(updateSetting).mockResolvedValue({ key: 'notifications', value: changed } as never)
+    vi.spyOn(useAppStore(), 'refresh').mockResolvedValue(undefined)
+    const wrapper = mount(NotificationsSettings)
+    await flushPromises()
+    const section = wrapper.get('fieldset:has(legend)')
+    expect(section.get('legend').text()).toBe('Alert thresholds')
+    expect(section.find('#notifications-discord-webhook').exists()).toBe(false)
+    const inputs = section.findAll('input[type="number"]')
+    expect(inputs.map(input => (input.element as HTMLInputElement).value)).toEqual([
+      '82',
+      '70',
+      '75',
+      '80',
+    ])
+    const applying = vi.spyOn(useAppStore(), 'setSettingApplying')
+    await wrapper.get('#notifications-disk-percent').setValue('90')
+    await wrapper
+      .findAll('button')
+      .find(button => button.text().trim() === 'Save changes')!
+      .trigger('click')
+    await flushPromises()
+    expect(updateSetting).toHaveBeenCalledWith('notifications', changed)
+    expect(applying).not.toHaveBeenCalled()
+    expect(buttons(wrapper)).not.toContain('Reset')
+  })
+
   it('load the Discord webhook as a secret, offering to send a test message', async () => {
     vi.mocked(fetchSetting).mockResolvedValue({
       key: 'notifications',
@@ -59,7 +96,13 @@ describe('the Notifications settings', () => {
     await flushPromises()
 
     expect(fetchSetting).toHaveBeenCalledWith('notifications')
-    expect(labels(wrapper)).toEqual(['Discord Webhook'])
+    expect(labels(wrapper)).toEqual([
+      'Discord Webhook',
+      'Disk usage (%)',
+      'Memory usage (%)',
+      'Worker load (%)',
+      'Manager CPU usage (%)',
+    ])
     const webhook = wrapper.findComponent(CustomInput)
     expect(webhook.props('secret')).toBe(true)
     expect(webhook.props('modelValue')).toBe('https://discord.com/api/webhooks/1')

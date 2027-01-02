@@ -50,6 +50,16 @@ from .lifecycle import mark
 
 logger = logging.getLogger(__name__)
 
+NOT_READY = {
+    "tailnet_unreachable": "its tunnel answers but SSH does not",
+    "owned_elsewhere": "it belongs to another Sage",
+    "other_worker": "it was set up as another worker",
+    "not_reporting": "its reports are missing",
+    "stack_down": "essential services are down",
+    "traefik_down": "Traefik is unreachable",
+    "traefik_unchecked": "Traefik could not be checked",
+}
+
 # Why a reboot was not confirmed in time, by how far it got.
 REBOOT_FAILURES = {"old_boot": "it did not restart", "not_ready": "it restarted but is not ready",
                    "unknown": "it did not answer"}
@@ -154,11 +164,11 @@ class WorkersMixin:
                  else "Give the machine its name back")
           Notifications().notify(f"Worker {hostname} is broken: {Tailscale().mismatch(hostname)}. Sage does nothing on it. {fix}.",
                                  "error", f"/workers/{hostname}", ("connectivity", hostname))
-        elif notice == "back":
-          Notifications().notify(f"Worker {hostname} is back online.", "success", f"/workers/{hostname}",
-                                 ("connectivity", hostname))
         if event is not None:
           record_worker_event(hostname, event, "observed", reason={"status": after.view.status, "reason": after.view.reason})
+        if notice == "back":
+          Notifications().notify(f"Worker {hostname} is back online.", "success", f"/workers/{hostname}",
+                                 ("connectivity", hostname))
         if seen is not None:
           observed[hostname] = seen
       readiness = {hostname for hostname in affected if hostname in previous and hostname in current
@@ -217,6 +227,12 @@ class WorkersMixin:
     for hostname, state in self.worker_state.last.items():
       if (worker := workers.get(hostname)) is None:
         continue
+      # A failed setup already sends its own error with the cause.
+      if state.view.status == "not ready" and state.view.reason in NOT_READY:
+        reason = NOT_READY[state.view.reason]
+        if state.view.detail:
+          reason += f" ({state.view.detail})"
+        Notifications().notify(f"Worker {hostname} is not ready: {reason}.", "error", f"/workers/{hostname}", ("readiness", hostname))
       since_setup_failure, since_removal_failure, since_stack_repair = (
           None if (at := held.get(hostname)) is None else now - at
           for held in (self.setup_failures, self.removal_failures, self.stack_repairs))
@@ -408,8 +424,8 @@ class WorkersMixin:
                              subdomain=worker.subdomain, builds=worker.builds)
       self.setup_failures[hostname] = monotonic()
       record_worker_event(hostname, "infrastructure", "failed", reason={"error": str(error)})
-      Notifications().notify(f"Worker {hostname} could not be set up: {error}", "error", f"/workers/{hostname}",
-                             ("converge_worker", hostname))
+      Notifications().notify("Worker {hostname} could not be set up: {error}", "error", f"/workers/{hostname}",
+                             ("converge_worker", hostname), hostname=hostname, error=error)
       raise TaskFailed()
     finally:
       self.check_worker_state()
@@ -524,6 +540,9 @@ class WorkersMixin:
     except Exception as error:
       logger.warning(f"Could not check whether {hostname} needs a restart: {error}")
     Workers().record_restart_check(hostname, RestartCheck(start, utcnow(), required))
+    if required:
+      Notifications().notify(f"Worker {hostname} needs a restart for system updates.", "warning", f"/workers/{hostname}",
+                             ("restart_required", hostname), repeat_after=86400)
     self.check_worker_state()
 
   async def _reconcile_worker_control(self, hostname: str, force: bool = False,
@@ -871,6 +890,7 @@ class WorkersMixin:
       self.removal_failures[hostname] = monotonic()
       raise TaskFailed()
     commands.remove_worker(hostname)
+    self._reported_tunnels_down.discard(hostname)
     Workers().forget(hostname)
     WorkerReports().forget(hostname)
     Metrics().forget(hostname)
@@ -1015,11 +1035,24 @@ class WorkersMixin:
   async def list_tunnels(self):
     """Lists the account's tunnels with their health, then tells the pages of the workers whose state changed and the
     info topic when the health known now changed, also when the listing failed and what was known has grown old."""
+    cloudflare = Cloudflare()
     try:
-      await run_in_executor_with_context(Cloudflare().tunnels)
+      await run_in_executor_with_context(cloudflare.tunnels)
     finally:
       self.tunnel_state.check()
       self.check_worker_state()
+
+    # DNS reconciliation refreshes the same Cloudflare cache between listings.
+    for hostname, state in self.worker_state.last.items():
+      if not state.view.ready:
+        continue
+      if cloudflare.tunnel_down(cloudflare.worker_tunnel_name(hostname)):
+        Notifications().notify(f"Worker {hostname}'s Cloudflare tunnel is down.", "error", f"/workers/{hostname}", ("tunnel", hostname))
+        self._reported_tunnels_down.add(hostname)
+      elif hostname in self._reported_tunnels_down and state.tunnel in ("healthy", "degraded"):
+        Notifications().notify(f"Worker {hostname}'s Cloudflare tunnel is connected again.", "success", f"/workers/{hostname}",
+                               ("tunnel", hostname))
+        self._reported_tunnels_down.remove(hostname)
 
   def _worker_tasks(self) -> dict[str, set[str]]:
     """The worker tasks queued or running on each worker, by hostname."""

@@ -8,16 +8,17 @@ import pytest
 
 import config
 from services import worker_reports
-from services.db.models import Worker
+from services.db.models import Notification, Worker
 from services.metrics import Metrics
 from services.metrics.peaks import MinutePeaks
+from services.settings import Settings
 from services.updates import UpdateSource
 from tests.services.metrics.test_peaks import MINUTE, container, host, snapshot
 from utils.common import utcnow
 
 
 @pytest.fixture
-def store(data_dir):
+def store(data_dir, db):
   """A Metrics with its shards in a temporary directory and no sampler thread."""
   (data_dir / "metrics").mkdir()
   metrics = Metrics.__new__(Metrics)
@@ -227,6 +228,84 @@ class TestFlush:
     store.flush()
     assert {name: self.host_cpu(store, name) for name in ("manager", "w1", "w2")} == {
         "manager": [12.0], "w1": [20.0], "w2": [40.0]}
+
+  def test_one_high_sample_in_a_minute_warns_even_after_five_low_ones(self, store, clock, signals, notices):
+    store.ingest("w1", [snapshot(0, host(load5=2.8, mem_used=7 * 1024**3, disk_used=70 * 1024**3)),
+                        *[snapshot(second, host()) for second in range(10, 60, 10)]])
+    clock.set(MINUTE + timedelta(minutes=1))
+    store.flush()
+    page = "https://manager.core.example.test/workers/w1/metrics"
+    assert notices() == [("warning", "Worker w1 disk usage reached 70.0%.", page),
+                         ("warning", "Worker w1 memory usage reached 87.5%.", page),
+                         ("warning", "Worker w1 five-minute load per core reached 70.0%.", page)]
+
+  def test_a_spike_arriving_after_its_minute_was_flushed_warns_on_the_next_flush(self, store, clock, signals, notices):
+    store.ingest("w1", [snapshot(40, host())])
+    clock.set(MINUTE + timedelta(minutes=1))
+    store.flush()
+    assert notices() == []
+
+    store.ingest("w1", [snapshot(50, host(mem_used=7 * 1024**3)), snapshot(60, host())])
+    clock.advance(timedelta(minutes=1))
+    store.flush()
+    assert [text for _, text, _ in notices()] == ["Worker w1 memory usage reached 87.5%."]
+
+  def test_a_delayed_flush_checks_both_completed_manager_minutes(self, store, clock, signals, notices):
+    for offset, cpu, disk in [(0, 85, 10), (1, 20, 90)]:
+      store._peaks.fold(MINUTE + timedelta(minutes=offset), {
+          "cpu_pct": cpu, "mem_used_mb": 100, "mem_cached_mb": 10, "disk_used_gb": disk}, SIZE)
+    clock.set(MINUTE + timedelta(minutes=2))
+    store.flush()
+    assert {text for _, text, _ in notices()} == {"Manager CPU usage reached 85.0%.", "Manager disk usage reached 90.0%."}
+
+  def test_old_peaks_missing_capacity_and_high_worker_cpu_alone_do_not_warn(self, store, clock, signals, notices):
+    store.ingest("w1", [snapshot(-120, host(load5=5, disk_used=90 * 1024**3)),
+                        snapshot(0, host(idle=0, load5=2.79, disk_used=90 * 1024**3, disk_total=None))])
+    clock.set(MINUTE + timedelta(minutes=1))
+    store.flush()
+    assert notices() == []
+
+  def test_failed_shard_writes_do_not_silence_any_hosts_warnings(self, store, clock, signals, notices):
+    store._peaks.fold(MINUTE, {"cpu_pct": 10, "mem_used_mb": 100, "mem_cached_mb": 0, "disk_used_gb": 99}, SIZE)
+    for name in ("w1", "w2"):
+      store.ingest(name, [snapshot(0, host(load5=4))])
+    for name in ("manager", "w1"):
+      store.get_metrics_db(name)["db"].execute_sql("PRAGMA query_only = 1")
+    clock.set(MINUTE + timedelta(minutes=1))
+    with pytest.raises(ExceptionGroup) as failed:
+      store.flush()
+    assert len(failed.value.exceptions) == 2
+    assert [text for _, text, _ in notices()] == [
+        "Manager disk usage reached 99.0%.", "Worker w1 five-minute load per core reached 100.0%.",
+        "Worker w2 five-minute load per core reached 100.0%."]
+    assert store.newest("w1") is None and store.newest("w2")["ts"] == MINUTE
+
+  def test_saved_thresholds_apply_on_the_next_flush_without_a_channel(self, store, clock, signals, notices):
+    settings = Settings()
+    settings.set("notifications", {"memory_percent": "95", "disk_percent": "85", "load_percent": "80", "cpu_percent": "90"})
+    for offset in (0, 1):
+      minute = MINUTE + timedelta(minutes=offset)
+      store._peaks.fold(minute, {"cpu_pct": 80, "mem_used_mb": 7000, "mem_cached_mb": 100, "disk_used_gb": 80}, SIZE)
+      store.ingest("w1", [snapshot(offset * 60, host(load5=3))])
+      clock.set(minute + timedelta(minutes=1))
+      store.flush()
+      if offset == 0:
+        assert notices() == []
+        settings.set("notifications", {"load_percent": "75", "cpu_percent": "80"})
+    assert [text for _, text, _ in notices()] == ["Manager CPU usage reached 80.0%.", "Worker w1 five-minute load per core reached 75.0%."]
+
+  def test_each_resource_repeats_on_its_own_schedule(self, store, clock, signals, notices):
+    for offset, short, disk in [(0, 1, 1), (29, 1, 1), (30, 2, 1), (359, 3, 1), (360, 3, 2)]:
+      minute = MINUTE + timedelta(minutes=offset)
+      store._peaks.fold(minute, {"cpu_pct": 70 + offset % 10, "mem_used_mb": 7000, "mem_cached_mb": 100,
+                                 "disk_used_gb": 71 + offset % 10}, SIZE)
+      store.ingest("w1", [snapshot(offset * 60, host(load5=3))])
+      clock.set(minute + timedelta(minutes=1))
+      store.flush()
+      keys = [row.key for row in Notification.select()]
+      assert keys.count("disk:manager") == disk
+      assert keys.count("cpu:manager") == keys.count("memory:manager") == keys.count("load:w1") == short
+    assert ("warning", "Manager CPU usage reached 70.0%.", "https://manager.core.example.test/system") in notices()
 
   def test_each_workers_newest_minute_is_kept_with_its_size_and_the_worker_list_is_told(self, store, clock, signals):
     store.ingest("w1", [snapshot(0, host(idle=80))])

@@ -77,6 +77,7 @@ class Manager(
       self._worker_readiness: dict[str, bool] = {}
       self._worker_workable: set[tuple[str, str | None]] = set()
       self._worker_tunnels_down: set[str] = set()
+      self._reported_tunnels_down: set[str] = set()
       # When each worker's setup last failed or was refused, when its stack was last started for being down, and when
       # its removal last failed, on this process's monotonic clock: how often they are tried again.
       self.setup_failures = {}

@@ -181,14 +181,16 @@ class ContainersMixin:
           label, page = self.container_notice(container)
           streak = {None: "", 0: "", 1: " once"}.get(state.runtime.reading.failing_streak,
                                                      f" {state.runtime.reading.failing_streak} times in a row")
+          key = ("health", container.id, state.runtime.reading.deployment_id)
+          reason = {"health": change}
           if change == "unhealthy":
-            Notifications().notify(f"{label} is unhealthy: its health check failed{streak}.", "error", page,
-                                   ("health", container.id))
-            reason = {"health": "unhealthy", "failing_streak": state.runtime.reading.failing_streak}
-          else:
-            Notifications().notify(f"{label} is healthy again.", "success", page, ("health", container.id))
-            reason = {"health": "healthy"}
+            reason["failing_streak"] = state.runtime.reading.failing_streak
           record_container_event(container, "health", "observed", reason=reason)
+          if change == "unhealthy":
+            Notifications().notify("{label} is unhealthy: its health check failed{streak}.", "error", page,
+                                   key, label=label, streak=streak)
+          else:
+            Notifications().notify(f"{label} is healthy again.", "success", page, key)
         seen[container.id] = now
       for container in Container.select().where(Container.id.in_(affected)):
         container_changed(container)
@@ -341,13 +343,16 @@ class ContainersMixin:
             record.applied.deployment_id)):
       logger.info(f"Container {container.id} is no longer as when it ended; nothing to record.")
       return
+    name, page = self.container_notice(container)
     try:
       await Containers().write(container, replace(
           record, settled=Settled(task_id.get(), "running", "failed", utcnow(), cause, docker_start)))
     except Exception as error:
-      logger.error(f"That it ended could not be recorded on its worker: {error}")
+      Notifications().notify("{name} stopped unexpectedly: {cause}. Sage could not confirm the record on its worker: {error}",
+                             "error", page, ("crash", container.id, record.applied.deployment_id), name=name, cause=cause, error=error)
       raise TaskFailed()
     record_container_event(container, "health", "observed", reason={"health": "exited", "cause": cause})
+    Notifications().notify(f"{name} stopped unexpectedly: {cause}.", "error", page, ("crash", container.id), repeat_after=0)
     await mark(container, f"Ended by itself: {cause}. It stays down until it is deployed")
 
   async def recover_container(self, container_id: str, incident: str):

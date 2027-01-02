@@ -2,9 +2,10 @@ import pytest
 
 from services.db.models import Setting
 from services.notification import CHANNELS
-from services.settings import SETTING_DEFINITIONS, SettingCheck, Settings, section_status, setting_payload, validate_section
+from services.settings import RESOURCE_THRESHOLDS, SETTING_DEFINITIONS, SettingCheck, Settings, section_status, setting_payload, validate_section
 from services.updates import UpdateSource
 
+DEFAULT_NOTIFICATIONS = {"discord_webhook": None, "disk_percent": "70", "memory_percent": "70", "cpu_percent": "70", "load_percent": "70"}
 S3_VALUES = {"access_key": "AK", "secret_key": "SK", "bucket": "bucket", "endpoint": "https://s3.example.test", "path": "backups"}
 S3_UNSET = dict.fromkeys(SETTING_DEFINITIONS["s3"])
 
@@ -15,9 +16,24 @@ def settings(db):
 
 
 class TestLoading:
-  def test_every_section_starts_with_all_its_fields_unset(self, settings):
+  def test_settings_start_with_defaults(self, settings):
     assert settings.get("s3") == S3_UNSET
-    assert settings.get("notifications") == {"discord_webhook": None}
+    assert settings.get("notifications") == DEFAULT_NOTIFICATIONS
+
+  def test_missing_thresholds_default_on_load_and_changes_survive_reload(self, db):
+    Setting.create(key="notifications", value={"discord_webhook": None})
+    settings = Settings()
+    assert settings.get("notifications") == DEFAULT_NOTIFICATIONS
+    settings.set("notifications", {"disk_percent": "90"})
+    settings.load_all()
+    assert settings.get("notifications") == {**DEFAULT_NOTIFICATIONS, "disk_percent": "90"}
+    assert not settings.is_configured("notifications")
+
+  @pytest.mark.parametrize("value", ["0", "101", "1.5", "-1", "x", None, ""])
+  def test_invalid_threshold_leaves_the_section_unchanged(self, settings, value):
+    with pytest.raises(ValueError, match="Memory usage"):
+      settings.set("notifications", {"memory_percent": value})
+    assert settings.get("notifications") == DEFAULT_NOTIFICATIONS
 
   def test_a_row_is_stored_for_every_defined_section(self, settings):
     assert {setting.key for setting in Setting.select()} == set(SETTING_DEFINITIONS)
@@ -340,8 +356,8 @@ class TestValidateSection:
       validate_section("tailscale", {})
 
 
-def test_the_notification_fields_are_its_channels():
-  assert SETTING_DEFINITIONS["notifications"] == tuple(CHANNELS)
+def test_the_notification_fields_are_channels_and_thresholds():
+  assert SETTING_DEFINITIONS["notifications"] == (*CHANNELS, *RESOURCE_THRESHOLDS)
 
 
 CERTIFICATES = [{"id": "manager", "names": ["manager.core.example.test"], "valid": True, "error": None, "expiry": "2026-03-01T00:00:00"},
@@ -394,8 +410,8 @@ class TestPayloads:
     settings.set("s3", S3_VALUES)
     assert (setting_payload("s3")["key"], setting_payload("s3")["value"]) == ("s3", S3_VALUES)
 
-  def test_a_section_never_saved_has_its_row_with_every_field_unset(self, settings):
-    assert setting_payload("notifications")["value"] == {field: None for field in SETTING_DEFINITIONS["notifications"]}
+  def test_a_section_never_saved_has_its_defaults(self, settings):
+    assert setting_payload("notifications")["value"] == DEFAULT_NOTIFICATIONS
 
   def test_an_unknown_section_is_a_lookup_error(self, settings):
     with pytest.raises(LookupError):

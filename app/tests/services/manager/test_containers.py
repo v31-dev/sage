@@ -2182,7 +2182,7 @@ DOCKER_1, DOCKER_2 = f"{WORKER_BOOT_ID}:101", f"{WORKER_BOOT_ID}:202"
 class TestDockerRestart:
   """A worker whose Docker restarts, by itself or with it, and applications that end by themselves."""
 
-  def report(self, worker_host, container, exited_for=None, exit_code=0, reported=None):
+  def report(self, worker_host, container, exited_for=None, exit_code=0, reported=None, oom_killed=False):
     """The worker's report of the container's runtime now, exited for `exited_for` seconds."""
     at = VERIFIED + timedelta(hours=1, seconds=next(REPORTED))
     path = worker_host.state / f"runtime-{runtime_name(container.id)}"
@@ -2194,7 +2194,7 @@ class TestDockerRestart:
         docker_start=reported or f"{worker_host.boot_id}:{worker_host.docker_pid}",
         containers={name: ContainerReading(
             name=name, status=status, image="nginx", labels=runtime_labels(Authority(*owner), deployment, "demo-web"),
-            exit_code=exit_code, oom_killed=False, started_at=1, finished_at=finished, health=None, cpu_percent=None,
+            exit_code=exit_code, oom_killed=oom_killed, started_at=1, finished_at=finished, health=None, cpu_percent=None,
             mem_bytes=None, net_rx_bytes=None, net_tx_bytes=None)})])
 
   @pytest.fixture
@@ -2235,7 +2235,8 @@ class TestDockerRestart:
     assert (record.settled.runtime_goal, record.settled.result) == ("running", "failed") and record.applied is not None
     assert (view.headline, view.reason, view.detail) == ("error", "failed", f"it exited with code {code}")
     assert events(container) == [("health", "observed", {"health": "exited", "cause": f"it exited with code {code}"})]
-    assert notices() == [] and worker_host.runtime(container) == "exited d0"
+    assert notices() == [("error", f"Demo / Web on w1 stopped unexpectedly: it exited with code {code}.", PAGE)]
+    assert worker_host.runtime(container) == "exited d0"
     if later == "docker restarts":
       worker_host.docker_pid = "202"
     else:
@@ -2243,6 +2244,23 @@ class TestDockerRestart:
     self.report(worker_host, container, exited_for=600)
     await self.look(manager)
     assert worker_host.runtime(container) == "exited d0" and worker_record(container) == record
+
+  async def test_a_confirmed_exit_is_reported_while_the_worker_cannot_save_it(self, manager, worker_host, container, running, notices):
+    worker_host.run(container, "exited d0")
+    worker_host.records_fail = True
+    for _ in range(2):
+      with pytest.raises(TaskFailed):
+        await manager.record_crash(container.id, "it exited with code 1")
+    [(level, text, page)] = notices()
+    assert (level, page) == ("error", PAGE)
+    assert "stopped unexpectedly: it exited with code 1" in text and "could not confirm" in text
+    assert worker_record(container).settled.result == "succeeded"
+
+  async def test_a_crash_notice_identifies_an_out_of_memory_kill(self, manager, worker_host, container, running, notices):
+    worker_host.run(container, "exited d0")
+    self.report(worker_host, container, exited_for=600, exit_code=137, oom_killed=True)
+    await self.look(manager)
+    assert notices() == [("error", "Demo / Web on w1 stopped unexpectedly: it exited with code 137, out of memory.", PAGE)]
 
   async def test_one_started_again_by_hand_runs_and_is_started_after_a_restart_again(
           self, manager, worker_host, container, running, notices):
@@ -2254,7 +2272,8 @@ class TestDockerRestart:
     await self.look(manager)
     state = manager.container_states([container])[container.id]
     assert (state.view.headline, state.available) == ("active", True) and worker_record(container).settled.result == "succeeded"
-    assert events(container)[-1] == ("health", "observed", {"health": "running"}) and notices() == []
+    assert events(container)[-1] == ("health", "observed", {"health": "running"})
+    assert [level for level, _, _ in notices()] == ["error"]
     worker_host.run(container, "exited d0")
     worker_host.docker_pid = "202"
     self.report(worker_host, container, exited_for=5)

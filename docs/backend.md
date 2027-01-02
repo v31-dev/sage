@@ -165,8 +165,8 @@ in every case, with ⚠️ and the pattern's number where Sage doesn't follow it
    Stop, or whose last operation has no known end, such as a Deploy that was cut off. The page shows why. A
    container that was only paused for a backup is brought back first, and stopped only if that fails. A stop that can't be confirmed is repeated.
 7. **Failed work is told where the user will see it.** A request refused at once needs only its message on the page. Work
-   that fails later sends a notice, since you may have left. This is about work Sage was doing, not what it only
-   notices, such as an application that crashes.
+   that fails later sends a notice, since you may have left. Sage also reports problems it observes, including a
+   container that stops unexpectedly.
 
 Work on a container begins once its record is written. When that fails, as on a full disk, the work fails with the
 container left as it was. A Stop, a Delete and a reset stop the container all the same: a
@@ -210,6 +210,36 @@ Executor pools live in `app/utils/executor.py`:
   `task_lines`, `active_executor`, and `cancel_token` in `ContextVar`s; executor helpers copy context into worker
   threads so log lines, events, cancellation checks, and nested offloads inherit them automatically. High-frequency
   routes opt out of uvicorn access logs via `openapi_extra=NO_ACCESS_LOG`.
+
+## Repeated notices
+
+A warning or error starts a 15-minute window by default. During that window Sage only logs further notices
+with the same type, key and message template. For example, a worker's disk usage rising from 91% to 93%
+can share one template with the percentage supplied as a value. Plain messages match by their full text.
+The sending call can set `repeat_after` in seconds. A suppressed notice leaves the deadline unchanged.
+Info and success notices always go through. A success clears all windows for its key, and a manager restart
+clears all windows.
+
+### Operational notices
+
+- Each confirmed unexpected container exit sends its own notice with the exit code and whether Docker
+  reported an out-of-memory kill. If the worker cannot confirm the write, the notice includes that failure
+  and repeats at most every 15 minutes until the write succeeds. A successful write sends the exit notice.
+  Each deployment reports its own change to unhealthy and recovery, even if the previous deployment just failed.
+- Worker observations report a worker that is not ready and why. Setup failures already send the underlying
+  error. A fresh request for a system restart sends a warning at most once a day per worker.
+- Successful Cloudflare listings report a ready worker's tunnel if down, inactive or missing. A listing
+  showing it connected again on a ready worker sends a recovery notice if Sage reported the outage.
+  DNS reconciliation can refresh the tunnel status without clearing that reminder.
+- If renewal fails with a certificate still in its renewal window, the failure notice includes the expiry in UTC.
+- Each flush checks newly collected peaks from the two most recent completed minutes, newest first.
+  A single sample at or above the threshold is enough, even if it arrives one flush late.
+  Each threshold defaults to 70%. The flush reads the four thresholds together from the in-memory
+  notification settings for each host. A save takes effect on the next read.
+  Disk warnings repeat after six hours. Memory, manager CPU and worker load warnings repeat after 30 minutes.
+  A worker's five-minute load average is compared with its core count. Older replayed minutes still appear
+  on graphs. Alerts are checked before writing each host’s metrics. A failed write leaves the flush marked
+  failed and the other hosts are still checked. Resource usage returning below the threshold sends no notice.
 
 ## Pushed Updates
 

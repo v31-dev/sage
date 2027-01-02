@@ -379,7 +379,29 @@ class TestRepeats:
     with caplog.at_level(logging.INFO, logger="services.notification"):
       notifications.notify(self.FAILED, level, "/projects/demo/web", ("deploy", "c1"))
     assert (self.stored(), sent, len(hub.published)) == ([(level, self.FAILED, "deploy:c1")], [self.FAILED], 1)
-    assert caplog.messages == [f"{self.FAILED} (already sent in the last 15 minutes)"]
+    assert caplog.messages == [f"{self.FAILED} (already sent within the repeat window)"]
+
+  def test_changing_values_share_a_window_but_each_worker_has_its_own(self, notifications, hub, sent):
+    template = "Worker {hostname} disk usage is {usage}%."
+    for hostname, usage in [("w1", 91), ("w1", 93), ("w2", 96)]:
+      notifications.notify(template, "warning", key=("disk", hostname), hostname=hostname, usage=usage)
+    assert sent == ["Worker w1 disk usage is 91%.", "Worker w2 disk usage is 96%."]
+    assert self.stored() == [("warning", sent[0], "disk:w1"), ("warning", sent[1], "disk:w2")]
+
+  def test_each_sent_notice_sets_its_own_expiry(self, notifications, hub, sent, clock):
+    notifications.notify("Disk {usage}%", "warning", repeat_after=3600, usage=91)
+    notifications.notify("Offline", "error", repeat_after=30)
+    clock.advance(timedelta(seconds=30))
+    notifications.notify("Offline", "error", repeat_after=30)
+    clock.advance(timedelta(minutes=30))
+    notifications.notify("Disk {usage}%", "warning", usage=93)
+    clock.advance(timedelta(minutes=29, seconds=30))
+    notifications.notify("Disk {usage}%", "warning", repeat_after=3600, usage=96)
+    assert sent == ["Disk 91%", "Offline", "Offline", "Disk 96%"]
+
+  def test_plain_text_is_never_interpreted_as_a_template(self, notifications, hub, sent):
+    notifications.notify("Invalid configuration: {", "error")
+    assert sent == ["Invalid configuration: {"]
 
   def test_the_window_runs_from_the_last_one_sent(self, notifications, hub, sent, clock):
     for _ in range(4):

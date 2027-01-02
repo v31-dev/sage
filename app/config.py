@@ -93,8 +93,8 @@ NOTIFICATION_RETRY_DELAYS = (2,)
 STARTUP_RETRY_DELAYS = (60, 240, 960)
 # A schedule's slot is taken by any backup of the same container's volume, or of the platform, this close to it (seconds).
 BACKUP_SLOT_BUFFER_SECONDS = 300
-# An error or warning notice the same as one sent this recently (seconds) is held back from every channel, its row
-# included, unless a success of its key was sent after it.
+# Default repeat window in seconds for warnings and errors matching by type, key and template.
+# A success clears the window for its key.
 NOTIFICATION_REPEAT_WINDOW_SECONDS = 900
 # How long a container has to have been exited, with the same Docker running, to have crashed: as Docker or the worker
 # shuts down, a last report can list what they stopped. Docker gives each container 10 seconds to end.
@@ -108,6 +108,8 @@ DISCOVERY_CACHE_SECONDS = 30
 
 # The manager samples its own usage every few seconds and reports the per-minute peak
 METRICS_SAMPLE_INTERVAL = 5
+# Peak usage as a percentage of capacity. Load is the five-minute average per worker core.
+RESOURCE_WARNING_PERCENT = 70
 
 # Telegraf on a worker gathers and pushes a report this often. The port-9001 server keeps an
 # idle connection longer than that (uvicorn's 5 s default would close it between reports). A

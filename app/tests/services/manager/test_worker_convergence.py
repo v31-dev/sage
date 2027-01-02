@@ -252,6 +252,7 @@ class Manager(WorkersMixin, DomainsMixin, LifecycleMixin, QueueMixin):
     self._worker_readiness = {}
     self._worker_workable = set()
     self._worker_tunnels_down = set()
+    self._reported_tunnels_down = set()
     self.dns_reconciled, self.woke_routing, self.renewals = 0, 0, 0
     self.control_synced, self.container_observations, self.build_discoveries = [], 0, []
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, notify=self._queue_changed)

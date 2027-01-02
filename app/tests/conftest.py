@@ -183,6 +183,7 @@ def db(data_dir, monkeypatch):
 def thread_connections(db, monkeypatch):
   """Closes the connections the app's worker threads open, to the database and to the log files. Each test client
   starts its own short-lived threads, and Python 3.13 and later warn about a connection left to garbage collection."""
+  from utils.executor import NOTIFICATIONS_EXECUTOR
   opened = []
   connect = SqliteDatabase._connect
 
@@ -194,6 +195,8 @@ def thread_connections(db, monkeypatch):
 
   monkeypatch.setattr(SqliteDatabase, "_connect", tracked)
   yield
+  # A queue write failure records its notice on the notification thread, which can still be using SQLite.
+  NOTIFICATIONS_EXECUTOR.submit(lambda: None).result()
   for connection in opened:
     connection.close()
 

@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from botocore.utils import is_valid_uri
 
+import config
 from services.base import Base
 from services.db.models import Setting
 from services.db.writes import write
@@ -14,16 +15,17 @@ from utils.common import utcnow
 
 logger = logging.getLogger(__name__)
 
-# Setting key -> its fields. Every field is optional and is set from the UI. Tailscale
-# and Cloudflare are required env vars instead (join_tailnet.sh).
-SETTING_DEFINITIONS = {
-    "s3": ("access_key", "secret_key", "bucket", "endpoint", "path"),
-    "notifications": tuple(CHANNELS),
+RESOURCE_THRESHOLDS = {
+    "disk_percent": "Disk usage",
+    "memory_percent": "Memory usage",
+    "load_percent": "Worker load",
+    "cpu_percent": "Manager CPU usage",
 }
 
-# Sections of independent optional channels: configured once any one field is set. In the
-# others the fields belong together, and all of them must be set.
-INDEPENDENT_FIELD_SECTIONS = ("notifications",)
+SETTING_DEFINITIONS = {
+    "s3": ("access_key", "secret_key", "bucket", "endpoint", "path"),
+    "notifications": (*CHANNELS, *RESOURCE_THRESHOLDS),
+}
 
 
 @dataclass(frozen=True)
@@ -64,12 +66,16 @@ def validate_section(key: str, values: dict):
       if re.search(r"[\x00-\x1f\x7f]", values[field]):
         raise ValueError(f"{field} must be on one line without control characters.")
   provided = [values.get(field) for field in SETTING_DEFINITIONS[key]]
-  if key not in INDEPENDENT_FIELD_SECTIONS and any(provided) and not all(provided):
+  if key != "notifications" and any(provided) and not all(provided):
     raise ValueError("Fill in every field, or leave them all empty.")
   if key == "s3" and values.get("endpoint"):
     validate_s3_endpoint(values["endpoint"])
-  if key == "notifications" and values.get("discord_webhook"):
-    validate_discord_webhook(values["discord_webhook"])
+  if key == "notifications":
+    if values.get("discord_webhook"):
+      validate_discord_webhook(values["discord_webhook"])
+    for field, label in RESOURCE_THRESHOLDS.items():
+      if field in values and not re.fullmatch(r"[1-9][0-9]?|100", values[field] or ""):
+        raise ValueError(f"{label} must be a whole percentage from 1 to 100.")
 
 
 def validate_s3_endpoint(endpoint: str):
@@ -151,13 +157,15 @@ class Settings(Base):
   def load(self, key: str):
     with self.lock:
       template = {k: None for k in SETTING_DEFINITIONS.get(key, {})}
+      if key == "notifications":
+        template.update(dict.fromkeys(RESOURCE_THRESHOLDS, str(config.RESOURCE_WARNING_PERCENT)))
       setting, _ = Setting.get_or_create(key=key, defaults={"value": template})
       current_value = setting.value or {}
       needs_save = False
 
       for field in SETTING_DEFINITIONS[key]:
         if field not in current_value:
-          current_value[field] = None
+          current_value[field] = template[field]
           needs_save = True
 
       # Fields that aren't defined are unused; they are dropped like undefined rows.
@@ -241,10 +249,10 @@ class Settings(Base):
   def is_configured(self, key: str, value: dict | None = None):
     """Whether the section has what it needs: every field set, or for a section of
     independent channels, at least one."""
-    if key not in INDEPENDENT_FIELD_SECTIONS:
+    if key != "notifications":
       return self.is_valid(key, value)
 
     if value is None:
       value = self.get(key)
 
-    return any(value.get(field) not in (None, "") for field in SETTING_DEFINITIONS[key])
+    return any(value.get(field) for field in CHANNELS)

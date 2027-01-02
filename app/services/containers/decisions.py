@@ -456,7 +456,7 @@ def health_change(seen: tuple[bool, str | None] | None, view: ContainerView,
                   runtime: Runtime) -> tuple[str | None, tuple[bool, str | None] | None]:
   """What the container's history records of its health, given what was seen of it last (whether its view was
   unhealthy, and the deployment it ran) and its view now; with what is seen now. `unhealthy` when its view turns
-  unhealthy from another known view, `healthy` when it turns active from unhealthy running the same deployment, None
+  unhealthy from another known view or on a new deployment, `healthy` when it turns active from unhealthy running the same deployment, None
   otherwise. A view that isn't known (checking, its worker unreachable) changes nothing, and the first known view is
   only seen, so a container already unhealthy when the manager starts records nothing."""
   if view.headline == "checking" or view.reason == "unreachable":
@@ -464,7 +464,7 @@ def health_change(seen: tuple[bool, str | None] | None, view: ContainerView,
   now = (view.reason == "unhealthy", runtime.reading.deployment_id if runtime.reading is not None else None)
   if seen is None:
     return None, now
-  if now[0] and not seen[0]:
+  if now[0] and now != seen:
     return "unhealthy", now
   if seen[0] and view.headline == "active" and now[1] == seen[1]:
     return "healthy", now

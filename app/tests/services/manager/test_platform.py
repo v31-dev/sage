@@ -120,6 +120,7 @@ class Manager(PlatformMixin, QueueMixin):
     self._worker_readiness = {"w1": True}
     self._worker_workable = {("w1", "100.64.0.2")}
     self._worker_tunnels_down = {"w1"}
+    self._reported_tunnels_down = {"w1"}
     self.task_queue = TaskQueue(SCOPES, {lane: self.pool for lane in ("main", "common")},
                                 notify=self._queue_changed,
                                 names=TASK_NAMES | dict.fromkeys(("held", "later", "old"), Stored.REQUIRED))

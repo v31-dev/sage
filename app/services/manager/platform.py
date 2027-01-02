@@ -374,6 +374,7 @@ class PlatformMixin:
       self._worker_readiness.clear()
       self._worker_workable.clear()
       self._worker_tunnels_down.clear()
+      self._reported_tunnels_down.clear()
       logger.info("Settings and memory reloaded.")
     except Exception as error:
       Notifications().notify(f"The platform restore from the backup taken at {taken_at(s3_path)} failed"

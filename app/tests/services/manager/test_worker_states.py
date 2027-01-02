@@ -83,6 +83,7 @@ class Manager(WorkersMixin, QueueMixin):
     self._worker_readiness = {}
     self._worker_workable = set()
     self._worker_tunnels_down = set()
+    self._reported_tunnels_down = set()
     self.woke = 0
     self.task_queue = TaskQueue(SCOPES, names=TASK_NAMES, executors={"main": self.pool}, notify=self._queue_changed)
 
@@ -237,6 +238,26 @@ class TestTunnelListing:
     signals.clear()
     await manager.list_tunnels()
     assert signals == []
+
+  async def test_a_ready_workers_tunnel_is_down_until_a_listing_confirms_contact(self, manager, account, tailnet, notices):
+    ready("w1")
+    tailnet.found["w1"] = "reachable"
+    tunnel = {"id": "t1", "name": "sage-example.test-w1"}
+    account.on("GET", TUNNELS, ok([{**tunnel, "status": "down"}]))
+    await manager.list_tunnels()
+    account.on("GET", TUNNELS, ok([]))
+    await manager.list_tunnels()
+    account.on("GET", TUNNELS, fail(403, "Authentication error"))
+    with pytest.raises(CloudflareError):
+      await manager.list_tunnels()
+    assert [text for _, text, _ in notices()] == ["Worker w1's Cloudflare tunnel is down."]
+    account.on("GET", TUNNELS, ok([{**tunnel, "status": "healthy"}]))
+    Cloudflare().tunnels()  # DNS reconciliation sees the recovery before the next listing.
+    await manager.list_tunnels()
+    await manager.list_tunnels()
+    account.on("GET", TUNNELS, ok([{**tunnel, "status": "down"}]))
+    await manager.list_tunnels()
+    assert [level for level, _, _ in notices()] == ["error", "success", "error"]
 
   async def test_a_failed_listing_fails_and_tells_the_pages_once_what_was_known_has_grown_old(
           self, manager, account, signals, clock):
@@ -438,6 +459,26 @@ class TestEvents:
     assert [(action, reason["status"]) for _, action, _, reason in events()] == [("connectivity", "offline")]
     assert notices() == [("error", "Worker w1 is offline.", "https://manager.core.example.test/workers/w1")]
 
+  async def test_retrying_a_failed_recovery_event_sends_one_success(self, manager, tailnet, workers, notices, monkeypatch):
+    tailnet.answers = {"w1": "reachable"}
+    ready("w1")
+    await manager.observe_workers()
+    tailnet.answers = {"w1": "unreachable"}
+    await manager.observe_workers()
+    tailnet.answers = {"w1": "reachable"}
+
+    Workers().record_setup("w1", "succeeded")
+
+    def fail(*args, **kwargs):
+      raise RuntimeError("event insert failed")
+
+    with monkeypatch.context() as patch:
+      patch.setattr("services.manager.workers.record_worker_event", fail)
+      await manager.observe_workers()
+    await manager.observe_workers()
+    assert [reason["status"] for _, _, _, reason in events()] == ["offline", "online"]
+    assert [level for level, _, _ in notices()] == ["error", "success"]
+
   async def test_each_change_is_told_once_while_its_event_can_not_be_recorded(self, manager, tailnet, workers, db, monkeypatch):
     sent = []
     monkeypatch.setattr(notification, "submit_with_context", lambda executor, func, notice: sent.append(notice.content))
@@ -467,11 +508,12 @@ class TestEvents:
     await manager.observe_workers()
     tailnet.answers = {"w1": found}
     await manager.observe_workers()
-    assert notices() == []
+    readiness = [("error", "Worker w1 is not ready: its tunnel answers but SSH does not.", "https://manager.core.example.test/workers/w1")]
+    assert notices() == (readiness if found == "unreachable" else [])
     cloudflare.tunnel_health = {"sage-example.test-w1": "down"}
     await manager.observe_workers()
     assert manager.worker_state.last["w1"].view == WorkerView("offline", "unreachable")
-    assert notices() == [("error", "Worker w1 is offline.", "https://manager.core.example.test/workers/w1")]
+    assert notices()[-1] == ("error", "Worker w1 is offline.", "https://manager.core.example.test/workers/w1")
 
   async def test_routing_is_woken_when_a_tunnel_goes_down_and_when_it_is_back_and_not_while_it_can_not_be_listed(
           self, manager, tailnet, workers, clock, monkeypatch):
@@ -647,7 +689,7 @@ def series(name):
 
 class TestRestartCheck:
   async def test_request_on_this_boot_expires_and_a_new_boot_is_checked_at_once(
-          self, manager, workers, metrics, tailnet, clock, signals, tmp_path):
+          self, manager, workers, metrics, tailnet, clock, signals, tmp_path, notices):
     ready("w1")
     tailnet.found["w1"] = "reachable"
     snapshot = WorkerReports().latest("w1").snapshot
@@ -669,6 +711,7 @@ class TestRestartCheck:
     assert manager.worker_page("w1")["restart_required"] is True
     assert manager.worker_page("w1")["view"]["ready"]
     assert signals == pages("w1")
+    assert notices() == [("warning", "Worker w1 needs a restart for system updates.", "https://manager.core.example.test/workers/w1")]
 
     marker.unlink()
     (tmp_path / "debian_version").touch()

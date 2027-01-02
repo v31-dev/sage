@@ -1,12 +1,14 @@
 import logging
 import os
 import threading
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import config
 from services.base import Base
 from services.db.models import Worker
+from services.notification import Notifications
+from services.settings import Settings
 from services.updates import Updates, UpdateSource
 from services.worker_reports import Snapshot
 from utils.common import get_env, utcnow
@@ -22,6 +24,33 @@ logger = logging.getLogger(__name__)
 def metrics_scope() -> str:
   """The queue's scope of the metric shards."""
   return "metrics"
+
+
+def warn_recent_usage(hostname: str, completed: dict[datetime, dict], now_minute: datetime, *, manager: bool):
+  """Allow one late minute without replaying older alerts. The newest warning gets the repeat window."""
+  for age in (1, 2):
+    if peak := completed.get(now_minute - timedelta(minutes=age)):
+      warn_usage(hostname, peak, manager=manager)
+
+
+def warn_usage(hostname: str, peak: dict, *, manager: bool):
+  """Check each resource independently, using only readings and capacities from the same minute."""
+  subject = "Manager" if manager else f"Worker {hostname}"
+  page = "/system" if manager else f"/workers/{hostname}/metrics"
+  thresholds = Settings().get("notifications")
+  resources = [
+      ("disk", "disk usage", peak.get("disk_used_gb"), peak.get("disk_total_gb"), 6 * 3600),
+      ("memory", "memory usage", peak.get("mem_used_mb"), peak.get("mem_total_mb"), 30 * 60),
+      ("cpu", "CPU usage", peak.get("cpu_pct"), 100, 30 * 60) if manager else
+      ("load", "five-minute load per core", peak.get("load_avg_5m"), peak.get("cpu_cores"), 30 * 60),
+  ]
+  for resource, label, used, total, repeat_after in resources:
+    if used is None or not total or total < 0:
+      continue
+    percent = 100 * used / total
+    if percent >= int(thresholds[f"{resource}_percent"]):
+      Notifications().notify("{subject} {label} reached {percent:.1f}%.", "warning", page, (resource, hostname),
+                             repeat_after=repeat_after, subject=subject, label=label, percent=percent)
 
 
 class Metrics(Base):
@@ -79,12 +108,22 @@ class Metrics(Base):
     """Writes the completed minutes of the manager's own metrics and of each worker's. Each worker's newest written
     minute is kept (`newest`) and dropped by a flush that writes none for it, so a worker gone quiet shows none; the
     worker list's sources fire for each worker whose newest minute changed."""
-    self.collect_self()
+    failures = []
+    try:
+      self.collect_self()
+    except Exception as error:
+      logger.exception("Failed to flush manager metrics.")
+      failures.append(error)
     with self.lock:
       hostnames = sorted(self._workers.keys() | self._newest.keys())
     changed = []
     for hostname in hostnames:
-      minute = self.flush_worker(hostname)
+      try:
+        minute = self.flush_worker(hostname)
+      except Exception as error:
+        logger.exception(f"Failed to flush metrics for {hostname}.")
+        failures.append(error)
+        minute = None
       with self.lock:
         if minute != self._newest.get(hostname):
           changed.append(hostname)
@@ -96,6 +135,8 @@ class Metrics(Base):
       Updates().changed(UpdateSource.WORKER_LIST)
     for hostname in changed:
       Updates().changed(UpdateSource.WORKER_ENTRY, hostname)
+    if failures:
+      raise ExceptionGroup("Failed to flush metrics", failures)
 
   def newest(self, hostname: str) -> dict | None:
     """The worker's newest written minute with the machine's size (`flush_worker`); None while it has none."""
@@ -117,6 +158,8 @@ class Metrics(Base):
 
     if not host_minutes and not container_minutes:
       return None
+
+    warn_recent_usage(hostname, host_minutes, now_minute, manager=False)
 
     db_info = self.get_metrics_db(hostname)
     WorkerMeta = db_info["models"]["WorkerMeta"]
@@ -197,6 +240,8 @@ class Metrics(Base):
 
     if not completed:
       return
+
+    warn_recent_usage(hostname, completed, now_minute, manager=True)
 
     db_info = self.get_metrics_db(hostname)
     WorkerMeta = db_info["models"]["WorkerMeta"]
