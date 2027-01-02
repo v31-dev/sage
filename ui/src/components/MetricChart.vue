@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ChartConfig } from '@/components/ui/chart'
-import { VisArea, VisLine, VisStackedBar, VisAxis, VisXYContainer } from '@unovis/vue'
-import { CurveType } from '@unovis/ts'
+import { VisArea, VisLine, VisPlotline, VisStackedBar, VisAxis, VisXYContainer } from '@unovis/vue'
+import { CurveType, PlotlineLabelPosition, PlotlineLineStylePresets } from '@unovis/ts'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   ChartContainer,
@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/chart'
 import { computed } from 'vue'
 import { axisLabel, countTicks } from '@/lib/metrics'
+import { CHART_COLORS } from '@/lib/tone'
 import { formatDate, formatTime } from '@/lib/utils'
 
 interface Series {
@@ -35,11 +36,14 @@ interface Props {
   yMax?: number
   height?: string
   type?: 'area' | 'line' | 'bar'
+  // Dashed lines across the chart at fixed values.
+  limits?: { value: number; label: string }[]
 }
 
 const props = withDefaults(defineProps<Props>(), {
   height: '300px',
   type: 'area',
+  limits: () => [],
 })
 
 const chartConfig = computed(() => {
@@ -117,6 +121,18 @@ function tooltipColor(_: unknown, i: number) {
               :interpolateMissingData="false"
             />
           </template>
+
+          <VisPlotline
+            v-for="limit in props.limits"
+            :key="limit.value"
+            :value="limit.value"
+            :labelText="limit.label"
+            :labelPosition="PlotlineLabelPosition.TopLeft"
+            :lineStyle="PlotlineLineStylePresets.Dash"
+            :lineWidth="1"
+            :color="CHART_COLORS.limit"
+            labelColor="var(--muted-foreground)"
+          />
 
           <VisAxis
             type="x"

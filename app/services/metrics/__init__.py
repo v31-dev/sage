@@ -3,17 +3,19 @@ import os
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
+from time import monotonic
 
 import config
 from services.base import Base
-from services.db.models import Worker
+from services.containers.placement import runtime_name, runtime_owner
+from services.db.models import Application, Container, Project, Worker
 from services.notification import Notifications
 from services.settings import Settings
 from services.updates import Updates, UpdateSource
 from services.worker_reports import Snapshot
 from utils.common import get_env, utcnow
 
-from .peaks import MinutePeaks, WorkerPeaks, container_row, host_row
+from .peaks import MinutePeaks, WorkerPeaks, container_row, host_row, merge_row
 from .sampler import read_counters, read_sample
 from .series import PERIODS, aggregate_buckets, fill_missing_values
 from .shards import open_shard
@@ -53,6 +55,34 @@ def warn_usage(hostname: str, peak: dict, *, manager: bool):
                              repeat_after=repeat_after, subject=subject, label=label, percent=percent)
 
 
+def warn_container_memory(hostname: str, completed: dict[str, dict[datetime, dict]], now_minute: datetime):
+  """Warn of each application container on the worker that came close to its memory limit in the last two completed
+  minutes. `completed` is by runtime name."""
+  threshold = int(Settings().get("notifications")["container_memory_percent"])
+  reached = {}
+  for name, minutes in completed.items():
+    recent = [peak["mem_limit_pct"] for age in (1, 2)
+              if "mem_limit_pct" in (peak := minutes.get(now_minute - timedelta(minutes=age), {}))]
+    if recent and max(recent) >= threshold and (container_id := runtime_owner(name)):
+      reached[container_id] = max(recent)
+  if not reached:
+    return
+  for container in (Container.select(Container, Application, Project).join(Application).join(Project)
+                    .where(Container.id.in_(list(reached)), Container.worker == hostname)):
+    application = container.application
+    Notifications().notify(
+        "{subject} memory usage reached {percent:.1f}% of its limit.", "warning",
+        f"/applications/{application.project_id}/{application.name}/metrics", ("container_memory", container.id),
+        repeat_after=6 * 3600, subject=f"{application.project.label} / {application.label} on {hostname}",
+        percent=reached[container.id])
+
+
+def write_minute(model, row: dict):
+  """Writes a minute's row, merged with what is saved of it. Only the flush writes, so nothing comes in between."""
+  saved = model.select().where(*(field == row[field.name] for field in model._meta.get_primary_keys())).dicts().first()
+  model.replace(**merge_row(saved, row)).execute()
+
+
 class Metrics(Base):
   """Each host's metrics: what the workers' reports and the manager's own sampler (`sampler`) read, held as the peaks of
   each minute (`peaks`) until the minute ends, then written to the host's file (`shards`), and read back as the graphs'
@@ -83,6 +113,9 @@ class Metrics(Base):
     self._workers: dict[str, WorkerPeaks] = {}
     self._newest: dict[str, dict] = {}
 
+    # When each worker's containers' disk use was last measured, and the MiB of each by runtime name.
+    self._disk: dict[str, tuple[float, dict[str, float]]] = {}
+
   def start_sampler(self):
     self._sampler_thread.start()
 
@@ -103,6 +136,27 @@ class Metrics(Base):
       self._workers.setdefault(hostname, WorkerPeaks())
       for snapshot in snapshots:
         self._workers[hostname].fold(snapshot)
+
+  def disk_due(self, hostname: str) -> bool:
+    """Whether the worker's containers' disk use was not measured within `DISK_MEASURE_INTERVAL_SECONDS`."""
+    with self.lock:
+      held = self._disk.get(hostname)
+    return held is None or monotonic() - held[0] >= config.DISK_MEASURE_INTERVAL_SECONDS
+
+  def record_disk(self, hostname: str, sizes: dict[str, float]):
+    """Holds the MiB each of the worker's containers takes on disk, by runtime name, in place of the last measurement:
+    what every minute written until the next one has."""
+    with self.lock:
+      self._disk[hostname] = (monotonic(), sizes)
+
+  def drop_disk(self, hostname: str):
+    with self.lock:
+      self._disk.pop(hostname, None)
+
+  def _disk_sizes(self, hostname: str) -> dict[str, float]:
+    with self.lock:
+      held = self._disk.get(hostname)
+      return held[1] if held is not None else {}
 
   def flush(self):
     """Writes the completed minutes of the manager's own metrics and of each worker's. Each worker's newest written
@@ -146,7 +200,8 @@ class Metrics(Base):
 
   def flush_worker(self, hostname: str) -> dict | None:
     """Write a worker's completed minutes to its shard. The minute in progress keeps
-    accumulating; a minute with no reports simply gets no row. A worker that has gone
+    accumulating; a minute with no reports simply gets no row. Each container configured there whose disk use is held
+    has it in every minute the worker reported, also while it isn't running. A worker that has gone
     quiet is dropped once everything is written. Returns the newest host row written, with the machine's size
     (`cpu_cores`, `mem_total_mb`, `disk_total_gb`, None when no minute carried it), or None."""
     now_minute = utcnow().replace(second=0, microsecond=0)
@@ -160,16 +215,21 @@ class Metrics(Base):
       return None
 
     warn_recent_usage(hostname, host_minutes, now_minute, manager=False)
+    warn_container_memory(hostname, container_minutes, now_minute)
 
     db_info = self.get_metrics_db(hostname)
     WorkerMeta = db_info["models"]["WorkerMeta"]
     WorkerMetrics = db_info["models"]["WorkerMetrics"]
     ContainerMetrics = db_info["models"]["ContainerMetrics"]
 
+    sizes = self._disk_sizes(hostname)
+    measured = {name for container in Container.select(Container.id).where(Container.worker == hostname)
+                if (name := runtime_name(container.id)) in sizes} if sizes else set()
+
     with db_info["db"].atomic():
       rows = [row for minute, peak in sorted(host_minutes.items()) if (row := host_row(minute, peak))]
       for row in rows:
-        WorkerMetrics.replace(**row).execute()
+        write_minute(WorkerMetrics, row)
 
       sized = [peak for _, peak in sorted(host_minutes.items())
                if all(key in peak for key in ("cpu_cores", "mem_total_mb", "disk_total_gb"))]
@@ -181,9 +241,10 @@ class Metrics(Base):
             disk_total_gb=sized[-1]["disk_total_gb"],
         ).execute()
 
-      for name, minutes in container_minutes.items():
-        for minute in sorted(minutes):
-          ContainerMetrics.replace(**container_row(name, minute, minutes[minute])).execute()
+      for name in container_minutes.keys() | measured:
+        minutes = {**(dict.fromkeys(host_minutes, {}) if name in measured else {}), **container_minutes.get(name, {})}
+        for minute, peak in minutes.items():
+          write_minute(ContainerMetrics, container_row(name, minute, peak, sizes.get(name)))
 
     logger.debug(f"Flushed metrics for {hostname}: {len(rows)} minute(s), {len(container_minutes)} container(s).")
     if not rows:
@@ -200,18 +261,24 @@ class Metrics(Base):
       return workers.pending() if workers else ({}, {})
 
   def forget(self, hostname: str):
-    """Drop what a removed worker has not yet flushed, and its newest minute."""
+    """Drop what a removed worker has not yet flushed, its newest minute and its containers' disk use."""
     with self.lock:
+      self._disk.pop(hostname, None)
       self._workers.pop(hostname, None)
       self._newest.pop(hostname, None)
 
   def retain(self, hostnames):
-    """Drops what every worker but `hostnames`, the rows there are, has not yet flushed, and its newest minute."""
+    """Drops what every worker but `hostnames`, the rows there are, has not yet flushed, its newest minute and its
+    containers' disk use."""
     kept = set(hostnames)
     with self.lock:
-      for held in (self._workers, self._newest):
+      for held in (self._workers, self._newest, self._disk):
         for hostname in held.keys() - kept:
           del held[hostname]
+
+  def clear(self):
+    """Drops what is held of every worker: after a platform restore."""
+    self.retain(())
 
   def _sample_loop(self):
     """Background thread: read the manager container's own usage every few seconds (`sampler`) and fold it into the
@@ -256,7 +323,7 @@ class Metrics(Base):
           disk_total_gb=latest["disk_total_gb"],
       ).execute()
       for minute in sorted(completed):
-        WorkerMetrics.replace(**host_row(minute, completed[minute])).execute()
+        write_minute(WorkerMetrics, host_row(minute, completed[minute]))
 
     logger.info(f"Flushed manager metrics for {hostname}: {len(completed)} minute(s).")
 
@@ -329,7 +396,7 @@ class Metrics(Base):
     by_minute = {row["ts"]: row for row in WorkerMetrics.select().where(WorkerMetrics.ts >= since).dicts()}
     for minute, peak in pending_host.items():
       if row := host_row(minute, peak):
-        by_minute[minute] = row
+        by_minute[minute] = merge_row(by_minute.get(minute), row)
     rows = [by_minute[minute] for minute in sorted(by_minute)]
 
     # Format timestamps once — compute template with None values for missing fields
@@ -378,7 +445,8 @@ class Metrics(Base):
         for row in ContainerMetrics.select().where((ContainerMetrics.name == container) & (ContainerMetrics.ts >= since)).dicts()
     }
     for minute, peak in self._pending(hostname)[1].get(container, {}).items():
-      by_minute[minute] = container_row(container, minute, peak)
+      row = container_row(container, minute, peak, self._disk_sizes(hostname).get(container))
+      by_minute[minute] = merge_row(by_minute.get(minute), row)
     rows = [by_minute[minute] for minute in sorted(by_minute)]
 
     # Format timestamps once — compute template with None values for missing fields

@@ -195,7 +195,7 @@ class LifecycleMixin:
     """What a notice calls the container, "<project> / <application> on <worker>", and the path of its application's
     page."""
     labels, application = cls.container_labels(container), container.application
-    return f"{labels['Application']} on {labels['Worker']}", f"/projects/{application.project_id}/{application.name}"
+    return f"{labels['Application']} on {labels['Worker']}", f"/applications/{application.project_id}/{application.name}"
 
   @staticmethod
   def admitted_task_id(added: Added) -> str | None:

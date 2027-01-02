@@ -5,8 +5,9 @@ from pathlib import Path
 import pytest
 
 from services.containers.placement import (LABEL_APPLICATION, LABEL_CONTAINER, LABEL_DEPLOYMENT, LABEL_GENERATION, LABEL_INSTANCE, LABELS,
-                                           bridge_name, labels_authority, parse_placements, placement_dir, placement_scope, placements_command,
-                                           record_path, remove_runtimes_command, runtime_name, runtime_owner, shell_command, volume_dir)
+                                           bridge_name, disk_usage_command, labels_authority, parse_disk_usage, parse_placements, placement_dir,
+                                           placement_scope, placements_command, record_path, remove_runtimes_command, runtime_name, runtime_owner,
+                                           shell_command, volume_dir)
 from services.containers.record import Authority, TargetRead
 from services.workers.rendering import APPLICATION_BRIDGE_PREFIX, build_scope, control_scope, worker_scope, workload_scope
 from utils.common import new_id
@@ -113,6 +114,50 @@ def test_a_volume_that_a_deploy_prunes_during_a_listing_is_never_listed_beside_t
                           env={**os.environ, "PATH": f"{awk.parent}:{os.environ['PATH']}"}).stdout
   directories, _, files = parse_placements(output.splitlines())
   assert (directories, files) == ({name: set()}, {name: "old"})
+
+
+A, B, C = "0123456789abcdef", "2222222222222222", "fedcba9876543210"
+
+
+def measured(home, container_ids, **env):
+  output = subprocess.run(["sh", "-c", disk_usage_command(home, container_ids)], capture_output=True, text=True, check=True,
+                          env={**os.environ, **env}).stdout
+  return parse_disk_usage(output.splitlines())
+
+
+def test_the_disk_use_of_a_container_is_its_whole_folders(tmp_path):
+  for name, kib in ((A, 300), (B, 20)):
+    folder = Path(volume_dir(str(tmp_path), name, "3333333333333333"))
+    folder.mkdir(parents=True)
+    (folder / "data").write_bytes(os.urandom(kib * 1024))
+  sizes, problems = measured(str(tmp_path), [A, C])
+  assert problems == [] and sizes.keys() == {A} and 300 <= sizes[A] < 340
+  assert measured(str(tmp_path / "none"), [A]) == ({}, [])
+
+
+@pytest.mark.parametrize("error, kept", [("No such file or directory", True), ("Permission denied", False)])
+def test_only_a_file_that_went_meanwhile_leaves_a_size_whole(tmp_path, error, kept):
+  for name in (A, B):
+    Path(placement_dir(str(tmp_path), name)).mkdir(parents=True)
+  du = tmp_path / "bin" / "du"
+  du.parent.mkdir()
+  du.write_text(f"""#!/bin/sh
+if test "$3" = {A}; then echo "du: cannot access '{A}/x': {error}" >&2; printf '7\\t%s\\n' "$3"; exit 1; fi
+printf '8\\t%s\\n' "$3"
+""")
+  du.chmod(0o700)
+  sizes, problems = measured(str(tmp_path), [A, B], PATH=f"{du.parent}:{os.environ['PATH']}")
+  assert sizes == ({A: 7, B: 8} if kept else {B: 8})
+  assert problems == ([] if kept else [f"du: cannot access '{A}/x': {error}"])
+
+
+def test_a_measurement_that_could_not_run_says_so(tmp_path):
+  Path(placement_dir(str(tmp_path), A)).mkdir(parents=True)
+  du = tmp_path / "bin" / "du"
+  du.parent.mkdir()
+  du.write_text("#!/bin/sh\nexit 137\n")
+  du.chmod(0o700)
+  assert measured(str(tmp_path), [A], PATH=f"{du.parent}:{os.environ['PATH']}") == ({}, [f"du could not run on {A}"])
 
 
 def test_an_answer_that_is_not_a_listing_is_refused():

@@ -456,7 +456,7 @@ async def run_deploy(manager, container, requested, build=None):
 pytestmark = pytest.mark.usefixtures("thread_connections", "in_task")
 
 MANAGER = "https://manager.core.example.test"
-PAGE = f"{MANAGER}/projects/demo/web"
+PAGE = f"{MANAGER}/applications/demo/web"
 
 
 class TestDeploy:

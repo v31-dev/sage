@@ -24,10 +24,16 @@ const {
   data: rawData,
   loading: isLoading,
   error: loadError,
-} = usePolling<Array<{ label: string; points: ContainerMetricsPoint[] }>>({
+} = usePolling<
+  Array<{ label: string; points: ContainerMetricsPoint[]; memLimitBytes: number | null }>
+>({
   load: async () =>
     (await fetchApplicationMetrics(projectName.value, appName.value, period.value)).map(
-      container => ({ label: container.hostname, points: container.metrics })
+      container => ({
+        label: container.hostname,
+        points: container.metrics,
+        memLimitBytes: container.mem_limit_bytes,
+      })
     ),
   intervalMs: METRICS_POLL_MS,
   deps: [projectName, appName, period],

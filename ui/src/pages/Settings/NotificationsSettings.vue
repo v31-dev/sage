@@ -36,6 +36,12 @@ const thresholds = {
       ...percentage,
     },
     {
+      key: 'container_memory_percent',
+      label: 'Container memory usage (%)',
+      description: 'Applications with a memory limit, as a share of it. Repeats after 6 hours.',
+      ...percentage,
+    },
+    {
       key: 'load_percent',
       label: 'Worker load (%)',
       description: 'Five-minute load average per core. Repeats after 30 minutes.',

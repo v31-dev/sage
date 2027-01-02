@@ -63,15 +63,29 @@ def host_row(minute: datetime, peak: dict) -> dict | None:
   }
 
 
-def container_row(name: str, minute: datetime, peak: dict) -> dict:
+def container_row(name: str, minute: datetime, peak: dict, disk_used_mb: float | None) -> dict:
+  """A container's row for a minute, from its peaks and the size its disk was last measured at; what was not measured
+  is None."""
   return {
       "ts": minute,
       "name": name,
-      "cpu_pct": peak.get("cpu_pct", 0.0),
-      "mem_used_mb": peak.get("mem_used_mb", 0.0),
-      "net_rx_kbps": peak.get("net_rx_kbps", 0.0),
-      "net_tx_kbps": peak.get("net_tx_kbps", 0.0),
+      "cpu_pct": peak.get("cpu_pct"),
+      "mem_used_mb": peak.get("mem_used_mb"),
+      "net_rx_kbps": peak.get("net_rx_kbps"),
+      "net_tx_kbps": peak.get("net_tx_kbps"),
+      "disk_used_mb": disk_used_mb,
   }
+
+
+def merge_row(saved: dict | None, row: dict) -> dict:
+  """A minute's `row` with what is already `saved` of it: the last reading of a minute often arrives once the others are
+  written. Each keeps its peak, and the disk size of a container the newest one known."""
+  if saved is None:
+    return row
+  merged = {key: max((value for value in (saved[key], value) if value is not None), default=None) for key, value in row.items()}
+  if row.get("disk_used_mb") is not None:
+    merged["disk_used_mb"] = row["disk_used_mb"]
+  return merged
 
 
 def _present(**values):
@@ -140,6 +154,9 @@ class WorkerPeaks:
           cpu_pct=(None if container.cpu_percent is None or not host.cores
                    else round(container.cpu_percent / host.cores, 2)),
           mem_used_mb=None if container.mem_bytes is None else container.mem_bytes // MIB,
+          # Of the limit at that reading, since a Deploy within the minute can change it.
+          mem_limit_pct=(None if container.mem_bytes is None or container.mem_limit is None
+                         else 100 * container.mem_bytes / container.mem_limit),
           net_rx_kbps=_rate_kbps(container.net_rx_bytes, before and before.net_rx_bytes, seconds),
           net_tx_kbps=_rate_kbps(container.net_tx_bytes, before and before.net_tx_bytes, seconds),
       )

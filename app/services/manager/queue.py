@@ -79,6 +79,7 @@ TASK_NAMES = {
         "reconcile_dns",
         "observe_containers",
         "list_records",
+        "measure_disk",
         "read_record",
         "flush_metrics",
         *(f"check_{section}" for section in SETTING_SECTIONS),

@@ -8,7 +8,8 @@ import pytest
 
 import config
 from services import worker_reports
-from services.db.models import Notification, Worker
+from services.containers.placement import runtime_name
+from services.db.models import Application, Container, Notification, Project, Worker
 from services.metrics import Metrics
 from services.metrics.peaks import MinutePeaks
 from services.settings import Settings
@@ -26,6 +27,7 @@ def store(data_dir, db):
   metrics._dbs = {"metrics": {}}
   metrics._workers = {}
   metrics._newest = {}
+  metrics._disk = {}
   metrics._peaks = MinutePeaks()
   metrics.db_path = data_dir
   yield metrics
@@ -307,6 +309,30 @@ class TestFlush:
       assert keys.count("cpu:manager") == keys.count("memory:manager") == keys.count("load:w1") == short
     assert ("warning", "Manager CPU usage reached 70.0%.", "https://manager.core.example.test/system") in notices()
 
+  def test_an_application_container_close_to_its_own_limit_warns_by_name_every_six_hours(self, store, clock, signals, notices):
+    worker = Worker.create(hostname="w1", subdomain="red")
+    project = Project.create(name="demo", label="Demo")
+    applications = [Application.create(project=project, name=name, label=name, image="img") for name in ("web", "db", "free")]
+    web, db, free = [runtime_name(Container.create(application=application, worker=worker).id) for application in applications]
+    gib = 1024**3
+    for offset, count in [(0, 1), (359, 1), (360, 2)]:
+      store.ingest("w1", [snapshot(offset * 60, host(), container(web, mem=gib * 9 // 10 + 1, limit=gib),
+                                   container(db, mem=gib * 8 // 10, limit=gib), container(free, mem=7 * gib),
+                                   container("vector", mem=99, limit=100), container("sage-0123456789abcdef", mem=99, limit=100))])
+      clock.set(MINUTE + timedelta(minutes=offset + 1))
+      store.flush()
+      assert notices() == [("warning", "Demo / web on w1 memory usage reached 90.0% of its limit.",
+                            "https://manager.core.example.test/applications/demo/web/metrics")] * count
+
+  def test_memory_is_compared_with_the_limit_of_the_same_reading(self, store, clock, signals, notices):
+    application = Application.create(project=Project.create(name="demo", label="Demo"), name="web", label="web", image="img")
+    name = runtime_name(Container.create(application=application, worker=Worker.create(hostname="w1", subdomain="red")).id)
+    store.ingest("w1", [snapshot(0, host(), container(name, mem=800, limit=1000)),
+                        snapshot(10, host(), container(name, mem=100, limit=500, started_at=2))])
+    clock.set(MINUTE + timedelta(minutes=1))
+    store.flush()
+    assert notices() == []
+
   def test_each_workers_newest_minute_is_kept_with_its_size_and_the_worker_list_is_told(self, store, clock, signals):
     store.ingest("w1", [snapshot(0, host(idle=80))])
     store.ingest("w2", [snapshot(0, host(idle=None))])
@@ -431,6 +457,99 @@ class TestQueriesSeeTheMinutesNotYetWritten:
   def test_a_host_nothing_has_been_reported_for_has_no_rows(self, store, clock):
     clock.set(MINUTE + timedelta(seconds=30))
     assert self.host_ts_with_data(self.hour(store, "nobody")) == []
+
+
+class TestLateReadings:
+  def test_the_last_reading_of_a_minute_arriving_after_its_flush_keeps_the_peaks(self, store, clock):
+    store.ingest("w1", [snapshot(10, host(idle=10, load5=3.0), container(cpu=360.0, mem=500 * 1024**2)), snapshot(40, host(), container())])
+    clock.set(MINUTE + timedelta(minutes=1))
+    store.flush_worker("w1")
+    store.ingest("w1", [snapshot(50, host(idle=95, mem_used=2 * 1024**3), container(cpu=4.0))])
+
+    def shown():
+      result = store.query_period("w1", "1h")
+      host_row, web = result["host"][-2], result["containers"][0][-2]
+      return host_row["cpu_pct"], host_row["mem_used_mb"], host_row["load_avg_5m"], web["cpu_pct"], web["mem_used_mb"]
+
+    assert shown() == (90.0, 2048, 3.0, 90.0, 500.0)
+    clock.advance(timedelta(seconds=30))
+    store.flush_worker("w1")
+    assert shown() == (90.0, 2048, 3.0, 90.0, 500.0)
+
+  def test_the_managers_minute_written_in_two_parts_keeps_its_peaks(self, store, clock):
+    for cpu in (80, 5):
+      store._peaks.fold(MINUTE, {"cpu_pct": cpu, "mem_used_mb": 100, "mem_cached_mb": 0, "disk_used_gb": 1}, SIZE)
+      clock.set(MINUTE + timedelta(minutes=1))
+      store.collect_self()
+    (row,) = store.get_metrics_db("manager")["models"]["WorkerMetrics"].select().dicts()
+    assert row["cpu_pct"] == 80
+
+
+class TestContainerDisk:
+  @pytest.fixture
+  def name(self, db):
+    application = Application.create(project=Project.create(name="demo", label="Demo"), name="web", label="web", image="img")
+    return runtime_name(Container.create(application=application, worker=Worker.create(hostname="w1", subdomain="red")).id)
+
+  def rows(self, store):
+    return [(row["ts"], row["name"], row["cpu_pct"], row["disk_used_mb"])
+            for row in store.get_metrics_db("w1")["models"]["ContainerMetrics"].select().dicts()]
+
+  def test_every_minute_has_the_last_size_also_once_the_container_stopped(self, store, clock, name):
+    store.record_disk("w1", {name: 12.5})
+    store.ingest("w1", [snapshot(0, host(), container(name)), snapshot(60, host(), container(name, status="exited")), snapshot(120, host())])
+    clock.set(MINUTE + timedelta(minutes=3))
+    store.flush_worker("w1")
+    later = [MINUTE + timedelta(minutes=offset) for offset in range(3)]
+    assert sorted(self.rows(store)) == [(later[0], name, 25.0, 12.5), (later[1], name, None, 12.5), (later[2], name, None, 12.5)]
+    series = store.query_container_period("w1", name, "1h")
+    assert [point["disk_used_mb"] for point in series[-4:]] == [12.5, 12.5, 12.5, None]
+    assert [points[0]["name"] for points in store.query_period("w1", "1h")["containers"]] == [name]
+
+  def test_a_minute_reported_again_without_the_container_keeps_its_readings(self, store, clock, name):
+    store.ingest("w1", [snapshot(0, host(), container(name))])
+    clock.set(MINUTE + timedelta(minutes=1))
+    store.flush_worker("w1")
+    store.record_disk("w1", {name: 3.0})
+    store.ingest("w1", [snapshot(50, host())])
+    store.flush_worker("w1")
+    assert self.rows(store) == [(MINUTE, name, 25.0, 3.0)]
+
+  def test_a_later_size_replaces_a_larger_one_and_none_keeps_it(self, store, clock, name):
+    clock.set(MINUTE + timedelta(minutes=1))
+    for second, sizes in ((0, {name: 9.0}), (10, {name: 3.0}), (20, {})):
+      store.record_disk("w1", sizes)
+      store.ingest("w1", [snapshot(second, host(), container(name))])
+      store.flush_worker("w1")
+    assert self.rows(store) == [(MINUTE, name, 25.0, 3.0)]
+
+  def test_nothing_held_of_a_worker_outlives_a_platform_restore(self, store, name):
+    store.record_disk("w1", {name: 9.0})
+    store.ingest("w1", [snapshot(0, host())])
+    store.clear()
+    assert store.disk_due("w1") and store._workers == {} == store._disk
+
+  def test_a_silent_worker_and_a_container_no_longer_configured_get_none(self, store, clock, name):
+    store.record_disk("w1", {name: 3.0, "sage-0123456789abcdef": 9.0})
+    clock.set(MINUTE + timedelta(minutes=1))
+    store.flush_worker("w1")
+    assert self.rows(store) == []
+    store.ingest("w1", [snapshot(0, host())])
+    store.flush_worker("w1")
+    assert [row[1] for row in self.rows(store)] == [name]
+
+  def test_a_measurement_is_due_after_an_hour_or_once_dropped(self, store, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr("services.metrics.monotonic", lambda: now[0])
+    assert store.disk_due("w1")
+    store.record_disk("w1", {})
+    now[0] += 3599
+    assert not store.disk_due("w1")
+    now[0] += 1
+    assert store.disk_due("w1")
+    store.record_disk("w1", {})
+    store.drop_disk("w1")
+    assert store.disk_due("w1")
 
 
 class TestCleanup:

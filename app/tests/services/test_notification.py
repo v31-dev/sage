@@ -331,10 +331,10 @@ class TestNotify:
   def test_a_notice_is_recorded_pushed_and_sent_with_its_page_as_the_managers_address(
           self, configured_notifications, hub, sent, caplog):
     with caplog.at_level(logging.INFO, logger="services.notification"):
-      configured_notifications.notify("Demo / Web on w1 deployed.", "success", "/projects/demo/web")
+      configured_notifications.notify("Demo / Web on w1 deployed.", "success", "/applications/demo/web")
     [row] = Notification.select()
     assert (row.type, row.content, row.link) == ("success", "Demo / Web on w1 deployed.",
-                                                 "https://manager.core.example.test/projects/demo/web")
+                                                 "https://manager.core.example.test/applications/demo/web")
     [(feed, [pushed], _)] = hub.published
     assert (feed, pushed["id"], pushed["link"]) == (UpdateFeed.NOTIFICATIONS, row.id, row.link)
     [(executor, func, (instance,))] = sent
@@ -348,7 +348,7 @@ class TestNotify:
     assert (Notification.get().link, caplog.records[-1].levelname) == (None, logged)
 
   def test_the_row_a_notice_pushes_is_the_row_the_list_returns(self, notifications, hub, sent):
-    notifications.notify("Demo / Web on w1 deployed.", "success", "/projects/demo/web")
+    notifications.notify("Demo / Web on w1 deployed.", "success", "/applications/demo/web")
     [(_, [pushed], _)] = hub.published
     assert [pushed] == list_notifications()
 
@@ -373,11 +373,11 @@ class TestRepeats:
 
   @pytest.mark.parametrize("level", ["error", "warning"])
   def test_a_repeat_within_the_window_is_only_logged(self, notifications, hub, sent, clock, caplog, level):
-    notifications.notify(self.FAILED, level, "/projects/demo/web", ("deploy", "c1"))
+    notifications.notify(self.FAILED, level, "/applications/demo/web", ("deploy", "c1"))
     clock.advance(timedelta(minutes=14, seconds=59))
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="services.notification"):
-      notifications.notify(self.FAILED, level, "/projects/demo/web", ("deploy", "c1"))
+      notifications.notify(self.FAILED, level, "/applications/demo/web", ("deploy", "c1"))
     assert (self.stored(), sent, len(hub.published)) == ([(level, self.FAILED, "deploy:c1")], [self.FAILED], 1)
     assert caplog.messages == [f"{self.FAILED} (already sent within the repeat window)"]
 
@@ -473,12 +473,12 @@ class TestNotRecorded:
     monkeypatch.setattr(notification, "submit_with_context", lambda executor, func, *args: func(*args))
     db.execute_sql("PRAGMA query_only = 1")
 
-    configured_notifications.notify("Deploy of Demo / Web on w1 failed", "error", "/projects/demo/web", ("deploy", "c1"))
+    configured_notifications.notify("Deploy of Demo / Web on w1 failed", "error", "/applications/demo/web", ("deploy", "c1"))
 
     [request] = discord.requests
     [embed] = json.loads(request.content)["embeds"]
     assert (request.method, request.url, embed["description"], embed["fields"][0]["value"]) == (
-        "POST", URL, "Deploy of Demo / Web on w1 failed", "https://manager.core.example.test/projects/demo/web")
+        "POST", URL, "Deploy of Demo / Web on w1 failed", "https://manager.core.example.test/applications/demo/web")
     assert (hub.published, Notification.select().count()) == ([], 0)
     assert [message for message in caplog.messages if "record" in message] == [
         "Could not record a notice, which is only sent: attempt to write a readonly database"]

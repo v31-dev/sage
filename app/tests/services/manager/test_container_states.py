@@ -596,6 +596,52 @@ class TestListings:
         (["list_records", "w2"], True, [])]
 
 
+class TestDiskMeasurement:
+  @pytest.fixture
+  def disk(self, register):
+    """The metrics' side: what was recorded, and the workers dropped."""
+    held = SimpleNamespace(recorded=[], dropped=[], due=True)
+    register(Metrics, SimpleNamespace(record_disk=lambda *args: held.recorded.append(args), drop_disk=held.dropped.append,
+                                      disk_due=lambda hostname: held.due))
+    return held
+
+  @pytest.fixture
+  def answer(self, register):
+    """What a worker answers, an exception to raise it."""
+    lines = []
+
+    async def exec_command(hostname, command, timeout, listing):
+      if isinstance(lines[0], Exception):
+        raise lines[0]
+      return 0, lines
+    register(Tailscale, SimpleNamespace(exec_command=exec_command))
+    return lines
+
+  def test_it_is_asked_of_the_workers_that_report_once_due_and_dropped_for_the_others(self, manager, containers, disk):
+    report(containers[1])
+    manager.request_disk_measurements()
+    assert [(task["key"], task["scopes"]) for task in manager.task_queue.snapshot()["queued"]] == [(["measure_disk", "w2"], [])]
+    assert disk.dropped == ["w1"]
+
+  def test_it_is_not_asked_before_it_is_due(self, manager, containers, disk):
+    report(containers[1])
+    disk.due = False
+    manager.request_disk_measurements()
+    assert manager.task_queue.snapshot()["queued"] == []
+
+  async def test_the_sizes_are_held_by_runtime_name_in_mib(self, manager, containers, disk, answer):
+    answer.extend([containers[0].id, f"1536\t{containers[0].id}"])
+    await manager.measure_disk("w1")
+    assert disk.recorded == [("w1", {runtime_name(containers[0].id): 1.5})]
+
+  @pytest.mark.parametrize("found", ["du: cannot read directory 'x': Input/output error", OSError("gone")], ids=["partial", "lost"])
+  async def test_a_failure_holds_no_size_and_fails_the_task(self, manager, containers, disk, answer, found):
+    answer.extend([found] if isinstance(found, Exception) else [containers[0].id, found, f"1536\t{containers[0].id}"])
+    with pytest.raises(Exception):
+      await manager.measure_disk("w1")
+    assert disk.recorded == [("w1", {})]
+
+
 def requested(manager):
   return [(task["name"], task["params"], task["quiet"]) for task in manager.task_queue.snapshot()["queued"]]
 
@@ -950,7 +996,10 @@ class TestPayloads:
     asked = []
     register(Metrics, SimpleNamespace(query_container_period=lambda hostname, name, period: asked.append((hostname, name, period))
                                       or [{"name": name}]))
+    register(WorkerReports, SimpleNamespace(
+        memory_limit=lambda hostname, name: 512 if (hostname, name) == ("w1", runtime_name(containers[0].id)) else None))
     graphs = manager.application_graphs("demo", "web", "24h")
+    assert [item["mem_limit_bytes"] for item in graphs] == [512, None]
     assert [(item["container"], item["hostname"]) for item in graphs] == [(containers[0].id, "w1"), (containers[1].id, "w2")]
     assert asked == [("w1", runtime_name(containers[0].id), "24h"), ("w2", runtime_name(containers[1].id), "24h")]
     with pytest.raises(LookupError):

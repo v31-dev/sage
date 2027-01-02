@@ -32,6 +32,8 @@ class ContainerReading:
   net_tx_bytes: int | None
   # Health checks failed in a row, while Docker reports a health.
   failing_streak: int | None = None
+  # None without a memory limit of its own.
+  mem_limit: int | None = None
 
 
 @dataclass(frozen=True)
@@ -140,7 +142,12 @@ def _field(measurements, measurement, key):
   return measurements[measurement]["fields"].get(key) if measurement in measurements else None
 
 
-def _containers(metrics) -> dict[str, ContainerReading]:
+def _own_limit(limit: int | None, mem_total: int | None) -> int | None:
+  """A container's memory limit; None without one, when Docker gives the machine's memory, or 0 for a stopped one."""
+  return limit if limit and mem_total and limit < mem_total else None
+
+
+def _containers(metrics, mem_total: int | None) -> dict[str, ContainerReading]:
   by_container = {}
   for metric in metrics:
     if metric["name"].startswith("docker_container_") and "container_name" in metric["tags"]:
@@ -166,6 +173,7 @@ def _containers(metrics) -> dict[str, ContainerReading]:
         failing_streak=_integer(_field(measurements, "docker_container_health", "failing_streak")),
         cpu_percent=_number(_field(measurements, "docker_container_cpu", "usage_percent")),
         mem_bytes=_integer(_field(measurements, "docker_container_mem", "usage")),
+        mem_limit=_own_limit(_integer(_field(measurements, "docker_container_mem", "limit")), mem_total),
         net_rx_bytes=_integer(_field(measurements, "docker_container_net", "rx_bytes")),
         net_tx_bytes=_integer(_field(measurements, "docker_container_net", "tx_bytes")),
     )
@@ -211,10 +219,11 @@ def _text(metrics, name: str) -> str:
 def snapshot(metrics) -> Snapshot:
   """The snapshot of one gather's metrics."""
   check = next((m for m in metrics if m["name"] == "net_response"), None)
+  host = _host(metrics)
   return Snapshot(
       at=datetime.fromtimestamp(min(m["timestamp"] for m in metrics) / 1000, tz=timezone.utc).replace(tzinfo=None),
-      host=_host(metrics),
-      containers=_containers(metrics),
+      host=host,
+      containers=_containers(metrics, host.mem_total),
       traefik_reachable=None if check is None else check["fields"].get("result_code") == 0,
       docker_start=name_docker_start(_text(metrics, "boot"), _text(metrics, "docker_pid")),
   )
@@ -305,6 +314,13 @@ class WorkerReports(Base):
     """When the container last started, on the worker's clock (nanoseconds), from the current report or,
     with `current` false, from the newest one however old. None when the report does not list it."""
     return container_started_at(self.current(hostname) if current else self.latest(hostname), container)
+
+  def memory_limit(self, hostname: str, container: str) -> int | None:
+    """The container's memory limit in bytes from the newest report, however old; None without one or while it is
+    stopped."""
+    received = self.latest(hostname)
+    reading = received.snapshot.containers.get(container) if received is not None else None
+    return reading.mem_limit if reading is not None else None
 
   def silent_for(self, hostname: str) -> float:
     """Seconds since the worker last reported, or since the manager started if it has not."""

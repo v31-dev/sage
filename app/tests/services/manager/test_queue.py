@@ -251,7 +251,7 @@ class TestStores:
   def test_only_what_runs_every_few_minutes_is_stored_if_it_fails(self):
     assert {name for name, store in TASK_NAMES.items() if store == Store.FAILURE and not name.startswith("check_")} == {
         "observe_workers", "refresh_worker_paths", "list_tunnels", "connect_cloudflare", "reconcile_worker", "reconcile_dns",
-        "observe_containers", "list_records", "read_record", "flush_metrics"}
+        "observe_containers", "list_records", "measure_disk", "read_record", "flush_metrics"}
 
 
 class TestUnwritableDatabase:

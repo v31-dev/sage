@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ContainerCharts from '@/components/ContainerCharts.vue'
+import MetricChart from '@/components/MetricChart.vue'
 import MetricsHeader from '@/components/MetricsHeader.vue'
 import SystemMetric from '@/components/SystemMetric.vue'
 import ApplicationMetrics from '@/pages/Application/Metrics.vue'
@@ -44,7 +45,11 @@ describe('the application metrics page', () => {
   async function shown() {
     Object.assign(params, { projectId: 'demo', appId: 'web' })
     const wrapper = mount(ApplicationMetrics, {
-      global: { stubs: { MetricChart: { props: ['title'], template: '<div data-chart />' } } },
+      global: {
+        stubs: {
+          MetricChart: { props: ['title', 'yMax', 'limits'], template: '<div data-chart />' },
+        },
+      },
     })
     mounted = wrapper
     await flushPromises()
@@ -53,15 +58,24 @@ describe('the application metrics page', () => {
 
   it("charts each container of the application by its worker over the application's last hour", async () => {
     vi.mocked(fetchApplicationMetrics).mockResolvedValue([
-      { hostname: 'w1', metrics: [point] },
+      { hostname: 'w1', mem_limit_bytes: 512 * 1024 ** 2, metrics: [point] },
+      { hostname: 'w2', mem_limit_bytes: 512 * 1024 ** 2, metrics: [point] },
+      { hostname: 'w3', mem_limit_bytes: null, metrics: [point] },
     ] as never)
     const wrapper = await shown()
 
     expect(fetchApplicationMetrics).toHaveBeenCalledWith('demo', 'web', '1h')
     expect(wrapper.findComponent(MetricsHeader).props('title')).toBe('web')
     expect(wrapper.findComponent(ContainerCharts).props('series')).toEqual([
-      { label: 'w1', points: [point] },
+      { label: 'w1', points: [point], memLimitBytes: 512 * 1024 ** 2 },
+      { label: 'w2', points: [point], memLimitBytes: 512 * 1024 ** 2 },
+      { label: 'w3', points: [point], memLimitBytes: null },
     ])
+    const memory = wrapper.findAllComponents(MetricChart)[1]!
+    expect(memory.props()).toMatchObject({
+      yMax: 512,
+      limits: [{ value: 512, label: 'Limit 512 MB' }],
+    })
   })
 
   it('loads the period chosen', async () => {

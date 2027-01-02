@@ -540,6 +540,7 @@ class TestRestore:
     Containers()._reads["c"] = TargetRead("absent")
     Workers().record_setup("w1", "succeeded")
     WorkerReports()._history["w1"] = [object()]
+    Metrics().record_disk("w1", {"sage-c": 9.0})
     for hostname, address in (("w1", "100.64.0.8"), ("w2", "100.64.0.9")):
       Tailscale()._ssh[hostname], Tailscale()._machines[hostname] = "reachable", Machine(address, f"node-{hostname}")
     container = SimpleNamespace(worker_id="w1", application=SimpleNamespace(name="web", project_id="demo"))
@@ -562,6 +563,7 @@ class TestRestore:
     assert (Containers().target("c"), Workers().setup("w1"), Domains().dns_error("d1", "f")) == (TargetRead("unobserved"), None, None)
     assert (Tailscale().ssh("w2"), Tailscale().address("w2")) == ("unobserved", None)
     assert (Tailscale().ssh("w1"), Tailscale().address("w1"), WorkerReports().latest("w1")) == ("unobserved", None, None)
+    assert Metrics().disk_due("w1")
     assert (manager.setup_failures, manager.stack_repairs, manager.removal_failures, manager.cert_failures) == ({}, {}, {}, {})
     assert (manager._expired_holds, manager._container_availability, manager._worker_readiness, manager._worker_workable,
             manager._worker_tunnels_down) == ((frozenset(), frozenset()), {}, {}, set(), set())

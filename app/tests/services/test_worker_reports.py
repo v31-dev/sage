@@ -97,6 +97,15 @@ class TestParseBatch:
     snapshot, = snapshots({"metrics": metrics})
     assert snapshot.docker_start is None
 
+  @pytest.mark.parametrize("limit, total, own", [
+      (512, 1024, 512), (1024, 1024, None), (2048, 1024, None), (0, 1024, None), (None, 1024, None), (512, None, None),
+  ], ids=["its own", "the machine's", "above the machine's", "stopped", "absent", "machine unknown"])
+  def test_a_memory_limit_is_one_below_the_machines_memory(self, limit, total, own):
+    tags = {"container_name": "web", "container_status": "running"}
+    snapshot, = snapshots({"metrics": [metric("mem", total=total), metric("docker_container_status", tags=tags),
+                                       metric("docker_container_mem", tags=tags, usage=5, limit=limit)]})
+    assert snapshot.containers["web"].mem_limit == own
+
   def test_network_counters_are_summed_over_interfaces_without_the_protocol_totals(self):
     batch = {"metrics": [
         metric("net", tags={"interface": "eth0"}, bytes_recv=100, bytes_sent=10),

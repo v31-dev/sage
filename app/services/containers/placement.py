@@ -118,6 +118,43 @@ def parse_placements(lines: list[str]) -> tuple[dict[str, set[str]], dict[str, T
           {container_id: "\n".join(texts) for container_id, texts in files.items()})
 
 
+# How `du` ends the error of a file that went while it read.
+VANISHED = ": No such file or directory"
+
+
+def disk_usage_command(home: str, container_ids: list[str]) -> str:
+  """Measures the folder of each of the containers that has one, at the lowest priority: its id, then `du`'s errors and the
+  KiB it found, for `parse_disk_usage`."""
+  return (f"(set -e\n{enter_dir_or_absent(placements_dir(home))}\n"
+          f'for d in {" ".join(map(shlex.quote, container_ids))}; do\n'
+          '  test -d "$d" || continue\n'
+          '  echo "$d"\n'
+          '  if LC_ALL=C nice -n 19 ionice -c 3 du -sk -- "$d" 2>&1; then :\n'
+          "  elif test $? -ne 1; then echo \"du could not run on $d\"; fi\n"  # 1: it says what it couldn't read
+          "done)")
+
+
+def parse_disk_usage(lines: list[str]) -> tuple[dict[str, int], list[str]]:
+  """The KiB each container's folder takes, by container id, and the errors. One with an error has no size, since it would be
+  partial; a file that went meanwhile is none."""
+  found: dict[str, list[str]] = {}
+  for line in lines:
+    if re.fullmatch(OPAQUE_ID, line):
+      found[line] = section = []
+    elif not found:
+      raise ValueError(f"Not a measurement of disk use: {line}")
+    else:
+      section.append(line)
+  sizes, errors = {}, []
+  for container_id, section in found.items():
+    size = next((int(line.split("\t")[0]) for line in section if re.fullmatch(rf"\d+\t{container_id}", line)), None)
+    failed = [line for line in section if not re.fullmatch(rf"\d+\t{container_id}", line) and not line.endswith(VANISHED)]
+    errors += failed
+    if size is not None and not failed:
+      sizes[container_id] = size
+  return sizes, errors
+
+
 def runtime_name(container_id: str) -> str:
   """The Compose project, the Docker container and the network of the placement."""
   return f"sage-{container_id}"

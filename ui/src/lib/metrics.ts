@@ -88,7 +88,8 @@ export function hostChartData(points: MetricsPoint[]): ChartRow[] {
   })
 }
 
-// Each series under its label, one record per minute with every series' values, and a colour for each label.
+// Each series under its label, one record per minute with every series' values, and a colour for each label. Disk sizes
+// differ widely between applications, so they are all in GB once the largest reaches one.
 export function processContainerData(
   series: Array<{ label: string; points: ContainerMetricsPoint[] }>
 ) {
@@ -96,6 +97,11 @@ export function processContainerData(
   const names = new Set<string>()
   let memMax = 0
   let netMax = 0
+  let diskMax = 0
+  const diskInGb = series.some(({ points }) =>
+    points.some(point => (point.disk_used_mb ?? 0) >= 1024)
+  )
+  const diskUnit = diskInGb ? 'GB' : 'MB'
 
   for (const { label: name, points } of series) {
     if (points.length > 0) names.add(name)
@@ -107,6 +113,11 @@ export function processContainerData(
         point.net_rx_kbps !== null ? Math.round((point.net_rx_kbps / 1000) * 10) / 10 : null
       const net_tx_mbps =
         point.net_tx_kbps !== null ? Math.round((point.net_tx_kbps / 1000) * 10) / 10 : null
+
+      const disk =
+        point.disk_used_mb === null
+          ? null
+          : hundredths(diskInGb ? point.disk_used_mb / 1024 : point.disk_used_mb)
 
       const timestamp = date.getTime()
       let record = recordsByTimestamp.get(timestamp)
@@ -124,9 +135,12 @@ export function processContainerData(
       record[`${name}_net_rx_label`] = net_rx_mbps !== null ? `${net_rx_mbps} Mbps` : 'N/A'
       record[`${name}_net_tx`] = net_tx_mbps
       record[`${name}_net_tx_label`] = net_tx_mbps !== null ? `${net_tx_mbps} Mbps` : 'N/A'
+      record[`${name}_disk`] = disk
+      record[`${name}_disk_label`] = shown(disk, diskUnit)
 
       memMax = Math.max(memMax, mem ?? 0)
       netMax = Math.max(netMax, net_rx_mbps ?? 0, net_tx_mbps ?? 0)
+      diskMax = Math.max(diskMax, disk ?? 0)
     }
   }
 
@@ -137,5 +151,5 @@ export function processContainerData(
     return { name, color }
   })
 
-  return { data, memMax, netMax, colors: containerColors }
+  return { data, memMax, netMax, diskMax, diskUnit, colors: containerColors }
 }

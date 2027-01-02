@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 RESOURCE_THRESHOLDS = {
     "disk_percent": "Disk usage",
     "memory_percent": "Memory usage",
+    "container_memory_percent": "Container memory usage",
     "load_percent": "Worker load",
     "cpu_percent": "Manager CPU usage",
 }
@@ -162,6 +163,7 @@ class Settings(Base):
       template = {k: None for k in SETTING_DEFINITIONS.get(key, {})}
       if key == "notifications":
         template.update(dict.fromkeys(RESOURCE_THRESHOLDS, str(config.RESOURCE_WARNING_PERCENT)))
+        template["container_memory_percent"] = str(config.CONTAINER_MEMORY_WARNING_PERCENT)
       setting, _ = Setting.get_or_create(key=key, defaults={"value": template})
       current_value = setting.value or {}
       needs_save = False

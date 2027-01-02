@@ -69,6 +69,7 @@ export const CHART_COLORS = {
   networkRx: 'var(--chart-1)',
   networkTx: 'var(--chart-3)',
   disk: 'var(--chart-4)',
+  limit: 'var(--muted-foreground)',
   load1m: 'var(--destructive)',
   load5m: 'var(--warning)',
   load15m: 'var(--success)',

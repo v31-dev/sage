@@ -362,7 +362,7 @@ class PlatformMixin:
       for consumer, key in ((S3(), "s3"), (Notifications(), "notifications")):
         saved = Settings().snapshot(key)
         consumer.install(saved.values, saved.revision)
-      for owner in (Containers(), Workers(), WorkerReports(), Domains()):
+      for owner in (Containers(), Workers(), WorkerReports(), Domains(), Metrics()):
         owner.clear()
       # A worker may have another machine by the backup: neither the connection nor what was observed of it counts.
       await Tailscale().clear()

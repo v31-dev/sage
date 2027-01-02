@@ -110,6 +110,8 @@ DISCOVERY_CACHE_SECONDS = 30
 METRICS_SAMPLE_INTERVAL = 5
 # Peak usage as a percentage of capacity. Load is the five-minute average per worker core.
 RESOURCE_WARNING_PERCENT = 70
+# An application container's peak memory as a percentage of its own limit, which is often set close to its use.
+CONTAINER_MEMORY_WARNING_PERCENT = 90
 
 # Telegraf on a worker gathers and pushes a report this often. The port-9001 server keeps an
 # idle connection longer than that (uvicorn's 5 s default would close it between reports). A
@@ -127,6 +129,9 @@ REPORT_HISTORY_SIZE = 5
 # Readings are held in memory this long before they are written, so a replay of a worker's Telegraf buffer after the
 # manager was away (10,000 metrics: about an hour at a worker's fewest metrics a gather) keeps every minute of it.
 METRICS_HELD_MINUTES = 60
+# Each container's folder is sized by reading through it, so seldom and with a limit.
+DISK_MEASURE_INTERVAL_SECONDS = 3600
+DISK_MEASURE_TIMEOUT_SECONDS = 600
 # After the manager starts, a worker that has not reported yet is not called not ready for this long.
 REPORT_STARTUP_GRACE_SECONDS = 60
 # A fact not known yet holds back the others for this long at most: a discovery name still not known is offline after it.

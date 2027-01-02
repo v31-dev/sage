@@ -374,6 +374,20 @@ class TestTheBootPass:
     assert [unsound(raised(code)) for code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_BUSY,
                                                sqlite3.SQLITE_CANTOPEN)] == [True, True, False, False]
 
+  def test_a_containers_minutes_from_before_their_disk_size_are_kept(self, data_dir):
+    from services.metrics import Metrics
+    (data_dir / "metrics").mkdir()
+    with contextlib.closing(sqlite3.connect(data_dir / "metrics" / "w1.db")) as old:
+      old.executescript(metrics_migrations.BASELINE)
+      old.execute("INSERT INTO containermetrics (name, ts, cpu_pct, mem_used_mb, net_rx_kbps, net_tx_kbps) VALUES ('c', 't', 1, 2, 3, 4)")
+      old.commit()
+
+    Metrics()
+
+    with contextlib.closing(sqlite3.connect(data_dir / "metrics" / "w1.db")) as migrated:
+      assert migrated.execute("SELECT name, ts, cpu_pct, mem_used_mb, net_rx_kbps, net_tx_kbps, disk_used_mb "
+                              "FROM containermetrics").fetchall() == [("c", "t", 1, 2, 3, 4, None)]
+
   def test_every_metrics_file_is_migrated_when_the_metrics_start(self, data_dir):
     from services.metrics import Metrics
     (data_dir / "metrics").mkdir()
@@ -385,5 +399,6 @@ class TestTheBootPass:
     Metrics()
 
     with contextlib.closing(sqlite3.connect(data_dir / "metrics" / "w1.db")) as migrated:
-      assert describe(migrated.execute) == built_schema(metrics_migrations.BASELINE)
+      assert describe(migrated.execute)["containermetrics"]["columns"]["disk_used_mb"] == "REAL"
+      assert migrated.execute("PRAGMA user_version").fetchone()[0] == len(metrics_migrations.STEPS)
       assert migrated.execute("SELECT count(*) FROM workermeta").fetchone()[0] == 0

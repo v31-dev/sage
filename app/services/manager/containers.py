@@ -21,8 +21,9 @@ from services.containers.commands import settle_intent
 from services.containers.decisions import (PROGRESS, Runtime, RuntimeReading, correction, cpu_limit_refusal, deploy_completed, deploy_details,
                                            health_change, keeps_leftover, outranked, reconciliation, recovery_incident, restore_incident,
                                            runs_deployment)
-from services.containers.placement import (LABEL_APPLICATION, labels_authority, move_away_command, parse_placements, placement_dir, placement_scope,
-                                           placement_unit, placements_command, records_command, runtime_name, runtime_owner, volume_dir)
+from services.containers.placement import (LABEL_APPLICATION, disk_usage_command, labels_authority, move_away_command, parse_disk_usage,
+                                           parse_placements, placement_dir, placement_scope, placement_unit, placements_command, records_command,
+                                           runtime_name, runtime_owner, volume_dir)
 from services.containers.record import Applied, Authority, Operation, Settled, TargetRead, TargetRecord, parse_record_listing
 from services.containers.rendering import deployment_hash, docker_config, pinned_image, pull_command, read_compose, render_placement
 from services.containers.state import ContainerState, QueuedRequest, container_payload, container_state
@@ -128,9 +129,11 @@ class ContainersMixin:
     return pages[0]
 
   def application_graphs(self, project: str, name: str, period: str) -> list[dict]:
-    """The series of each of the application's containers over `period`, by worker; a LookupError when there is none."""
+    """The series of each of the application's containers over `period`, by worker, with the memory limit in bytes it
+    runs with as last reported, None without one or while it is stopped; a LookupError when there is none."""
     application = find_application(project, name)
     return [{"container": container.id, "hostname": container.worker_id,
+             "mem_limit_bytes": WorkerReports().memory_limit(container.worker_id, runtime_name(container.id)),
              "metrics": Metrics().query_container_period(container.worker_id, runtime_name(container.id), period)}
             for container in Container.select().where(Container.application == application.id).order_by(Container.worker)]
 
@@ -582,6 +585,32 @@ class ContainersMixin:
     for container_id in orphans - kept:
       self.request_orphan_cleanup(hostname, container_id)
     Workers().record_kept_folders(hostname, self._find_kept_folders(hostname, directories, files, kept, instance), held)
+
+  def request_disk_measurements(self):
+    """Queues, for each worker that reports, a measurement of its containers' disk use once the last one is an hour old,
+    and drops what is held of each that doesn't, which is measured again when it does."""
+    for worker in Worker.select(Worker.hostname):
+      if WorkerReports().current(worker.hostname) is None:
+        Metrics().drop_disk(worker.hostname)
+      elif Metrics().disk_due(worker.hostname):
+        self.add_task(task=self.measure_disk, key=("measure_disk", worker.hostname), scopes=set(), executor="main",
+                      params={"hostname": worker.hostname}, labels={"Worker": worker.hostname})
+
+  async def measure_disk(self, hostname: str):
+    """Measures the folder of each container configured on the worker, running or not: its volumes, and the few small files Sage
+    writes there. A failure leaves none held until the next measurement."""
+    container_ids = [container.id for container in Container.select(Container.id).where(Container.worker == hostname)]
+    sizes, errors = {}, []
+    try:
+      if container_ids:
+        _, lines = await Tailscale().exec_command(hostname, disk_usage_command(config.WORKER_HOME_DIR, container_ids),
+                                                  timeout=config.DISK_MEASURE_TIMEOUT_SECONDS, listing=True)
+        sizes, errors = parse_disk_usage(lines)
+    finally:
+      Metrics().record_disk(hostname, {runtime_name(container_id): round(kib / 1024, 2) for container_id, kib in sizes.items()})
+    if errors:
+      raise TaskFailed(f"Could not measure every container's disk use on {hostname}: {'; '.join(errors[:5])}")
+    logger.info(f"Measured the disk use of {len(sizes)} containers on {hostname}.")
 
   @staticmethod
   def _find_kept_folders(hostname: str, directories: dict[str, set[str]], files: dict[str, str], kept: set[str],

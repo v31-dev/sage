@@ -107,6 +107,7 @@ describe('a machine metrics page', () => {
                 mem_used_mb: 120,
                 net_rx_kbps: 10,
                 net_tx_kbps: 5,
+                disk_used_mb: 1,
               },
             ],
           },
@@ -117,6 +118,7 @@ describe('a machine metrics page', () => {
     expect(titles(mounted, 'data-container-charts')).toEqual([
       'CPU Usage',
       'Memory Usage',
+      'Disk Usage',
       'Network',
     ])
   })

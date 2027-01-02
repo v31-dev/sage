@@ -388,7 +388,7 @@ class TestPrepare:
     assert notices() == [(
         "error",
         "Deploy of Demo / Web on w1 was refused, so it was left as it was: no image of its inputs was built for it.",
-        f"{MANAGER}/projects/demo/web")]
+        f"{MANAGER}/applications/demo/web")]
     assert not (worker_host.state / "pulled").exists()
 
   async def test_a_build_that_failed_before_recording_its_row_sends_no_second_notice_from_its_deploy(

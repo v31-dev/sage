@@ -96,6 +96,10 @@ class TestTelegrafConfig:
     mounts = [v.split(":")[1] for v in telegraf_service()["volumes"] if isinstance(v, str) and v.endswith("/telegraf:/etc/telegraf:ro")]
     assert disk["mount_points"] == ["/etc/telegraf"] and mounts == ["/etc/telegraf"]
 
+  def test_a_containers_memory_limit_is_reported(self):
+    (docker,) = telegraf_config()["inputs"]["docker"]
+    assert {"usage", "limit"} <= set(docker["fieldinclude"])
+
   def test_every_label_of_a_placement_comes_through_as_a_tag_the_reports_keep(self):
     (docker,) = telegraf_config()["inputs"]["docker"]
     assert docker["docker_label_include"] == list(LABELS)

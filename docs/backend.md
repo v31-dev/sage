@@ -234,9 +234,11 @@ clears all windows.
 - If renewal fails with a certificate still in its renewal window, the failure notice includes the expiry in UTC.
 - Each flush checks newly collected peaks from the two most recent completed minutes, newest first.
   A single sample at or above the threshold is enough, even if it arrives one flush late.
-  Each threshold defaults to 70%. The flush reads the four thresholds together from the in-memory
+  Each threshold defaults to 70%, or 90% for container memory. The flush reads the thresholds from the in-memory
   notification settings for each host. A save takes effect on the next read.
   Disk warnings repeat after six hours. Memory, manager CPU and worker load warnings repeat after 30 minutes.
+  Container memory warnings cover application containers with a memory limit, as a share of the limit
+  each runs with, and repeat after six hours. Memory counts active file cache, so one that reads many files can stay high.
   A worker's five-minute load average is compared with its core count. Older replayed minutes still appear
   on graphs. Alerts are checked before writing each host’s metrics. A failed write leaves the flush marked
   failed and the other hosts are still checked. Resource usage returning below the threshold sends no notice.

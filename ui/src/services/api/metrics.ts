@@ -23,6 +23,7 @@ export interface ContainerMetricsPoint {
   mem_used_mb: number | null
   net_rx_kbps: number | null
   net_tx_kbps: number | null
+  disk_used_mb: number | null
 }
 
 export interface WorkerMeta {
@@ -67,6 +68,8 @@ export const fetchWorkerMetrics = (hostname: string, period: MetricsPeriod = '1h
 export interface ApplicationContainerMetrics {
   container: string
   hostname: string
+  // The memory limit it runs with; null without one and while it is stopped.
+  mem_limit_bytes: number | null
   metrics: ContainerMetricsPoint[]
 }
 

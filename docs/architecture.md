@@ -168,7 +168,8 @@ a container takes at its next Deploy: memory with no swap (Compose's `mem_limit`
 application that runs past it is killed alone, inside its own limit; CPUs as a share of the worker's (`cpus`, 0.5 for
 half of one). Without a limit, a container is capped only by the applications' slice its worker's setup sets. A Deploy
 whose CPU limit is more than its worker's CPUs, by the worker's current report, is refused before it stops anything;
-without a current report, Docker refuses it.
+without a current report, Docker refuses it. An application's memory graph shows the limit each running
+container has, as its worker reported it, which a changed setting only moves after a Deploy.
 
 `vector` and `telegraf` run with a 128 MiB memory limit, swap included: their executables are large, and the kernel keeps the pages it has read in the container's memory, which on a small worker the applications could use.
 
@@ -717,7 +718,12 @@ Metrics and logs are intentionally sharded:
 
 Application log search uses SQLite FTS5 with the `trigram` tokenizer, so text is found anywhere in a line. Worker metric shards are populated from
 the workers' Telegraf reports (per-minute peaks of 10 s readings); the manager's own shard is populated in-process from cgroup v2 and the data
-volume (its single sage container, so no host load average). Traefik's and the applications' logs
+volume (its single sage container, so no host load average). A container's minute holds only what was measured: a
+reading that is missing is empty, never 0. Its disk use is the size of its folder on the worker, which is its volumes
+and the few small files Sage writes there, without its image, logs or what it writes outside a volume. Once an hour Sage
+sizes the folders on each worker that reports, at the lowest priority, and writes the last size into every minute until the next, also for a
+container that isn't running. After a manager restart or a worker's silence the next pass, every 5 minutes, measures
+again; one that fails leaves a gap until the next, never a partial size. Traefik's and the applications' logs
 arrive via each worker's Vector (the `:9001` ingestion API); the manager keeps the lines of its queued
 tasks, captured in-process by a logging handler (no Vector sidecar), as the task logs. Its other lines are
 in stdout only, read with `docker logs`.

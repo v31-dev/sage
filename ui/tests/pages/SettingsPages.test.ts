@@ -57,6 +57,7 @@ describe('the Notifications settings', () => {
       slack_webhook: null,
       disk_percent: '82',
       memory_percent: '70',
+      container_memory_percent: '90',
       load_percent: '75',
       cpu_percent: '80',
     }
@@ -73,6 +74,7 @@ describe('the Notifications settings', () => {
     expect(inputs.map(input => (input.element as HTMLInputElement).value)).toEqual([
       '82',
       '70',
+      '90',
       '75',
       '80',
     ])
@@ -127,6 +129,7 @@ describe('the Notifications settings', () => {
       'Slack Webhook',
       'Disk usage (%)',
       'Memory usage (%)',
+      'Container memory usage (%)',
       'Worker load (%)',
       'Manager CPU usage (%)',
     ])

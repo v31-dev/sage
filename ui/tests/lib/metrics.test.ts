@@ -18,6 +18,7 @@ function point(overrides: Partial<ContainerMetricsPoint> = {}): ContainerMetrics
     mem_used_mb: 128,
     net_rx_kbps: 1234,
     net_tx_kbps: 56,
+    disk_used_mb: 10.5,
     ...overrides,
   }
 }
@@ -26,8 +27,31 @@ function point(overrides: Partial<ContainerMetricsPoint> = {}): ContainerMetrics
 const series = (label: string, ...points: ContainerMetricsPoint[]) => ({ label, points })
 
 describe('processContainerData', () => {
+  it('shows every disk size in GB once one reaches it, and a stopped container with its disk only', () => {
+    const stopped = { cpu_pct: null, mem_used_mb: null, net_rx_kbps: null, net_tx_kbps: null }
+    const small = processContainerData([series('web', point())])
+    expect([small.diskUnit, small.diskMax, small.data[0]!.web_disk_label]).toEqual([
+      'MB',
+      10.5,
+      '10.5 MB',
+    ])
+    const large = processContainerData([
+      series('web', point({ disk_used_mb: 512 })),
+      series('db', point({ ...stopped, disk_used_mb: 2560 })),
+    ])
+    expect([large.diskUnit, large.diskMax]).toEqual(['GB', 2.5])
+    expect(large.data[0]).toMatchObject({ web_disk: 0.5, db_disk: 2.5, db_cpu_pct: null })
+  })
+
   it('gives nothing for no containers', () => {
-    expect(processContainerData([])).toEqual({ data: [], memMax: 0, netMax: 0, colors: [] })
+    expect(processContainerData([])).toEqual({
+      data: [],
+      memMax: 0,
+      netMax: 0,
+      diskMax: 0,
+      diskUnit: 'MB',
+      colors: [],
+    })
   })
 
   it('makes one record per timestamp with a value and a label per measure', () => {
@@ -40,6 +64,8 @@ describe('processContainerData', () => {
       web_cpu_pct_label: '12.5%',
       web_mem_used_mb: 128,
       web_mem_used_mb_label: '128 MB',
+      web_disk: 10.5,
+      web_disk_label: '10.5 MB',
       web_net_rx: 1.2,
       web_net_rx_label: '1.2 Mbps',
       web_net_tx: 0.1,

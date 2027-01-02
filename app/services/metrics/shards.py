@@ -47,10 +47,12 @@ def open_shard(path: str, again: bool = True) -> dict:
   class ContainerMetrics(BaseModel):
     name = CharField()
     ts = DateTimeField()
-    cpu_pct = FloatField()
-    mem_used_mb = FloatField()
-    net_rx_kbps = FloatField()
-    net_tx_kbps = FloatField()
+    # Each null when it was not measured in the minute.
+    cpu_pct = FloatField(null=True)
+    mem_used_mb = FloatField(null=True)
+    net_rx_kbps = FloatField(null=True)
+    net_tx_kbps = FloatField(null=True)
+    disk_used_mb = FloatField(null=True)
 
     class Meta:
       primary_key = CompositeKey("name", "ts")

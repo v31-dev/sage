@@ -46,6 +46,10 @@ async def list_container_records():
   Manager().request_record_listings()
 
 
+async def measure_disk():
+  Manager().request_disk_measurements()
+
+
 async def schedule_application_backups():
   Manager().request_automatic_backups(utcnow())
 
@@ -104,6 +108,7 @@ _JOBS = [
     (connect_cloudflare, CronTrigger.from_crontab("*/2 * * * *")),
     (observe_containers, CronTrigger.from_crontab("* * * * *")),
     (list_container_records, CronTrigger.from_crontab("*/10 * * * *")),
+    (measure_disk, CronTrigger.from_crontab("*/5 * * * *")),
     (schedule_application_backups, CronTrigger.from_crontab("* * * * *")),
     (flush_metrics, CronTrigger.from_crontab("* * * * *")),
     (refresh_latest_release, CronTrigger.from_crontab("0 */4 * * *")),

@@ -253,8 +253,8 @@ Every settings page is a `SettingsSection.vue` given a `fields` list (`key`, `la
 and the pages read each section's status from the app store (`info.settings`). States are
 drawn by `components/StateIndicator.vue` (see State Indicators).
 
-The Alert thresholds subsection of Notifications sets the warning thresholds for disk and memory usage, worker load and manager CPU usage.
-Each takes a whole percentage from 1 to 100. The values apply across all machines and start at 70%.
+The Alert thresholds subsection of Notifications sets the warning thresholds for disk and memory usage, container memory usage, worker load and manager CPU usage.
+Each takes a whole percentage from 1 to 100. The values apply across all machines and start at 70%, and container memory, a share of the container's own limit, at 90%.
 They control notices only. The channel status and test concern delivery, and leaving both webhooks empty keeps notices in Sage.
 
 Every notice goes to each saved webhook. Discord's is read after a save and every 5 minutes, which posts nothing.

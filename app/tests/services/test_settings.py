@@ -6,7 +6,7 @@ from services.settings import RESOURCE_THRESHOLDS, SETTING_DEFINITIONS, SettingC
 from services.updates import UpdateSource
 
 DEFAULT_NOTIFICATIONS = {"discord_webhook": None, "slack_webhook": None,
-                         "disk_percent": "70", "memory_percent": "70", "cpu_percent": "70", "load_percent": "70"}
+                         "disk_percent": "70", "memory_percent": "70", "container_memory_percent": "90", "cpu_percent": "70", "load_percent": "70"}
 S3_VALUES = {"access_key": "AK", "secret_key": "SK", "bucket": "bucket", "endpoint": "https://s3.example.test", "path": "backups"}
 S3_UNSET = dict.fromkeys(SETTING_DEFINITIONS["s3"])
 
